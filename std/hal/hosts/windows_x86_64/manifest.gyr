@@ -41,7 +41,7 @@ pub const HOST: Host = Host {
 // DLLs that ship with Windows. The C runtime is the Universal CRT's
 // ucrtbase.dll (strlen, qsort, the math functions); msvcrt.dll is the
 // older one, still there for programs that name it.
-pub const LIBS: [SharedLib; 20] = [
+pub const LIBS: [SharedLib; 24] = [
     SharedLib { name: "c", file: "ucrtbase.dll" },
     SharedLib { name: "m", file: "ucrtbase.dll" },
     SharedLib { name: "ucrt", file: "ucrtbase.dll" },
@@ -49,8 +49,12 @@ pub const LIBS: [SharedLib; 20] = [
     SharedLib { name: "kernel32", file: "kernel32.dll" },
     SharedLib { name: "user32", file: "user32.dll" },
     SharedLib { name: "gdi32", file: "gdi32.dll" },
+    SharedLib { name: "gdiplus", file: "gdiplus.dll" },
     SharedLib { name: "advapi32", file: "advapi32.dll" },
+    SharedLib { name: "shcore", file: "shcore.dll" },
     SharedLib { name: "shell32", file: "shell32.dll" },
+    SharedLib { name: "uiautomationcore", file: "UIAutomationCore.dll" },
+    SharedLib { name: "oleaut32", file: "oleaut32.dll" },
     SharedLib { name: "ole32", file: "ole32.dll" },
     SharedLib { name: "ws2_32", file: "ws2_32.dll" },
     SharedLib { name: "bcrypt", file: "bcrypt.dll" },

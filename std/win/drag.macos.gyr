@@ -1,0 +1,91 @@
+use gpu.objc
+use gpu.objc.{msg, msg1, msg3, sel, class, CGPoint, CGSize, CGRect}
+
+// The event pump may already have dispatched other events when a program
+// sees MouseDown. Retain the actual left-button event for AppKit.
+static var DRAG_PRESS: [usize; 8] = [0; 8]
+static var DRAG_ACTIVE: [bool; 8] = [false; 8]
+
+fn drag_press(i: usize, ev: usize) {
+    DRAG_ACTIVE[i] = false
+    objc.release(DRAG_PRESS[i])
+    DRAG_PRESS[i] = objc.retain(ev)
+}
+
+#[link_name("class_addMethod")]
+extern "C" {
+    fn add_drag_mask(c: usize, op: usize, imp: fn(usize, usize, usize, usize) -> usize, types: &u8) -> u32
+    fn add_drag_end(c: usize, op: usize, imp: fn(usize, usize, usize, CGPoint, usize), types: &u8) -> u32
+}
+
+#[link_name("objc_msgSend")]
+extern "C" {
+    fn drag_frame(item: usize, op: usize, frame: CGRect, contents: usize)
+}
+
+#[c_callback]
+fn gyr_drag_mask(this: usize, op: usize, session: usize, context: usize) -> usize {
+    let _ = (this, op, session, context)
+    1 // NSDragOperationCopy
+}
+
+// AppKit can consume mouseUp during tracking. Release the app's pressed
+// state if the view did not receive it, including on cancellation.
+#[c_callback]
+fn gyr_drag_end(this: usize, op: usize, session: usize, point: CGPoint, operation: usize) {
+    let _ = (op, session, point, operation)
+    if let Some(i) = view_slot(this) {
+        if !DRAG_ACTIVE[i] { return }
+        DRAG_ACTIVE[i] = false
+        let p = drag_location(this, SLOTS[i].window)
+        let x = (p.x * SLOTS[i].scale) as f32
+        let y = ((SLOTS[i].ph - p.y) * SLOTS[i].scale) as f32
+        let mods = mac_mods(msg(class("NSEvent\0"), sel("modifierFlags\0")) as u64)
+        deliver(i, Event.MouseUp { button: Button.Left, x: x, y: y, clicks: 1, mods: mods })
+    }
+}
+
+fn drag_source_class(v: usize) {
+    let _ = add_drag_mask(v, sel("draggingSession:sourceOperationMaskForDraggingContext:\0"), gyr_drag_mask, &"Q@:@q\0"[0])
+    let _ = add_drag_end(v, sel("draggingSession:endedAtPoint:operation:\0"), gyr_drag_end, &"v@:@{CGPoint=dd}Q\0"[0])
+    let _ = objc.class_addProtocol(v, objc.objc_getProtocol(&"NSDraggingSource\0"[0]))
+}
+
+pub fn drag_enable(w: &Window) -> bool { w.view != 0 }
+
+fn drag_location(view: usize, window: usize) -> CGPoint {
+    let pos = objc.msg_point(window, sel("mouseLocationOutsideOfEventStream\0"))
+    objc.msg_convert(view, sel("convertPoint:fromView:\0"), pos, 0)
+}
+
+fn drag_session(w: &Window, ev: usize, paths: &[&[u8]]) -> bool {
+    let point = drag_location(w.view, w.window)
+    let workspace = msg(class("NSWorkspace\0"), sel("sharedWorkspace\0"))
+    let items = msg(class("NSMutableArray\0"), sel("array\0"))
+    for path in paths {
+        let url = transfer_url(path)
+        if url == 0 { return false }
+        let item = msg1(msg(class("NSDraggingItem\0"), sel("alloc\0")), sel("initWithPasteboardWriter:\0"), url)
+        if item == 0 { return false }
+        let image = msg1(workspace, sel("iconForFile:\0"), msg(url, sel("path\0")))
+        let frame = CGRect { origin: CGPoint { x: point.x - 16.0, y: point.y - 16.0 }, size: CGSize { width: 32.0, height: 32.0 } }
+        drag_frame(item, sel("setDraggingFrame:contents:\0"), frame, image)
+        let _ = msg1(items, sel("addObject:\0"), item)
+        objc.release(item)
+    }
+    msg3(w.view, sel("beginDraggingSessionWithItems:event:source:\0"), items, ev, w.view) != 0
+}
+
+pub fn drag_files(w: &Window, paths: &[&[u8]]) -> bool {
+    let i = w.slot as usize
+    if DRAG_PRESS[i] == 0 || !transfer_paths(paths, false) { return false }
+    let pool = objc.pool()
+    let ev = DRAG_PRESS[i]
+    DRAG_PRESS[i] = 0
+    DRAG_ACTIVE[i] = true
+    let ok = msg(class("NSEvent\0"), sel("pressedMouseButtons\0")) & 1 != 0 && drag_session(w, ev, paths)
+    if !ok { DRAG_ACTIVE[i] = false }
+    objc.release(ev)
+    objc.drain(pool)
+    ok
+}

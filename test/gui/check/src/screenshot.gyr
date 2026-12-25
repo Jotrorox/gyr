@@ -1,0 +1,53 @@
+// Compare all pixels of the fixed-size first frame, including antialiased
+// edges. Keep the reference inspectable and only regenerate it on request.
+use encoding.flate
+use fmt
+use hal.host
+use os.env
+use os.file
+use str
+use gui.test
+use img.png
+
+static var Z: flate.Deflater<1024> = flate.Deflater.new()
+
+fn screenshot(pixels: &[u8]) {
+    var arg: [u8; 4096] = [0; 4096]
+    let n = env.arg(1, &mut arg).unwrap_or(0)
+    if n == 0 { return }
+    let update = str.eq(&arg[0..n], "--write-reference")
+    if !update && !str.eq(&arg[0..n], "--compare") { host.end(2) }
+    let size = env.arg_len(2).unwrap_or(0)
+    if size == 0 || size > arg.len() || env.arg(2, &mut arg).unwrap_or(0) != size { host.end(2) }
+    let path = &arg[0..size]
+    var data: [u8; >..] = []
+    if update {
+        png.encode(&mut Z, W, H, pixels, &mut data, 6).unwrap()
+        file.write_atomic(path, &data).unwrap()
+        return
+    }
+    // A third argument requests the actual image from this comparison,
+    // including failed runs. Never recapture or rewrite the reference.
+    if env.arg_len(3).is_some() {
+        var actual: [u8; >..] = []
+        let _ = env.arg_to(3, &mut actual).unwrap()
+        assert(!str.eq(path, &actual))
+        var bytes: [u8; >..] = []
+        png.encode(&mut Z, W, H, pixels, &mut bytes, 6).unwrap()
+        file.write_atomic(&actual, &bytes).unwrap()
+    }
+    let _ = file.read_to(path, &mut data).unwrap()
+    var reference: [u8; >..] = []
+    let info = png.decode(&data, &mut reference).unwrap()
+    assert(info.width == W && info.height == H)
+    // Shader interpolation and blending differ slightly between Metal,
+    // MoltenVK, Mesa and SwiftShader. The latter differs by up to 4/255.
+    let diff = test.diff_rgba(&reference, pixels, W as usize, 4).unwrap()
+    if env.arg_len(3).is_some() {
+        fmt.eprint("gui screenshot: {}x{}, tolerance 4, {} pixels outside tolerance, maximum delta {}\n", W, H, diff.pixels, diff.max_delta)
+    }
+    if diff.pixels > 0 {
+        fmt.println("gui.check screenshot: {} pixels differ, maximum delta {}, bounds ({}, {}) {} x {}", diff.pixels, diff.max_delta, diff.x, diff.y, diff.width, diff.height)
+        host.end(1)
+    }
+}

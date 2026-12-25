@@ -184,6 +184,7 @@ fn make_classes() -> bool {
     if v != 0 {
         let _ = objc.class_addIvar(v, &"gyrSlot\0"[0], 8, 3, &"Q\0"[0])
         let _ = objc.add_method_bool(v, sel("acceptsFirstResponder\0"), gyr_win_yes, &"B@:\0"[0])
+        let _ = objc.add_method_id(v, sel("accessibilityFocusedUIElement\0"), gyr_ax_focused_child, &"@@:\0"[0])
         let _ = objc.add_method_bool(v, sel("isOpaque\0"), gyr_win_yes, &"B@:\0"[0])
         // a click on an inactive window acts as well as activating it (an
         // editor's caret goes where the user clicked)
@@ -206,6 +207,7 @@ fn make_classes() -> bool {
         let _ = objc.add_method1(v, sel("otherMouseDragged:\0"), gyr_win_mouse_moved, &"v@:@\0"[0])
         let _ = objc.add_method1(v, sel("scrollWheel:\0"), gyr_win_scroll, &"v@:@\0"[0])
         let _ = objc.add_method_size(v, sel("setFrameSize:\0"), gyr_win_set_frame_size, &"v@:{CGSize=dd}\0"[0])
+        let _ = objc.add_method(v, sel("viewDidChangeEffectiveAppearance\0"), gyr_win_appearance, &"v@:\0"[0])
         let _ = objc.add_method(v, sel("viewDidChangeBackingProperties\0"), gyr_win_backing_changed, &"v@:\0"[0])
         let _ = objc.add_method(v, sel("viewWillStartLiveResize\0"), gyr_win_live_start, &"v@:\0"[0])
         let _ = objc.add_method(v, sel("viewDidEndLiveResize\0"), gyr_win_live_end, &"v@:\0"[0])
@@ -224,6 +226,7 @@ fn make_classes() -> bool {
         let _ = objc.add_method_range_rect(v, sel("firstRectForCharacterRange:actualRange:\0"), gyr_win_first_rect, &"{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}\0"[0])
         let _ = objc.class_addProtocol(v, objc.objc_getProtocol(&"NSTextInputClient\0"[0]))
         // NSDraggingDestination: drag-and-drop files onto the window
+        drag_source_class(v)
         let _ = objc.add_method1_id(v, sel("draggingEntered:\0"), gyr_win_dragging_entered, &"Q@:@\0"[0])
         let _ = objc.add_method1_bool(v, sel("performDragOperation:\0"), gyr_win_perform_drag, &"B@:@\0"[0])
         objc.objc_registerClassPair(v)
@@ -255,6 +258,8 @@ fn make_classes() -> bool {
     if ad != 0 {
         let _ = objc.add_method1_id(ad, sel("applicationShouldTerminate:\0"), gyr_win_should_terminate, &"Q@:@\0"[0])
         let _ = objc.add_method1(ad, sel("gyrMenuAction:\0"), gyr_win_menu_action, &"v@:@\0"[0])
+        let _ = add_launch_method(ad, sel("application:openURLs:\0"), gyr_win_open_urls, &"v@:@@\0"[0])
+        let _ = objc.add_method1(ad, sel("gyrPreferenceChanged:\0"), gyr_win_access_preferences, &"v@:@\0"[0])
         objc.objc_registerClassPair(ad)
     }
     VIEW_SLOT = objc.ivar_offset(VIEW_CLASS, "gyrSlot\0")
@@ -306,6 +311,7 @@ fn app() -> usize {
     if ad != 0 {
         // kept for the process's life, as the application is
         APP_DELEGATE = msg(ad, sel("new\0"))
+        observe_preferences(APP_DELEGATE)
         let _ = msg1(a, sel("setDelegate:\0"), APP_DELEGATE)
     }
     make_menu(a)
@@ -392,6 +398,7 @@ pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
     let _ = msg1(a, sel("activateIgnoringOtherApps:\0"), 1)
     objc.drain(p)
     push_resize(s)
+    if LAUNCH_COUNT > 0 { deliver(s, Event.Launch) }
     Ok(Window { slot: s as u8, window: win, view: view, layer: layer, delegate: delegate })
 }
 
@@ -400,6 +407,8 @@ pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
 // program ends.
 pub fn close(w: Window) {
     let Window { slot, window, view, layer, delegate } = w
+    tray_clear(slot as usize)
+    drag_press(slot as usize, 0)
     ax_clear(slot as usize)
     let s = slot as usize
     if SLOTS[s].locked {
@@ -715,7 +724,7 @@ pub fn is_dark_mode() -> bool {
 // A Finder window over the folder that holds `path`, the file or folder
 // selected in it (NSWorkspace): whether it opened.
 pub fn reveal(path: &[u8]) -> bool {
-    if path.len() == 0 {
+    if path.len() == 0 || !transfer_string(path) {
         return false
     }
     let p = objc.pool()
@@ -738,7 +747,7 @@ pub fn reveal(path: &[u8]) -> bool {
 // `path` (a file or a folder with what is in it) moved to the Trash
 // (NSFileManager), where the Finder can put it back: whether it moved.
 pub fn trash(path: &[u8]) -> bool {
-    if path.len() == 0 {
+    if path.len() == 0 || !transfer_string(path) {
         return false
     }
     let p = objc.pool()
@@ -766,7 +775,7 @@ fn copy_nsstring(s: usize, out: &mut [u8]) -> usize {
     }
     let len = msg1(s, sel("lengthOfBytesUsingEncoding:\0"), UTF8)
     let a = msg(s, sel("UTF8String\0"))
-    if a == 0 || len == 0 {
+    if a == 0 || len == 0 || len > out.len() {
         return 0
     }
     let bytes = host.view(&s, a, len)
@@ -796,13 +805,21 @@ fn copy_nsstring(s: usize, out: &mut [u8]) -> usize {
 // Returns true when the primary (`ok_label`) button is clicked. Useful for
 // window close confirmation upon receiving `Event.Close`.
 pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
+    alert_choice(title, message, ok_label, cancel_label, false) == Answer.Primary
+}
+
+pub fn ask(title: &[u8], message: &[u8], primary: &[u8], secondary: &[u8]) -> Answer {
+    if primary.len() == 0 || secondary.len() == 0 { return Answer.Unavailable }
+    alert_choice(title, message, primary, secondary, true)
+}
+
+fn alert_choice(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8], three: bool) -> Answer {
+    if !transfer_string(title) || !transfer_string(message) || !transfer_string(ok_label) || !transfer_string(cancel_label) { return Answer.Unavailable }
     let a = app()
-    if a == 0 {
-        return false
-    }
+    if a == 0 { return Answer.Unavailable }
     let p = objc.pool()
     let alert = msg(class("NSAlert\0"), sel("new\0"))
-    var ok = false
+    var answer = Answer.Unavailable
     if alert != 0 {
         let t = make_nsstring(title)
         let m = make_nsstring(message)
@@ -812,9 +829,16 @@ pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8
         let _ = msg1(alert, sel("setInformativeText:\0"), m)
         let _ = msg1(alert, sel("addButtonWithTitle:\0"), b1)
         let _ = msg1(alert, sel("addButtonWithTitle:\0"), b2)
-        // NSAlertFirstButtonReturn == 1000
+        if three {
+            let cancel = make_nsstring("Cancel")
+            let button = msg1(alert, sel("addButtonWithTitle:\0"), cancel)
+            let esc = make_nsstring("\x1B")
+            let _ = msg1(button, sel("setKeyEquivalent:\0"), esc)
+            objc.release(esc)
+            objc.release(cancel)
+        }
         let resp = msg(alert, sel("runModal\0"))
-        ok = resp == 1000
+        answer = if resp == 1000 { Answer.Primary } else if three && resp == 1001 { Answer.Secondary } else { Answer.Cancelled }
         objc.release(b2)
         objc.release(b1)
         objc.release(m)
@@ -822,13 +846,14 @@ pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8
         objc.release(alert)
     }
     objc.drain(p)
-    ok
+    answer
 }
 
 // Native file open dialog (NSOpenPanel). Copies the chosen UTF-8 path into
 // `out` and returns its byte length, or 0 if cancelled. The optional
 // extension is given without a dot. Empty options keep native defaults.
 pub fn open_file_dialog_in(title: &[u8], initial_dir: &[u8], extension: &[u8], out: &mut [u8]) -> usize {
+    if !valid_extension(extension) || !transfer_string(initial_dir) || !transfer_string(title) { return 0 }
     let a = app()
     if a == 0 {
         return 0
@@ -904,6 +929,7 @@ pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
 // Native file save dialog (NSSavePanel). Copies the chosen UTF-8 path into
 // `out` and returns its byte length, or 0 if cancelled.
 pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize {
+    if !transfer_string(default_name) || !transfer_string(title) { return 0 }
     let a = app()
     if a == 0 {
         return 0
@@ -1012,7 +1038,8 @@ pub fn menu_add_separator(menu_title: &[u8]) {
 pub fn drop_path(w: &Window, handle: u16, out: &mut [u8]) -> usize {
     let _ = w
     let idx = (handle as usize) % DROP_RING_MAX
-    let len = (DROP_LENS[idx] as usize).min(out.len())
+    let len = DROP_LENS[idx] as usize
+    if len > out.len() { return 0 }
     for i in 0..len {
         out[i] = DROP_PATHS[idx][i]
     }
@@ -1225,7 +1252,7 @@ fn fit_layer(s: usize) {
 }
 
 // An event's position in the view, in pixels from the top left.
-fn position(s: usize, view: usize, ev: usize) -> (f32, f32) {
+fn event_position(s: usize, view: usize, ev: usize) -> (f32, f32) {
     let at = objc.msg_point(ev, sel("locationInWindow\0"))
     let p = objc.msg_convert(view, sel("convertPoint:fromView:\0"), at, 0)
     let sl = &SLOTS[s]
@@ -1361,7 +1388,8 @@ fn gyr_win_flags_changed(this: usize, op: usize, ev: usize) {
 #[c_callback]
 fn gyr_win_mouse_down(this: usize, op: usize, ev: usize) {
     if let Some(s) = view_slot(this) {
-        let (x, y) = position(s, this, ev)
+        if msg(ev, sel("buttonNumber\0")) == 0 { drag_press(s, ev) }
+        let (x, y) = event_position(s, this, ev)
         deliver(s, Event.MouseDown { button: button_of(ev), x: x, y: y, clicks: clicks_of(ev), mods: mods_of(ev) })
     }
 }
@@ -1369,7 +1397,8 @@ fn gyr_win_mouse_down(this: usize, op: usize, ev: usize) {
 #[c_callback]
 fn gyr_win_mouse_up(this: usize, op: usize, ev: usize) {
     if let Some(s) = view_slot(this) {
-        let (x, y) = position(s, this, ev)
+        if msg(ev, sel("buttonNumber\0")) == 0 { drag_press(s, 0) }
+        let (x, y) = event_position(s, this, ev)
         deliver(s, Event.MouseUp { button: button_of(ev), x: x, y: y, clicks: clicks_of(ev), mods: mods_of(ev) })
     }
 }
@@ -1385,7 +1414,7 @@ fn gyr_win_mouse_moved(this: usize, op: usize, ev: usize) {
                 deliver(s, Event.MouseDelta { dx: dx, dy: dy })
             }
         } else {
-            let (x, y) = position(s, this, ev)
+            let (x, y) = event_position(s, this, ev)
             deliver(s, Event.MouseMove { x: x, y: y })
         }
     }

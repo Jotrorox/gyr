@@ -1,0 +1,4 @@
+const CONFIG: AppDir = AppDir { variable: "APPDATA", fallback: "AppData/Roaming", suffix: "" }
+const DATA: AppDir = AppDir { variable: "LOCALAPPDATA", fallback: "AppData/Local", suffix: "" }
+const CACHE: AppDir = AppDir { variable: "LOCALAPPDATA", fallback: "AppData/Local", suffix: "/Cache" }
+pub fn is_native_abs(p: &[u8]) -> bool { root_len(p) == 3 || (p.len() >= 2 && is_sep(p[0]) && is_sep(p[1])) }

@@ -1,0 +1,21 @@
+use win
+
+#[test]
+fn placement_uses_the_current_work_areas() {
+    let displays = [
+        win.Monitor { x: -1600, y: 0, width: 1600, height: 900, primary: false, scale: 1.0 },
+        win.Monitor { x: 0, y: 30, width: 1920, height: 1080, primary: true, scale: 2.0 },
+    ]
+    var p = win.placement(1000, 720)
+    p.positioned = true
+    p.x = -1500
+    p.y = 100
+    win.fit_placement(&mut p, &displays, true)
+    assert(p.x == -1500 && p.y == 100 && p.width == 1000)
+    p.maximized = true
+    win.fit_placement(&mut p, &displays[1..2], true)
+    assert(p.x == 0 && p.y == 30 && p.width == 944 && p.height == 492 && p.maximized)
+    var logical = win.placement(1200, 800)
+    win.fit_placement(&mut logical, &displays, false)
+    assert(!logical.positioned && logical.width == 1200 && logical.height == 800)
+}

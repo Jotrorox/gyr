@@ -1,0 +1,173 @@
+// Composite controls use ordinary widgets so the headless driver, focus
+// traversal, the inspector and native accessibility share the same tree.
+use fmt
+use gui
+use gui.layout
+use gui.theme
+use str
+use time
+use win
+use win.Key
+
+pub struct Numeric {
+    field: u32,
+    less: u32,
+    more: u32,
+    lo: f32,
+    hi: f32,
+    step: f32,
+    commit: bool,
+}
+
+fn set_number(ui: &mut gui.Ui, id: u32, v: f32) {
+    var text: [u8; 64] = [0; 64]
+    if let Ok(n) = fmt.write(&mut text, "{}", v) { gui.set_text(ui, id, &text[0..n]) }
+}
+
+pub fn numeric(ui: &mut gui.Ui, label: &[u8], value: f32, lo: f32, hi: f32, step: f32) -> Numeric {
+    let row = gui.row(ui, ui.theme.gap)
+    gui.label(ui, label)
+    let id = gui.text_input(ui, label)
+    var commit = false
+    if !gui.focused(ui, id) {
+        set_number(ui, id, value)
+    } else {
+        let v = str.parse_f32(str.trim(gui.text(ui, id)))
+        if v.is_none() || !(v.unwrap() >= lo && v.unwrap() <= hi) {
+            gui.with_border(ui, gui.tone(&ui.theme, gui.Tone.Danger), ui.theme.border_w)
+        }
+        let enter = Command { scope: id, ..shortcut(1, Key.Return, win.NO_MODS) }
+        commit = !ui.inp.preedit_on && route(ui, &[enter]).is_some()
+    }
+    let less = gui.button(ui, "−")
+    gui.with_disabled(ui, value <= lo)
+    let more = gui.button(ui, "+")
+    gui.with_disabled(ui, value >= hi)
+    gui.end_of(ui, row)
+    Numeric { field: id, less: less, more: more, lo: lo, hi: hi, step: step, commit: commit }
+}
+
+// Invalid and partial input stays editable until committed or blurred.
+// A click on a stepper uses the last valid value.
+pub fn numeric_update(ui: &mut gui.Ui, n: &Numeric, value: &mut f32) -> bool {
+    if n.field == 0 || !(n.lo <= n.hi) || !(n.step > 0.0) { return false }
+    let old = value
+    let less = gui.clicked(ui, n.less)
+    let more = gui.clicked(ui, n.more)
+    if gui.changed(ui, n.field) || n.commit {
+        if let Some(v) = str.parse_f32(str.trim(gui.text(ui, n.field))) {
+            if v >= n.lo && v <= n.hi { value = v }
+        }
+    }
+    if less { value = (value - n.step).max(n.lo) }
+    if more { value = (value + n.step).min(n.hi) }
+    if n.commit || less || more {
+        set_number(ui, n.field, value)
+        if n.commit { gui.set_focus(ui, 0) }
+        ui.changed = true
+    }
+    old != value
+}
+
+// Bind an HSV picker and an alpha slider to the same colour. The
+// underlying HSV picker retains hue when crossing through a grey swatch.
+pub fn rgba(ui: &mut gui.Ui, label: &[u8], c: &mut theme.Color) -> bool {
+    let changed = gui.color_picker_bind(ui, label, c)
+    let alpha = gui.slider_bind(ui, "Opacity", &mut c.a, 0.0, 1.0)
+    changed || alpha
+}
+
+pub struct Calendar {
+    pub page: time.Date,
+    prev: u32,
+    next: u32,
+    days: [u32; 31],
+}
+
+pub fn calendar(date: time.Date) -> Calendar {
+    Calendar { page: date, prev: 0, next: 0, days: [0; 31] }
+}
+
+pub fn date_picker(ui: &mut gui.Ui, c: &mut Calendar, value: time.Date) {
+    let row = gui.row(ui, ui.theme.gap)
+    c.prev = gui.button(ui, "‹")
+    gui.labelf(ui, "{} {}", time.month_name(c.page.month), c.page.year)
+    c.next = gui.button(ui, "›")
+    gui.end_of(ui, row)
+    let grid = gui.grid(ui, 7, ui.theme.gap * 0.5)
+    let labels: [&[u8]; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+    for s in labels { gui.label(ui, s) }
+    let offset = (time.weekday(c.page.year, c.page.month, 1) as usize + 6) % 7
+    for _ in 0..offset { gui.spacer(ui, 1.0) }
+    c.days = [0; 31]
+    for k in 0..time.days_in_month(c.page.year, c.page.month) as usize {
+        var buf: [u8; 2] = [0; 2]
+        let n = fmt.write(&mut buf, "{}", k + 1).unwrap()
+        c.days[k] = gui.button(ui, &buf[0..n])
+        if value.year == c.page.year && value.month == c.page.month && value.day as usize == k + 1 {
+            gui.with_bg(ui, theme.accent(&ui.theme))
+            gui.with_fg(ui, theme.bg(&ui.theme))
+        }
+    }
+    gui.end_of(ui, grid)
+}
+
+// Changing the displayed month leaves the selected date alone.
+pub fn date_update(ui: &mut gui.Ui, c: &mut Calendar, value: &mut time.Date) -> bool {
+    let before = gui.clicked(ui, c.prev)
+    if before || gui.clicked(ui, c.next) {
+        if let Some(d) = time.add_months(c.page, if before { -1 } else { 1 }) {
+            c.page = d
+            ui.changed = true
+        }
+    } else {
+        for k in 0..c.days.len() {
+            if c.days[k] != 0 && gui.clicked(ui, c.days[k]) {
+                value = time.Date { year: c.page.year, month: c.page.month, day: (k + 1) as u8 }
+                ui.changed = true
+                return true
+            }
+        }
+    }
+    false
+}
+
+// A persistent in-app notice with an optional expiry in GUI seconds. A
+// zero duration requires dismissal. Applications need no background task.
+pub struct Notice {
+    message: [u8; ..256],
+    accent: gui.Tone,
+    expires: f32,
+    button: u32,
+}
+pub const SILENT: Notice = Notice { message: [], accent: gui.Tone.Accent, expires: 0.0, button: 0 }
+
+pub fn notify(ui: &mut gui.Ui, n: &mut Notice, message: &[u8], accent: gui.Tone, seconds: f32) -> bool {
+    if message.len() > 256 { return false }
+    n.message.clear()
+    for b in message { let _ = n.message.push(b) }
+    n.accent = accent
+    n.expires = if seconds > 0.0 { gui.time(ui) + seconds } else { 0.0 }
+    n.button = 0
+    ui.changed = true
+    true
+}
+
+pub fn notice(ui: &mut gui.Ui, n: &mut Notice) {
+    n.button = 0
+    if n.message.len() == 0 { return }
+    if n.expires > 0.0 && gui.time(ui) >= n.expires { n.message.clear(); return }
+    let row = gui.open(ui, &layout.row(ui.theme.gap).grow_w().padded(ui.theme.pad).filled(theme.control(&ui.theme)).rounded(ui.theme.radius))
+    gui.label_clipped(ui, &n.message)
+    gui.with_fg(ui, gui.tone(&ui.theme, n.accent))
+    n.button = gui.button(ui, "Dismiss")
+    gui.end_of(ui, row)
+}
+
+pub fn notice_update(ui: &mut gui.Ui, n: &mut Notice) {
+    if n.button != 0 && gui.clicked(ui, n.button) {
+        n.message.clear()
+        ui.changed = true
+    }
+    if n.message.len() != 0 && n.expires > 0.0 { ui.animating = true }
+}

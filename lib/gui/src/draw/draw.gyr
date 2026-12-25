@@ -969,6 +969,23 @@ pub fn editor(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.S
     editor_with(ui, r, id, text, st, no_annotations, no_paint, &[], false, "", false)
 }
 
+// Only materialize the visible lines of the indexed document. The
+// window retains the document line numbers for the gutter and scrollbar.
+pub fn piece_editor(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, d: &ed.PieceTable, st: &ed.State) {
+    piece_editor_with(ui, r, id, d, st, no_paint, &[], "", false, no_annotations)
+}
+
+pub fn piece_editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, d: &ed.PieceTable, st: &ed.State, paint: fn(u32, &[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512])) {
+    let i = ed.node_of(ui, id)
+    if i >= ui.tree.nodes.len() { return }
+    let g = ed.geo(ui, i, ed.piece_lines(d) as u32)
+    var text: [u8; >..] = []
+    var view = ed.new_state()
+    if ed.piece_window(&g, d, st, &mut text, &mut view) {
+        editor_with(ui, r, id, &text, &view, annotate, paint, palette, true, query, match_case)
+    }
+}
+
 // editor with every visible occurrence of `query` highlighted behind the
 // text (subtle tint for other matches, stronger accent for the current one
 // when the selection equals that match).
@@ -1037,6 +1054,57 @@ struct GutterRow {
     indent: u32,
 }
 
+// Shape a run at one embedding level, retaining the editor's tab stops,
+// double-width cells and byte-indexed inks. Place each shaped cluster
+// in the cells it covers. Marks keep their offsets from the base glyph.
+fn editor_run(r: &mut gfx.Renderer, v: &ed.Visual, m: &Mono, fa: &Font, fb: &Font, x: f32, y: f32, s: &[u8], kinds: &[u8], inks: &[gfx.Color], first: usize, end: usize) {
+    let start = v.clusters[first].start
+    let stop = v.clusters[end - 1].end
+    let dir = if v.clusters[first].level % 2 == 1 { shape.Dir.Rtl } else { shape.Dir.Ltr }
+    var glyphs: [shape.Glyph; >..] = []
+    let _ = shape.line(fa, fb, m.px, &s[start..stop], dir, &mut glyphs)
+    var i: usize = 0
+    while i < glyphs.len() {
+        let g = glyphs[i]
+        let at = start + g.start as usize
+        let a = ed.cluster_at(v, at)
+        var j = i + 1
+        var last = start + g.end as usize
+        while j < glyphs.len() && ed.cluster_at(v, start + glyphs[j].start as usize) == a {
+            last = last.max(start + glyphs[j].end as usize)
+            j += 1
+        }
+        if s[at] != b' ' && s[at] != b'\t' {
+            let b = ed.cluster_at(v, last - 1)
+            let left = v.clusters[a].left.min(v.clusters[b].left)
+            let right = v.clusters[a].right.max(v.clusters[b].right)
+            let width = glyphs[j - 1].x + glyphs[j - 1].adv - g.x
+            let origin = x + (left as f32 + right as f32) * 0.5 * m.cell - width * 0.5 - g.x
+            let kind = if at < kinds.len() { kinds[at] as usize } else { 0 }
+            let color = inks[if kind < inks.len() { kind } else { 0 }]
+            gfx.glyphs(r, fa, fb, m.px, origin, y + m.ascent, &glyphs[i..j], color)
+        }
+        i = j
+    }
+}
+
+fn editor_ink(r: &mut gfx.Renderer, v: &ed.Visual, m: &Mono, fa: &Font, fb: &Font, x: f32, y: f32, scroll: f32, s: &[u8], kinds: &[u8], inks: &[gfx.Color]) {
+    if v.order.len() == 0 {
+        // Skip the offscreen prefix before doing font and atlas lookups.
+        let skip = if v.simple && m.cell > 0.0 { ((scroll / m.cell - 1.0).max(0.0) as usize).min(s.len()) } else { 0 }
+        let _ = gfx.mono_line_painted(r, m, fa, fb, x + skip as f32 * m.cell, y, &s[skip..s.len()], &kinds[skip.min(kinds.len())..kinds.len()], inks)
+        return
+    }
+    var i: usize = 0
+    while i < v.clusters.len() {
+        let level = v.clusters[i].level
+        var end = i + 1
+        while end < v.clusters.len() && v.clusters[end].level == level { end += 1 }
+        editor_run(r, v, m, fa, fb, x, y, s, kinds, inks, i, end)
+        i = end
+    }
+}
+
 fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512]), paint: fn(u32, &[u8], &mut [u8]), palette: &[theme.Color], painted: bool, query: &[u8], match_case: bool) {
     let i = ed.node_of(ui, id)
     if i >= ui.tree.nodes.len() {
@@ -1088,6 +1156,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
     var drawn: usize = 0
     var widest: f32 = 0.0
     var suffix: [u8; ..512] = []
+    var paragraph = ed.paragraph()
     var painted_ls = text.len() + 1
     let bottom = g.y + g.h
     loop {
@@ -1099,7 +1168,9 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
         // even when the caret is on a continuation row. Never scan from
         // the viewport to an offscreen caret just to find its line number.
         let current = st.caret >= row.ls && st.caret <= row.le
-        editor_row_under(ui, r, &g, text, st, &row, x0, y, matches, occurrence || match_case, occurrence, focused, current, brackets)
+        var v = ed.visual()
+        ed.layout_next(&mut paragraph, &mut v, m, text, &row)
+        editor_row_under(ui, r, &g, text, st, &row, &v, x0, y, matches, occurrence || match_case, occurrence, focused, current, brackets)
         let slice = &text[row.s..row.e]
         let off = row.s - row.ls
         if painted && off < PAINT_MAX {
@@ -1117,11 +1188,11 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
                 painted_ls = row.ls
             }
             let pe = (off + slice.len()).min(PAINT_MAX)
-            let _ = gfx.mono_line_painted(r, m, fa, fb, x0, y, slice, &kinds[off..pe], &inks[0..ninks])
+            editor_ink(r, &v, m, fa, fb, x0, y, st.scroll_x, slice, &kinds[off..pe], &inks[0..ninks])
         } else {
-            let _ = gfx.mono_line(r, m, fa, fb, x0, y, slice, inks[0])
+            editor_ink(r, &v, m, fa, fb, x0, y, st.scroll_x, slice, &[], &inks[0..1])
         }
-        let cols = ed.cols_before(m, slice, slice.len()) as f32 * m.cell
+        let cols = v.width as f32 * m.cell
         if cols > widest {
             widest = cols
         }
@@ -1132,7 +1203,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
             let _ = gfx.mono_line(r, m, fa, fb, x0 + cols, y, &suffix[0..suffix.len()], ink(&theme.dim(&ui.theme)))
         }
         if focused {
-            editor_row_carets(ui, r, &g, text, st, &row, x0, y, fa, fb)
+            editor_row_carets(ui, r, &g, text, st, &row, &v, x0, y, fa, fb)
         }
         if drawn < GUTTER_ROWS_MAX {
             let first = row.s == row.ls
@@ -1227,7 +1298,7 @@ fn indent_guides(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, rows: &mut [Gutt
 // What is drawn behind a row's text: the caret's line, the search's
 // matches, the selections of all the carets, and the bracket pair at
 // the caret.
-fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], st: &ed.State, row: &ed.Row, x0: f32, y: f32, query: &[u8], match_case: bool, occurrence: bool, focused: bool, current: bool, brackets: Option<(usize, usize)>) {
+fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], st: &ed.State, row: &ed.Row, v: &ed.Visual, x0: f32, y: f32, query: &[u8], match_case: bool, occurrence: bool, focused: bool, current: bool, brackets: Option<(usize, usize)>) {
     let m = &g.m
     let ink_w = ui.theme.border_w.max(1.0)
     let (lo, hi) = ed.selection_of(st)
@@ -1263,6 +1334,16 @@ fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], 
             }
             let c0 = m0.max(off) - off
             let c1 = m1.min(off + slice.len()) - off
+            if v.order.len() > 0 {
+                ed.visual_spans(v, m, slice, c0, c1, fn(a: u32, b: u32) {
+                    let mx = x0 + a as f32 * m.cell
+                    let mw = (b - a) as f32 * m.cell
+                    gfx.rect(r, mx, y, mw, m.line, if is_cur { cur_fill } else { other_c })
+                    if is_cur { gfx.border(r, mx, y, mw, m.line, 0.0, ink_w, cur_edge) }
+                })
+                pos = m1
+                continue
+            }
             let (a0, k0) = ed.advance_cols(m, slice, scan_at, scan_col, c0)
             scan_at = a0
             scan_col = k0
@@ -1289,7 +1370,7 @@ fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], 
     // itself when it is selected
     let sel_c = ink(&theme.rgba(ui.theme.accent_hex, if focused { 0.35 } else { 0.20 }))
     if !drew_cur_match {
-        row_selection(r, m, text, row, lo, hi, x0, y, sel_c)
+        row_selection(r, m, text, row, v, lo, hi, x0, y, sel_c)
     }
     for k in 0..st.extras {
         let (a, c) = ed.extra_of(st, k)
@@ -1297,38 +1378,40 @@ fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], 
         if l2 > row.e {
             break
         }
-        row_selection(r, m, text, row, l2, h2, x0, y, sel_c)
+        row_selection(r, m, text, row, v, l2, h2, x0, y, sel_c)
     }
     // the matching bracket pair at the caret ((), [], {})
     if let Some((b0, b1)) = brackets {
         let fill_c = ink(&theme.rgba(ui.theme.accent_hex, 0.20))
         let edge_c = ink(&theme.rgba(ui.theme.accent_hex, 0.55))
-        if b0 >= row.s && b0 < row.e {
-            let bx = x0 + ed.cols_before(m, slice, b0 - row.s) as f32 * m.cell
-            gfx.rect(r, bx, y, m.cell, m.line, fill_c)
-            gfx.border(r, bx, y, m.cell, m.line, 0.0, ink_w, edge_c)
-        }
-        if b1 >= row.s && b1 < row.e {
-            let bx = x0 + ed.cols_before(m, slice, b1 - row.s) as f32 * m.cell
-            gfx.rect(r, bx, y, m.cell, m.line, fill_c)
-            gfx.border(r, bx, y, m.cell, m.line, 0.0, ink_w, edge_c)
+        for at in [b0, b1] {
+            if at >= row.s && at < row.e {
+                ed.visual_spans(v, m, slice, at - row.s, at + 1 - row.s, fn(a: u32, b: u32) {
+                    let bx = x0 + a as f32 * m.cell
+                    let w = (b - a) as f32 * m.cell
+                    gfx.rect(r, bx, y, w, m.line, fill_c)
+                    gfx.border(r, bx, y, w, m.line, 0.0, ink_w, edge_c)
+                })
+            }
         }
     }
 }
 
 // What of the selection [lo, hi) lies on a row.
-fn row_selection(r: &mut gfx.Renderer, m: &Mono, text: &[u8], row: &ed.Row, lo: usize, hi: usize, x0: f32, y: f32, c: gfx.Color) {
+fn row_selection(r: &mut gfx.Renderer, m: &Mono, text: &[u8], row: &ed.Row, v: &ed.Visual, lo: usize, hi: usize, x0: f32, y: f32, c: gfx.Color) {
     if lo == hi || hi <= row.s || lo > row.e {
         return
     }
     let slice = &text[row.s..row.e]
     let s0 = lo.max(row.s)
     let s1 = hi.min(row.e)
-    let before = ed.cols_before(m, slice, s0 - row.s) as f32 * m.cell
-    let sw = ed.cols_before(m, slice, s1 - row.s) as f32 * m.cell - before
-    let extra = if hi > row.e && row.e == row.le && row.le < text.len() { m.cell * 0.5 } else { 0.0 }
-    if sw + extra > 0.0 {
-        gfx.rect(r, x0 + before, y, sw + extra, m.line, c)
+    let newline = hi > row.e && row.e == row.le && row.le < text.len()
+    ed.visual_spans(v, m, slice, s0 - row.s, s1 - row.s, fn(a: u32, b: u32) {
+        gfx.rect(r, x0 + a as f32 * m.cell, y, (b - a) as f32 * m.cell, m.line, c)
+    })
+    if newline {
+        let x = if v.base == 1 { x0 - m.cell * 0.5 } else { x0 + v.width as f32 * m.cell }
+        gfx.rect(r, x, y, m.cell * 0.5, m.line, c)
     }
 }
 
@@ -1338,20 +1421,22 @@ fn on_row(row: &ed.Row, c: usize) -> bool { c >= row.s && (c < row.e || (c == ro
 
 // The carets on a row, and an input method's marked text at the
 // editor's own.
-fn editor_row_carets(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], st: &ed.State, row: &ed.Row, x0: f32, y: f32, fa: &Font, fb: &Font) {
+fn editor_row_carets(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], st: &ed.State, row: &ed.Row, v: &ed.Visual, x0: f32, y: f32, fa: &Font, fb: &Font) {
     let m = &g.m
     let ink_w = ui.theme.border_w.max(1.0)
     let slice = &text[row.s..row.e]
     let caret_c = ink(&theme.rgba(ui.theme.text_hex, ui.caret_alpha))
     let caret = st.caret
     if on_row(row, caret) {
-        let cx = x0 + ed.cols_before(m, slice, caret - row.s) as f32 * m.cell
+        let cx = x0 + ed.visual_col(v, m, slice, caret - row.s, st.trailing) as f32 * m.cell
         // an input method's marked text, at the caret, underlined
         if ui.inp.preedit_on {
             let p = &ui.inp.preedit
             let accent = ink(&theme.accent(&ui.theme))
-            let _ = gfx.mono_line(r, m, fa, fb, cx, y, &p[0..p.len()], accent)
-            let pw = ed.cols_before(m, &p[0..p.len()], p.len()) as f32 * m.cell
+            var pre = ed.visual()
+            ed.layout_row(&mut pre, m, &p[0..p.len()], &ed.Row { s: 0, e: p.len(), ls: 0, le: p.len() })
+            editor_ink(r, &pre, m, fa, fb, cx, y, 0.0, &p[0..p.len()], &[], &[accent])
+            let pw = pre.width as f32 * m.cell
             gfx.rect(r, cx, y + m.line - ink_w, pw, ink_w, accent)
         }
         gfx.rect(r, cx + ui.caret_offset[0], y + ui.caret_offset[1], ink_w, m.line, caret_c)
@@ -1359,7 +1444,7 @@ fn editor_row_carets(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8],
     for k in 0..st.extras {
         let (_, c) = ed.extra_of(st, k)
         if on_row(row, c) {
-            let cx = x0 + ed.cols_before(m, slice, c - row.s) as f32 * m.cell
+            let cx = x0 + ed.visual_col(v, m, slice, c - row.s, st.extra[k].trailing) as f32 * m.cell
             gfx.rect(r, cx, y, ink_w, m.line, caret_c)
         }
     }
@@ -1978,6 +2063,7 @@ pub fn begin_fonts(ui: &mut gui.Ui, r: &mut gfx.Renderer, h: &gui.Host, fonts: &
     gfx.begin(r)
     clear(ui, r)
     gui.frame_fonts(ui, fonts, h.width, h.height, h.scale)
+    gui.application_menu(ui, h.native_menu)
 }
 
 // The frame ends, but for presenting it: pass 1's end (gui.arrange),

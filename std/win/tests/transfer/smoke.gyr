@@ -1,0 +1,96 @@
+// Standalone desktop probe, separate from the display-free test suite.
+// The --clipboard option explicitly replaces the desktop's clipboard.
+// --interactive ABSOLUTE_PATH offers that file on a left-button drag.
+use fmt
+use os.env
+use os.path
+use os.sys
+use str
+use win
+use win.{Event, Button}
+
+fn check_clipboard() {
+    let png: [u8; 68] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2,
+        0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0,
+        1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68,
+        174, 66, 96, 130,
+    ]
+    var out: [u8; 128] = [0; 128]
+    var short: [u8; 1] = [42]
+    assert(win.clipboard_set_image(&png))
+    assert(!win.clipboard_set_image("invalid"))
+    assert(win.clipboard_get_image(&mut short) == png.len() && short[0] == 42)
+    assert(win.clipboard_get_image(&mut out) == png.len())
+    assert(str.eq(&out[0..png.len()], &png))
+    let windows = sys.PATH_LIST_SEP == 59
+    let a: &[u8] = if windows { "C:\\Temp\\a b.txt" } else { "/tmp/a b.txt" }
+    let b: &[u8] = if windows { "C:\\Temp\\☃.txt" } else { "/tmp/☃.txt" }
+    assert(win.clipboard_set_files(&[a, b]))
+    assert(!win.clipboard_set_files(&["relative"]))
+    assert(win.clipboard_get_file(0, &mut short) == a.len() && short[0] == 42)
+    let n = win.clipboard_get_file(0, &mut out)
+    assert(n == a.len() && str.eq(&out[0..n], a))
+    let m = win.clipboard_get_file(1, &mut out)
+    assert(m == b.len() && str.eq(&out[0..m], b))
+    assert(win.clipboard_get_file(2, &mut out) == 0)
+    fmt.println("PNG and two paths round-tripped")
+}
+
+fn interactive(w: &mut win.Window, file: &[u8]) {
+    var down = false
+    loop {
+        match win.poll(w) {
+            Some(Event.Close) | Some(Event.Quit) | Some(Event.Menu(7)) => break,
+            Some(Event.MouseDown { button: Button.Left, .. }) => { down = true }
+            Some(Event.MouseMove { .. }) => if down {
+                down = false
+                fmt.println("drag started {}", win.drag_files(w, &[file]))
+            },
+            Some(Event.MouseUp { .. }) => { down = false }
+            Some(Event.DropFile(handle)) => {
+                var out: [u8; win.DROP_PATH_MAX] = [0; win.DROP_PATH_MAX]
+                let n = win.drop_path(w, handle, &mut out)
+                fmt.println("received {}", &out[0..n])
+            }
+            Some(Event.Menu(id)) => fmt.println("tray action {}", id),
+            None => { let _ = win.wait_event(-1) }
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    var w = match win.open("Transfer probe", 420, 220) { Ok(v) => v, Err(_) => { assert(false); return } }
+    var mode: [u8; 32] = [0; 32]
+    let n = env.arg(1, &mut mode).unwrap_or(0)
+    if str.eq(&mode[0..n], "--clipboard") { check_clipboard() }
+    let ready = win.drag_enable(&w)
+    fmt.println("drag source available {}", ready)
+    assert(!win.drag_files(&w, &["relative"]))
+    var rgba: [u8; 1024] = [255; 1024]
+    for i in 0..256 { rgba[i * 4] = 45; rgba[i * 4 + 1] = 126 }
+    assert(!win.tray_add(&w, "Missing", 0))
+    assert(!win.tray_show(&w, 16, 16, &rgba[0..4], "Too short"))
+    let tray = win.tray_show(&w, 16, 16, &rgba, "Transfer probe")
+    fmt.println("tray available {}", tray)
+    if tray {
+        assert(!win.tray_show(&w, 16, 16, &rgba, "Duplicate"))
+        assert(win.tray_add(&w, "Report", 0xFFFF_FFFF))
+        assert(win.tray_add(&w, "", 0))
+        assert(win.tray_add(&w, "Quit", 7))
+        assert(!win.tray_add(&w, "Bad\0label", 5))
+    }
+    if str.eq(&mode[0..n], "--interactive") {
+        var file: [u8; win.TRANSFER_PATH_MAX] = [0; win.TRANSFER_PATH_MAX]
+        let size = env.arg_len(2).unwrap_or(0)
+        assert(size > 0 && size <= file.len() && env.arg(2, &mut file).unwrap_or(0) == size)
+        assert(path.is_abs(&file[0..size]))
+        interactive(&mut w, &file[0..size])
+    }
+    win.tray_hide(&w)
+    win.tray_hide(&w)
+    if tray { assert(win.tray_show(&w, 16, 16, &rgba, "Close cleanup")) }
+    win.close(w)
+}

@@ -8531,13 +8531,10 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	 * wake / --wake: Linux's os.wake keeps one source's code */
 	if (!strcmp(fd->name, "wake_ring"))
 		return L->p->host_mf && L->p->host_mf->wake_sel == HOST_WAKE_IO_URING;
-	/* hal.host.app_loop(): whether the executor waits in the window
-	 * system's loop, AppKit's run loop or Windows's message queue: a macOS
-	 * or Windows program that loads std.win (std/win/win.gyr). os.kqueue
-	 * and os.iocp keep that wait's code only then, so a program with no
-	 * window imports nothing of AppKit or user32 */
+	/* hal.host.app_loop(): only programs importing std.win need
+	 * AppKit, the Windows message queue or the Linux SDL wait. */
 	if (!strcmp(fd->name, "app_loop")) {
-		if (!L->p->host_mf || (L->p->host_mf->os != HOST_OS_MACOS && L->p->host_mf->os != HOST_OS_WINDOWS))
+		if (!L->p->host_mf)
 			return 0;
 		for (uint32_t i = 0; i < L->p->nmods; i++)
 			if (L->p->mods[i]->std && !strcmp(L->p->mods[i]->name, "win"))

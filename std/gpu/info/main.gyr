@@ -1,6 +1,7 @@
 // The bundled probe for gyr gpu info. Open without a surface so it can also
 // run on a build worker or a machine with no desktop session.
 use gpu
+use gpu.caps
 use fmt.sink
 use os.stdio
 
@@ -60,6 +61,10 @@ fn main() -> u8 {
     var out = stdio.stdout()
     if gpu.engine() == gpu.ENGINE_SPIRV {
         let _ = sink.print(&mut out, "vendor: {} device: {} driver: {}\n", c.vendor_id, c.device_id, c.driver_version)
+        let v = c.api_version
+        let _ = sink.print(&mut out, "type: {} Vulkan: {}.{}.{} driver id: {}\n", caps.device_type(&c), (v >> 22) & 127, (v >> 12) & 1023, v & 4095, c.driver_id)
+        if c.driver_name[0] != 0 { stdio.out("driver name: "); print_name(&c.driver_name) }
+        if c.driver_info[0] != 0 { stdio.out("driver info: "); print_name(&c.driver_info) }
         let _ = sink.print(&mut out, "device-local heaps: {} bytes\n", c.memory_bytes)
         let _ = sink.print(&mut out, "max storage buffer range: {} bytes\n", c.max_buffer_bytes)
         let _ = sink.print(&mut out, "max 2D texture dimension: {}\nmax workgroup invocations: {}\n", c.max_texture_2d, c.max_workgroup_invocations)

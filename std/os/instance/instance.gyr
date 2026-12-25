@@ -1,0 +1,130 @@
+// Single-instance desktop programs. A lock stays with the primary's
+// descriptor until close or process exit. Other launches can leave a
+// bounded FIFO of activation messages in the same per-user directory.
+// Watch that directory with os.watch, draining receive on startup and
+// after changes. A message survives the gap between two primaries.
+use bytes
+use hal.host.Errno
+use os.dir
+use os.file
+use os.path
+use os.sys
+use str
+
+pub const MESSAGE_MAX: usize = 4096
+pub const QUEUE_MAX: usize = 65536
+const FOLDER_MAX: usize = 4096
+const PRIVATE: u32 = 0x180
+
+pub affine struct Instance {
+    lock: file.File,
+    folder: [u8; FOLDER_MAX],
+    len: usize,
+}
+
+fn valid(folder: &[u8]) -> bool {
+    path.is_native_abs(folder) && folder.len() <= FOLDER_MAX && !str.contains(folder, "\0")
+}
+
+fn lock_file(folder: &[u8], name: &[u8]) -> Result<file.File, Errno> {
+    var p: [u8; >..] = []
+    path.join(&mut p, folder, name)
+    file.open_with(&p, sys.O_RDWR | sys.O_CREAT, PRIVATE)
+}
+
+// The folder is an absolute path in the user's own storage. None means
+// another instance currently owns it. Never unlink the lock file on close,
+// as a concurrent opener might still be holding the previous inode.
+pub fn acquire(folder: &[u8]) -> Result<Option<Instance>, Errno> {
+    if !valid(folder) { return Err(Errno { code: sys.EINVAL }) }
+    dir.create_all(folder)?
+    let lock = lock_file(folder, ".gyr-instance.lock")?
+    match file.try_lock(&lock) {
+        Ok(true) => {
+            var name: [u8; FOLDER_MAX] = [0; FOLDER_MAX]
+            for i in 0..folder.len() { name[i] = folder[i] }
+            Ok(Some(Instance { lock: lock, folder: name, len: folder.len() }))
+        }
+        Ok(false) => {
+            file.close(lock)?
+            Ok(None)
+        }
+        Err(e) => {
+            let _ = file.close(lock)
+            Err(e)
+        }
+    }
+}
+
+pub fn close(owner: Instance) -> Result<(), Errno> {
+    let Instance { lock, folder, len } = owner
+    let _ = (folder, len)
+    file.close(lock)
+}
+
+fn load(name: &[u8], buf: &mut [u8]) -> Result<usize, Errno> {
+    var f = match file.open(name) {
+        Ok(f) => f,
+        Err(e) => return if e.code == sys.ENOENT { Ok(0) } else { Err(e) },
+    }
+    let size = file.size(&f)
+    let read = file.read_all(&mut f, buf)
+    file.close(f)?
+    let n = read?
+    if size? != n as u64 { return Err(Errno { code: sys.EIO }) }
+    var i: usize = 0
+    while i < n {
+        if n - i < 4 { return Err(Errno { code: sys.EIO }) }
+        let count = bytes.get_u32le(buf, i) as usize
+        if count > MESSAGE_MAX || count > n - i - 4 { return Err(Errno { code: sys.EIO }) }
+        i += 4 + count
+    }
+    Ok(n)
+}
+
+// Every update uses a separate lock so the queue can be replaced
+// atomically without invalidating the lock held by concurrent senders.
+fn update(folder: &[u8], message: Option<&[u8]>, out: &mut [u8]) -> Result<Option<usize>, Errno> {
+    var name: [u8; >..] = []
+    path.join(&mut name, folder, ".gyr-inbox")
+    var buf: [u8; QUEUE_MAX] = [0; QUEUE_MAX]
+    let n = load(&name, &mut buf)?
+    if let Some(data) = message {
+        if n + 4 + data.len() > QUEUE_MAX { return Err(Errno { code: sys.ENOSPC }) }
+        bytes.set_u32le(&mut buf, n, data.len() as u32)
+        for i in 0..data.len() { buf[n + 4 + i] = data[i] }
+        file.write_atomic_mode(&name, &buf[0..n + 4 + data.len()], PRIVATE)?
+        return Ok(None)
+    }
+    if n == 0 { return Ok(None) }
+    let count = bytes.get_u32le(&buf, 0) as usize
+    if count <= out.len() {
+        file.write_atomic_mode(&name, &buf[4 + count..n], PRIVATE)?
+        for i in 0..count { out[i] = buf[4 + i] }
+    }
+    Ok(Some(count))
+}
+
+fn exchange(folder: &[u8], message: Option<&[u8]>, out: &mut [u8]) -> Result<Option<usize>, Errno> {
+    let guard = lock_file(folder, ".gyr-inbox.lock")?
+    let result = match file.lock(&guard) {
+        Ok(_) => update(folder, message, out),
+        Err(e) => Err(e),
+    }
+    file.close(guard)?
+    result
+}
+
+pub fn send(folder: &[u8], message: &[u8]) -> Result<(), Errno> {
+    if !valid(folder) { return Err(Errno { code: sys.EINVAL }) }
+    if message.len() > MESSAGE_MAX { return Err(Errno { code: sys.ERANGE }) }
+    var unused: [u8; 1] = [0; 1]
+    let _ = exchange(folder, Some(message), &mut unused)?
+    Ok(())
+}
+
+// None for an empty queue. When the returned size exceeds out.len(), out
+// is untouched and the message stays queued for a larger buffer.
+pub fn receive(owner: &Instance, out: &mut [u8]) -> Result<Option<usize>, Errno> {
+    exchange(&owner.folder[0..owner.len], None, out)
+}

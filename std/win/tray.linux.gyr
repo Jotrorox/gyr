@@ -1,0 +1,48 @@
+use hal.host
+use win.sdl
+
+static var TRAY_COUNT: usize = 0
+
+fn tray_create(w: &Window, width: u32, height: u32, rgba: &[u8], tooltip: &[u8]) -> bool {
+    var tip: [u8; >..] = []
+    terminated(tooltip, &mut tip)
+    let surface = sdl.SDL_CreateSurfaceFrom(width as i32, height as i32, 0x16762004, host.addr(rgba), (width * 4) as i32)
+    if surface == 0 { return false }
+    let tray = sdl.SDL_CreateTray(surface, host.addr(&tip))
+    sdl.SDL_DestroySurface(surface)
+    if tray == 0 { return false }
+    let menu = sdl.SDL_CreateTrayMenu(tray)
+    if menu == 0 { sdl.SDL_DestroyTray(tray); return false }
+    TRAYS[w.slot].icon = tray
+    TRAYS[w.slot].menu = menu
+    TRAY_COUNT += 1
+    sdl.tray_active(true)
+    true
+}
+
+#[c_callback]
+fn gyr_tray_menu(user: usize, entry_ptr: usize) {
+    let _ = entry_ptr
+    let i = user / TRAY_ITEMS_MAX
+    let entry = user % TRAY_ITEMS_MAX
+    if i < WINDOWS_MAX && entry < TRAYS[i].count && SLOTS[i].ptr != 0 {
+        push(&mut SLOTS[i].q, Event.Menu(TRAYS[i].ids[entry]))
+        wake()
+    }
+}
+
+fn tray_entry(w: &Window, label: &[u8], entry: usize) -> bool {
+    var title: [u8; >..] = []
+    terminated(label, &mut title)
+    let p = if label.len() == 0 { 0 } else { host.addr(&title) }
+    let item = sdl.SDL_InsertTrayEntryAt(TRAYS[w.slot].menu, -1, p, 1)
+    if item == 0 { return false }
+    if p != 0 { sdl.SDL_SetTrayEntryCallback(item, gyr_tray_menu, w.slot * TRAY_ITEMS_MAX + entry) }
+    true
+}
+
+fn tray_remove(i: usize) {
+    sdl.SDL_DestroyTray(TRAYS[i].icon)
+    TRAY_COUNT -= 1
+    sdl.tray_active(TRAY_COUNT > 0)
+}

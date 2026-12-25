@@ -3257,6 +3257,19 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	p->mono_budget = pr->mono_budget;
 	p->opt = pr->opt;
 	p->cfg = pr->cfg;
+	if (p->cfg.app.icon[0]) {
+		size_t n;
+		char err[512];
+		const uint8_t *png = ct_read_file(pr, &p->a, p->cfg.app.icon, APP_ICON_BYTES_MAX,
+						  &n, err, sizeof err);
+		if (!png) {
+			error_at(p->cfg.app.table, "[app] icon (APP_ICON_BYTES_MAX = %u): %s",
+				 APP_ICON_BYTES_MAX, err);
+			goto done;
+		}
+		if (desktop_icon(&p->cfg.app, png, n) != 0)
+			goto done;
+	}
 
 	struct ev ev = {.p = p, .proj = pr, .env = env, .debug = o->debug || pr->opt == 3};
 	ev.tc.p = p;

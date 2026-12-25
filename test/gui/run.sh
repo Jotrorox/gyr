@@ -2,8 +2,8 @@
 # lib/gui at run time (golden cases cannot skip by platform, so this is a
 # script step):
 #
-#   the examples    check every GUI example, link the desktop demos on
-#                   macOS and exercise the workspace with no window
+#   the examples    check every GUI example, link desktop demos and exercise
+#                   the editor, studio and workspace with no window
 #   test/gui/debug  frames left unbalanced, past a cap and asked too early, built with
 #                   --debug (gui's report on stderr, held to
 #                   expected/debug.txt) and without (stderr empty);
@@ -19,7 +19,7 @@
 #                   and MoltenVK; GYR_GPU_SPIRV=0 skips it). No window
 #                   opens.
 #
-# usage: sh test/gui/run.sh GYR ROOT    (UPDATE=1 rewrites check.txt from
+# usage: sh test/gui/run.sh GYR ROOT    (UPDATE=1 rewrites check.txt and widgets.png from
 # msl)
 set -u
 gyr=${1:?usage: run.sh GYR ROOT}
@@ -46,15 +46,112 @@ for dir in examples/datagrid examples/widgets examples/workspace examples/hud ex
 	fi
 done
 
-native=
+ext=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;
+"Linux x86_64"|"Linux aarch64") native=linux-$(uname -m) ;;
+MINGW*|MSYS*|CYGWIN*) native=windows-x86_64; ext=.exe ;;
+*) echo "skip  native GUI suite on $(uname -s) $(uname -m)"; exit "$fail" ;;
 esac
+
+# Keep the optional Windows software driver local to this suite. Even a
+# headless invocation of a GUI executable imports the Vulkan loader.
+if [ "$native" = windows-x86_64 ] && [ -n "${GYR_GUI_SWIFTSHADER:-}" ]; then
+	for f in vulkan-1.dll vk_swiftshader.dll vk_swiftshader_icd.json; do
+		cp "$GYR_GUI_SWIFTSHADER/$f" "$tmp/" || exit 1
+	done
+	VK_DRIVER_FILES=$(cygpath -m "$tmp/vk_swiftshader_icd.json") || exit 1
+	export VK_DRIVER_FILES VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+fi
+
+# build and link the desktop demos into $tmp to catch regressions
+demos="studio code workspace"
+if [ "$native" = macos-aarch64 ]; then demos="$demos datagrid windows charts"; fi
+for ex in $demos; do
+	ran=$((ran + 1))
+	if bounded 300 "$gyr" build --host "$native" "$root/examples/$ex" -o "$tmp/$ex$ext" >"$tmp/$ex.build" 2>&1; then
+		echo "ok    gui $ex: examples/$ex builds and links"
+	else
+		sed 's/^/  /' "$tmp/$ex.build"
+		echo "FAIL  gui $ex: examples/$ex does not build"
+		fail=$((fail + 1))
+	fi
+done
+
+# Drive the editor without opening a native window.
+ran=$((ran + 1))
+setup="$tmp/clangd setup"
+if mkdir "$tmp/previews" &&
+    mkdir -p "$setup/single/build-debug" "$setup/multiple/build-debug" "$setup/multiple/out" \
+        "$setup/configured/build-debug" "$setup/meson" "$setup/cmake" &&
+    touch "$setup/multiple/clangd" "$setup/single/build-debug/compile_commands.json" "$setup/multiple/build-debug/compile_commands.json" \
+        "$setup/multiple/out/compile_commands.json" "$setup/configured/build-debug/compile_commands.json" \
+        "$setup/configured/.clangd" "$setup/meson/meson.build" "$setup/cmake/CMakeLists.txt" &&
+    printf first >"$tmp/previews/one.gyr" &&
+    printf second >"$tmp/previews/two.gyr" &&
+    bounded 45 env GYR_CODE_CONFIG="$tmp/code-config" GYR_CODE_PREVIEWS="$tmp/previews" GYR_CODE_CLANGD_SETUP="$setup" "$tmp/code$ext" --headless; then
+    echo "ok    gui code interactions"
+else
+    echo "FAIL  gui code interactions"
+    fail=$((fail + 1))
+fi
+
+# A missing indexed document must never start a window or report success.
+ran=$((ran + 1))
+bounded 30 "$tmp/code$ext" --large >"$tmp/large-usage.log" 2>&1
+if [ "$?" = 1 ]; then
+    echo "ok    gui code --large requires a path"
+else
+    echo "FAIL  gui code --large without a path"
+    fail=$((fail + 1))
+fi
+
+# Editor modules run without opening a native window.
+modules="commands config files git navigation recovery search syntax tabs term themes workspace"
+if [ "$native" = windows-x86_64 ]; then
+    # POSIX-only file, Git and shell fixtures run on Linux and macOS.
+    modules="commands config navigation recovery syntax tabs themes"
+fi
+for module in $modules; do
+    ran=$((ran + 1))
+    if (cd "$root/examples/code" && bounded 60 "$gyr" test --host "$native" "src/$module/$module.gyr") >"$tmp/code-$module.log" 2>&1; then
+        echo "ok    gui code $module"
+    else
+        cat "$tmp/code-$module.log"
+        echo "FAIL  gui code $module"
+        fail=$((fail + 1))
+    fi
+done
+
+for demo in studio workspace; do
+    ran=$((ran + 1))
+    if bounded 45 "$tmp/$demo$ext" --headless; then
+        echo "ok    gui $demo interactions"
+    else
+        echo "FAIL  gui $demo interactions"
+        fail=$((fail + 1))
+    fi
+done
+
+# Reuse the same full-frame reference on Windows CI without a display.
+if [ "$native" = windows-x86_64 ] && [ -n "${GYR_GUI_SWIFTSHADER:-}" ]; then
+	ran=$((ran + 1))
+	if bounded 300 "$gyr" build --host "$native" "$here/check" -o "$tmp/shot.exe" &&
+		bounded 120 "$tmp/shot.exe" --compare "$here/expected/widgets.png" >"$tmp/shot.txt" &&
+		diff -u "$here/expected/check.txt" "$tmp/shot.txt"; then
+		echo "ok    gui Windows SwiftShader frame"
+	else
+		cat "$tmp/shot.txt" 2>/dev/null
+		echo "FAIL  gui Windows SwiftShader frame"
+		fail=$((fail + 1))
+	fi
+fi
+
+# Native compiler/LSP fixtures and Metal/MoltenVK rendering on the Mac.
+# Linux and Windows run their Vulkan comparisons in the desktop suite.
 if [ "$native" != macos-aarch64 ]; then
-	echo "skip  gui check: $(uname -s) $(uname -m) has no GPU engine here"
-	echo "gui: $ran runs, $fail failed"
-	[ "$fail" = 0 ]
-	exit
+    echo "gui: $ran runs, $fail failed"
+    exit "$fail"
 fi
 
 # Exercise the editor's exact argv, working directory and output handling
@@ -86,70 +183,19 @@ else
 	fail=$((fail + 1))
 fi
 
-# build and link the desktop demos into $tmp to catch regressions
-for ex in datagrid studio windows code charts workspace; do
-	ran=$((ran + 1))
-	if bounded 300 "$gyr" build --host macos-aarch64 "$root/examples/$ex" -o "$tmp/$ex" >"$tmp/$ex.build" 2>&1; then
-		echo "ok    gui $ex: examples/$ex builds and links"
-	else
-		sed 's/^/  /' "$tmp/$ex.build"
-		echo "FAIL  gui $ex: examples/$ex does not build"
-		fail=$((fail + 1))
-	fi
-done
-
-# Drive the editor without opening a native window.
-ran=$((ran + 1))
-setup="$tmp/clangd setup"
-if mkdir "$tmp/previews" &&
-    mkdir -p "$setup/single/build-debug" "$setup/multiple/build-debug" "$setup/multiple/out" \
-        "$setup/configured/build-debug" "$setup/meson" "$setup/cmake" &&
-    touch "$setup/multiple/clangd" "$setup/single/build-debug/compile_commands.json" "$setup/multiple/build-debug/compile_commands.json" \
-        "$setup/multiple/out/compile_commands.json" "$setup/configured/build-debug/compile_commands.json" \
-        "$setup/configured/.clangd" "$setup/meson/meson.build" "$setup/cmake/CMakeLists.txt" &&
-    printf first >"$tmp/previews/one.gyr" &&
-    printf second >"$tmp/previews/two.gyr" &&
-    bounded 30 env GYR_CODE_CONFIG="$tmp/code-config" GYR_CODE_PREVIEWS="$tmp/previews" GYR_CODE_CLANGD_SETUP="$setup" "$tmp/code" --headless; then
-    echo "ok    gui code interactions"
-else
-    echo "FAIL  gui code interactions"
-    fail=$((fail + 1))
-fi
-
-# Editor modules run without opening a native window.
-for module in commands config files git navigation recovery search syntax tabs term themes workspace; do
-    ran=$((ran + 1))
-    if bounded 60 "$gyr" test "$root/examples/code/src/$module/$module.gyr" >"$tmp/code-$module.log" 2>&1; then
-        echo "ok    gui code $module"
-    else
-        cat "$tmp/code-$module.log"
-        echo "FAIL  gui code $module"
-        fail=$((fail + 1))
-    fi
-done
-
-# Drive the workspace without opening a native window.
-ran=$((ran + 1))
-if bounded 30 "$tmp/workspace" --headless; then
-    echo "ok    gui workspace interactions"
-else
-    echo "FAIL  gui workspace interactions"
-    fail=$((fail + 1))
-fi
-
 # the frame benchmark, a few frames of each case
 ran=$((ran + 1))
 if ! bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/gui/bench" -o "$tmp/bench" >"$tmp/bench.build" 2>&1; then
 	sed 's/^/  /' "$tmp/bench.build"
 	echo "FAIL  gui bench: lib/gui/bench does not build"
 	fail=$((fail + 1))
-elif bounded 120 "$tmp/bench" 20 >"$tmp/bench.out" 2>&1 && [ "$(grep -c 'mouse moves owe a frame' "$tmp/bench.out")" = 7 ]; then
-	echo "ok    gui bench: lib/gui/bench runs its seven cases"
+elif bounded 120 "$tmp/bench" 20 >"$tmp/bench.out" 2>&1 && [ "$(grep -c 'mouse moves owe a frame' "$tmp/bench.out")" = 13 ]; then
+	echo "ok    gui bench: lib/gui/bench runs its 13 cases"
 elif grep -q 'no device' "$tmp/bench.out"; then
 	echo "skip  gui bench: this Mac has no Metal device"
 else
 	sed 's/^/  /' "$tmp/bench.out"
-	echo "FAIL  gui bench: lib/gui/bench did not run its seven cases"
+	echo "FAIL  gui bench: lib/gui/bench did not run its 13 cases"
 	fail=$((fail + 1))
 fi
 
@@ -207,10 +253,12 @@ run() {
 		fail=$((fail + 1))
 		return 1
 	fi
-	bounded 120 "$tmp/check-$eng" >"$tmp/check-$eng.out" 2>"$tmp/check-$eng.err"
+	mode=--compare
+	if [ "${UPDATE:-0}" = 1 ] && [ "$eng" = msl ]; then mode=--write-reference; fi
+	bounded 120 "$tmp/check-$eng" "$mode" "$here/expected/widgets.png" >"$tmp/check-$eng.out" 2>"$tmp/check-$eng.err"
 	st=$?
 	if [ "$st" != 0 ]; then
-		cat "$tmp/check-$eng.err"
+		cat "$tmp/check-$eng.out" "$tmp/check-$eng.err"
 		echo "FAIL  gui check ($eng): exit $st"
 		fail=$((fail + 1))
 		return 1

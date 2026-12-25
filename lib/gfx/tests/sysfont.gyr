@@ -62,3 +62,23 @@ fn the_test_fonts_parse_after_other_bytes() {
     testfont.ttf(&mut buf)
     assert(font.glyph(&font.parse(&buf[at..buf.len()], 0).unwrap(), 0x41) != 0)
 }
+
+#[test]
+fn desktop_fallbacks_have_live_storage() {
+    let set = sysfont.open_fallbacks()
+    var data: [u8; >..] = []
+    let faces = sysfont.faces(&set, &mut data)
+    assert(faces.len() <= sysfont.EXTRA_MAX)
+    // Earlier views must still resolve glyphs after the later faces
+    // have been appended to the same grow-only buffer.
+    let probes: [u32; 5] = [0x1F600, 0x628, 0x5D0, 0x915, 0xE01]
+    for f in faces {
+        var covered = false
+        for cp in probes {
+            let g = font.glyph(&f, cp)
+            if g > 0 && g < f.num_glyphs { covered = true; break }
+        }
+        assert(covered)
+    }
+    sysfont.close_fallbacks(set)
+}

@@ -1848,7 +1848,9 @@ int x64_win_link(struct x64_ctx *C)
 	struct pe_input in;
 	memset(&in, 0, sizeof in);
 	in.kind = C->is_lib ? PE_DLL : PE_EXE;
-	in.subsystem = PE_SUBSYSTEM_CUI;
+	const struct desktop_app *app = C->ir->p ? &C->ir->p->cfg.app : NULL;
+	int gui = app && app->name[0] && !C->is_lib && !(C->flags & (HOST_OPT_TEST | HOST_OPT_BENCH));
+	in.subsystem = gui ? PE_SUBSYSTEM_GUI : PE_SUBSYSTEM_CUI;
 	if (!C->is_lib)
 		in.entry_offset = C->fns[C->start_fn_idx].text_off;
 	in.dll_name = img->soname;
@@ -1954,6 +1956,22 @@ int x64_win_link(struct x64_ctx *C)
 				sy[ns++] = (struct pe_symbol){C->statics[i].name, (uint32_t)(C->statics[i].vaddr - base), 0};
 		in.syms = sy;
 		in.nsyms = ns;
+	}
+	if (gui) {
+		/* Resource data entries use absolute RVAs. Reserve the last section
+		 * after the optional debug sections before filling its bytes. */
+		if (in.nextra == PE_MAX_EXTRA)
+			return error_plain("x86-64: resources exceed PE_MAX_EXTRA = %u", PE_MAX_EXTRA),
+				C->errors++, -1;
+		struct pe_extra_sect *xs = arena_alloc(C->a, (in.nextra + 1u) * sizeof *xs);
+		if (in.nextra)
+			memcpy(xs, in.extra, in.nextra * sizeof *xs);
+		in.extra = xs;
+		uint32_t i = in.nextra++;
+		xs[i].name = ".rsrc";
+		if (pe_layout(&in, &lay, err, sizeof err) != 0)
+			return error_plain("x86-64: PE32+ resource layout: %s", err), C->errors++, -1;
+		desktop_win_resources(C->a, app, lay.extra_rva[i], &xs[i]);
 	}
 	struct pe_buf out = {0};
 	if (pe_write(C->a, &in, &out, NULL, err, sizeof err) != 0)

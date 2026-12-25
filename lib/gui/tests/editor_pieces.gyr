@@ -1,0 +1,230 @@
+use gui.editor
+use gui
+use gfx.font
+use gfx.testfont
+use win
+use win.{Button, Event, Key}
+
+fn piece_same(d: &editor.PieceTable, text: &[u8]) {
+    assert(editor.piece_len(d) == text.len())
+    var bytes: [u8; >..] = []
+    assert(editor.piece_read(d, 0, text.len(), &mut bytes))
+    assert(ei_is(&bytes, text))
+    var line: usize = 0
+    assert(editor.piece_line_start(d, 0) == 0)
+    for i in 0..text.len() {
+        assert(editor.piece_line_of(d, i) == line)
+        if text[i] == b'\n' {
+            line += 1
+            assert(editor.piece_line_start(d, line) == i + 1)
+        }
+    }
+    assert(editor.piece_lines(d) == line + 1)
+    assert(editor.piece_line_start(d, line + 1) == text.len())
+    assert(editor.piece_line_of(d, text.len()) == line)
+}
+
+#[test]
+fn indexed_splices_match_the_flat_editor_through_undo_redo_and_branching() {
+    var d = editor.piece_table()
+    piece_same(&d, "")
+    assert(editor.piece_replace(&mut d, 0, 0, "aa\nb\n\nc"))
+    assert(!editor.piece_replace(&mut d, 2, 1, ""))
+    assert(!editor.piece_replace(&mut d, 0, 99, ""))
+    piece_same(&d, "aa\nb\n\nc")
+    var t = ei_loaded("aa\nb\n\nc")
+    var st = editor.state_of(&t)
+    let inserts: [&[u8]; 6] = ["A", "B\n", "\n\n", "abcdef", "Z", "Q\n8\n"]
+    var seed: u32 = 77
+    for j in 0..480 {
+        seed = seed *% 1664525 +% 1013904223
+        let lo = seed as usize % (t.len() + 1)
+        let hi = (lo + (seed >> 16) as usize % 5).min(t.len())
+        let ins = inserts[j % inserts.len()]
+        assert(editor.piece_replace(&mut d, lo, hi, ins))
+        assert(editor.replace(&mut t, &mut st, lo, hi, ins, editor.RUN_NONE))
+        piece_same(&d, &t)
+    }
+    for _ in 0..480 {
+        assert(editor.undo(&mut t, &mut st))
+        let _ = editor.piece_undo(&mut d).unwrap()
+        piece_same(&d, &t)
+    }
+    for _ in 0..480 {
+        assert(editor.redo(&mut t, &mut st))
+        let _ = editor.piece_redo(&mut d).unwrap()
+        piece_same(&d, &t)
+    }
+    let _ = editor.piece_undo(&mut d).unwrap()
+    assert(editor.piece_replace(&mut d, 0, editor.piece_len(&d), "שלום\n"))
+    piece_same(&d, "שלום\n")
+    assert(editor.piece_redo(&mut d) == None)
+    assert(editor.piece_load(&mut d, "hello"))
+    assert(editor.piece_undo(&mut d) == None)
+    piece_same(&d, "hello")
+}
+
+#[test]
+fn piece_index_stays_balanced_under_prepend_and_coalesces_adjacent_typing() {
+    var d = editor.piece_table()
+    assert(editor.piece_load(&mut d, "x\n"))
+    for j in 0..4096 {
+        assert(editor.piece_replace(&mut d, 0, 0, "ab\n"))
+        assert(editor.piece_line_start(&d, j + 1) == (j + 1) * 3)
+    }
+    assert(editor.piece_count(&d) == 4097 && editor.piece_height(&d) < 20)
+    let len = editor.piece_len(&d)
+    assert(editor.piece_replace(&mut d, 0, len, ""))
+    piece_same(&d, "")
+    assert(editor.piece_undo(&mut d).unwrap() == len)
+    assert(editor.piece_lines(&d) == 4098 && editor.piece_line_of(&d, 4096 * 3) == 4096)
+    assert(editor.piece_height(&d) < 20)
+    for j in 0..2048 {
+        assert(editor.piece_replace(&mut d, j, j, "z"))
+    }
+    assert(editor.piece_count(&d) <= 4098)
+    var bytes: [u8; >..] = []
+    assert(editor.piece_read(&d, 2047, 2053, &mut bytes))
+    assert(ei_is(&bytes, "zab\nab"))
+    assert(!editor.piece_visit(&d, 0, 100, fn(_part: &[u8]) -> bool { false }))
+}
+
+fn piece_answer(ui: &mut gui.Ui, id: u32, d: &mut editor.PieceTable, st: &mut editor.State) {
+    gui.interact_begin(ui)
+    editor.piece_input_with(ui, id, d, st, ei_clip_get, ei_clip_set)
+    gui.interact_end(ui)
+}
+
+#[test]
+fn piece_widget_edits_far_from_start_and_draws_only_the_viewport() {
+    var font_data: [u8; >..] = []
+    testfont.ttc(&mut font_data)
+    let f = font.parse(&font_data, 0).unwrap()
+    var ui = gui.new()
+    var d = editor.piece_table()
+    var src: [u8; >..] = []
+    for _ in 0..100000 { src.extend("abcd\n") }
+    assert(editor.piece_load(&mut d, &src))
+    var st = editor.new_state()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let id = editor.piece_editor(&mut ui, &gui.editor_opts())
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, id)
+    let g = ei_geo(&ui, id, 100001)
+    st.scroll_y = 90000.0 * g.m.line
+    let x = g.x + 2.0 * g.m.cell
+    let y = g.y + g.m.line * 0.5
+    gui.feed(&mut ui, Event.MouseMove { x: x, y: y })
+    gui.feed(&mut ui, Event.MouseDown { button: Button.Left, x: x, y: y, clicks: 1, mods: win.NO_MODS })
+    gui.feed(&mut ui, Event.MouseUp { button: Button.Left, x: x, y: y, clicks: 1, mods: win.NO_MODS })
+    piece_answer(&mut ui, id, &mut d, &mut st)
+    assert(st.top_line == 90000 && st.caret == 450002 && st.anchor == st.caret)
+    gui.feed(&mut ui, Event.Text([b'X']))
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Return, mods: win.NO_MODS, repeat: false })
+    piece_answer(&mut ui, id, &mut d, &mut st)
+    assert(st.caret == 450004 && st.lines == 100002 && gui.changed(&ui, id))
+    var bytes: [u8; >..] = []
+    var view = editor.new_state()
+    assert(editor.piece_window(&g, &d, &st, &mut bytes, &mut view))
+    assert(view.top_line == 90000 && view.caret == 5 && view.top == 1)
+    assert(bytes.len() < 200 && ei_is(&bytes[1..8], "abX\ncd\n"))
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Right, mods: ei_shift(), repeat: false })
+    gui.feed(&mut ui, Event.KeyDown { key: Key.X, mods: ei_cmd(), repeat: false })
+    piece_answer(&mut ui, id, &mut d, &mut st)
+    assert(st.caret == 450004 && editor.piece_len(&d) == src.len() + 1)
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Z, mods: ei_cmd(), repeat: false })
+    piece_answer(&mut ui, id, &mut d, &mut st)
+    assert(st.caret == 450005 && editor.piece_len(&d) == src.len() + 2)
+    gui.feed(&mut ui, Event.KeyDown { key: Key.A, mods: ei_cmd(), repeat: false })
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Delete, mods: win.NO_MODS, repeat: false })
+    piece_answer(&mut ui, id, &mut d, &mut st)
+    assert(st.caret == 0 && st.top == 0 && st.lines == 1)
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Z, mods: ei_cmd(), repeat: false })
+    piece_answer(&mut ui, id, &mut d, &mut st)
+    assert(st.caret == 500002 && st.lines == 100002)
+}
+
+#[test]
+fn piece_widget_uses_visual_utf8_motion_clipboard_and_read_only_guards() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var d = editor.piece_table()
+    assert(editor.piece_load(&mut d, "abc\nאבג\nxyz"))
+    var st = editor.new_state()
+    st.caret = 10
+    st.anchor = 10
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let id = editor.piece_editor(&mut ui, &gui.editor_opts())
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, id)
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Right, mods: ei_shift(), repeat: false })
+    piece_answer(&mut ui, id, &mut d, &mut st)
+    assert(st.anchor == 10 && st.caret == 8)
+    ei_clip_set("X\r\nY")
+    gui.feed(&mut ui, Event.KeyDown { key: Key.V, mods: ei_cmd(), repeat: false })
+    piece_answer(&mut ui, id, &mut d, &mut st)
+    piece_same(&d, "abc\nאבX\nY\nxyz")
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Z, mods: ei_cmd(), repeat: false })
+    piece_answer(&mut ui, id, &mut d, &mut st)
+    piece_same(&d, "abc\nאבג\nxyz")
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let read = editor.piece_editor(&mut ui, &editor.Opts { read_only: true, ..editor.DEFAULT_OPTS })
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, read)
+    gui.feed(&mut ui, Event.KeyDown { key: Key.A, mods: ei_cmd(), repeat: false })
+    gui.feed(&mut ui, Event.KeyDown { key: Key.X, mods: ei_cmd(), repeat: false })
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Delete, mods: win.NO_MODS, repeat: false })
+    gui.feed(&mut ui, Event.Text([b'!']))
+    piece_answer(&mut ui, read, &mut d, &mut st)
+    piece_same(&d, "abc\nאבג\nxyz")
+}
+
+#[test]
+fn piece_history_stream_replays_undo_and_redo_across_a_branch() {
+    var d = editor.piece_table()
+    assert(editor.piece_load(&mut d, "start\nαβ\n"))
+    assert(editor.piece_replace(&mut d, 0, 5, "old"))
+    assert(editor.piece_undo(&mut d).is_some())
+    var obsolete = editor.piece_history(&d)
+    assert(editor.piece_replace(&mut d, 0, 5, "beginning"))
+    var block: [u8; 13] = [0; 13]
+    assert(editor.piece_history_read(&d, &mut obsolete, &mut block).is_none())
+    assert(editor.piece_replace(&mut d, 4, 12, ""))
+    assert(editor.piece_replace(&mut d, 0, 0, "+"))
+    assert(editor.piece_undo(&mut d).is_some())
+    var cursor = editor.piece_history(&d)
+    // Changes to the live undo position and a new appended edit leave
+    // this captured version and its independent redo position intact.
+    assert(editor.piece_redo(&mut d).is_some())
+    assert(editor.piece_replace(&mut d, 0, 0, "later"))
+    var data: [u8; >..] = []
+    loop {
+        let (n, done) = editor.piece_history_read(&d, &mut cursor, &mut block).unwrap()
+        data.extend(&block[0..n])
+        if done { break }
+    }
+    assert(data.len() == 11 + 9 + 1 + 4 * 12)
+    var restored = editor.piece_table()
+    assert(editor.piece_replay(&mut restored, &data))
+    piece_same(&restored, "begiβ\n")
+    assert(editor.piece_redo(&mut restored).is_some())
+    piece_same(&restored, "+begiβ\n")
+    assert(editor.piece_redo(&mut restored).is_none())
+    assert(editor.piece_undo(&mut restored).is_some())
+    assert(editor.piece_undo(&mut restored).is_some())
+    piece_same(&restored, "beginning\nαβ\n")
+    assert(editor.piece_undo(&mut restored).is_some())
+    piece_same(&restored, "start\nαβ\n")
+    assert(editor.piece_undo(&mut restored).is_none())
+    // A corrupted redo offset must fail even when the redo is unapplied.
+    data[data.len() - 24] = 255
+    assert(!editor.piece_replay(&mut restored, &data))
+    data[data.len() - 24] = 5
+    assert(!editor.piece_replay(&mut restored, &data))
+    data[data.len() - 24] = 0
+    data[data.len() - 4] = 4
+    assert(!editor.piece_replay(&mut restored, &data))
+    assert(!editor.piece_replay(&mut restored, &data[0..11]))
+}

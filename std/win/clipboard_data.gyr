@@ -1,0 +1,142 @@
+// Transfers are whole items. A short buffer is a size query and remains
+// untouched, so it can never turn a truncated filename into another path.
+use bytes
+use encoding.hex
+use str
+use str.utf8
+
+pub const TRANSFER_FILES_MAX: usize = 128
+pub const TRANSFER_PATH_MAX: usize = 4096
+
+fn transfer_copy(data: &[u8], out: &mut [u8]) -> usize {
+    if data.len() <= out.len() {
+        for i in 0..data.len() { out[i] = data[i] }
+    }
+    data.len()
+}
+
+fn transfer_string(text: &[u8]) -> bool {
+    utf8.valid(text) && !str.contains(text, "\0")
+}
+
+fn transfer_paths(paths: &[&[u8]], windows: bool) -> bool {
+    if paths.len() == 0 || paths.len() > TRANSFER_FILES_MAX { return false }
+    for p in paths {
+        if p.len() == 0 || p.len() > TRANSFER_PATH_MAX || !transfer_string(p) { return false }
+        if windows {
+            let drive = p.len() >= 3 && str.lower(p[0]) >= b'a' && str.lower(p[0]) <= b'z' && p[1] == b':' && (p[2] == b'\\' || p[2] == b'/')
+            if !drive && !str.starts_with(p, "\\\\") { return false }
+        } else if p[0] != b'/' {
+            return false
+        }
+    }
+    true
+}
+
+// Length through IEND. Win32 GlobalSize can include allocator padding.
+// This checks chunk boundaries and the framing only. The image decoder
+// remains responsible for CRCs, dimensions and compressed pixel data.
+pub fn clipboard_png_size(data: &[u8]) -> usize {
+    let signature: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    if data.len() < 33 || !str.starts_with(data, &signature) || bytes.get_u32be(data, 8) != 13 || !str.eq(&data[12..16], "IHDR") { return 0 }
+    var i: usize = 33
+    var pixels = false
+    while data.len() - i >= 12 {
+        let n = bytes.get_u32be(data, i)
+        if n as u64 > (data.len() - i - 12) as u64 { return 0 }
+        let tag = &data[i + 4..i + 8]
+        if str.eq(tag, "IEND") { return if n == 0 && pixels { i + 12 } else { 0 } }
+        if str.eq(tag, "IDAT") && n != 0 { pixels = true }
+        i += n as usize + 12
+    }
+    0
+}
+
+fn transfer_png(data: &[u8], out: &mut [u8]) -> usize {
+    let n = clipboard_png_size(data)
+    transfer_copy(&data[0..n], out)
+}
+
+fn uri_plain(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'/' || c == b'-' || c == b'_' || c == b'.' || c == b'~'
+}
+
+// Encode absolute POSIX paths for text/uri-list. CR and LF in a filename
+// must be escaped too, or they introduce a second record.
+pub fn file_uris(paths: &[&[u8]], out: &mut [u8]) -> usize {
+    if !transfer_paths(paths, false) { return 0 }
+    var need: usize = 0
+    for p in paths {
+        need += 9
+        for c in p { need += if uri_plain(c) { 1 } else { 3 } }
+    }
+    if need > out.len() { return need }
+    var i: usize = 0
+    let digits = "0123456789ABCDEF"
+    for p in paths {
+        for c in "file://" { out[i] = c; i += 1 }
+        for c in p {
+            if uri_plain(c) {
+                out[i] = c
+                i += 1
+            } else {
+                out[i] = b'%'
+                out[i + 1] = digits[(c >> 4) as usize]
+                out[i + 2] = digits[(c & 15) as usize]
+                i += 3
+            }
+        }
+        out[i] = 13
+        out[i + 1] = 10
+        i += 2
+    }
+    i
+}
+
+fn uri_path(line: &[u8], path: &mut [u8]) -> usize {
+    var i: usize = 0
+    if str.starts_with(line, "file:///") { i = 7 } else if str.starts_with(line, "file://localhost/") { i = 16 } else if str.starts_with(line, "file:/") && !str.starts_with(line, "file://") { i = 5 } else { return 0 }
+    var n: usize = 0
+    while i < line.len() {
+        if n == path.len() { return 0 }
+        var c = line[i]
+        i += 1
+        if c == b'%' {
+            if line.len() - i < 2 { return 0 }
+            let a = match hex.nibble(line[i]) { Some(v) => v, None => return 0 }
+            let b = match hex.nibble(line[i + 1]) { Some(v) => v, None => return 0 }
+            c = (a << 4) | b
+            i += 2
+        } else if c == b'?' || c == b'#' || c < 32 {
+            return 0
+        }
+        if c == 0 { return 0 }
+        path[n] = c
+        n += 1
+    }
+    if utf8.valid(&path[0..n]) { n } else { 0 }
+}
+
+// Read the index-th local file in a text/uri-list. Ignore comments,
+// malformed entries and remote authorities without shifting valid paths.
+pub fn file_from_uris(data: &[u8], index: usize, out: &mut [u8]) -> usize {
+    var path: [u8; TRANSFER_PATH_MAX] = [0; TRANSFER_PATH_MAX]
+    var start: usize = 0
+    var k: usize = 0
+    // A provider can include a single trailing C terminator in the
+    // reported size. Interior NULs invalidate a record, never shorten it.
+    let len = if data.len() > 0 && data[data.len() - 1] == 0 { data.len() - 1 } else { data.len() }
+    while start < len {
+        var end = start
+        while end < len && data[end] != 10 { end += 1 }
+        let stop = if end > start && data[end - 1] == 13 { end - 1 } else { end }
+        let n = uri_path(&data[start..stop], &mut path)
+        if n != 0 {
+            if k == index { return transfer_copy(&path[0..n], out) }
+            k += 1
+        }
+        if end == len { break }
+        start = end + 1
+    }
+    0
+}

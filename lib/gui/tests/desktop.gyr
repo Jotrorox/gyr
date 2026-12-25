@@ -105,3 +105,114 @@ fn dense_sibling_ids_match_predictions_after_rebuilding() {
     }
     assert(ids[0] != ids[700] && ids[700] != ids[1400])
 }
+
+#[test]
+fn dock_tree_round_trip_and_transfer() {
+    var t = dock.ROOT
+    for p in 0..4 { assert(dock.add(&mut t.tabs, p as u32 + 1, p % 3)) }
+    assert(dock.split(&mut t, 0, 1, layout.Dir.Row, 0.6))
+    assert(dock.split(&mut t, 0, 2, layout.Dir.Col, 0.45))
+    assert(!dock.split(&mut t, 2, 0, layout.Dir.Row, 0.7))
+    assert(!dock.split(&mut t, 4, 5, layout.Dir.Row, 0.7))
+    assert(dock.detach(&mut t, 4, 10.0, 12.0, 200.0, 150.0))
+    assert(!dock.detach(&mut t, 4, 5.0, 12.0, 200.0, 150.0))
+    var bytes: [u8; dock.SAVE_MAX] = [0; dock.SAVE_MAX]
+    let n = dock.encode(&t, &mut bytes).unwrap()
+    assert(!dock.restore(&mut t, &bytes[0..n - 1]))
+    assert(dock.group(&t.tabs, 4).unwrap() == 3)
+    var target = dock.ROOT
+    assert(!dock.restore(&mut target, &bytes[0..n]))
+    for id in 1..5 { assert(dock.add(&mut target.tabs, id as u32, 0)) }
+    assert(dock.restore(&mut target, &bytes[0..n]))
+    assert(dock.fraction(&target, 1).unwrap() == 0.6)
+    assert(dock.fraction(&target, 2).unwrap() == 0.45)
+    assert(dock.selected(&target.tabs, 3) == 4)
+
+    var data: [u8; >..] = []
+    testfont.ttc(&mut data)
+    let f = font.parse(&data, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 900.0, 600.0, 1.0)
+    var w = dock.walk(&mut target)
+    let titles: [&[u8]; 4] = ["A", "B", "C", "D"]
+    var leaves: u32 = 0
+    while let Some((p, id)) = dock.next_pane(&mut ui, &mut target, &mut w, &titles) {
+        assert(id == p as u32 + 1)
+        leaves += 1
+        gui.end(&mut ui)
+    }
+    gui.arrange(&mut ui)
+    assert(leaves == 4 && layout.unclosed(&ui.tree) == 0 && gui.dropped(&ui) == 0)
+    let (a, y, _, _) = gui.rect(&ui, test.find(&ui, "A"))
+    let (b, _, _, _) = gui.rect(&ui, test.find(&ui, "B"))
+    let (c, z, _, _) = gui.rect(&ui, test.find(&ui, "C"))
+    assert(a == c && b > a + 500.0 && z > y + 250.0)
+    assert(test.click(&mut ui, "Dock") != 0 && dock.update(&mut target, &ui))
+    assert(dock.selected(&target.tabs, 0) == 4)
+    var secondary = dock.EMPTY
+    assert(dock.transfer(&mut target.tabs, &mut secondary, 4, 0))
+    assert(dock.selected(&target.tabs, 0) == 1 && dock.selected(&secondary, 0) == 4)
+    assert(!dock.transfer(&mut secondary, &mut target.tabs, 4, dock.PANES_MAX))
+    assert(dock.transfer(&mut secondary, &mut target.tabs, 4, 0))
+}
+
+#[test]
+fn dock_cross_window_drop_validates_source_and_inserts_before_tab() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var src = dock.EMPTY
+    var dst = dock.EMPTY
+    assert(dock.add(&mut src, 2, 0) && dock.add(&mut dst, 1, 0))
+    let titles: [&[u8]; 2] = ["A", "B"]
+    gui.frame(&mut ui, &f, 450.0, 350.0, 1.0)
+    let _ = dock.pane(&mut ui, &mut src, 0, &titles)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    let b = test.find(&ui, "B")
+    gui.frame(&mut ui, &f, 450.0, 350.0, 1.0)
+    let _ = dock.pane(&mut ui, &mut dst, 0, &titles)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    let a = test.find(&ui, "A")
+    let drop = dock.Transfer { source: b, payload: 2, target: a }
+    assert(!dock.accept(&mut src, &mut dst, dock.Transfer { source: 0, ..drop }))
+    assert(!dock.accept(&mut src, &mut dst, dock.Transfer { target: 0, ..drop }))
+    assert(dock.accept(&mut src, &mut dst, drop))
+    assert(dock.panels(&dst)[0] == 2 && dock.panels(&dst)[1] == 1 && dock.panels(&src).len() == 0)
+}
+
+#[test]
+fn dock_drag_in_one_frame_uses_release_position_and_display_scale() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var tree = dock.ROOT
+    assert(dock.add(&mut tree.tabs, 1, 0))
+    assert(dock.detach(&mut tree, 1, 10.0, 20.0, 320.0, 160.0))
+    var ox: f32 = 0.0
+    var oy: f32 = 0.0
+    let titles: [&[u8]; 1] = ["A"]
+    for k in 0..2 {
+        gui.frame(&mut ui, &f, 1040.0, 720.0, 2.0)
+        var panes = dock.walk(&mut tree)
+        while let Some(_) = dock.next_pane(&mut ui, &mut tree, &mut panes, &titles) { gui.end(&mut ui) }
+        gui.arrange(&mut ui)
+        let (x, y) = test.middle(&ui, test.find(&ui, "Move")).unwrap()
+        if k == 0 {
+            ox = x
+            oy = y
+            gui.feed(&mut ui, Event.MouseDown { button: win.Button.Left, x: x, y: y, clicks: 1, mods: win.NO_MODS })
+            gui.feed(&mut ui, Event.MouseUp { button: win.Button.Left, x: x + 120.0, y: y + 100.0, clicks: 1, mods: win.NO_MODS })
+            gui.feed(&mut ui, Event.MouseMove { x: 0.0, y: 0.0 })
+            test.answer(&mut ui)
+            assert(dock.update(&mut tree, &ui))
+        } else {
+            assert(x == ox + 120.0 && y == oy + 100.0)
+            test.answer(&mut ui)
+            assert(!dock.update(&mut tree, &ui))
+        }
+    }
+}

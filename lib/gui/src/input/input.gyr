@@ -70,6 +70,9 @@ pub struct Input {
     pub pressed_id: u32,        // the widget the button went down on this frame (0 for none)
     pub key_consumed: bool,     // Tab or Escape was consumed this frame
     pub mods: Mods,             // the modifiers held, as the last event gave them
+    pub access_editor: u32, // editor whose request passed the current modal and visibility checks
+    pub access: [win.AccessRequest; ..OPS_MAX],
+    pub menu: [u32; ..OPS_MAX], // native command ids, consumed by gui.desktop
     pub ops: [Op; ..OPS_MAX],   // the frame's keys and text, in order
     pub ops_len: usize,
     pub texts: [u8; ..TEXT_MAX],
@@ -82,6 +85,7 @@ pub struct Input {
     pub height: f32,
     pub scale: f32,
     pub resized: bool,
+    pub appearance_changed: bool,
     pub dropped: u32,           // text and keys that had no room, since the last clear
     pub drops: [u32; 2],        // the same by cap (DROP_OPS, DROP_TEXT)
     pub answered: [u32; 2],     // drops of the input the last clear ended (the frame's)
@@ -111,6 +115,9 @@ pub const EMPTY: Input = Input {
     pressed_id: 0,
     key_consumed: false,
     mods: win.NO_MODS,
+    access_editor: 0,
+    access: [],
+    menu: [],
     ops: [],
     ops_len: 0,
     texts: [],
@@ -123,6 +130,7 @@ pub const EMPTY: Input = Input {
     height: 0.0,
     scale: 1.0,
     resized: false,
+    appearance_changed: false,
     dropped: 0,
     drops: [0; 2],
     answered: [0; 2],
@@ -153,10 +161,14 @@ pub fn clear(i: &mut Input) {
     i.hover_node = 0
     i.pressed_id = 0
     i.key_consumed = false
+    i.access_editor = 0
+    i.access.clear()
+    i.menu.clear()
     i.ops.clear()
     i.ops_len = 0
     i.texts.clear()
     i.resized = false
+    i.appearance_changed = false
     // the drops belong to the frame that answered the input
     i.answered = i.drops
     i.drops = [0; 2]
@@ -302,7 +314,10 @@ pub fn feed(i: &mut Input, e: Event) {
             i.preedit_on = i.preedit.len() > 0
         }
         Event.MouseMove { x, y } => move_to(i, x, y),
-        Event.MouseDelta { .. } => {}
+        Event.Access(request) => {
+            if i.access.push(request).is_none() { count_drop(i, DROP_OPS) }
+        }
+        Event.AppearanceChanged => { i.appearance_changed = true }
         Event.MouseDown { button, x, y, clicks, mods } => {
             move_to(i, x, y)
             i.mods = shortcut_mods(mods, win.CTRL_SHORTCUTS)
@@ -337,7 +352,10 @@ pub fn feed(i: &mut Input, e: Event) {
             i.wheel_x += dx * k
             i.wheel_y += dy * k
         }
-        Event.MouseDelta { .. } | Event.Menu(_) | Event.DropFile(_) => {}
+        Event.Menu(id) => {
+            if i.menu.push(id).is_none() { count_drop(i, DROP_OPS) }
+        }
+        Event.MouseDelta { .. } | Event.Launch | Event.DropFile(_) => {}
     }
 }
 

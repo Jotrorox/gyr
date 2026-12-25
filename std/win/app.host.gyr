@@ -3,7 +3,6 @@
 // strings until the next pump, so dispatch copies them immediately.
 use gpu
 use hal.host
-use hal.timer
 use exec.event
 use str
 use win.sdl
@@ -72,6 +71,9 @@ pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
 
 pub fn close(w: Window) {
     let Window { slot, ptr } = w
+    menu_close(slot)
+    spi_close(slot)
+    tray_clear(slot)
     if !SLOTS[slot].vsync { gpu.set_surface_sync(SLOTS[slot].surface, true) }
     gpu.set_surface_size(slot, 0, 0, 0)
     SLOTS[slot] = FREE
@@ -91,6 +93,7 @@ pub fn close(w: Window) {
             CURSORS[i] = 0
         }
     }
+    sdl.detach()
     if HAS_PADS { sdl.SDL_QuitSubSystem(GAMEPAD) }
     sdl.SDL_QuitSubSystem(VIDEO)
 }
@@ -194,7 +197,8 @@ pub fn drop_path(w: &Window, handle: u16, out: &mut [u8]) -> usize {
     let _ = w
     let k = handle as usize % DROP_RING_MAX
     if HANDLES[k] != handle { return 0 }
-    let n = LENGTHS[k].min(out.len())
+    let n = LENGTHS[k]
+    if n > out.len() { return 0 }
     for i in 0..n { out[i] = PATHS[k][i] }
     n
 }
@@ -228,40 +232,8 @@ pub fn set_ime_rect(w: &Window, x: f32, y: f32, width: f32, height: f32) {
     let r = sdl.Rect { x: (x / d) as i32, y: (y / d) as i32, w: (width / d).max(1.0) as i32, h: (height / d).max(1.0) as i32 }
     let _ = sdl.SDL_SetTextInputArea(w.ptr, &r, 0)
 }
-pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
-    let _ = (title, message, ok_label, cancel_label)
-    false
-}
 
-pub fn open_file_dialog_in(title: &[u8], initial_dir: &[u8], extension: &[u8], out: &mut [u8]) -> usize {
-    let _ = (title, initial_dir, extension, out)
-    0
-}
-
-// The file manager's window over the folder that holds `path`, the file
-// or folder selected in it, and `path` moved to the Trash (the Recycle
-// Bin): what a host without a window system cannot do (false).
-pub fn reveal(path: &[u8]) -> bool {
-    let _ = path
-    false
-}
-
-pub fn trash(path: &[u8]) -> bool {
-    let _ = path
-    false
-}
-
-pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
-    let _ = (title, out)
-    0
-}
-
-pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize {
-    let _ = (title, default_name, out)
-    0
-}
-
-// SDL has no native menu bar. Keep its shortcuts for the active window,
+// Accelerators for the application menu (appmenu.linux.gyr),
 // indexed by the ASCII key and three modifier bits. As on Windows, a
 // Command binding uses Ctrl and the first item with that binding wins.
 static var MENU_KEYS: [Option<u32>; 1024] = [None; 1024]
@@ -275,11 +247,7 @@ fn menu_index(key: u8, ctrl: bool, alt: bool, shift: bool) -> usize {
 }
 
 pub fn menu_add(menu_title: &[u8], item_title: &[u8], key: &[u8], mods: Mods, id: u32) {
-    let _ = (menu_title, item_title)
-    if key.len() != 1 || key[0] < 32 || key[0] >= 127 { return }
-    let shift = mods.shift || (key[0] >= b'A' && key[0] <= b'Z')
-    let i = menu_index(key[0], mods.cmd || mods.ctrl, mods.alt, shift)
-    if MENU_KEYS[i].is_none() { MENU_KEYS[i] = Some(id) }
+    record_menu(menu_title, item_title, key, mods, id, false)
 }
 
 fn menu_key(key: u32, m: Mods) -> Option<u32> {
@@ -288,7 +256,7 @@ fn menu_key(key: u32, m: Mods) -> Option<u32> {
 }
 
 pub fn menu_add_separator(menu_title: &[u8]) {
-    let _ = menu_title
+    record_menu(menu_title, "", "", NO_MODS, 0, true)
 }
 
 // SDL reports gamepads by joystick instance id. Keep a stable player
@@ -373,11 +341,19 @@ fn dispatch(e: &sdl.Raw) {
         let p = SLOTS[i].ptr
         if p == 0 { continue }
         if t == 256 { push(&mut SLOTS[i].q, Event.Quit); continue }
+        if t == 264 {
+            MOTION = 0
+            CONTRAST = 0
+            push(&mut SLOTS[i].q, Event.AppearanceChanged)
+            continue
+        }
         if id != SLOTS[i].id { continue }
         if t == 528 {
             push(&mut SLOTS[i].q, Event.Close)
         } else if t == 526 || t == 527 {
+            spi_activate(i, t == 526)
             push(&mut SLOTS[i].q, Event.Focus(t == 526))
+            if t == 526 { check_preferences() }
         } else if t == 524 {
             apply_cursor(i)
         } else if t == 516 || t == 518 || t == 519 || t == 523 || t == 532 {
@@ -391,7 +367,7 @@ fn dispatch(e: &sdl.Raw) {
             let m = sdl_mods((u[8] & 0xFFFF) as u16)
             if t == 768 {
                 if let Some(item) = menu_key(u[7], m) {
-                    push(&mut SLOTS[i].q, Event.Menu(item))
+                    if u[9] & 0xFF00 == 0 { push(&mut SLOTS[i].q, Event.Menu(item)) }
                 } else {
                     push(&mut SLOTS[i].q, Event.KeyDown { key: k, mods: m, repeat: u[9] & 0xFF00 != 0 })
                 }
@@ -426,10 +402,12 @@ fn dispatch(e: &sdl.Raw) {
             let dir: f32 = if u[8] == 1 { -1.0 } else { 1.0 }
             push(&mut SLOTS[i].q, Event.Scroll { dx: -f[6] * dir, dy: f[7] * dir, precise: false })
         } else if t == 4096 {
+            let data = e.words[5] as usize
+            if data == 0 || sdl.SDL_strlen(data) > DROP_PATH_MAX { return }
             LAST +%= 1
             let k = LAST as usize % DROP_RING_MAX
             HANDLES[k] = LAST
-            LENGTHS[k] = copy_text(e.words[5] as usize, &mut PATHS[k])
+            LENGTHS[k] = copy_text(data, &mut PATHS[k])
             push(&mut SLOTS[i].q, Event.DropFile(LAST))
         }
         return
@@ -443,17 +421,25 @@ pub fn wake() {
 }
 
 pub fn wait_event(timeout_us: i64) -> u32 {
+    spi_dispatch()
+    var n = menu_dispatch()
     var e = sdl.Raw { words: [0; 16] }
-    var n: u32 = 0
-    if timeout_us != 0 {
+    if timeout_us != 0 && n == 0 {
         let ms: i32 = if timeout_us < 0 { -1 } else { ((timeout_us.min(2147483647000) + 999) / 1000) as i32 }
-        if !sdl.SDL_WaitEventTimeout(&mut e, ms) { return 0 }
+        if !sdl.SDL_WaitEventTimeout(&mut e, sdl.bounded_ms(ms)) { spi_dispatch(); return menu_dispatch() }
         dispatch(&e)
         n += 1
     }
     while sdl.SDL_PollEvent(&mut e) {
         dispatch(&e)
         n += 1
+    }
+    if n > 0 {
+        // A D-Bus request may have arrived after the first dispatch.
+        // Consume it and rearm the helper before parking the GUI.
+        spi_dispatch()
+        n += menu_dispatch()
+        sdl.notify_waiters()
     }
     n
 }
@@ -466,8 +452,7 @@ pub fn poll(w: &mut Window) -> Option<Event> {
 pub async fn next(w: &mut Window) -> Event {
     loop {
         if let Some(e) = poll(w) { return e }
-        // Never block other tasks on SDL's private event descriptors.
-        if event.exec_full() { await timer.after(8.ms()) } else { let _ = wait_event(-1) }
+        if event.exec_full() { await sdl.park() } else { let _ = wait_event(-1) }
     }
 }
 

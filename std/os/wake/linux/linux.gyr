@@ -13,7 +13,8 @@ use hal.host
 use hal.host.Errno
 use os.epoll
 use os.uring
-use os.wake.{Interest, Io}
+use os.wake.{Interest, Io, armed}
+use win.sdl
 
 pub struct Linux {
     u: uring.Uring,
@@ -39,6 +40,19 @@ pub fn cancel(s: &mut Linux, fd: i32, interest: Interest, ud: u64) {
 }
 
 pub fn wait(s: &mut Linux, timeout_us: i64) {
+    if host.app_loop() {
+        if sdl.parked() {
+            if host.wake_ring() {
+                let fd = uring.poll_fd(&mut s.u)
+                sdl.idle(if armed() { fd } else { -1 }, timeout_us)
+                uring.drain(&mut s.u)
+            } else {
+                sdl.idle(if armed() { epoll.poll_fd(&s.e) } else { -1 }, timeout_us)
+                epoll.wait(&mut s.e, 0)
+            }
+            return
+        }
+    }
     if host.wake_ring() { uring.wait(&mut s.u, timeout_us) } else { epoll.wait(&mut s.e, timeout_us) }
 }
 

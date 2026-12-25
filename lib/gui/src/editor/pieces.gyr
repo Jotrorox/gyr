@@ -1,0 +1,369 @@
+// A piece table. The original and all insertions share one append-only
+// source. Line breaks are indexed once, in source order. The AVL tree
+// stores pieces in document order with subtree byte and newline counts.
+// Node zero is the empty subtree. Deleted nodes form a free list.
+struct Piece {
+    start: usize,
+    size: usize,
+    first: usize,
+    breaks: usize,
+}
+
+struct PieceNode {
+    piece: Piece,
+    left: usize,
+    right: usize,
+    parent: usize,
+    height: usize,
+    bytes: usize,
+    breaks: usize,
+}
+
+const NO_PIECE: Piece = Piece { start: 0, size: 0, first: 0, breaks: 0 }
+const EMPTY_NODE: PieceNode = PieceNode { piece: NO_PIECE, left: 0, right: 0, parent: 0, height: 0, bytes: 0, breaks: 0 }
+
+// The undo log retains references into the source, even for a cut of
+// many megabytes. Redo never appends the same text twice.
+struct Splice {
+    at: usize,
+    removed: usize,
+    inserted: Piece,
+    first: usize,
+    count: usize,
+}
+
+pub struct PieceTable {
+    source: [u8; >..<],
+    lf: [usize; >..<],
+    nodes: [PieceNode; >..<],
+    root: usize,
+    free: usize,
+    count: usize,
+    saved: [Piece; >..<],
+    log: [Splice; >..<],
+    pos: usize,
+    original: usize,
+    branch: u64,
+}
+
+pub fn piece_table() -> PieceTable {
+    PieceTable { source: [], lf: [], nodes: [], root: 0, free: 0, count: 0, saved: [], log: [], pos: 0, original: 0, branch: 0 }
+}
+
+pub fn piece_len(d: &PieceTable) -> usize { if d.root == 0 { 0 } else { d.nodes[d.root].bytes } }
+pub fn piece_lines(d: &PieceTable) -> usize { if d.root == 0 { 1 } else { d.nodes[d.root].breaks + 1 } }
+pub fn piece_count(d: &PieceTable) -> usize { d.count }
+pub fn piece_height(d: &PieceTable) -> usize { if d.root == 0 { 0 } else { d.nodes[d.root].height } }
+
+fn append_source(d: &mut PieceTable, s: &[u8]) -> Piece {
+    let start = d.source.len()
+    let first = d.lf.len()
+    d.source.extend(s)
+    for i in 0..s.len() {
+        if s[i] == b'\n' { d.lf.push(start + i) }
+    }
+    Piece { start: start, size: s.len(), first: first, breaks: d.lf.len() - first }
+}
+
+fn update_node(d: &mut PieceTable, i: usize) {
+    let a = d.nodes[d.nodes[i].left]
+    let b = d.nodes[d.nodes[i].right]
+    let n = &mut d.nodes[i]
+    n.height = a.height.max(b.height) + 1
+    n.bytes = a.bytes + n.piece.size + b.bytes
+    n.breaks = a.breaks + n.piece.breaks + b.breaks
+}
+
+fn link_node(d: &mut PieceTable, parent: usize, left: bool, child: usize) {
+    if parent == 0 { d.root = child } else if left { d.nodes[parent].left = child } else { d.nodes[parent].right = child }
+    if child != 0 { d.nodes[child].parent = parent }
+}
+
+fn rotate_node(d: &mut PieceTable, i: usize, left: bool) -> usize {
+    let n = d.nodes[i]
+    let j = if left { n.right } else { n.left }
+    let middle = if left { d.nodes[j].left } else { d.nodes[j].right }
+    let was_left = d.nodes[n.parent].left == i
+    link_node(d, n.parent, was_left, j)
+    link_node(d, i, !left, middle)
+    link_node(d, j, left, i)
+    update_node(d, i)
+    update_node(d, j)
+    j
+}
+
+fn balance_nodes(d: &mut PieceTable, start: usize) {
+    var i = start
+    while i != 0 {
+        update_node(d, i)
+        let n = d.nodes[i]
+        let a = d.nodes[n.left]
+        let b = d.nodes[n.right]
+        if a.height > b.height + 1 {
+            if d.nodes[a.right].height > d.nodes[a.left].height { let _ = rotate_node(d, n.left, true) }
+            let _ = rotate_node(d, i, false)
+        } else if b.height > a.height + 1 {
+            if d.nodes[b.left].height > d.nodes[b.right].height { let _ = rotate_node(d, n.right, false) }
+            let _ = rotate_node(d, i, true)
+        }
+        i = n.parent
+    }
+}
+
+// Return the node containing byte at and its offset within the piece.
+fn locate_byte(d: &PieceTable, at: usize) -> (usize, usize) {
+    var k = at
+    var i = d.root
+    while i != 0 {
+        let n = &d.nodes[i]
+        let left = d.nodes[n.left].bytes
+        if k < left { i = n.left } else if k - left < n.piece.size { return (i, k - left) } else { k -= left + n.piece.size; i = n.right }
+    }
+    (0, 0)
+}
+
+fn first_node(d: &PieceTable, start: usize) -> usize {
+    var i = start
+    while d.nodes[i].left != 0 { i = d.nodes[i].left }
+    i
+}
+
+fn next_node(d: &PieceTable, start: usize) -> usize {
+    if d.nodes[start].right != 0 { return first_node(d, d.nodes[start].right) }
+    var i = start
+    var p = d.nodes[i].parent
+    while p != 0 && d.nodes[p].right == i { i = p; p = d.nodes[i].parent }
+    p
+}
+
+// Number of line feeds in p strictly before offset k.
+fn break_index(d: &PieceTable, p: Piece, k: usize) -> usize {
+    var a: usize = 0
+    var b = p.breaks
+    while a < b {
+        let mid = a + (b - a) / 2
+        if d.lf[p.first + mid] < p.start + k { a = mid + 1 } else { b = mid }
+    }
+    a
+}
+
+// Zero-based line containing at. The LF itself is on the preceding line.
+pub fn piece_line_of(d: &PieceTable, at: usize) -> usize {
+    var k = at
+    var line: usize = 0
+    var i = d.root
+    while i != 0 {
+        let n = &d.nodes[i]
+        let left = &d.nodes[n.left]
+        if k < left.bytes { i = n.left; continue }
+        k -= left.bytes
+        line += left.breaks
+        if k < n.piece.size { return line + break_index(d, n.piece, k) }
+        line += n.piece.breaks
+        k -= n.piece.size
+        i = n.right
+    }
+    line
+}
+
+// Select a line directly, clamping an out-of-range request to EOF.
+pub fn piece_line_start(d: &PieceTable, line: usize) -> usize {
+    if line == 0 { return 0 }
+    var k = line - 1
+    var at: usize = 0
+    var i = d.root
+    while i != 0 {
+        let n = &d.nodes[i]
+        let left = &d.nodes[n.left]
+        if k < left.breaks { i = n.left; continue }
+        k -= left.breaks
+        at += left.bytes
+        if k < n.piece.breaks { return at + (d.lf[n.piece.first + k] - n.piece.start) + 1 }
+        k -= n.piece.breaks
+        at += n.piece.size
+        i = n.right
+    }
+    at
+}
+
+// Stream any range (including the entire file for saving) without a
+// temporary copy. The callback may stop the walk on a write failure.
+pub fn piece_visit(d: &PieceTable, lo: usize, hi: usize, visit: fn(&[u8]) -> bool) -> bool {
+    if lo > hi || hi > piece_len(d) { return false }
+    let (start, offset) = locate_byte(d, lo)
+    var i = start
+    var skip = offset
+    var remaining = hi - lo
+    while remaining > 0 {
+        let p = d.nodes[i].piece
+        let n = remaining.min(p.size - skip)
+        let at = p.start + skip
+        if !visit(&d.source[at..at + n]) { return false }
+        remaining -= n
+        i = next_node(d, i)
+        skip = 0
+    }
+    true
+}
+
+pub fn piece_read(d: &PieceTable, lo: usize, hi: usize, out: &mut [u8; >..]) -> bool {
+    if lo > hi || hi > piece_len(d) || !out.try_reserve(hi - lo) { return false }
+    piece_visit(d, lo, hi, fn(s: &[u8]) -> bool { out.extend(s); true })
+}
+
+// Insert at an existing piece boundary, extending a sequential typing
+// run without creating a node for every keystroke.
+fn insert_piece(d: &mut PieceTable, at: usize, p: Piece, join: bool) {
+    if p.size == 0 { return }
+    var parent: usize = 0
+    var left = false
+    if at > 0 {
+        let (i, _) = locate_byte(d, at - 1)
+        let prev = d.nodes[i].piece
+        if join && prev.start + prev.size == p.start {
+            d.nodes[i].piece.size += p.size
+            d.nodes[i].piece.breaks += p.breaks
+            balance_nodes(d, i)
+            return
+        }
+        parent = i
+        if d.nodes[i].right != 0 { parent = first_node(d, d.nodes[i].right); left = true }
+    } else if d.root != 0 {
+        parent = first_node(d, d.root)
+        left = true
+    }
+    var node = d.free
+    if node == 0 {
+        node = d.nodes.len()
+        d.nodes.push(EMPTY_NODE)
+    } else { d.free = d.nodes[node].right }
+    d.count += 1
+    d.nodes[node] = PieceNode { piece: p, ..EMPTY_NODE }
+    link_node(d, parent, left, node)
+    balance_nodes(d, node)
+}
+
+fn split_piece(d: &mut PieceTable, at: usize) {
+    let (i, k) = locate_byte(d, at)
+    if k == 0 { return }
+    let p = d.nodes[i].piece
+    let lines = break_index(d, p, k)
+    d.nodes[i].piece.size = k
+    d.nodes[i].piece.breaks = lines
+    balance_nodes(d, i)
+    insert_piece(d, at, Piece { start: p.start + k, size: p.size - k, first: p.first + lines, breaks: p.breaks - lines }, false)
+}
+
+fn remove_node(d: &mut PieceTable, start: usize) {
+    var i = start
+    if d.nodes[i].left != 0 && d.nodes[i].right != 0 {
+        i = next_node(d, start)
+        d.nodes[start].piece = d.nodes[i].piece
+    }
+    let n = d.nodes[i]
+    let left = d.nodes[n.parent].left == i
+    link_node(d, n.parent, left, n.left.max(n.right))
+    d.nodes[i].right = d.free
+    d.free = i
+    d.count -= 1
+    balance_nodes(d, n.parent)
+}
+
+fn erase_pieces(d: &mut PieceTable, lo: usize, hi: usize, save: bool) {
+    split_piece(d, hi)
+    if hi == lo { return }
+    split_piece(d, lo)
+    var remaining = hi - lo
+    while remaining > 0 {
+        let (i, _) = locate_byte(d, lo)
+        let p = d.nodes[i].piece
+        if save { d.saved.push(p) }
+        remaining -= p.size
+        remove_node(d, i)
+    }
+}
+
+// Check room before changing the tree. Each splice can split two nodes
+// and add one new piece. A free node can be reused by an undo or redo.
+fn room_for_nodes(d: &mut PieceTable, n: usize) -> bool {
+    let used = d.count + 1
+    used + n <= d.nodes.len() || d.nodes.try_reserve(used + n - d.nodes.len())
+}
+
+// Load a new original. A failed reservation leaves the old document intact.
+pub fn piece_load(d: &mut PieceTable, s: &[u8]) -> bool {
+    let breaks = newlines(s) as usize
+    if !d.source.try_reserve(s.len().max(d.source.len()) - d.source.len()) ||
+        !d.lf.try_reserve(breaks.max(d.lf.len()) - d.lf.len()) { return false }
+    d.source.clear()
+    d.lf.clear()
+    d.nodes.clear()
+    d.saved.clear()
+    d.log.clear()
+    d.root = 0
+    d.free = 0
+    d.count = 0
+    d.pos = 0
+    d.original = s.len()
+    d.branch +%= 1
+    d.nodes.push(EMPTY_NODE)
+    let p = append_source(d, s)
+    insert_piece(d, 0, p, false)
+    true
+}
+
+pub fn piece_replace(d: &mut PieceTable, lo: usize, hi: usize, text: &[u8]) -> bool {
+    if lo > hi || hi > piece_len(d) || (lo == hi && text.len() == 0) { return false }
+    if !d.source.try_reserve(text.len()) || !d.lf.try_reserve(newlines(text) as usize) ||
+        !room_for_nodes(d, 3) || !d.log.try_reserve(1) { return false }
+    let (start, skip) = locate_byte(d, lo)
+    var remaining = hi - lo
+    var node = start
+    var count: usize = 0
+    while remaining > 0 {
+        let n = d.nodes[node].piece.size - if count == 0 { skip } else { 0 }
+        remaining -= remaining.min(n)
+        count += 1
+        node = next_node(d, node)
+    }
+    if !d.saved.try_reserve(count) { return false }
+    if d.nodes.len() == 0 { d.nodes.push(EMPTY_NODE) }
+    if d.pos < d.log.len() {
+        d.branch +%= 1
+        let keep = d.log[d.pos].first
+        while d.saved.len() > keep { let _ = d.saved.pop() }
+        while d.log.len() > d.pos { let _ = d.log.pop() }
+    }
+    let p = append_source(d, text)
+    let first = d.saved.len()
+    erase_pieces(d, lo, hi, true)
+    insert_piece(d, lo, p, true)
+    d.log.push(Splice { at: lo, removed: hi - lo, inserted: p, first: first, count: count })
+    d.pos += 1
+    true
+}
+
+// Return the new caret position on success.
+pub fn piece_undo(d: &mut PieceTable) -> Option<usize> {
+    if d.pos == 0 { return None }
+    let edit = d.log[d.pos - 1]
+    if !room_for_nodes(d, edit.count + 2) { return None }
+    erase_pieces(d, edit.at, edit.at + edit.inserted.size, false)
+    var at = edit.at
+    for i in edit.first..edit.first + edit.count {
+        let p = d.saved[i]
+        insert_piece(d, at, p, true)
+        at += p.size
+    }
+    d.pos -= 1
+    Some(at)
+}
+
+pub fn piece_redo(d: &mut PieceTable) -> Option<usize> {
+    if d.pos == d.log.len() || !room_for_nodes(d, 3) { return None }
+    let edit = d.log[d.pos]
+    erase_pieces(d, edit.at, edit.at + edit.removed, false)
+    insert_piece(d, edit.at, edit.inserted, true)
+    d.pos += 1
+    Some(edit.at + edit.inserted.size)
+}

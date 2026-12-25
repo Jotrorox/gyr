@@ -1,0 +1,73 @@
+// COLR v0: a base glyph names a sequence of outlines. Palette entries
+// are BGRA. Palette index 0xffff inherits the surrounding text colour.
+use std.bytes
+use gfx.font
+
+pub enum Error { InvalidFont, OutOfMemory, TooLarge }
+
+pub const LAYERS_MAX: usize = 1024
+
+pub struct Layer {
+    pub glyph: u32,
+    pub palette: u16,
+    pub rgb: u32,
+    pub alpha: u8,
+}
+
+fn palette_offset(p: &[u8], index: usize) -> Result<usize, Error> {
+    if p.len() < 14 || bytes.get_u16be(p, 4) == 0 || index >= bytes.get_u16be(p, 2) as usize {
+        return Err(Error.InvalidFont)
+    }
+    let i = bytes.get_u16be(p, 12) as usize + index
+    let at = bytes.get_u32be(p, 8) as usize + 4 * i
+    if i >= bytes.get_u16be(p, 6) as usize || at + 4 > p.len() { return Err(Error.InvalidFont) }
+    Ok(at)
+}
+
+// Validate the full list before emitting any part of a coloured glyph.
+// Both COLR versions can carry these v0 compatibility records.
+pub fn layers(face: &font.Font, gid: u32, out: &mut [Layer; ..LAYERS_MAX]) -> Result<(), Error> {
+    out.clear()
+    let d = font.table(face, 0x434F4C52)
+    let p = font.table(face, 0x4350414C)
+    if d.len() != 0 {
+        if d.len() < 14 || bytes.get_u16be(d, 0) > 1 { return Err(Error.InvalidFont) }
+        let base = bytes.get_u32be(d, 4) as usize
+        var hi = bytes.get_u16be(d, 2) as usize
+        if base + 6 * hi > d.len() { return Err(Error.InvalidFont) }
+        var lo: usize = 0
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let r = base + 6 * mid
+            let g = bytes.get_u16be(d, r) as u32
+            if g < gid {
+                lo = mid + 1
+            } else if g > gid {
+                hi = mid
+            } else {
+                let first = bytes.get_u16be(d, r + 2) as usize
+                let count = bytes.get_u16be(d, r + 4) as usize
+                let start = bytes.get_u32be(d, 8) as usize + 4 * first
+                if count == 0 || first + count > bytes.get_u16be(d, 12) as usize ||
+                    start + count * 4 > d.len() { return Err(Error.InvalidFont) }
+                if count > LAYERS_MAX { return Err(Error.TooLarge) }
+                for k in 0..count {
+                    let at = start + 4 * k
+                    let g = bytes.get_u16be(d, at) as u32
+                    if g >= face.num_glyphs { return Err(Error.InvalidFont) }
+                    let index = bytes.get_u16be(d, at + 2)
+                    var rgb: u32 = 0
+                    var alpha: u8 = 255
+                    if index != 65535 {
+                        let j = palette_offset(p, index as usize)?
+                        rgb = (p[j + 2] as u32 << 16) | (p[j + 1] as u32 << 8) | p[j] as u32
+                        alpha = p[j + 3]
+                    }
+                    let _ = out.push(Layer { glyph: g, palette: index, rgb: rgb, alpha: alpha })
+                }
+                return Ok(())
+            }
+        }
+    }
+    Ok(())
+}

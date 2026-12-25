@@ -1,0 +1,61 @@
+// Core Text supplies the user's UI and fixed-pitch fonts, and its
+// language-aware substitution for an actual Unicode scalar. Only the
+// URL crosses into the renderer. Gyr reads and shapes the font bytes.
+use hal.host
+use std.str.utf8
+
+struct FontRange c { location: usize, length: usize }
+
+extern "C" {
+    fn CTFontCreateUIFontForLanguage(role: u32, size: f64, language: usize) -> usize
+    fn CTFontCreateForString(base: usize, text: usize, range: FontRange) -> usize
+    fn CTFontCopyAttribute(face: usize, key_name: usize) -> usize
+    fn CFURLGetFileSystemRepresentation(url: usize, resolve: u8, buffer: usize, size: usize) -> u8
+    fn CFStringCreateWithBytes(allocator: usize, bytes: usize, len: usize, encoding: u32, external: u8) -> usize
+    fn CFRelease(obj: usize)
+    fn dlsym(handle: isize, name: usize) -> usize
+}
+
+fn for_char(base: usize, cp: u32) -> usize {
+    var bytes: [u8; 4] = [0; 4]
+    let n = utf8.encode(cp, &mut bytes).unwrap_or(0)
+    if n == 0 { return 0 }
+    let text = CFStringCreateWithBytes(0, host.addr(&bytes), n, 0x0800_0100, 0)
+    if text == 0 { return 0 }
+    let range = FontRange { location: 0, length: if cp > 65535 { 2 } else { 1 } }
+    let f = CTFontCreateForString(base, text, range)
+    CFRelease(text)
+    f
+}
+
+fn native(request: Request) -> Option<Match> {
+    let key = dlsym(-2, host.addr("kCTFontURLAttribute\0"))
+    if key == 0 { return None }
+    let role: u32 = if request == Request.Mono { 1 } else { 2 }
+    let base = CTFontCreateUIFontForLanguage(role, 14.0, 0)
+    if base == 0 { return None }
+    let f = match request {
+        Request.ColorEmoji => for_char(base, 0x1F600),
+        Request.Character(cp) => for_char(base, cp),
+        _ => base,
+    }
+    if request != Request.Text && request != Request.Mono { CFRelease(base) }
+    if f == 0 { return None }
+    let url = CTFontCopyAttribute(f, host.mem_word(key))
+    CFRelease(f)
+    if url == 0 { return None }
+    var path: [u8; 1024] = [0; 1024]
+    let ok = CFURLGetFileSystemRepresentation(url, 1, host.addr(&path), path.len())
+    CFRelease(url)
+    if ok == 0 { return None }
+    var n: usize = 0
+    while n < path.len() && path[n] != 0 { n += 1 }
+    candidate(&path[0..n], request, None)
+}
+
+pub fn discover(request: Request) -> Option<Match> {
+    if let Some(m) = native(request) { return Some(m) }
+    if let Some(m) = under("HOME", "/Library/Fonts", request) { return Some(m) }
+    if let Some(m) = discover_in("/Library/Fonts", request) { return Some(m) }
+    discover_in("/System/Library/Fonts", request)
+}

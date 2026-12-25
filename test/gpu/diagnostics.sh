@@ -34,6 +34,9 @@ run_gyr gpu info --shader-engine "$engine" || fail "cannot query capabilities"
 grep -q "^backend: .*($engine" "$tmp/out" || fail "wrong backend"
 grep -q '^device: .' "$tmp/out" || fail "missing device name"
 grep -q '^texture formats:.* U8x4' "$tmp/out" || fail "missing texture format"
+if [ "$engine" = spirv ]; then
+	grep -Eq '^type: (integrated|discrete|virtual|cpu|other) Vulkan: [1-9][0-9]*\.[0-9]+\.[0-9]+ driver id: [0-9]+' "$tmp/out" || fail "missing adapter class, API or driver id"
+fi
 if [ "$engine" != cpu_lanes ]; then
 	grep -q '^sample counts: 1' "$tmp/out" || fail "missing sample counts"
 fi

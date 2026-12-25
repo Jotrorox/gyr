@@ -37,7 +37,7 @@ pub const HOST: Host = Host {
 // The shared libraries [c] shared names by a short name (docs/host.md
 // §19.1): their sonames, as glibc installs them; musl's loader takes the
 // same names for its one libc.
-pub const LIBS: [SharedLib; 10] = [
+pub const LIBS: [SharedLib; 13] = [
     SharedLib { name: "c", file: "libc.so.6" },
     SharedLib { name: "m", file: "libm.so.6" },
     SharedLib { name: "dl", file: "libdl.so.2" },
@@ -46,14 +46,19 @@ pub const LIBS: [SharedLib; 10] = [
     SharedLib { name: "z", file: "libz.so.1" },
     SharedLib { name: "vulkan", file: "libvulkan.so.1" },
     SharedLib { name: "SDL3", file: "libSDL3.so.0" },
+    SharedLib { name: "xcb", file: "libxcb.so.1" },
+    SharedLib { name: "wayland", file: "libwayland-client.so.0" },
     SharedLib { name: "secret", file: "libsecret-1.so.0" },
+    SharedLib { name: "dbus", file: "libdbus-1.so.3" },
     SharedLib { name: "glib", file: "libglib-2.0.so.0" },
 ]
 
 // Keep pure win.Queue and key operations independent of the desktop.
-pub const MODULE_LIBS: [ModuleLibs; 2] = [
+pub const MODULE_LIBS: [ModuleLibs; 4] = [
     ModuleLibs { module: "os.keychain", libs: "secret glib" },
+    ModuleLibs { module: "win.atspi", libs: "dbus" },
     ModuleLibs { module: "win.sdl", libs: "SDL3" },
+    ModuleLibs { module: "win.drag", libs: "xcb wayland dl SDL3" },
 ]
 
 // The GPU engines (docs/shader.md §11.1): Vulkan, through the system's

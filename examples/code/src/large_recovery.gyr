@@ -1,0 +1,314 @@
+// Indexed documents use the workspace's checkpoint timer and close policy.
+// Each process holds a private lock independent of the snapshot's inode.
+// A crash leaves a discoverable snapshot even if the source was deleted.
+use bytes
+use config
+use gui.editor
+use math.crc32c
+use os.dir
+use os.file
+use os.path
+use os.sys
+use os.temp
+use recovery
+use str
+use str.utf8
+use win
+
+const LARGE_SESSION = "indexed-session.bin"
+const LARGE_HEADER: usize = 104
+const GCI1: u32 = 0x31494347
+const GCI2: u32 = 0x32494347
+
+// The header and path have an independent checksum so startup can find the
+// right document without reading the full text of every crashed editor.
+// A clean session stores only these two fields. A draft also has the
+// original, insertions and undo log (GCI2), or just the current text
+// (GCI1). Both draft formats end with a checksum of the entire body.
+struct LargeRecord {
+    header: [u8; LARGE_HEADER],
+    name: [u8; ..4096],
+}
+
+fn large_record_header(name: &[u8], doc: &LargeDoc, view: &editor.State, draft: bool) -> [u8; LARGE_HEADER] {
+    var b: [u8; LARGE_HEADER] = [0; LARGE_HEADER]
+    bytes.set_u32le(&mut b, 0, if draft { GCI2 } else { GCI1 })
+    bytes.set_u32le(&mut b, 4, name.len() as u32)
+    bytes.set_u64le(&mut b, 8, editor.piece_len(&doc.pieces) as u64)
+    bytes.set_u64le(&mut b, 16, doc.disk_size)
+    bytes.set_u64le(&mut b, 24, doc.disk_mtime)
+    // Discard can leave the caret in the middle of a character on disk,
+    // even if the discarded edits did not change the document's length.
+    if draft || !doc.dirty {
+        bytes.set_u64le(&mut b, 32, view.caret as u64)
+        bytes.set_u64le(&mut b, 40, view.anchor as u64)
+        bytes.set_u64le(&mut b, 48, view.scroll_y.max(0.0) as u64)
+        bytes.set_u64le(&mut b, 56, view.scroll_x.max(0.0) as u64)
+        b[98] = if view.trailing { 1 } else { 0 }
+        b[99] = if view.anchor_trailing { 1 } else { 0 }
+    }
+    for i in 0..32 { b[64 + i] = doc.digest[i] }
+    b[96] = if draft { 1 } else { 0 }
+    b[97] = if doc.crlf { 1 } else { 0 }
+    let crc = crc32c.update(crc32c.update(0xFFFF_FFFF, &b[0..100]), name)
+    bytes.set_u32le(&mut b, 100, crc)
+    b
+}
+
+fn large_read_header(f: &mut file.File, draft: bool) -> Option<LargeRecord> {
+    var b: [u8; LARGE_HEADER] = [0; LARGE_HEADER]
+    if file.read_all(f, &mut b).unwrap_or(0) != LARGE_HEADER { return None }
+    let version = bytes.get_u32le(&b, 0)
+    if version != GCI1 && !(draft && version == GCI2) { return None }
+    let n = bytes.get_u32le(&b, 4) as usize
+    let size = bytes.get_u64le(&b, 8)
+    if n == 0 || n > 4096 || size >= INDEXED_FILE_LIMIT || bytes.get_u64le(&b, 16) >= INDEXED_FILE_LIMIT { return None }
+    if bytes.get_u64le(&b, 32) > size || bytes.get_u64le(&b, 40) > size { return None }
+    if (b[96] == 1) != draft || b[96] > 1 || b[97] > 1 || b[98] > 1 || b[99] > 1 { return None }
+    let prefix = (LARGE_HEADER + n) as u64
+    let total = file.size(f).unwrap_or(0)
+    if version == GCI2 {
+        if total < prefix + size + 16 || total >= prefix + INDEXED_FILE_LIMIT + 4 { return None }
+    } else if total != prefix + (if draft { size + 4 } else { 0 }) { return None }
+    var buf: [u8; 4096] = [0; 4096]
+    if file.read_all(f, &mut buf[0..n]).unwrap_or(0) != n { return None }
+    let name = &buf[0..n]
+    if !path.is_abs(name) || crc32c.update(crc32c.update(0xFFFF_FFFF, &b[0..100]), name) != bytes.get_u32le(&b, 100) { return None }
+    var record = LargeRecord { header: b, name: [] }
+    for c in name {
+        if c == 0 { return None }
+        let _ = record.name.push(c)
+    }
+    Some(record)
+}
+
+fn large_inspect(filename: &[u8], draft: bool) -> Option<LargeRecord> {
+    if !file.is_file(filename) || file.is_link(filename) { return None }
+    var f = match file.open(filename) { Ok(f) => f, Err(_) => return None }
+    let record = large_read_header(&mut f, draft)
+    let _ = file.close(f)
+    record
+}
+
+fn large_restore_view(view: &mut editor.State, record: &LargeRecord) {
+    view.caret = bytes.get_u64le(&record.header, 32) as usize
+    view.anchor = bytes.get_u64le(&record.header, 40) as usize
+    view.scroll_y = bytes.get_u64le(&record.header, 48) as f32
+    view.scroll_x = bytes.get_u64le(&record.header, 56) as f32
+    view.trailing = record.header[98] != 0
+    view.anchor_trailing = record.header[99] != 0
+}
+
+// Release the input buffer before copying the verified table to the
+// live document. Even a damaged redo tail must leave the old table intact.
+fn large_read_body(f: &mut file.File, record: &LargeRecord, staging: &mut editor.PieceTable) -> bool {
+    let total = file.size(f).unwrap_or(0)
+    let overhead = (LARGE_HEADER + record.name.len() + 4) as u64
+    if total < overhead || total - overhead >= INDEXED_FILE_LIMIT { return false }
+    let size = (total - overhead) as usize
+    var buf: [u8; >..] = []
+    if !buf.try_reserve(size) { return false }
+    var block: [u8; 32768] = [0; 32768]
+    while buf.len() < size {
+        let n = (size - buf.len()).min(block.len())
+        if file.read_all(f, &mut block[0..n]).unwrap_or(0) != n { return false }
+        buf.extend(&block[0..n])
+    }
+    var tail: [u8; 4] = [0; 4]
+    if file.read_all(f, &mut tail).unwrap_or(0) != 4 || bytes.get_u32le(&tail, 0) != crc32c.update(0xFFFF_FFFF, &buf) { return false }
+    if bytes.get_u32le(&record.header, 0) == GCI2 {
+        if !editor.piece_replay(staging, &buf) { return false }
+    } else if !utf8.valid(&buf) || !editor.piece_load(staging, &buf) { return false }
+    editor.piece_len(staging) as u64 == bytes.get_u64le(&record.header, 8) &&
+        editor.piece_boundary(staging, bytes.get_u64le(&record.header, 32) as usize) &&
+        editor.piece_boundary(staging, bytes.get_u64le(&record.header, 40) as usize)
+}
+
+fn large_read_draft(f: &mut file.File, name: &[u8], doc: &mut LargeDoc, view: &mut editor.State) -> bool {
+    let record = match large_read_header(f, true) { Some(r) => r, None => return false }
+    if !str.eq(name, &record.name) { return false }
+    var staging = editor.piece_table()
+    if !large_read_body(f, &record, &mut staging) || !editor.piece_assign(&mut doc.pieces, &staging) { return false }
+    for i in 0..32 { doc.digest[i] = record.header[64 + i] }
+    doc.disk_size = bytes.get_u64le(&record.header, 16)
+    doc.disk_mtime = bytes.get_u64le(&record.header, 24)
+    doc.crlf = record.header[97] != 0
+    doc.dirty = true
+    doc.status = LargeStatus.Restored
+    large_restore_view(view, &record)
+    true
+}
+
+// Reserve a random lock name atomically, then publish only to its own
+// .gci file. Parallel sessions and postponed drafts never share a slot.
+fn large_new_lock(log: &mut recovery.Log, directory: &[u8]) -> Option<file.File> {
+    if directory.len() == 0 || directory.len() > 990 { return None }
+    var filename: [u8; >..<] = []
+    let lock = match temp.create_file_in(directory, "indexed-", &mut filename) { Ok(f) => f, Err(_) => return None }
+    if !file.try_lock(&lock).unwrap_or(false) {
+        let _ = file.close(lock)
+        let _ = file.remove(&filename)
+        return None
+    }
+    filename.extend(".gci")
+    if file.exists(&filename) { let _ = file.close(lock); return None }
+    copy_to(&mut log.path, &filename)
+    Some(lock)
+}
+
+fn large_lock(filename: &[u8]) -> Option<file.File> {
+    if filename.len() <= 4 || !str.ends_with(filename, ".gci") { return None }
+    let lockname = &filename[0..filename.len() - 4]
+    if file.is_link(lockname) { return None }
+    if let Ok(lock) = file.open_with(lockname, sys.O_RDWR | sys.O_CREAT, 0x180) {
+        if file.try_lock(&lock).unwrap_or(false) && file.is_file(filename) { return Some(lock) }
+        let _ = file.close(lock)
+    }
+    None
+}
+
+// Another editor can save or change the document between discovery and
+// acquiring the lock. Only offer Restore or Discard for the matching path.
+fn large_claim(log: &mut recovery.Log, name: &[u8]) -> Option<file.File> {
+    if let Some(lock) = large_lock(&log.path) {
+        if let Some(record) = large_inspect(&log.path, true) {
+            if str.eq(name, &record.name) { return Some(lock) }
+        }
+        let _ = file.close(lock)
+    }
+    log.path.clear()
+    None
+}
+
+fn large_unlock(log: &recovery.Log, lock: Option<file.File>) {
+    recovery.release(lock)
+    if log.path.len() > 4 && !file.exists(&log.path) { let _ = file.remove(&log.path[0..log.path.len() - 4]) }
+}
+
+// Pick the newest matching unlocked snapshot. Looking at the header does
+// not allocate or read the document contents. Recheck after taking ownership.
+fn large_find(directory: &[u8], requested: &[u8], log: &mut recovery.Log, out: &mut [u8; >..<]) -> bool {
+    if directory.len() == 0 || directory.len() > 990 { return false }
+    var d = match dir.open(directory) { Ok(d) => d, Err(_) => return false }
+    var newest: u64 = 0
+    var buf: [u8; 256] = [0; 256]
+    while let Ok(Some(entry)) = dir.next(&mut d, &mut buf) {
+        let leaf = &buf[0..entry.len]
+        if leaf.len() != 24 || !str.starts_with(leaf, "indexed-") || !str.ends_with(leaf, ".gci") { continue }
+        var filename: [u8; >..] = []
+        path.join(&mut filename, directory, leaf)
+        let stamp = match file.lstat(&filename) { Ok(m) => m, Err(_) => continue }
+        if stamp.kind != file.Kind.File || stamp.mtime < newest { continue }
+        if let Some(lock) = large_lock(&filename) {
+            if let Some(record) = large_inspect(&filename, true) {
+                if requested.len() == 0 || str.eq(&record.name, requested) {
+                    copy_to(&mut log.path, &filename)
+                    out.clear()
+                    out.extend(&record.name)
+                    newest = stamp.mtime
+                }
+            }
+            let _ = file.close(lock)
+        }
+    }
+    let _ = dir.close(d)
+    log.path.len() != 0
+}
+
+fn large_remember(directory: &[u8], name: &[u8], doc: &LargeDoc, view: &editor.State) -> bool {
+    if directory.len() == 0 || !path.is_abs(name) || name.len() > 4096 { return false }
+    var marker: [u8; >..] = []
+    path.join(&mut marker, directory, LARGE_SESSION)
+    var data: [u8; >..] = []
+    data.extend(&large_record_header(name, doc, view, false))
+    data.extend(name)
+    file.write_atomic_mode(&marker, &data, 0x180).is_ok()
+}
+
+fn large_last(directory: &[u8]) -> Option<LargeRecord> {
+    if directory.len() == 0 { return None }
+    var marker: [u8; >..] = []
+    path.join(&mut marker, directory, LARGE_SESSION)
+    large_inspect(&marker, false)
+}
+
+fn large_session_view(directory: &[u8], name: &[u8], doc: &LargeDoc, view: &mut editor.State) {
+    if let Some(record) = large_last(directory) {
+        if str.eq(&record.name, name) && bytes.get_u64le(&record.header, 8) == editor.piece_len(&doc.pieces) as u64 && str.eq(&record.header[64..96], &doc.digest) {
+            large_restore_view(view, &record)
+        }
+    }
+}
+
+fn large_resume_from(directory: &[u8], out: &mut [u8; >..]) -> bool {
+    var found = recovery.log_state()
+    var name: [u8; >..<] = []
+    if large_find(directory, "", &mut found, &mut name) {
+        out.extend(&name)
+        return true
+    }
+    if let Some(record) = large_last(directory) {
+        if file.is_file(&record.name) {
+            out.extend(&record.name)
+            return true
+        }
+    }
+    false
+}
+
+fn large_resume(out: &mut [u8; >..]) -> bool {
+    var directory: [u8; ..1024] = []
+    config.config_dir(&mut directory) && large_resume_from(&directory, out)
+}
+
+// Prefer an exact original path before following links. If a link has
+// replaced the original, Save must still see that change. A missing leaf
+// can be made absolute through its parent for explicit relative opens.
+fn large_lookup(directory: &[u8], requested: &[u8], log: &mut recovery.Log, name: &mut [u8; >..<]) -> bool {
+    if requested.len() == 0 { return false }
+    if path.is_abs(requested) && large_find(directory, requested, log, name) { return true }
+    if path.canonicalize(name, requested).is_err() {
+        var parent: [u8; >..] = []
+        let base = path.dirname(requested)
+        if path.canonicalize(&mut parent, if base.len() == 0 { "." } else { base }).is_ok() {
+            path.join(name, &parent, path.basename(requested))
+        } else if path.is_abs(requested) { name.extend(requested) }
+    }
+    if name.len() == 0 || str.eq(name, requested) { return false }
+    var found: [u8; >..<] = []
+    large_find(directory, name, log, &mut found)
+}
+
+fn large_pending(requested: &[u8]) -> bool {
+    var directory: [u8; ..1024] = []
+    var name: [u8; >..<] = []
+    var log = recovery.log_state()
+    config.config_dir(&mut directory) && large_lookup(&directory, requested, &mut log, &mut name)
+}
+
+fn large_forget_session() {
+    var directory: [u8; ..1024] = []
+    if config.config_dir(&mut directory) {
+        var marker: [u8; >..] = []
+        path.join(&mut marker, &directory, LARGE_SESSION)
+        let _ = file.remove(&marker)
+    }
+}
+
+// Cancelling or failing a restore detaches this snapshot. No future
+// checkpoint or clean shutdown may overwrite or remove it.
+fn large_recover_choice(log: &mut recovery.Log, name: &[u8], doc: &mut LargeDoc, view: &mut editor.State, choice: win.Answer) -> bool {
+    if !recovery.resolve(log, choice) { return false }
+    if let Ok(f) = file.open(&log.path) {
+        var source = f
+        let restored = large_read_draft(&mut source, name, doc, view)
+        let _ = file.close(source)
+        if restored {
+            log.dirty = 1
+            log.gen = view.gen
+            return true
+        }
+    }
+    log.path.clear()
+    false
+}

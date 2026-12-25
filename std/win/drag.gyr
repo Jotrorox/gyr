@@ -1,0 +1,9 @@
+pub fn drag_enable(w: &Window) -> bool {
+    let _ = w
+    false
+}
+
+pub fn drag_files(w: &Window, paths: &[&[u8]]) -> bool {
+    let _ = (w, paths)
+    false
+}

@@ -1,0 +1,129 @@
+// D-Bus introspection for the methods the provider actually implements.
+// In particular, component coordinates use u but text offsets use i.
+use win.atspi as db
+use str
+
+fn spi_method(xml: &mut [u8; >..], name: &[u8], inputs: &[u8], outputs: &[u8]) {
+    xml.extend("<method name='")
+    xml.extend(name)
+    xml.extend("'>")
+    for kind in inputs {
+        xml.extend("<arg direction='in' type='")
+        xml.push(kind)
+        xml.extend("'/>")
+    }
+    var out = str.split(outputs, b' ')
+    while let Some(kind) = str.next(&mut out) {
+        if kind.len() == 0 { continue }
+        xml.extend("<arg direction='out' type='")
+        xml.extend(kind)
+        xml.extend("'/>")
+    }
+    xml.extend("</method>")
+}
+
+fn spi_props(iface: &[u8]) -> &flash [u8] {
+    if str.eq(iface, SPI_ACCESS) { return "Name:s Description:s Parent:(so) ChildCount:i Locale:s AccessibleId:s HelpText:s" }
+    if str.eq(iface, SPI_APP) { return "ToolkitName:s Version:s AtspiVersion:s Id:i" }
+    if str.eq(iface, SPI_TEXT) { return "CharacterCount:i CaretOffset:i" }
+    if str.eq(iface, SPI_ACTION) { return "NActions:i" }
+    if str.eq(iface, SPI_VALUE) { return "MinimumValue:d MaximumValue:d MinimumIncrement:d CurrentValue:d Text:s" }
+    ""
+}
+
+fn spi_get_all(node: SpiNode, iface: &[u8], out: &mut db.Iter) -> bool {
+    if !spi_supports(node, iface) { return false }
+    var list = db.begin(out, b'a', "{sv}\0")
+    var props = str.split(spi_props(iface), b' ')
+    while let Some(pair) = str.next(&mut props) {
+        if let Some((name, _)) = str.split_once(pair, b':') {
+            var entry = db.begin(&mut list, b'e', "")
+            db.string(&mut entry, name)
+            let _ = spi_get(node, iface, name, &mut entry)
+            db.end(&mut list, &mut entry)
+        }
+    }
+    db.end(out, &mut list)
+    true
+}
+
+fn spi_describe(node: SpiNode, iface: &[u8], xml: &mut [u8; >..]) {
+    if !spi_supports(node, iface) { return }
+    xml.extend("<interface name='")
+    xml.extend(iface)
+    xml.extend("'>")
+    var props = str.split(spi_props(iface), b' ')
+    while let Some(pair) = str.next(&mut props) {
+        if let Some((name, kind)) = str.split_once(pair, b':') {
+            xml.extend("<property name='")
+            xml.extend(name)
+            xml.extend("' type='")
+            xml.extend(kind)
+            let writable = str.eq(name, "Id") || (str.eq(name, "CurrentValue") && TREES[node.s].items[node.k].role == AccessRole.Slider)
+            xml.extend(if writable { "' access='readwrite'/>" } else { "' access='read'/>" })
+        }
+    }
+    if str.eq(iface, SPI_ACCESS) {
+        spi_method(xml, "GetChildAtIndex", "i", "(so)")
+        spi_method(xml, "GetChildren", "", "a(so)")
+        spi_method(xml, "GetIndexInParent", "", "i")
+        spi_method(xml, "GetRole", "", "u")
+        spi_method(xml, "GetRoleName", "", "s")
+        spi_method(xml, "GetLocalizedRoleName", "", "s")
+        spi_method(xml, "GetState", "", "au")
+        spi_method(xml, "GetAttributes", "", "a{ss}")
+        spi_method(xml, "GetRelationSet", "", "a(ua(so))")
+        spi_method(xml, "GetApplication", "", "(so)")
+        spi_method(xml, "GetInterfaces", "", "as")
+    } else if str.eq(iface, SPI_APP) {
+        spi_method(xml, "GetApplicationBusAddress", "", "s")
+    } else if str.eq(iface, SPI_COMPONENT) {
+        spi_method(xml, "Contains", "iiu", "b")
+        spi_method(xml, "GetAccessibleAtPoint", "iiu", "(so)")
+        spi_method(xml, "GetExtents", "u", "(iiii)")
+        spi_method(xml, "GetPosition", "u", "i i")
+        spi_method(xml, "GetSize", "", "i i")
+        spi_method(xml, "GrabFocus", "", "b")
+    } else if str.eq(iface, SPI_ACTION) {
+        spi_method(xml, "GetActions", "", "a(sss)")
+        spi_method(xml, "GetName", "i", "s")
+        spi_method(xml, "GetLocalizedName", "i", "s")
+        spi_method(xml, "GetDescription", "i", "s")
+        spi_method(xml, "GetKeyBinding", "i", "s")
+        spi_method(xml, "DoAction", "i", "b")
+    } else if str.eq(iface, SPI_TEXT) {
+        spi_method(xml, "GetText", "ii", "s")
+        spi_method(xml, "GetStringAtOffset", "iu", "s i i")
+        spi_method(xml, "SetCaretOffset", "i", "b")
+        spi_method(xml, "GetNSelections", "", "i")
+        spi_method(xml, "GetSelection", "i", "i i")
+        spi_method(xml, "AddSelection", "ii", "b")
+        spi_method(xml, "RemoveSelection", "i", "b")
+        spi_method(xml, "SetSelection", "iii", "b")
+    } else if str.eq(iface, SPI_EDIT) {
+        spi_method(xml, "SetTextContents", "s", "b")
+        spi_method(xml, "InsertText", "isi", "b")
+        spi_method(xml, "DeleteText", "ii", "b")
+    }
+    xml.extend("</interface>")
+}
+
+fn spi_introspect(node: SpiNode, out: &mut db.Iter) {
+    var xml: [u8; >..] = []
+    xml.extend("<node><interface name='org.freedesktop.DBus.Introspectable'>")
+    spi_method(&mut xml, "Introspect", "", "s")
+    xml.extend("</interface><interface name='org.freedesktop.DBus.Properties'>")
+    spi_method(&mut xml, "Get", "ss", "v")
+    spi_method(&mut xml, "GetAll", "s", "a{sv}")
+    spi_method(&mut xml, "Set", "ssv", "")
+    xml.extend("</interface>")
+    spi_describe(node, SPI_ACCESS, &mut xml)
+    spi_describe(node, SPI_APP, &mut xml)
+    spi_describe(node, SPI_COMPONENT, &mut xml)
+    spi_describe(node, SPI_ACTION, &mut xml)
+    spi_describe(node, SPI_TEXT, &mut xml)
+    spi_describe(node, SPI_EDIT, &mut xml)
+    spi_describe(node, SPI_VALUE, &mut xml)
+    xml.extend("</node>")
+    db.string(out, &xml)
+}

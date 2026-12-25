@@ -1,0 +1,7 @@
+// macOS and Windows own their application menu bars.
+use win
+
+fn native_menu(w: &win.Window) -> bool { let _ = w; false }
+
+pub fn application_menu(ui: &mut Ui, native: bool = false) { let _ = (ui, native) }
+pub fn application_menu_event(ui: &Ui) -> Option<win.Event> { let _ = ui; None }

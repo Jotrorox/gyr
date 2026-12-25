@@ -142,6 +142,8 @@ Upload the buffer once with `gpu.fill` into a matching U8x4 texture. Draw each s
 
 ## Text fallback
 
+See [desktop text](desktop-text.md) for system font discovery, mapped fallback faces, color glyphs and script-specific shaping.
+
 `gfx.shape.line_fonts(&faces, size, bytes, direction, &mut run)` shapes text with an ordered list such as `let faces: [&font.Font; 3] = [&body, &symbols, &cjk]`. It returns the width. Each glyph's `face` indexes that list. `gfx.text_fonts(&mut r, &faces, size, x, baseline, bytes, color)` shapes and renders and returns the ending pen position. Both functions return `None` if the list is empty or longer than 256 faces. Missing glyphs use the primary face's missing glyph. Latin, Hebrew and Arabic substitutions are selected per contiguous script and face. Variation selectors stay with the preceding character without selecting alternate glyph variants.
 
 ## Blur and composition

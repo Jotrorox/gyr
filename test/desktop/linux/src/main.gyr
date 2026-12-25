@@ -5,11 +5,20 @@ use audio
 use audio.record
 use fmt
 use gfx
+use gfx.font
+use gfx.testfont
+use gui
+use gui.draw
+use gui.test as gt
 use gpu
 use hal.host
 use win
 use win.sdl
 use os.clock
+use os.file
+use os.process
+use os.wake
+use hal.timer
 
 extern "C" {
     fn SDL_GetCurrentAudioDriver() -> usize
@@ -74,9 +83,17 @@ fn key_test(w: &mut win.Window) {
     // A matched press delivers only Menu. Unbound Ctrl-Shift-F stays a key.
     var cmd = win.NO_MODS
     cmd.cmd = true
+    // A rejected registration must never reserve its accelerator.
+    win.menu_add("Find", "", "f", cmd, 999)
+    assert(win.dropped_menu_entries() == 1)
     win.menu_add("Find", "Find...", "f", cmd, 5)
+    win.menu_add("Find", "Duplicate", "f", cmd, 6)
+    assert(win.menu_entry(win.menu_entries() - 1).unwrap().shortcut.len() == 0)
     e.words[3] = 9 | (b'f' as u64) << 32
     e.words[4] = 0x0001_0000_0040
+    assert(sdl.SDL_PushEvent(&mut e))
+    // Holding down a menu accelerator invokes its command only once.
+    e.words[4] = 0x0101_0000_0040
     assert(sdl.SDL_PushEvent(&mut e))
     e.words[4] = 0x0001_0000_0041
     assert(sdl.SDL_PushEvent(&mut e))
@@ -93,6 +110,63 @@ fn key_test(w: &mut win.Window) {
         }
     }
     assert(menus == 1 && keys == 1)
+}
+
+// A menu registered through win is visible through draw.begin and posts
+// the same command as the keyboard. An item without a shortcut still works.
+async fn menu_test(w: &mut win.Window, r: &mut gfx.Renderer) {
+    var ui = gui.new()
+    var h = gui.host(w)
+    var data: [u8; >..] = []
+    testfont.ttc(&mut data)
+    let f = font.parse(&data, 0).unwrap()
+    assert(win.menu_groups() == 0)
+    var cmd = win.NO_MODS
+    cmd.cmd = true
+    win.menu_add("File", "Open", "o", cmd, 100)
+    win.menu_add("View", "Zoom", "", win.NO_MODS, 101)
+    win.menu_add_separator("File")
+    win.menu_add("File", "Settings", "", win.NO_MODS, 102)
+    assert(win.menu_groups() == 2 && win.menu_entries() == 4 && win.dropped_menu_entries() == 0)
+    // The same layout omits the fallback while the desktop owns the bar.
+    h.native_menu = true
+    draw.begin(&mut ui, r, &h, &f)
+    let full = gui.fill_col(&mut ui, 0.0)
+    gui.end_of(&mut ui, full)
+    gui.arrange(&mut ui)
+    let (_, top, _, _) = gui.rect(&ui, full)
+    assert(top == 0.0 && gt.find(&ui, "File") == 0)
+    draw.render(&ui, r)
+    gfx.end(r)
+    await gpu.present(gfx.device(r))
+    h.native_menu = false
+    for i in 0..2 {
+        draw.begin(&mut ui, r, &h, &f)
+        let content = gui.fill_col(&mut ui, 0.0)
+        gui.end_of(&mut ui, content)
+        gui.arrange(&mut ui)
+        let (_, y, _, _) = gui.rect(&ui, content)
+        assert(y > 0.0)
+        if i == 0 {
+            assert(gt.click(&mut ui, "File") != 0)
+        } else {
+            assert(gt.find(&ui, "Open") != 0 && gt.find(&ui, "Zoom") == 0)
+            assert(gt.click(&mut ui, "Settings") != 0)
+        }
+        draw.render(&ui, r)
+        gfx.end(r)
+        await gpu.present(gfx.device(r))
+    }
+    assert(gui.pump(&mut h, &mut ui, w))
+    var fired: usize = 0
+    while let Some(e) = gui.event(&mut h) {
+        if let win.Event.Menu(id) = e { assert(id == 102); fired += 1 }
+    }
+    assert(fired == 1)
+    let _ = gui.pump(&mut h, &mut ui, w)
+    while let Some(e) = gui.event(&mut h) {
+        if let win.Event.Menu(_) = e { assert(false) }
+    }
 }
 
 // Unlike the continuous present loop below, an idle GUI may draw just
@@ -124,7 +198,53 @@ async fn resize_test(w: &mut win.Window, dev: &mut gpu.Gpu) {
         assert(image.len() == 4 * px.width as usize * px.height as usize)
         assert(image[image.len() - 3] == 255)
     }
+    await menu_test(w, &mut r)
     gfx.close(r)
+}
+
+// Both a timeout and descriptor readiness can win against an idle window.
+// Each cancelling select must release the registration before returning.
+async fn idle_test(w: &mut win.Window) {
+    var screens: [win.Monitor; 8] = [win.EMPTY_MONITOR; 8]
+    let n = win.monitors(&mut screens)
+    assert(n > 0 && n <= screens.len())
+    assert(screens[0].width > 0 && screens[0].height > 0 && screens[0].scale > 0.0)
+
+    var e = sdl.Raw { words: [0; 16] }
+    e.words[0] = 264
+    assert(sdl.SDL_PushEvent(&mut e))
+    var changed = false
+    while let Some(ev) = win.poll(w) {
+        if let win.Event.AppearanceChanged = ev { changed = true }
+    }
+    assert(changed)
+
+    var timed = false
+    for _ in 0..64 {
+        timed = select {
+            _ = win.next(w) => false,
+            _ = timer.after(10.ms()) => true,
+        }
+        assert(!sdl.parked())
+        if timed { break }
+    }
+    assert(timed)
+    let process.Pipe { read, write } = process.pipe().unwrap()
+    var tx = write
+    file.write(&mut tx, "x").unwrap()
+    var ready = false
+    for _ in 0..64 {
+        ready = select {
+            _ = win.next(w) => false,
+            r = wake.ready(file.fd(&read), wake.Interest.Read) => r.is_ok(),
+            _ = timer.after(2000.ms()) => { assert(false); false }
+        }
+        assert(!sdl.parked())
+        if ready { break }
+    }
+    file.close(tx).unwrap()
+    file.close(read).unwrap()
+    assert(ready)
 }
 
 async fn main() {
@@ -143,10 +263,14 @@ async fn main() {
     assert(bytes[k] == 255 && bytes[k + 1] == 0 && bytes[k + 2] == 255 && bytes[k + 3] == 255)
     // A larger swapchain must get its own correctly sized readback.
     win.set_size(&w, 480, 320)
-    for _i in 0..20 {
+    // X11 may report a new swapchain extent to Vulkan before SDL has
+    // consumed ConfigureNotify. Wait for both views of the resize.
+    for _i in 0..100 {
         while let Some(ev) = win.poll(&mut w) { let _ = ev }
         await dev.present()
-        if gpu.size(&dev).width > sz.width { break }
+        let current = gpu.size(&dev)
+        let pixels = win.pixels(&w)
+        if current.width > sz.width && current.height > sz.height && current.width == pixels.width && current.height == pixels.height { break }
         clock.sleep(10.ms())
     }
     let large = gpu.size(&dev)
@@ -161,10 +285,12 @@ async fn main() {
     assert(pixels[pixels.len() - 1] == 255)
     // A height-only shrink must also invalidate the previous capture.
     win.set_size(&w, 480, 240)
-    for _i in 0..20 {
+    for _i in 0..100 {
         while let Some(ev) = win.poll(&mut w) { let _ = ev }
         await dev.present()
-        if gpu.size(&dev).height < large.height { break }
+        let current = gpu.size(&dev)
+        let drawable = win.pixels(&w)
+        if current.height < large.height && current.width == drawable.width && current.height == drawable.height { break }
         clock.sleep(10.ms())
     }
     let short = gpu.size(&dev)
@@ -172,6 +298,7 @@ async fn main() {
     assert(short.height == win.pixels(&w).height && gpu.captured(&dev).is_none())
     await resize_test(&mut w, &mut dev)
     key_test(&mut w)
+    await idle_test(&mut w)
     win.set_cursor(&w, win.Cursor.IBeam)
     win.set_ime_rect(&w, 10.0, 10.0, 2.0, 16.0)
     dev.close()

@@ -60,12 +60,18 @@
 # `gyr test examples/code/src/themes/themes.gyr`,
 # `gyr test examples/code/src/tabs/tabs.gyr` and
 # `gyr test examples/code/src/config/config.gyr` run the unit
-# tests; test/gui/run.sh type-checks it everywhere and builds it on a Mac.
+# tests; test/gui/run.sh type-checks it everywhere and runs its headless checks on desktop hosts.
 [package]
 name = "code"
 
+[app]
+name = "Gyr Code"
+identifier = "org.gyr.code"
+version = "1.0.0"
+extensions = ["gyr"]
+
 [target]
-host = "macos-aarch64"
+host = "native"
 
 [deps]
 gui = { path = "../../lib/gui" }

@@ -1,0 +1,97 @@
+use gpu.objc
+use gpu.objc.{msg, msg1, msg2, msg3, sel, class, CGSize}
+use hal.host
+
+extern "C" {
+    fn CGDataProviderCreateWithCFData(data: usize) -> usize
+}
+
+#[link_name("objc_msgSend")]
+extern "C" {
+    fn tray_status_item(bar: usize, op: usize, length: f64) -> usize
+}
+
+// NSImage can retain the backing store. Make an owned copy of the pixels
+// before handing them to the status bar.
+fn tray_image(width: u32, height: u32, rgba: &[u8]) -> usize {
+    let data = msg2(class("NSData\0"), sel("dataWithBytes:length:\0"), host.addr(rgba), (width * height * 4) as usize)
+    if data == 0 { return 0 }
+    let provider = CGDataProviderCreateWithCFData(data)
+    if provider == 0 { return 0 }
+    let cs = CGColorSpaceCreateDeviceRGB()
+    if cs == 0 { CGDataProviderRelease(provider); return 0 }
+    let cg = CGImageCreate(width as usize, height as usize, 8, 32, (width * 4) as usize, cs, 3, provider, 0, 1, 0)
+    CGColorSpaceRelease(cs)
+    CGDataProviderRelease(provider)
+    if cg == 0 { return 0 }
+    let size = CGSize { width: 18.0 * width as f64 / height as f64, height: 18.0 }
+    let img = objc.msg_init_cgimage(msg(class("NSImage\0"), sel("alloc\0")), sel("initWithCGImage:size:\0"), cg, size)
+    CGImageRelease(cg)
+    img
+}
+
+#[c_callback]
+fn gyr_tray_menu(this: usize, op: usize, sender: usize) {
+    let _ = op
+    if let Some(i) = view_slot(this) {
+        let entry = msg(sender, sel("tag\0"))
+        if msg(sender, sel("menu\0")) == TRAYS[i].menu && entry < TRAYS[i].count {
+            deliver(i, Event.Menu(TRAYS[i].ids[entry]))
+        }
+    }
+}
+
+fn tray_create(w: &Window, width: u32, height: u32, rgba: &[u8], tooltip: &[u8]) -> bool {
+    let pool = objc.pool()
+    let img = tray_image(width, height, rgba)
+    if img == 0 { objc.drain(pool); return false }
+    let bar = msg(class("NSStatusBar\0"), sel("systemStatusBar\0"))
+    let item = tray_status_item(bar, sel("statusItemWithLength:\0"), -1.0)
+    let button = msg(item, sel("button\0"))
+    let menu = objc.new("NSMenu\0")
+    let ok = button != 0 && menu != 0
+    if ok {
+        let _ = objc.add_method1(VIEW_CLASS, sel("gyrTrayAction:\0"), gyr_tray_menu, &"v@:@\0"[0])
+        let tip = make_nsstring(tooltip)
+        let _ = msg1(button, sel("setImage:\0"), img)
+        let _ = msg1(button, sel("setToolTip:\0"), tip)
+        let _ = msg1(item, sel("setMenu:\0"), menu)
+        objc.release(tip)
+        TRAYS[w.slot as usize].icon = objc.retain(item)
+        TRAYS[w.slot as usize].menu = menu
+    } else if item != 0 {
+        let _ = msg1(bar, sel("removeStatusItem:\0"), item)
+    }
+    objc.release(menu)
+    objc.release(img)
+    objc.drain(pool)
+    ok
+}
+
+fn tray_entry(w: &Window, label: &[u8], entry: usize) -> bool {
+    let pool = objc.pool()
+    let menu = TRAYS[w.slot as usize].menu
+    var item: usize = 0
+    if label.len() == 0 {
+        item = msg(class("NSMenuItem\0"), sel("separatorItem\0"))
+        let _ = msg1(menu, sel("addItem:\0"), item)
+    } else {
+        let title = make_nsstring(label)
+        let key = make_nsstring("")
+        item = msg3(menu, sel("addItemWithTitle:action:keyEquivalent:\0"), title, sel("gyrTrayAction:\0"), key)
+        let _ = msg1(item, sel("setTag:\0"), entry)
+        let _ = msg1(item, sel("setTarget:\0"), w.view)
+        objc.release(key)
+        objc.release(title)
+    }
+    objc.drain(pool)
+    item != 0
+}
+
+fn tray_remove(i: usize) {
+    let pool = objc.pool()
+    let bar = msg(class("NSStatusBar\0"), sel("systemStatusBar\0"))
+    let _ = msg1(bar, sel("removeStatusItem:\0"), TRAYS[i].icon)
+    objc.release(TRAYS[i].icon)
+    objc.drain(pool)
+}

@@ -17,7 +17,8 @@
 // coordinates for variable outlines, metrics and layout features.
 // cmap formats 0, 4, 6, 12 and 13 map Unicode scalars, and format 14
 // selects variants. gfx.shape uses GSUB and GDEF for substitution.
-// The PDF writer handles GPOS, bitmap strikes and colour paint tables.
+// gfx.shape applies GPOS and Apple emoji ligatures. gfx.colorfont reads
+// bitmap strikes and layered colour glyphs.
 // Hinting instructions are skipped.
 
 use hal.host
@@ -136,6 +137,13 @@ pub struct Font {
     pub cap_height: i32,
     pub bbox: [i32; 4],      // head's xMin, yMin, xMax, yMax: every glyph's bounds, font units
     pub outlines: u8,        // OUTLINE_GLYF, OUTLINE_CFF, OUTLINE_CFF2 or BITMAP_ONLY
+    pub mapped_sbix: Option<&mapped [u8]>,
+    pub mapped_cbdt: Option<&mapped [u8]>,
+    pub color: bool,         // sbix, CBDT or COLR
+    pub bitmap: bool,        // sbix or CBDT
+    pub positioning: bool,   // GPOS
+    pub morx: &[u8],         // AAT ligatures for colour fonts without GSUB
+    pub cascade: Option<&[Font]>,  // try these faces before this fallback
     num_hmetrics: u32,
     hmtx: u32,
     hmtx_len: u32,
@@ -262,16 +270,16 @@ fn sfnt_version(tag: u32) -> bool { tag == 0x00010000 || tag == 0x74727565 || ta
 
 // Face index of the bytes (0 for a plain font file), its tables checked.
 pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
-    parse_face(d, index, false)
+    parse_face(d, index, false, false)
 }
 
 // For consumers that can paint bitmap strikes themselves. The regular
 // outline-only API keeps rejecting fonts without glyf or CFF.
 pub fn parse_color(d: &[u8], index: u32) -> Result<Font, Error> {
-    parse_face(d, index, true)
+    parse_face(d, index, true, false)
 }
 
-fn parse_face(d: &[u8], index: u32, bitmap: bool) -> Result<Font, Error> {
+fn parse_face(d: &[u8], index: u32, bitmap: bool, probe_only: bool) -> Result<Font, Error> {
     if d.len() > 0x7FFF_FFFF {
         return Err(Error.Unsupported)
     }
@@ -329,6 +337,13 @@ fn parse_face(d: &[u8], index: u32, bitmap: bool) -> Result<Font, Error> {
         cap_height: 0,
         bbox: [rdi16(d, h + 36)?, rdi16(d, h + 38)?, rdi16(d, h + 40)?, rdi16(d, h + 42)?],
         outlines: 0,
+        mapped_sbix: None,
+        mapped_cbdt: None,
+        color: false,
+        bitmap: false,
+        positioning: false,
+        morx: &d[0..0],
+        cascade: None,
         num_hmetrics: nhm,
         hmtx: hmtx.at,
         hmtx_len: hmtx.len,
@@ -377,37 +392,41 @@ fn parse_face(d: &[u8], index: u32, bitmap: bool) -> Result<Font, Error> {
         return Err(Error.BadTable)
     }
     // outlines: glyf and loca, else CFF
-    match find(d, dir, TAG_GLYF)? {
-        Some(glyf) => {
-            let loca = need(find(d, dir, TAG_LOCA)?, 0)?
-            if loc_fmt != 0 && loc_fmt != 1 {
-                return Err(Error.BadTable)
-            }
-            let long = loc_fmt == 1
-            let per: u32 = if long { 4 } else { 2 }
-            if (num_glyphs + 1) * per > loca.len {
-                return Err(Error.Truncated)
-            }
-            f.outlines = OUTLINE_GLYF
-            f.loca = loca.at
-            f.loca_long = long
-            f.glyf = glyf.at
-            f.glyf_len = glyf.len
-        }
-        None => {
-            match find(d, dir, TAG_CFF)? {
-                Some(c) => {
-                    f.cff = cff_parse(d, c.at, c.len, num_glyphs)?
-                    f.outlines = OUTLINE_CFF
+    if probe_only {
+        f.outlines = BITMAP_ONLY
+    } else {
+        match find(d, dir, TAG_GLYF)? {
+            Some(glyf) => {
+                let loca = need(find(d, dir, TAG_LOCA)?, 0)?
+                if loc_fmt != 0 && loc_fmt != 1 {
+                    return Err(Error.BadTable)
                 }
-                None => {
-                    if let Some(t) = find(d, dir, TAG_CFF2)? {
-                        cff2_init(&mut f, t)?
-                    } else if bitmap && (find(d, dir, 0x73626978)?.is_some() ||
-                        (find(d, dir, 0x43424454)?.is_some() && find(d, dir, 0x43424C43)?.is_some())) {
-                        f.outlines = BITMAP_ONLY
-                    } else {
-                        return Err(Error.MissingTable)
+                let long = loc_fmt == 1
+                let per: u32 = if long { 4 } else { 2 }
+                if (num_glyphs + 1) * per > loca.len {
+                    return Err(Error.Truncated)
+                }
+                f.outlines = OUTLINE_GLYF
+                f.loca = loca.at
+                f.loca_long = long
+                f.glyf = glyf.at
+                f.glyf_len = glyf.len
+            }
+            None => {
+                match find(d, dir, TAG_CFF)? {
+                    Some(c) => {
+                        f.cff = cff_parse(d, c.at, c.len, num_glyphs)?
+                        f.outlines = OUTLINE_CFF
+                    }
+                    None => {
+                        if let Some(t) = find(d, dir, TAG_CFF2)? {
+                            cff2_init(&mut f, t)?
+                        } else if bitmap && (find(d, dir, 0x73626978)?.is_some() ||
+                            (find(d, dir, 0x43424454)?.is_some() && find(d, dir, 0x43424C43)?.is_some())) {
+                            f.outlines = BITMAP_ONLY
+                        } else {
+                            return Err(Error.MissingTable)
+                        }
                     }
                 }
             }
@@ -426,8 +445,53 @@ fn parse_face(d: &[u8], index: u32, bitmap: bool) -> Result<Font, Error> {
         f.gdef_len = gdef.len
     }
     gsub_choose(&mut f, d, dir)
+    f.bitmap = table(&f, 0x73626978).len() != 0 || table(&f, 0x43424454).len() != 0
+    f.color = f.bitmap || table(&f, 0x434F4C52).len() != 0
+    f.positioning = table(&f, 0x47504F53).len() != 0
+    if f.color && !has_gsub(&f) { f.morx = table(&f, 0x6D6F7278) }
     ascii_subst_of(&mut f)
     Ok(f)
+}
+
+// A checked sfnt table of this face, including nonzero TTC indices.
+// Missing or truncated optional tables are empty.
+pub fn table(f: &Font, tag: u32) -> &[u8] { var_table(f, tag).unwrap_or(&f.data[0..0]) }
+
+// Face indices returned by the two-font layout APIs. Extra faces have
+// indices 2 and up. Nested cascades are ignored.
+pub fn face_at(a: &Font, b: &Font, index: usize) -> &Font {
+    if index == 0 { return a }
+    if index > 1 {
+        if let Some(extra) = b.cascade {
+            if index - 2 < extra.len() { return &extra[index - 2] }
+        }
+    }
+    b
+}
+
+// Select a face for a single scalar. A grapheme is handled as a whole
+// by gfx.shape. Emoji prefer a colour face even if an earlier face
+// contains a monochrome version of the same symbol.
+pub fn face_glyph(a: &Font, b: &Font, cp: u32) -> (u32, u32) {
+    let emoji = cp >= 0x1F1E6 && cp <= 0x1FAFF
+    var g = glyph(a, cp)
+    var face: u32 = 0
+    if g != 0 && (!emoji || a.color) { return (face, g) }
+    if let Some(extra) = b.cascade {
+        for i in 0..extra.len().min(254) {
+            if g != 0 && !extra[i].color { continue }
+            let h = glyph(&extra[i], cp)
+            if h == 0 { continue }
+            face = 2 + i as u32
+            g = h
+            if !emoji || extra[i].color { return (face, g) }
+        }
+    }
+    if g == 0 || b.color {
+        let h = glyph(b, cp)
+        if h != 0 { return (1, h) }
+    }
+    (face, g)
 }
 
 // The bytes' address, for a face's id.

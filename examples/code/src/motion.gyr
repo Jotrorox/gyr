@@ -36,6 +36,12 @@ fn blink_step(m: &mut Motion, now: u64, enabled: bool, reset: bool) {
 }
 
 fn animate_caret(ui: &mut gui.Ui, app: &mut App, id: u32, text: &[u8], st: &editor.State, input: bool) {
+    if ui.reduced_motion {
+        ui.caret_offset = [0.0, 0.0]
+        ui.caret_alpha = 1.0
+        app.motion = STILL
+        return
+    }
     let (x, y, h) = offset_xy(ui, id, text, st, st.caret)
     let dx = app.caret_x - x
     let dy = app.caret_y - y

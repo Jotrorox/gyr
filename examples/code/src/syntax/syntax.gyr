@@ -362,6 +362,21 @@ fn paint_line(lang: u8, s: &[u8], k: &mut [u8], inside: bool) -> bool {
     block
 }
 
+// Keep lexical colours for recently drawn rows. Compare source bytes
+// and incoming lexical state so the cache also works after an edit, a
+// tab change or a language change. Never store LSP overlays in it.
+const ROWS_MAX: usize = 128
+const ROW_BYTES: usize = 512
+struct Ink {
+    lang: u8,
+    block: bool,
+    after: bool,
+    source: [u8; ..ROW_BYTES],
+    kinds: [u8; ROW_BYTES],
+}
+
+const EMPTY_INK: Ink = Ink { lang: 255, block: false, after: false, source: [], kinds: [0; ROW_BYTES] }
+
 // Each entry is the state after one complete logical line. Extend only
 // as far as requested, including any skipped lines and unpainted tails.
 pub struct Comments {
@@ -369,10 +384,12 @@ pub struct Comments {
     revision: u32,
     next: usize,
     after: [bool; >..<],
+    ink: [Ink; >..],
+    hits: u32,
 }
 
 pub fn comments() -> Comments {
-    Comments { id: 0, revision: 0, next: 0, after: [] }
+    Comments { id: 0, revision: 0, next: 0, after: [], ink: [], hits: 0 }
 }
 
 pub fn prepare(c: &mut Comments, id: u32, revision: u32) {
@@ -398,9 +415,39 @@ pub fn edited(c: &mut Comments, revision: u32, line: u32, start: usize) {
     }
 }
 
+fn paint_cached(c: &mut Comments, lang: u8, line: u32, s: &[u8], k: &mut [u8], block: bool) -> bool {
+    let n = k.len().min(s.len())
+    let at = line as usize % ROWS_MAX
+    let fits = s.len() <= ROW_BYTES && n == s.len()
+    if fits {
+        while c.ink.len() <= at { c.ink.push(EMPTY_INK) }
+        let cached = &c.ink[at]
+        if cached.lang == lang && cached.block == block && eq(&cached.source, s) {
+            for j in 0..n { k[j] = cached.kinds[j] }
+            c.hits +%= 1
+            return cached.after
+        }
+    }
+    for j in 0..n { k[j] = PLAIN }
+    let after = paint_line(lang, s, k, block)
+    if lang != PLAIN_TEXT { brackets(s, k) }
+    if fits {
+        var row = &mut c.ink[at]
+        row.lang = lang
+        row.block = block
+        row.after = after
+        row.source.clear()
+        for j in 0..n {
+            let _ = row.source.push(s[j])
+            row.kinds[j] = k[j]
+        }
+    }
+    after
+}
+
 pub fn paint_document(c: &mut Comments, lang: u8, text: &[u8], line: u32, s: &[u8], k: &mut [u8]) {
     if lang != C {
-        paint_code(lang, &s[0..s.len().min(k.len())], k)
+        let _ = paint_cached(c, lang, line, s, k, false)
         return
     }
     let target = line as usize
@@ -413,12 +460,13 @@ pub fn paint_document(c: &mut Comments, lang: u8, text: &[u8], line: u32, s: &[u
         c.next += 1
     }
     let block = target > 0 && target <= c.after.len() && c.after[target - 1]
-    let after = paint_line(C, s, k, block)
+    let after = paint_cached(c, C, line, s, k, block)
     if target == c.after.len() {
         c.after.push(after)
-        c.next += s.len() + 1
+        c.next += s.len()
+        if c.next < text.len() && text[c.next] == 13 { c.next += 1 }
+        if c.next < text.len() && text[c.next] == 10 { c.next += 1 }
     }
-    brackets(s, k)
 }
 
 // Use the same ink for a delimiter and its mate across lines. The lexer
@@ -658,4 +706,25 @@ fn bracket_ink_respects_lexical_tokens() {
     paint_gyr("([{}]) \"(\" // ]", &mut kinds)
     assert(kinds[0] == 9 && kinds[5] == 9 && kinds[1] == 10 && kinds[4] == 10)
     assert(kinds[2] == 11 && kinds[3] == 11 && kinds[8] == STRING && kinds[14] == COMMENT)
+}
+
+#[test]
+fn unchanged_lines_reuse_only_lexical_colours() {
+    var c = comments()
+    var k: [u8; 3] = [PLAIN; 3]
+    prepare(&mut c, 0, 1)
+    paint_document(&mut c, C, "x\r\nint", 0, "x", &mut k[0..1])
+    assert(c.next == 3)
+    paint_document(&mut c, C, "x\r\nint", 1, "int", &mut k)
+    k[0] = META
+    edited(&mut c, 2, 0, 0)
+    paint_document(&mut c, C, "y\r\nint", 1, "int", &mut k)
+    assert(k[0] == TYPE && c.hits == 1)
+    edited(&mut c, 3, 0, 0)
+    paint_document(&mut c, C, "/*\nint", 1, "int", &mut k)
+    assert(k[0] == COMMENT && c.hits == 1)
+    paint_document(&mut c, GYR, "let", 1, "let", &mut k)
+    assert(k[0] == KEYWORD)
+    paint_document(&mut c, PLAIN_TEXT, "let", 1, "let", &mut k)
+    assert(k[0] == PLAIN)
 }

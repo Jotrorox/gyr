@@ -1,0 +1,10 @@
+# Explicit offscreen smoke test for machines with a GPU.
+[project]
+name = "color_glyphs"
+
+[target]
+host = "native"
+
+[deps]
+gfx = { path = "../.." }
+img = { path = "../../../img" }

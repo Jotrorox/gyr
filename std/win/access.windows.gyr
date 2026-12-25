@@ -1,0 +1,533 @@
+// Server-side UI Automation provider for a custom-drawn HWND. UIA
+// marshals calls to the window's STA. Providers own only a window
+// generation and control id, never a pointer into a frame.
+use hal.host
+use str
+
+pub const ACCESSIBILITY: bool = true
+
+#[link("uiautomationcore")]
+extern "C" {
+    fn UiaReturnRawElementProvider(hwnd: usize, w: usize, l: isize, provider: usize) -> isize
+    fn UiaHostProviderFromHwnd(hwnd: usize, out: usize) -> u32
+    fn UiaRaiseAutomationEvent(provider: usize, event: i32) -> u32
+    // Win64 passes each 24-byte VARIANT indirectly.
+    fn UiaRaiseAutomationPropertyChangedEvent(provider: usize, property: i32, before: &[usize; 3], after: &[usize; 3]) -> u32
+    fn UiaClientsAreListening() -> i32
+}
+
+#[link("oleaut32")]
+extern "C" {
+    fn SysFreeString(value: usize)
+    fn SysAllocStringLen(text: usize, len: u32) -> usize
+    fn SafeArrayCreateVector(vt: u16, lower: i32, count: u32) -> usize
+    fn SafeArrayPutElement(arr: usize, index: &i32, value: &u32) -> u32
+}
+
+#[link("ole32")]
+extern "C" {
+    fn CoUninitialize()
+}
+
+#[link("kernel32")]
+extern "C" {
+    fn AcquireSRWLockExclusive(lock: usize)
+    fn ReleaseSRWLockExclusive(lock: usize)
+}
+
+// EncodePointer/DecodePointer is the same callback-to-address conversion
+// used by the window procedure. Keep each COM ABI signature explicit.
+#[link("kernel32")]
+#[link_name("EncodePointer")]
+extern "C" {
+    fn uia_one(f: fn(usize) -> u32) -> usize
+    fn uia_two(f: fn(usize, usize) -> u32) -> usize
+    fn uia_three(f: fn(usize, usize, usize) -> u32) -> usize
+    fn uia_double(f: fn(usize, f64) -> u32) -> usize
+    fn uia_point(f: fn(usize, f64, f64, usize) -> u32) -> usize
+}
+
+const SIMPLE: usize = 0
+const FRAGMENT: usize = 1
+const ROOT_PROVIDER: usize = 2
+const INVOKE: usize = 3
+const TOGGLE: usize = 4
+const VALUE_PROVIDER: usize = 5
+const RANGE_PROVIDER: usize = 6
+const INTERFACES: usize = 7
+const UNAVAILABLE: u32 = 0x80040201
+const NOT_ENABLED: u32 = 0x80040200
+const INVALID_ARG: u32 = 0x80070057
+const NO_INTERFACE: u32 = 0x80004002
+
+// IIDs in Win64's in-memory GUID order.
+const IIDS: [[usize; 2]; INTERFACES] = [
+    [0x433286FDD6DD68D1, 0x4CD2A2DEBE9A6686],
+    [0x439C8359F7063DA8, 0x877D9A29C5BB9792],
+    [0x40A9AB8F620CE2A5, 0x589B59753CDECB86],
+    [0x47A2E18E54FCB24B, 0xA29975E7CBECD3B4],
+    [0x433CC4F456D00BD0, 0x92087EA5521A36A8],
+    [0x42016FB3C7935180, 0x4AF6DB3AF77D74B1],
+    [0x469133E636DC7AEF, 0x333D4B27E72BE1AF],
+]
+static var VTABLES: [[usize; 10]; INTERFACES] = [[0; 10]; INTERFACES]
+static var UIA_ACTIVE: [bool; 8] = [false; 8]
+static var UIA_GENERATION: [usize; 8] = [0; 8]
+static var UIA_LOCK: usize = 0
+
+// Each interface starts with its vtable and a back pointer to the one
+// allocation shared by QueryInterface. The trailing five words hold the
+// reference count, window slot, generation, control id and interface mask.
+const REFS: usize = INTERFACES * 2
+const SLOT: usize = REFS + 1
+const GENERATION: usize = REFS + 2
+const CONTROL: usize = REFS + 3
+const MASK: usize = REFS + 4
+
+fn uia_word(ptr: usize, value: usize) {
+    var owner: u8 = 0
+    let dst = host.view_mut_as<usize, u8>(&mut owner, ptr, 1)
+    dst[0] = value
+}
+
+fn uia_int(ptr: usize, value: u32) {
+    var owner: u8 = 0
+    let dst = host.view_mut_as<u32, u8>(&mut owner, ptr, 1)
+    dst[0] = value
+}
+
+fn uia_real(ptr: usize, value: f64) {
+    var owner: u8 = 0
+    let dst = host.view_mut_as<f64, u8>(&mut owner, ptr, 1)
+    dst[0] = value
+}
+
+fn uia_provider(s: usize, id: u32, iface: usize) -> usize {
+    let k = access_index(s, id)
+    if id != 0 && k == ACCESS_MAX { return 0 }
+    let base = GlobalAlloc(0x40, (MASK + 1) * 8)
+    if base == 0 { return 0 }
+    var owner: u8 = 0
+    let p = host.view_mut_as<usize, u8>(&mut owner, base, MASK + 1)
+    for i in 0..INTERFACES {
+        p[2 * i] = host.addr_of(&VTABLES[i])
+        p[2 * i + 1] = base
+    }
+    p[REFS] = 1
+    p[SLOT] = s
+    p[GENERATION] = UIA_GENERATION[s]
+    p[CONTROL] = id as usize
+    p[MASK] = 3
+    if id == 0 { p[MASK] |= 1 << ROOT_PROVIDER } else {
+        let role = TREES[s].items[k].role
+        if access_press(role) { p[MASK] |= 1 << INVOKE }
+        if role == AccessRole.Checkbox { p[MASK] |= 1 << TOGGLE }
+        if access_text(role) { p[MASK] |= 1 << VALUE_PROVIDER }
+        if role == AccessRole.Slider || role == AccessRole.Progress { p[MASK] |= 1 << RANGE_PROVIDER }
+    }
+    base + iface * 16
+}
+
+fn uia_lookup(this: usize) -> Option<(usize, usize)> {
+    let base = host.mem_word(this + 8)
+    let s = host.mem_word(base + SLOT * 8)
+    if !UIA_ACTIVE[s] || UIA_GENERATION[s] != host.mem_word(base + GENERATION * 8) { return None }
+    let id = host.mem_word(base + CONTROL * 8) as u32
+    let k = access_index(s, id)
+    if id != 0 && k == ACCESS_MAX { None } else { Some((s, k)) }
+}
+
+fn uia_ref(this: usize, add: bool) -> u32 {
+    let base = host.mem_word(this + 8)
+    let lock = host.addr_of(&UIA_LOCK)
+    AcquireSRWLockExclusive(lock)
+    let n = host.mem_word(base + REFS * 8)
+    let result = if add { n + 1 } else { n - 1 }
+    uia_word(base + REFS * 8, result)
+    ReleaseSRWLockExclusive(lock)
+    if result == 0 { let _ = GlobalFree(base) }
+    result as u32
+}
+
+#[c_callback]
+fn gyr_uia_add(this: usize) -> u32 { uia_ref(this, true) }
+
+#[c_callback]
+fn gyr_uia_release(this: usize) -> u32 { uia_ref(this, false) }
+
+fn uia_interface(this: usize, kind: usize, out: usize) -> bool {
+    let base = host.mem_word(this + 8)
+    if host.mem_word(base + MASK * 8) & (1 << kind) == 0 { return false }
+    let _ = uia_ref(this, true)
+    uia_word(out, base + kind * 16)
+    true
+}
+
+#[c_callback]
+fn gyr_uia_query(this: usize, iid: usize, out: usize) -> u32 {
+    uia_word(out, 0)
+    let lo = host.mem_word(iid)
+    let hi = host.mem_word(iid + 8)
+    if lo == 0 && hi == 0x46000000000000C0 {
+        let _ = uia_interface(this, SIMPLE, out)
+        return 0
+    }
+    for i in 0..INTERFACES {
+        if IIDS[i][0] == lo && IIDS[i][1] == hi && uia_interface(this, i, out) { return 0 }
+    }
+    NO_INTERFACE
+}
+
+#[c_callback]
+fn gyr_uia_options(this: usize, out: usize) -> u32 {
+    uia_int(out, 0x22) // ServerSideProvider | UseComThreading
+    0
+}
+
+#[c_callback]
+fn gyr_uia_pattern(this: usize, pattern: usize, out: usize) -> u32 {
+    uia_word(out, 0)
+    let kind = match pattern as u32 {
+        10000 => INVOKE,
+        10002 => VALUE_PROVIDER,
+        10003 => RANGE_PROVIDER,
+        10015 => TOGGLE,
+        _ => return 0,
+    }
+    let _ = uia_interface(this, kind, out)
+    0
+}
+
+fn uia_type(role: AccessRole) -> usize {
+    match role {
+        AccessRole.Button => 50000,
+        AccessRole.Checkbox => 50002,
+        AccessRole.Popup => 50003,
+        AccessRole.TextField | AccessRole.TextArea => 50004,
+        AccessRole.MenuBar => 50010,
+        AccessRole.MenuItem => 50011,
+        AccessRole.Progress => 50012,
+        AccessRole.Radio => 50013,
+        AccessRole.Slider => 50015,
+        AccessRole.TabGroup => 50018,
+        AccessRole.Tab => 50019,
+        AccessRole.StaticText => 50020,
+        AccessRole.Tree => 50023,
+        AccessRole.TreeItem => 50024,
+        AccessRole.Group => 50026,
+        AccessRole.Row => 50029,
+        AccessRole.Dialog => 50032,
+        AccessRole.Scroll => 50033,
+        AccessRole.Table => 50036,
+    }
+}
+
+fn uia_string(text: &[u8]) -> usize {
+    var units: [u16; >..] = []
+    for _ in 0..text.len() + 1 { units.push(0) }
+    let n = utf16_of_utf8(text, &mut units, false)
+    SysAllocStringLen(host.addr_of(&units[0]), n as u32)
+}
+
+fn uia_variant(out: usize, vt: usize, data: usize) {
+    uia_word(out, vt)
+    uia_word(out + 8, data)
+    uia_word(out + 16, 0)
+}
+
+fn uia_bool(out: usize, value: bool) { uia_variant(out, 11, if value { 65535 } else { 0 }) }
+
+#[c_callback]
+fn gyr_uia_property(this: usize, prop: usize, out: usize) -> u32 {
+    uia_variant(out, 0, 0)
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    // Leave the HWND's own properties to the system window provider.
+    if k == ACCESS_MAX { return 0 }
+    let a = &TREES[s].items[k]
+    match prop as u32 {
+        30003 => uia_variant(out, 3, uia_type(a.role)),
+        30005 => uia_variant(out, 8, uia_string(access_name(&TREES[s], a))),
+        30008 => uia_bool(out, a.focused),
+        30009 => uia_bool(out, a.focusable),
+        30010 => uia_bool(out, a.enabled),
+        30016 | 30017 => uia_bool(out, true),
+        30022 => uia_bool(out, false),
+        30024 => uia_variant(out, 8, uia_string("Gyr")),
+        _ => {}
+    }
+    0
+}
+
+#[c_callback]
+fn gyr_uia_host(this: usize, out: usize) -> u32 {
+    uia_word(out, 0)
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    if k == ACCESS_MAX { UiaHostProviderFromHwnd(SLOTS[s].hwnd, out) } else { 0 }
+}
+
+#[c_callback]
+fn gyr_uia_navigate(this: usize, direction: usize, out: usize) -> u32 {
+    uia_word(out, 0)
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    let d = direction as u32
+    let t = &TREES[s]
+    if k == ACCESS_MAX && d < 3 { return 0 }
+    if d == 0 {
+        uia_word(out, uia_provider(s, t.items[k].parent, FRAGMENT))
+        return 0
+    }
+    let parent = if k == ACCESS_MAX { 0 } else if d <= 2 { t.items[k].parent } else { t.items[k].id }
+    for n in 0..t.items.len() {
+        let j = if d == 2 || d == 4 { t.items.len() - 1 - n } else { n }
+        if (d == 1 && j <= k) || (d == 2 && j >= k) || t.items[j].parent != parent { continue }
+        uia_word(out, uia_provider(s, t.items[j].id, FRAGMENT))
+        break
+    }
+    0
+}
+
+#[c_callback]
+fn gyr_uia_runtime(this: usize, out: usize) -> u32 {
+    uia_word(out, 0)
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    if k == ACCESS_MAX { return 0 }
+    let array = SafeArrayCreateVector(3, 0, 2)
+    if array == 0 { return 0x8007000E }
+    let ids: [u32; 2] = [3, TREES[s].items[k].id] // UiaAppendRuntimeId
+    for i in 0..2 {
+        let index = i as i32
+        let _ = SafeArrayPutElement(array, &index, &ids[i])
+    }
+    uia_word(out, array)
+    0
+}
+
+fn uia_origin(s: usize) -> (f64, f64) {
+    var point: [i32; 2] = [0; 2]
+    let _ = MapWindowPoints(SLOTS[s].hwnd, 0, host.addr_of(&point), 1)
+    (point[0] as f64, point[1] as f64)
+}
+
+#[c_callback]
+fn gyr_uia_bounds(this: usize, out: usize) -> u32 {
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    let (x, y) = uia_origin(s)
+    let r: [f32; 4] = if k == ACCESS_MAX { [0.0, 0.0, SLOTS[s].pw as f32, SLOTS[s].ph as f32] } else { TREES[s].items[k].frame }
+    uia_real(out, x + r[0] as f64)
+    uia_real(out + 8, y + r[1] as f64)
+    uia_real(out + 16, r[2] as f64)
+    uia_real(out + 24, r[3] as f64)
+    0
+}
+
+#[c_callback]
+fn gyr_uia_empty(this: usize, out: usize) -> u32 { uia_word(out, 0); 0 }
+
+#[c_callback]
+fn gyr_uia_root(this: usize, out: usize) -> u32 {
+    let (s, _) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    uia_word(out, uia_provider(s, 0, ROOT_PROVIDER))
+    0
+}
+
+#[c_callback]
+fn gyr_uia_hit(this: usize, x: f64, y: f64, out: usize) -> u32 {
+    uia_word(out, 0)
+    let (s, _) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    let (left, top) = uia_origin(s)
+    let px = (x - left) as f32
+    let py = (y - top) as f32
+    let t = &TREES[s]
+    var i = t.items.len()
+    while i != 0 {
+        i -= 1
+        let r = t.items[i].frame
+        if px >= r[0] && py >= r[1] && px < r[0] + r[2] && py < r[1] + r[3] {
+            uia_word(out, uia_provider(s, t.items[i].id, FRAGMENT))
+            break
+        }
+    }
+    0
+}
+
+#[c_callback]
+fn gyr_uia_focused(this: usize, out: usize) -> u32 {
+    uia_word(out, 0)
+    let (s, _) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    if TREES[s].focus != 0 { uia_word(out, uia_provider(s, TREES[s].focus, FRAGMENT)) }
+    0
+}
+
+fn uia_action(this: usize, action: AccessAction) -> u32 {
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    if k == ACCESS_MAX { return 0 }
+    if access_post(s, &TREES[s].items[k], action) { 0 } else { NOT_ENABLED }
+}
+
+#[c_callback]
+fn gyr_uia_focus(this: usize) -> u32 { uia_action(this, AccessAction.Focus) }
+
+#[c_callback]
+fn gyr_uia_press(this: usize) -> u32 { uia_action(this, AccessAction.Press) }
+
+#[c_callback]
+fn gyr_uia_checked(this: usize, out: usize) -> u32 {
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    uia_int(out, if TREES[s].items[k].checked { 1 } else { 0 })
+    0
+}
+
+#[c_callback]
+fn gyr_uia_read_only(this: usize, out: usize) -> u32 {
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    let a = &TREES[s].items[k]
+    uia_int(out, if a.enabled && (a.editable || a.role == AccessRole.Slider) { 0 } else { 1 })
+    0
+}
+
+#[c_callback]
+fn gyr_uia_value(this: usize, out: usize) -> u32 {
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    uia_word(out, uia_string(access_value(&TREES[s], &TREES[s].items[k])))
+    0
+}
+
+#[c_callback]
+fn gyr_uia_set_text(this: usize, ptr: usize) -> u32 {
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    let a = &TREES[s].items[k]
+    if ptr == 0 { return INVALID_ARG }
+    var n: usize = 0
+    var units: [u16; ACCESS_EDIT_MAX] = [0; ACCESS_EDIT_MAX]
+    loop {
+        let p = ptr + 2 * n
+        let u = (host.mem_u8(p) as u16) | ((host.mem_u8(p + 1) as u16) << 8)
+        if u == 0 { break }
+        if n == units.len() { return INVALID_ARG }
+        units[n] = u
+        n += 1
+    }
+    var bytes: [u8; ACCESS_EDIT_MAX * 3] = [0; ACCESS_EDIT_MAX * 3]
+    let size = utf8_of_utf16(&units[0..n], &mut bytes, false)
+    if access_write(s, a, 0, a.value_len, &bytes[0..size]) { 0 } else { INVALID_ARG }
+}
+
+#[c_callback]
+fn gyr_uia_set_number(this: usize, v: f64) -> u32 { uia_action(this, AccessAction.SetNumber(v as f32)) }
+
+fn uia_number(this: usize, out: usize, field: u32) -> u32 {
+    let (s, k) = match uia_lookup(this) { Some(v) => v, None => return UNAVAILABLE }
+    let a = &TREES[s].items[k]
+    let v = match field { 0 => a.number, 1 => a.max, 2 => a.min, 3 => a.step * 10.0, _ => a.step }
+    uia_real(out, v as f64)
+    0
+}
+
+#[c_callback]
+fn gyr_uia_number(this: usize, out: usize) -> u32 { uia_number(this, out, 0) }
+#[c_callback]
+fn gyr_uia_max(this: usize, out: usize) -> u32 { uia_number(this, out, 1) }
+#[c_callback]
+fn gyr_uia_min(this: usize, out: usize) -> u32 { uia_number(this, out, 2) }
+#[c_callback]
+fn gyr_uia_large(this: usize, out: usize) -> u32 { uia_number(this, out, 3) }
+#[c_callback]
+fn gyr_uia_small(this: usize, out: usize) -> u32 { uia_number(this, out, 4) }
+
+fn uia_init() {
+    if VTABLES[SIMPLE][0] != 0 { return }
+    for i in 0..INTERFACES {
+        VTABLES[i][0] = DecodePointer(uia_three(gyr_uia_query))
+        VTABLES[i][1] = DecodePointer(uia_one(gyr_uia_add))
+        VTABLES[i][2] = DecodePointer(uia_one(gyr_uia_release))
+    }
+    VTABLES[SIMPLE][3] = DecodePointer(uia_two(gyr_uia_options))
+    VTABLES[SIMPLE][4] = DecodePointer(uia_three(gyr_uia_pattern))
+    VTABLES[SIMPLE][5] = DecodePointer(uia_three(gyr_uia_property))
+    VTABLES[SIMPLE][6] = DecodePointer(uia_two(gyr_uia_host))
+    VTABLES[FRAGMENT][3] = DecodePointer(uia_three(gyr_uia_navigate))
+    VTABLES[FRAGMENT][4] = DecodePointer(uia_two(gyr_uia_runtime))
+    VTABLES[FRAGMENT][5] = DecodePointer(uia_two(gyr_uia_bounds))
+    VTABLES[FRAGMENT][6] = DecodePointer(uia_two(gyr_uia_empty))
+    VTABLES[FRAGMENT][7] = DecodePointer(uia_one(gyr_uia_focus))
+    VTABLES[FRAGMENT][8] = DecodePointer(uia_two(gyr_uia_root))
+    VTABLES[ROOT_PROVIDER][3] = DecodePointer(uia_point(gyr_uia_hit))
+    VTABLES[ROOT_PROVIDER][4] = DecodePointer(uia_two(gyr_uia_focused))
+    VTABLES[INVOKE][3] = DecodePointer(uia_one(gyr_uia_press))
+    VTABLES[TOGGLE][3] = DecodePointer(uia_one(gyr_uia_press))
+    VTABLES[TOGGLE][4] = DecodePointer(uia_two(gyr_uia_checked))
+    VTABLES[VALUE_PROVIDER][3] = DecodePointer(uia_two(gyr_uia_set_text))
+    VTABLES[VALUE_PROVIDER][4] = DecodePointer(uia_two(gyr_uia_value))
+    VTABLES[VALUE_PROVIDER][5] = DecodePointer(uia_two(gyr_uia_read_only))
+    VTABLES[RANGE_PROVIDER][3] = DecodePointer(uia_double(gyr_uia_set_number))
+    VTABLES[RANGE_PROVIDER][4] = DecodePointer(uia_two(gyr_uia_number))
+    VTABLES[RANGE_PROVIDER][5] = DecodePointer(uia_two(gyr_uia_read_only))
+    VTABLES[RANGE_PROVIDER][6] = DecodePointer(uia_two(gyr_uia_max))
+    VTABLES[RANGE_PROVIDER][7] = DecodePointer(uia_two(gyr_uia_min))
+    VTABLES[RANGE_PROVIDER][8] = DecodePointer(uia_two(gyr_uia_large))
+    VTABLES[RANGE_PROVIDER][9] = DecodePointer(uia_two(gyr_uia_small))
+}
+
+fn uia_object(s: usize, h: usize, w: usize, l: isize) -> isize {
+    let root = uia_provider(s, 0, SIMPLE)
+    if root == 0 { return 0 }
+    let result = UiaReturnRawElementProvider(h, w, l, root)
+    let _ = uia_ref(root, false)
+    result
+}
+
+fn uia_close(s: usize) {
+    if !UIA_ACTIVE[s] { return }
+    UIA_ACTIVE[s] = false
+    TREES[s].items.clear()
+    TREES[s].bytes.clear()
+    TREES[s].focus = 0
+    let _ = UiaReturnRawElementProvider(SLOTS[s].hwnd, 0, 0, 0)
+    CoUninitialize()
+}
+
+pub fn accessibility(w: &Window, items: &[Accessible], text: &[u8]) {
+    let s = w.slot as usize
+    if !UIA_ACTIVE[s] {
+        if CoInitializeEx(0, 2) < 0 { return }
+        uia_init()
+        UIA_ACTIVE[s] = true
+        UIA_GENERATION[s] +%= 1
+    }
+    if UiaClientsAreListening() == 0 { access_store(s, items, text); return }
+    let old = TREES[s].focus
+    let before = access_index(s, old)
+    let checked = before < ACCESS_MAX && TREES[s].items[before].checked
+    let number: f32 = if before == ACCESS_MAX { 0.0 } else { TREES[s].items[before].number }
+    var previous: [u8; >..] = []
+    if before < ACCESS_MAX && access_text(TREES[s].items[before].role) {
+        previous.extend(access_value(&TREES[s], &TREES[s].items[before]))
+    }
+    access_store(s, items, text)
+    let focus = TREES[s].focus
+    let k = access_index(s, focus)
+    if k == ACCESS_MAX { return }
+    let a = &TREES[s].items[k]
+    let value = access_value(&TREES[s], a)
+    if old == focus && a.checked == checked && a.number == number && (!access_text(a.role) || str.eq(&previous, value)) { return }
+    let p = uia_provider(s, focus, SIMPLE)
+    if p == 0 { return }
+    if old != focus {
+        let _ = UiaRaiseAutomationEvent(p, 20005)
+    } else if a.role == AccessRole.Checkbox && a.checked != checked {
+        let was: [usize; 3] = [3, if checked { 1 } else { 0 }, 0]
+        let now: [usize; 3] = [3, if a.checked { 1 } else { 0 }, 0]
+        let _ = UiaRaiseAutomationPropertyChangedEvent(p, 30086, &was, &now)
+    } else if a.role == AccessRole.Slider && a.number != number {
+        let was = number as f64
+        let now = a.number as f64
+        let _ = UiaRaiseAutomationPropertyChangedEvent(p, 30047, &[5, host.mem_word(host.addr_of(&was)), 0], &[5, host.mem_word(host.addr_of(&now)), 0])
+    } else if access_text(a.role) && !str.eq(&previous, value) {
+        let was = uia_string(&previous)
+        let now = uia_string(value)
+        let _ = UiaRaiseAutomationPropertyChangedEvent(p, 30045, &[8, was, 0], &[8, now, 0])
+        SysFreeString(was)
+        SysFreeString(now)
+    }
+    let _ = uia_ref(p, false)
+}

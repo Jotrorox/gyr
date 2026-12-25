@@ -3,6 +3,7 @@ use str.utf8
 use os.clock
 use os.env
 use os.file
+use os.sys
 use os.process
 use win
 use gui
@@ -350,18 +351,13 @@ fn close_tab(
     }
     sync_active_to_tab(app, docs, st, st2)
     if docs.tabs.items[idx].dirty {
-        var msg: [u8; 160] = [0; 160]
-        var nb: [u8; ..256] = []
-        let p = tabs.path_of(&docs.tabs.items[idx])
-        if p.len() > 0 {
-            copy_to(&mut nb, base_name(p))
-        } else {
-            copy_to(&mut nb, "untitled")
-        }
-        let n = fmt.write(&mut msg, "Discard unsaved changes in {} and close tab?", &nb[0..nb.len()]).unwrap_or(0)
-        if !win.confirm("Unsaved changes", &msg[0..n], "Discard", "Cancel") {
-            return false
-        }
+        var msg: [u8; 512] = [0; 512]
+        var name: [u8; 128] = [0; 128]
+        let tab = &docs.tabs.items[idx]
+        let size = tab_label(tab, tabs.path_of(tab), &mut name)
+        let n = fmt.write(&mut msg, "Save changes to {} before closing?", &name[0..size]).unwrap_or(0)
+        let choice = win.ask("Unsaved changes", &msg[0..n], "Save", "Discard")
+        if !resolve_dirty_tab(choice, app, docs, tab_store, text, st, st2, idx) { return false }
     }
     if docs.tabs.len == 1 {
         new_file(app, text, st, st2)
@@ -635,7 +631,11 @@ fn check_disk(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: 
     let p = &path[0..path.len()]
     let now = match file.stamp(p) {
         Ok(s) => s,
-        Err(_) => {
+        Err(e) => {
+            if e.code != sys.ENOENT {
+                say(app, "cannot check for changes to {}", base_name(p))
+                return false
+            }
             app.disk_known = false
             app.dirty = true
             say(app, "{} was deleted or moved on disk: saving writes it again", base_name(p))
@@ -647,16 +647,22 @@ fn check_disk(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: 
     }
     if app.dirty {
         var msg: [u8; 1400] = [0; 1400]
-        let then = if saving { "Keep Mine saves your version over it." } else { "Keep Mine leaves the file as it is until you save." }
-        let n = fmt.write(&mut msg, "{} changed on disk since it was opened or saved here. Reload loses your unsaved changes; {}", base_name(p), then).unwrap_or(0)
-        if !win.confirm("File changed on disk", &msg[0..n], "Reload", "Keep Mine") {
-            app.disk_mtime = now.mtime
-            app.disk_size = now.size
-            return true
-        }
+        let then = if saving { "Overwrite replaces the file on disk." } else { "Keep Mine preserves your edits until you save." }
+        let n = fmt.write(&mut msg, "{} changed on disk. Reload loses your unsaved changes. {}", base_name(p), then).unwrap_or(0)
+        let answer = win.ask("File changed on disk", &msg[0..n], if saving { "Overwrite" } else { "Keep Mine" }, "Reload")
+        if answer != win.Answer.Secondary { return accept_disk_change(app, now, answer) }
     }
     reload(app, text, st, st2)
     false
+}
+
+// A dismissed or unavailable prompt leaves the old stamp intact, so
+// the next Save cannot mistake an external change for an approved one.
+fn accept_disk_change(app: &mut App, now: file.Stamp, answer: win.Answer) -> bool {
+    if answer != win.Answer.Primary { return false }
+    app.disk_mtime = now.mtime
+    app.disk_size = now.size
+    true
 }
 
 // The text replaced by the active file as it is on disk, as an edit undo
@@ -742,6 +748,11 @@ fn open_file_in_tab(
         record_recent_file(app, docs, fp)
         app.focus_editor = true
         return true
+    }
+    // Callers only move the caret or set a preview flag for a local tab.
+    if !docs.headless && indexed_open(fp) {
+        indexed_dispatch(app, docs, fp)
+        return false
     }
     if !file.is_file(fp) {
         say(app, "cannot open {}: not a file", fp)
@@ -886,22 +897,35 @@ fn new_file(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &m
     say(app, "new file")
 }
 
-// Whether unsaved changes across all tabs may be dropped when quitting.
-fn may_quit(app: &App, docs: &Docs) -> bool {
-    var dirty_n: usize = 0
+// Check every tab, including a parked split. Saving stops on the first
+// cancelled picker, conflict or failed write, leaving that tab selected.
+fn may_quit(app: &mut App, docs: &mut Docs, store: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State) -> bool {
+    sync_active_to_tab(app, docs, st, st2)
+    var dirty: usize = 0
     for i in 0..docs.tabs.len {
-        let d = if i == app.active_tab { app.dirty } else { docs.tabs.items[i].dirty }
-        if d {
-            dirty_n += 1
-        }
+        if docs.tabs.items[i].dirty { dirty += 1 }
     }
-    if dirty_n == 0 {
-        return true
+    if dirty == 0 { return true }
+    var buf: [u8; 128] = [0; 128]
+    let n = fmt.write(&mut buf, "{} unsaved document(s). Save changes before quitting?", dirty).unwrap_or(0)
+    let choice = win.ask("Unsaved changes", &buf[0..n], if dirty == 1 { "Save" } else { "Save All" }, "Discard")
+    resolve_quit(choice, app, docs, store, text, st, st2)
+}
+
+fn resolve_quit(choice: win.Answer, app: &mut App, docs: &mut Docs, store: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State) -> bool {
+    if choice == win.Answer.Secondary { return true }
+    if choice != win.Answer.Primary { return false }
+    for i in 0..docs.tabs.len {
+        if !docs.tabs.items[i].dirty { continue }
+        if !resolve_dirty_tab(choice, app, docs, store, text, st, st2, i) { return false }
     }
-    if dirty_n == 1 {
-        return win.confirm("Unsaved changes", "Discard your changes and quit?", "Discard", "Cancel")
-    }
-    var msg: [u8; 128] = [0; 128]
-    let n = fmt.write(&mut msg, "You have {} unsaved files. Discard changes and quit?", dirty_n).unwrap_or(0)
-    win.confirm("Unsaved changes", &msg[0..n], "Discard", "Cancel")
+    true
+}
+
+fn resolve_dirty_tab(choice: win.Answer, app: &mut App, docs: &mut Docs, store: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, i: usize) -> bool {
+    if choice == win.Answer.Secondary { return true }
+    if choice != win.Answer.Primary { return false }
+    if i != app.active_tab && !switch_tab(app, docs, store, text, st, st2, i) { return false }
+    save(app, docs, text, st, st2, false)
+    !app.dirty
 }

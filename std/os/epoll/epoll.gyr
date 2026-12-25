@@ -151,3 +151,6 @@ pub fn wait_fd(e: &mut Epoll, fd: i32, interest: Interest) -> Result<(), Errno> 
         }
     }
 }
+
+// Readable while the executor has a completion. The caller only polls.
+pub fn poll_fd(e: &Epoll) -> i32 { e.ep }

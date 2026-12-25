@@ -1,0 +1,163 @@
+// The native matcher nominates a file. Verify the glyph and metrics
+// locally, including TTC face indices. A private font folder, or a
+// machine without a matcher, can use the same checks on a directory.
+use gfx.font
+use gfx.font.Font
+use os.dir
+use os.env
+use os.file
+use os.mmap
+use std.bytes
+use std.str
+
+pub enum Request { Text, Mono, ColorEmoji, Character(u32) }
+
+pub struct Match {
+    pub path: [u8; ..1024],
+    pub index: u32,
+}
+
+const SCAN_MAX: usize = 8192
+const COLLECTION_MAX: u32 = 256
+
+fn map_file(path: &[u8]) -> Option<mmap.Mmap> {
+    if !file.is_file(path) { return None }
+    let handle = match file.open(path) {
+        Ok(f) => f,
+        Err(_) => return None,
+    }
+    let m = mmap.map(&handle)
+    let _ = file.close(handle)
+    match m {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+fn suitable(f: &Font, request: Request) -> bool {
+    match request {
+        Request.ColorEmoji => f.color && font.glyph(f, 0x1F600) != 0,
+        // Reject LastResort-style cmaps which claim even noncharacters.
+        Request.Character(cp) => cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF) &&
+            font.glyph(f, cp) != 0 && font.glyph(f, 0x10FFFF) == 0,
+        Request.Text | Request.Mono => {
+            if f.color { return false }
+            for c in "Aa0Wi " {
+                if font.glyph(f, c as u32) == 0 { return false }
+            }
+            let w = font.advance(f, font.glyph(f, 87))
+            let i = font.advance(f, font.glyph(f, 105))
+            if request == Request.Mono {
+                w != 0 && w == i && w == font.advance(f, font.glyph(f, 48))
+            } else { w > i && i > 0 }
+        }
+    }
+}
+
+// Use upright regular faces in a collection or directory. Break ties
+// by filename, then index, independently of filesystem enumeration.
+fn style_cost(f: &Font) -> u32 {
+    let os = font.table(f, 0x4F532F32)
+    if os.len() < 64 { return 2000 }
+    let weight = bytes.get_u16be(os, 4) as u32
+    let italic = bytes.get_u16be(os, 62) & 1
+    let delta = if weight >= 400 { weight - 400 } else { 400 - weight }
+    delta + 1000 * italic as u32
+}
+
+// A Han sample can match a font with only a small subset of ideographs.
+// Prefer broad coverage of simplified and traditional Han, kana and
+// Hangul when the native matcher leaves the choice to the directory.
+fn coverage_cost(f: &Font, request: Request) -> u32 {
+    if let Request.Character(cp) = request {
+        if cp >= 0x4E00 && cp <= 0x9FFF {
+            let samples: [u32; 9] = [0x4F60, 0x6587, 0x56FD, 0x570B, 0x6C14, 0x6C23, 0x3042, 0x30A2, 0xD55C]
+            var missing: u32 = 0
+            for sample in samples {
+                if font.glyph(f, sample) == 0 { missing += 1 }
+            }
+            return 3000 * missing
+        }
+    }
+    0
+}
+
+struct Choice { found: Option<Match>, cost: u32 }
+
+fn consider(best: &mut Choice, path: &[u8], request: Request, index: Option<u32>) {
+    if path.len() == 0 || path.len() >= 1024 { return }
+    let m = match map_file(path) { Some(m) => m, None => return }
+    let data = mmap.bytes(&m)
+    let count = font.count(data).min(COLLECTION_MAX)
+    let first = index.unwrap_or(0)
+    let end = if index.is_some() && first < count { first + 1 } else { count }
+    for i in first..end {
+        var metadata: [u8; >..] = []
+        let f = match font.probe(data, i, &mut metadata) { Ok(f) => f, Err(_) => continue }
+        if !suitable(&f, request) { continue }
+        let cost = style_cost(&f) + coverage_cost(&f, request)
+        if let Some(old) = &best.found {
+            if best.cost < cost || best.cost == cost && !str.less(path, &old.path) { continue }
+        }
+        var result = Match { path: [], index: i }
+        for b in path { let _ = result.path.push(b) }
+        best.cost = cost
+        best.found = Some(result)
+    }
+    let _ = mmap.unmap(m)
+}
+
+fn candidate(path: &[u8], request: Request, index: Option<u32>) -> Option<Match> {
+    var best = Choice { found: None, cost: 0 }
+    consider(&mut best, path, request, index)
+    best.found
+}
+
+// Walk only regular files, never descending through symlinks. Probe
+// with short-lived mappings, without appending rejected files to the
+// caller's font buffer.
+pub fn discover_in(root: &[u8], request: Request) -> Option<Match> {
+    var walk = match dir.walk(root) { Ok(w) => w, Err(_) => return None }
+    var best = Choice { found: None, cost: 0 }
+    for _ in 0..SCAN_MAX {
+        let e = match dir.walk_next(&mut walk) {
+            Ok(Some(e)) => e,
+            Ok(None) => break,
+            Err(_) => continue,
+        }
+        if e.kind != dir.Kind.File { continue }
+        let name = dir.walk_name(&walk)
+        if name.len() < 5 { continue }
+        let ext = &name[name.len() - 4..name.len()]
+        if str.eq_ignore_case(ext, ".ttf") || str.eq_ignore_case(ext, ".otf") ||
+            str.eq_ignore_case(ext, ".ttc") || str.eq_ignore_case(ext, ".otc") {
+            consider(&mut best, dir.walk_path(&walk), request, None)
+        }
+    }
+    let _ = dir.walk_close(walk)
+    best.found
+}
+
+fn under(variable: &[u8], suffix: &[u8], request: Request) -> Option<Match> {
+    var path: [u8; >..] = []
+    let n = env.get_to(variable, &mut path).unwrap_or(0)
+    if n == 0 || n + suffix.len() >= 1024 { return None }
+    path.extend(suffix)
+    discover_in(&path, request)
+}
+
+// Load a discovered face into caller-owned storage. Recheck the file
+// in case a user installed or removed fonts between discovery and load.
+pub fn load(found: &Match, out: &mut [u8; >..]) -> Option<Font> {
+    let map = match map_file(&found.path) { Some(m) => m, None => return None }
+    let at = out.len()
+    let data = mmap.bytes(&map)
+    let valid = data.len() <= 0x7FFFFFFF && out.try_reserve(data.len())
+    if valid { out.extend(data) }
+    let _ = mmap.unmap(map)
+    if !valid { return None }
+    match font.parse_color(&out[at..out.len()], found.index) {
+        Ok(f) => Some(f),
+        Err(_) => None,
+    }
+}

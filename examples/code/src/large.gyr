@@ -1,0 +1,454 @@
+// One indexed UTF-8 document, independently of the workspace's flat tab
+// store and its language server. See large_recovery.gyr for checkpoints.
+use config
+use crypto.sha256
+use fmt
+use gfx
+use gfx.sysfont
+use gui
+use gui.{draw, editor, input, layout, theme}
+use hal.host
+use os.clock
+use os.file
+use os.path
+use os.sys
+use os.temp
+use recovery
+use str
+use str.utf8
+use syntax
+use themes
+use win
+use win.{Event, Key}
+
+enum LargeStatus { Ready, Saved, Unsaved, Conflict, Exists, CannotSave, CannotRead, NotText, TooLarge, BadLine, Restored, SnapshotKept, NoRecovery }
+
+// Both the view and the incremental digest count bytes with u32.
+const INDEXED_FILE_LIMIT: u64 = 0xFFFF_FFFF
+
+struct LargeDoc {
+    pieces: editor.PieceTable,
+    digest: [u8; 32],
+    disk_size: u64,
+    disk_mtime: u64,
+    dirty: bool,
+    crlf: bool,
+    status: LargeStatus,
+}
+
+fn large_empty() -> LargeDoc {
+    LargeDoc { pieces: editor.piece_table(), digest: [0; 32], disk_size: 0, disk_mtime: 0, dirty: false, crlf: false, status: LargeStatus.Ready }
+}
+
+fn large_message(status: LargeStatus) -> &[u8] {
+    match status {
+        LargeStatus.Ready => "Indexed",
+        LargeStatus.Saved => "Saved",
+        LargeStatus.Unsaved => "Unsaved",
+        LargeStatus.Conflict => "File changed on disk. Use Save As to keep your edits.",
+        LargeStatus.Exists => "That name is taken. Choose a new name.",
+        LargeStatus.CannotSave => "Cannot save. Choose a new name with Save As.",
+        LargeStatus.CannotRead => "Cannot read this file",
+        LargeStatus.NotText => "Expected UTF-8 text without NUL bytes",
+        LargeStatus.TooLarge => "File exceeds the editor's memory or offset limit",
+        LargeStatus.BadLine => "Enter an existing line number",
+        LargeStatus.Restored => "Recovered unsaved changes",
+        LargeStatus.SnapshotKept => "Previous recovery kept for next launch",
+        LargeStatus.NoRecovery => "Cannot checkpoint edits. Save your changes.",
+    }
+}
+
+// Read no more than the size we reserved for, including if another process
+// appends to the file while opening it. Keep the import buffer local.
+fn large_load(doc: &mut LargeDoc, name: &[u8]) -> LargeStatus {
+    let m = match file.stat(name) {
+        Ok(info) => info,
+        Err(_) => return LargeStatus.CannotRead,
+    }
+    if m.kind != file.Kind.File { return LargeStatus.CannotRead }
+    var buf: [u8; >..<] = []
+    if m.size >= INDEXED_FILE_LIMIT || !buf.try_reserve(m.size as usize) { return LargeStatus.TooLarge }
+    var f = match file.open(name) {
+        Ok(handle) => handle,
+        Err(_) => return LargeStatus.CannotRead,
+    }
+    var block: [u8; 32768] = [0; 32768]
+    var ok = true
+    loop {
+        let n = match file.read(&mut f, &mut block) {
+            Ok(n) => n,
+            Err(_) => { ok = false; break }
+        }
+        if n == 0 { break }
+        if buf.len() + n > m.size as usize { ok = false; break }
+        buf.extend(&block[0..n])
+    }
+    if file.close(f).is_err() || !ok || buf.len() != m.size as usize { return LargeStatus.CannotRead }
+    if !utf8.valid(&buf) { return LargeStatus.NotText }
+    var crlf = false
+    var lf = false
+    for i in 0..buf.len() {
+        if buf[i] == 0 { return LargeStatus.NotText }
+        if buf[i] == 10 {
+            if i > 0 && buf[i - 1] == 13 { crlf = true } else { lf = true }
+        }
+    }
+    let digest = sha256.digest_of(&buf)
+    // Only normalize uniformly CRLF files. Keep mixed line endings intact.
+    if crlf && !lf {
+        var k: usize = 0
+        for i in 0..buf.len() {
+            if buf[i] == 13 && i + 1 < buf.len() && buf[i + 1] == 10 { continue }
+            buf[k] = buf[i]
+            k += 1
+        }
+        while buf.len() > k { let _ = buf.pop() }
+    }
+    if !editor.piece_load(&mut doc.pieces, &buf) { return LargeStatus.TooLarge }
+    doc.digest = digest
+    doc.disk_size = m.size
+    doc.disk_mtime = m.mtime
+    doc.crlf = crlf && !lf
+    doc.dirty = false
+    doc.status = LargeStatus.Ready
+    LargeStatus.Ready
+}
+
+// Compare actual contents, including on filesystems with coarse timestamps.
+// Check the metadata again after the scan so a concurrent write cancels it.
+fn large_unchanged(doc: &LargeDoc, name: &[u8], before: file.Metadata) -> bool {
+    var f = match file.open(name) {
+        Ok(handle) => handle,
+        Err(_) => return false,
+    }
+    var block: [u8; 32768] = [0; 32768]
+    var sum = sha256.new()
+    var total: u64 = 0
+    var ok = true
+    loop {
+        let n = match file.read(&mut f, &mut block) {
+            Ok(n) => n,
+            Err(_) => { ok = false; break }
+        }
+        if n == 0 { break }
+        total += n as u64
+        if total > before.size { ok = false; break }
+        sha256.update(&mut sum, &block[0..n])
+    }
+    if file.close(f).is_err() || !ok || total != before.size || !str.eq(&sha256.finish(&mut sum), &doc.digest) { return false }
+    match file.lstat(name) {
+        Ok(m) => m.kind == file.Kind.File && m.mode == before.mode && m.size == before.size && m.mtime == before.mtime,
+        Err(_) => false,
+    }
+}
+
+fn large_write(f: &mut file.File, sum: &mut sha256.Soft, part: &[u8]) -> bool {
+    if file.write(f, part).is_err() { return false }
+    sha256.update(sum, part)
+    true
+}
+
+// Stream pieces into a private sibling, including CRLF conversion. Save
+// As accepts a fresh name only. The destination survives every failure.
+fn large_publish(doc: &mut LargeDoc, name: &[u8], fresh: bool) -> LargeStatus {
+    let extra = if doc.crlf { editor.piece_lines(&doc.pieces) - 1 } else { 0 }
+    let size = (editor.piece_len(&doc.pieces) + extra) as u64
+    if size >= INDEXED_FILE_LIMIT { return LargeStatus.TooLarge }
+    let before = match file.lstat(name) {
+        Ok(m) => {
+            if fresh { return LargeStatus.Exists }
+            if m.kind != file.Kind.File || m.size != doc.disk_size { return LargeStatus.Conflict }
+            if file.readonly(&m) { return LargeStatus.CannotSave }
+            match file.open_with(name, sys.O_WRONLY, 0) {
+                Ok(f) => { if file.close(f).is_err() { return LargeStatus.CannotSave } }
+                Err(_) => return LargeStatus.CannotSave,
+            }
+            m
+        }
+        Err(e) => {
+            if !fresh || e.code != sys.ENOENT { return LargeStatus.Conflict }
+            file.Metadata { kind: file.Kind.File, size: 0, mtime: 0, mode: 0x180 }
+        }
+    }
+    var tmp: [u8; >..] = []
+    var out = match temp.create_file_in(path.dirname(name), ".gyr-code-", &mut tmp) {
+        Ok(f) => f,
+        Err(_) => return LargeStatus.CannotSave,
+    }
+    var sum = sha256.new()
+    var block: [u8; ..32768] = []
+    let crlf = doc.crlf
+    let wrote = editor.piece_visit(&doc.pieces, 0, editor.piece_len(&doc.pieces), fn(part: &[u8]) -> bool {
+        if !crlf { return large_write(&mut out, &mut sum, part) }
+        for c in part {
+            if block.len() >= 32767 {
+                if !large_write(&mut out, &mut sum, &block) { return false }
+                block.clear()
+            }
+            if c == 10 { let _ = block.push(13) }
+            let _ = block.push(c)
+        }
+        true
+    })
+    let done = wrote && large_write(&mut out, &mut sum, &block) && file.chmod(&tmp, before.mode & 0x1FF).is_ok() && file.sync(&out).is_ok()
+    let closed = file.close(out).is_ok()
+    var status = LargeStatus.CannotSave
+    if done && closed {
+        let matches = if fresh {
+            match file.lstat(name) { Err(e) => e.code == sys.ENOENT, Ok(_) => false }
+        } else {
+            large_unchanged(doc, name, before)
+        }
+        if !matches { status = LargeStatus.Conflict } else if file.rename(&tmp, name).is_ok() {
+            doc.digest = sha256.finish(&mut sum)
+            doc.disk_size = size
+            doc.disk_mtime = match file.stat(name) { Ok(m) => m.mtime, Err(_) => 0 }
+            doc.dirty = false
+            return LargeStatus.Saved
+        }
+    }
+    let _ = file.remove(&tmp)
+    status
+}
+
+fn large_save(doc: &mut LargeDoc, name: &[u8], fresh: bool) -> bool {
+    doc.status = large_publish(doc, name, fresh)
+    doc.status == LargeStatus.Saved
+}
+
+fn large_close(doc: &mut LargeDoc, name: &[u8], answer: win.Answer) -> bool {
+    !doc.dirty || answer == win.Answer.Secondary || (answer == win.Answer.Primary && large_save(doc, name, false))
+}
+
+enum LargeAction { None, Save, SaveAs }
+
+// Select by index and reveal without visiting the lines before the target.
+fn large_jump(ui: &gui.Ui, id: u32, doc: &LargeDoc, view: &mut editor.State, number: usize) -> bool {
+    let count = editor.piece_lines(&doc.pieces)
+    if number == 0 || number > count { return false }
+    let g = editor.geo(ui, editor.node_of(ui, id), count as u32)
+    view.caret = editor.piece_line_start(&doc.pieces, number - 1)
+    view.anchor = view.caret
+    view.trailing = false
+    view.anchor_trailing = false
+    editor.piece_reveal(&g, &doc.pieces, view)
+    true
+}
+
+// Process the pending batch even when gui.wait returned false. Text and a
+// close request can arrive together. Only ask after applying all edits.
+fn large_frame(ui: &mut gui.Ui, h: &mut gui.Host, doc: &mut LargeDoc, view: &mut editor.State) -> (u32, LargeAction) {
+    var action = LargeAction.None
+    var focus_line = false
+    var enter = false
+    var escape = false
+    while let Some(e) = gui.event(h) {
+        match e {
+            Event.KeyDown { key, mods, .. } => {
+                if input.is_shortcut(mods) {
+                    match key {
+                        Key.S => { action = if mods.shift { LargeAction.SaveAs } else { LargeAction.Save } }
+                        Key.L => { focus_line = true }
+                        Key.W | Key.Q => { h.quit = true }
+                        _ => {}
+                    }
+                }
+                if key == Key.Return { enter = true }
+                if key == Key.Escape { escape = true }
+            }
+            Event.Menu(1) => { action = LargeAction.Save }
+            Event.Menu(2) => { action = LargeAction.SaveAs }
+            Event.Menu(3) => { h.quit = true }
+            Event.Menu(4) => { focus_line = true }
+            _ => {}
+        }
+    }
+    let gap = 6.0 * h.scale
+    let row = gui.open(ui, &layout.row(gap).grow_w().padded(gap))
+    let save = gui.button(ui, "Save")
+    let save_as = gui.button(ui, "Save As…")
+    let field = gui.text_input(ui, "Line number")
+    let jump = gui.button(ui, "Go")
+    gui.label_clipped(ui, large_message(doc.status))
+    gui.end_of(ui, row)
+    let id = editor.piece_editor(ui, &gui.editor_opts())
+    let footer = gui.open(ui, &layout.row(gap).grow_w().padded(gap))
+    let line = editor.piece_line_of(&doc.pieces, view.caret)
+    gui.labelf(ui, "Line {} of {}    ·    {} bytes    ·    UTF-8", line + 1, editor.piece_lines(&doc.pieces), editor.piece_len(&doc.pieces))
+    gui.end_of(ui, footer)
+    gui.arrange(ui)
+    if focus_line {
+        gui.set_text(ui, field, "")
+        gui.set_focus(ui, field)
+    } else if gui.focus(ui) == 0 || escape { gui.set_focus(ui, id) }
+    let go = gui.focused(ui, field) && enter
+    let before = view.caret
+    gui.interact_begin(ui)
+    editor.piece_input(ui, id, &mut doc.pieces, view)
+    gui.interact_end(ui)
+    if gui.changed(ui, id) {
+        doc.dirty = true
+        doc.status = LargeStatus.Unsaved
+        gui.redraw(h)
+    }
+    if gui.clicked(ui, save) { action = LargeAction.Save }
+    if gui.clicked(ui, save_as) { action = LargeAction.SaveAs }
+    if go || gui.clicked(ui, jump) {
+        let number = str.parse_u32(gui.text(ui, field)).unwrap_or(0)
+        if large_jump(ui, id, doc, view, number as usize) {
+            gui.set_focus(ui, id)
+            if doc.status == LargeStatus.BadLine { doc.status = if doc.dirty { LargeStatus.Unsaved } else { LargeStatus.Ready } }
+        } else {
+            doc.status = LargeStatus.BadLine
+            gui.set_focus(ui, field)
+        }
+        gui.redraw(h)
+    }
+    if action != LargeAction.None { gui.set_focus(ui, id) }
+    if view.caret != before { gui.redraw(h) }
+    (id, action)
+}
+
+async fn large_document(requested: &[u8]) -> u8 { await large_window(requested, true) }
+
+async fn large_window(requested: &[u8], remember: bool) -> u8 {
+    var name: [u8; >..<] = []
+    var doc = large_empty()
+    var directory: [u8; ..1024] = []
+    let _ = config.config_dir(&mut directory)
+    var log = recovery.log_state()
+    let prior = if large_lookup(&directory, requested, &mut log, &mut name) { large_claim(&mut log, &name) } else { None }
+    let loaded = if log.path.len() != 0 { LargeStatus.Ready } else { large_load(&mut doc, &name) }
+    if loaded != LargeStatus.Ready {
+        recovery.release(prior)
+        fmt.eprint("code: {} ({})\n", large_message(loaded), requested)
+        host.end(1)
+    }
+    var (w, dev) = match await gfx.open_window("Gyr Code", 1000, 720) {
+        Ok(pair) => pair,
+        Err(e) => { recovery.release(prior); fmt.eprint("code: {}\n", gfx.describe(e)); host.end(2) }
+    }
+    var view = gui.editor_state()
+    if log.path.len() != 0 {
+        let answer = win.ask("Recover unsaved changes?", "Restore edits from the last interrupted session for this document?", "Restore", "Discard")
+        if !large_recover_choice(&mut log, &name, &mut doc, &mut view, answer) {
+            let original = large_load(&mut doc, &name)
+            if original != LargeStatus.Ready {
+                large_unlock(&log, prior)
+                gfx.close_window(dev, w)
+                fmt.eprint("code: {} ({})\n", large_message(original), requested)
+                host.end(1)
+            }
+            if log.path.len() == 0 { doc.status = LargeStatus.SnapshotKept }
+        }
+    }
+    if !doc.dirty && remember { large_session_view(&directory, &name, &doc, &mut view) }
+    let fresh = if log.path.len() == 0 { large_new_lock(&mut log, &directory) } else { None }
+    if log.path.len() == 0 { doc.status = LargeStatus.NoRecovery }
+    win.set_min_size(&w, 650, 310)
+    var r = match gfx.new(&mut dev) {
+        Ok(renderer) => renderer,
+        Err(e) => {
+            fmt.eprint("code: {}\n", gfx.describe(e))
+            recovery.release(prior)
+            large_unlock(&log, fresh)
+            gfx.close_window(dev, w)
+            host.end(3)
+        }
+    }
+    let cmd = win.Mods { cmd: true, ..win.NO_MODS }
+    win.menu_add("File", "Save", "s", cmd, 1)
+    win.menu_add("File", "Save As…", "s", win.Mods { shift: true, ..cmd }, 2)
+    win.menu_add("File", "Close", "w", cmd, 3)
+    win.menu_add("Edit", "Go to Line", "l", cmd, 4)
+    var h = gui.host(&w)
+    var tid = if win.is_dark_mode() { themes.MIN_DARK } else { themes.MIN_LIGHT }
+    var ui = gui.with_theme(theme.scaled(&theme_of(tid), h.scale))
+    gui.reduce_motion(&mut ui, win.reduce_motion())
+    var fa: [u8; >..] = []
+    var fb: [u8; >..] = []
+    var fm: [u8; >..] = []
+    let face = sysfont.text(&mut fa)
+    let mono = sysfont.mono(&mut fm)
+    var fallback = sysfont.fallback(&mut fb)
+    let mapped = sysfont.open_fallbacks()
+    var data: [u8; >..] = []
+    let scripts = sysfont.faces(&mapped, &mut data)
+    fallback.cascade = Some(&scripts)
+    let fonts = gui.Fonts { text: &face, text_fallback: Some(&fallback), mono: Some(&mono), mono_fallback: Some(&fallback) }
+    var writer = draft_writer()
+    var title_set = false
+    var title_dirty = false
+    loop {
+        if !large_checkpoint(&mut writer, &mut log, &name, &doc, &view, clock.monotonic_us()) || (log.path.len() == 0 && doc.status == LargeStatus.Unsaved) {
+            doc.status = LargeStatus.NoRecovery
+            gui.redraw(&mut h)
+        } else if !writer.busy && !log.pending && log.path.len() != 0 && doc.status == LargeStatus.NoRecovery {
+            doc.status = if doc.dirty { LargeStatus.Unsaved } else { LargeStatus.Saved }
+            gui.redraw(&mut h)
+        }
+        let scale = h.scale
+        let sending = writer.sending.is_some()
+        let due = select {
+            _ = gui.wait(&mut h, &mut ui, &mut w) => true,
+            _ = draft_wakeup(sending, writer.busy, log.pending, log.since) => false,
+        }
+        if !due { continue }
+        if ui.inp.appearance_changed || h.scale != scale {
+            tid = if win.is_dark_mode() { themes.MIN_DARK } else { themes.MIN_LIGHT }
+            ui.theme = theme.scaled(&theme_of(tid), h.scale)
+            gui.reduce_motion(&mut ui, win.reduce_motion())
+        }
+        draw.begin_fonts(&mut ui, &mut r, &h, &fonts)
+        let (id, action) = large_frame(&mut ui, &mut h, &mut doc, &mut view)
+        let lang = syntax.lang_of(&name)
+        draw.render_main(&ui, &mut r)
+        draw.piece_editor_with(&ui, &mut r, id, &doc.pieces, &view, fn(_line: u32, s: &[u8], k: &mut [u8]) {
+            syntax.paint_code(lang, s, k)
+        }, &palette(tid), "", false, fn(_line: u32, _s: &[u8], _k: &mut [u8], _suffix: &mut [u8; ..512]) {})
+        draw.render_overlays(&ui, &mut r)
+        gfx.end(&mut r)
+        await gfx.device(&mut r).present()
+        if action == LargeAction.SaveAs {
+            var dest: [u8; 4096] = [0; 4096]
+            let n = win.save_file_dialog("Save As — choose a new file", path.basename(&name), &mut dest)
+            if n > 0 && n <= dest.len() && large_save(&mut doc, &dest[0..n], true) {
+                name.clear()
+                name.extend(&dest[0..n])
+                title_set = false
+            }
+            gui.redraw(&mut h)
+        } else if action == LargeAction.Save && doc.dirty {
+            let _ = large_save(&mut doc, &name, false)
+            gui.redraw(&mut h)
+        }
+        if !title_set || title_dirty != doc.dirty {
+            var title_buf: [u8; 512] = [0; 512]
+            let n = fmt.write(&mut title_buf, "{}{} — Gyr Code", if doc.dirty { "• " } else { "" }, path.basename(&name)).unwrap_or(0)
+            win.set_title(&w, &title_buf[0..n])
+            title_set = true
+            title_dirty = doc.dirty
+        }
+        if h.quit {
+            let choice = if doc.dirty { win.ask("Unsaved changes", "Save edits to this document before closing?", "Save", "Discard") } else { win.Answer.Cancelled }
+            var approved = large_close(&mut doc, &name, choice)
+            if approved { draft_cancel(&mut writer) }
+            if approved && log.path.len() != 0 && !recovery.publish(&mut log, "") {
+                approved = win.ask("Cannot remove recovery file", "The old draft may appear again on the next launch.", "Close Anyway", "Keep Open") == win.Answer.Primary
+            }
+            if gui.resolve_close(&mut h, approved) {
+                if remember && !large_remember(&directory, &name, &doc, &view) {
+                    fmt.eprint("code: cannot remember indexed session\n")
+                }
+                break
+            }
+        }
+    }
+    draft_stop(&mut writer)
+    recovery.release(prior)
+    large_unlock(&log, fresh)
+    gfx.close(r)
+    sysfont.close_fallbacks(mapped)
+    gfx.close_window(dev, w)
+    0
+}

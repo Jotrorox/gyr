@@ -1,0 +1,94 @@
+// A script runs against the currently arranged frame. Split a script at
+// points where the model needs to update or new widgets are declared.
+use gui
+use win.{Key, Mods}
+
+pub enum Step {
+    Click(&[u8]),
+    Hover(&[u8]),
+    Drag { source: &[u8], to: &[u8] },
+    TypeInto { label: &[u8], text: &[u8] },
+    Press { key: Key, mods: Mods },
+    Visible(&[u8]),
+    Focused(&[u8]),
+    Checked { label: &[u8], value: bool },
+    Text { label: &[u8], value: &[u8] },
+}
+
+fn visible(ui: &gui.Ui, label: &[u8]) -> bool {
+    let i = node_called(ui, label)
+    if i == ui.tree.nodes.len() { return false }
+    let b = &ui.tree.nodes[i]
+    b.x.max(b.clip[0]) < (b.x + b.w).min(b.clip[2]) && b.y.max(b.clip[1]) < (b.y + b.h).min(b.clip[3])
+}
+
+pub fn step(ui: &mut gui.Ui, s: Step) -> bool {
+    match s {
+        Step.Click(label) => {
+            let id = click(ui, label)
+            id != 0 && gui.clicked(ui, id)
+        }
+        Step.Hover(label) => {
+            let id = hover(ui, label)
+            id != 0 && gui.hovered(ui, id)
+        }
+        Step.Drag { source, to } => drag(ui, source, to),
+        Step.TypeInto { label, text } => {
+            let id = type_into(ui, label, text)
+            id != 0 && gui.focused(ui, id)
+        }
+        Step.Press { key, mods } => { key_with(ui, key, mods); true }
+        Step.Visible(label) => visible(ui, label),
+        Step.Focused(label) => gui.focused(ui, find(ui, label)),
+        Step.Checked { label, value } => {
+            let id = find(ui, label)
+            id != 0 && gui.checked(ui, id) == value
+        }
+        Step.Text { label, value } => {
+            let id = find(ui, label)
+            id != 0 && same(gui.text(ui, id), value)
+        }
+    }
+}
+
+// The zero-based index of the first failed action, or None on success.
+pub fn script(ui: &mut gui.Ui, steps: &[Step]) -> Option<usize> {
+    for k in 0..steps.len() { if !step(ui, steps[k]) { return Some(k) } }
+    None
+}
+
+pub struct Diff {
+    pub pixels: usize,
+    pub max_delta: u8,
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+// Compare tightly packed RGBA8 frames with a per-channel tolerance.
+// Report the smallest rectangle covering failing pixels. None for a
+// malformed image, including a partial final row or mismatched lengths.
+pub fn diff_rgba(a: &[u8], b: &[u8], width: usize, tolerance: u8) -> Option<Diff> {
+    if width == 0 || a.len() != b.len() || a.len() % 4 != 0 || a.len() == 0 || (a.len() / 4) % width != 0 { return None }
+    var d = Diff { pixels: 0, max_delta: 0, x: 0, y: 0, width: 0, height: 0 }
+    for i in 0..a.len() / 4 {
+        var delta: u8 = 0
+        for c in 0..4 {
+            let p = a[i * 4 + c]
+            let q = b[i * 4 + c]
+            delta = delta.max(p.max(q) - p.min(q))
+        }
+        d.max_delta = d.max_delta.max(delta)
+        if delta <= tolerance { continue }
+        let x = i % width
+        let y = i / width
+        if d.pixels == 0 { d.x = x; d.y = y }
+        let right = (d.x + d.width).max(x + 1)
+        d.x = d.x.min(x)
+        d.width = right - d.x
+        d.height = y + 1 - d.y
+        d.pixels += 1
+    }
+    Some(d)
+}

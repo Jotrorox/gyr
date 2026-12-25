@@ -1,0 +1,332 @@
+// Exercise the indexed view and its real disk transaction without opening
+// a window. Each run gets a private directory on the test host.
+use bytes
+use math.crc32c
+use gfx.{font, testfont}
+use gui
+use gui.editor
+use os.clock
+use os.dir as directory
+use os.file
+use os.path
+use os.temp
+use recovery
+use str
+use win
+use win.Event
+
+fn large_headless() {
+    temp.with_dir("gyr-code-indexed-", large_test_dir).unwrap()
+    temp.with_dir("gyr-code-drafts-", large_recovery_cases).unwrap()
+    temp.with_dir("gyr-code-writer-", large_writer_cases).unwrap()
+    temp.with_dir("gyr-code-legacy-", large_legacy_draft).unwrap()
+}
+
+fn large_test_dir(dir: &[u8]) {
+    var name: [u8; >..] = []
+    path.join(&mut name, dir, "large document.txt")
+    var input: [u8; >..] = []
+    for _ in 0..100000 { input.extend("abc\r\n") }
+    file.write_all(&name, &input).unwrap()
+    var doc = large_empty()
+    assert(large_load(&mut doc, &name) == LargeStatus.Ready)
+    assert(editor.piece_lines(&doc.pieces) == 100001 && doc.crlf)
+    var font_data: [u8; >..] = []
+    testfont.ttc(&mut font_data)
+    let face = font.parse(&font_data, 0).unwrap()
+    var ui = gui.new()
+    var h = gui.host_of(960.0, 620.0, 1.0)
+    var view = gui.editor_state()
+    gui.frame(&mut ui, &face, h.width, h.height, h.scale)
+    let (id, _) = large_frame(&mut ui, &mut h, &mut doc, &mut view)
+    assert(!large_jump(&ui, id, &doc, &mut view, 0))
+    assert(!large_jump(&ui, id, &doc, &mut view, 100002))
+    let _ = gui.host_feed(&mut h, &mut ui, Event.Menu(4))
+    let _ = gui.host_feed(&mut h, &mut ui, Event.Text([b'1', b'0', b'0', b'0', b'0', b'0']))
+    let _ = gui.host_feed(&mut h, &mut ui, Event.KeyDown { key: win.Key.Return, mods: win.NO_MODS, repeat: false })
+    gui.frame(&mut ui, &face, h.width, h.height, h.scale)
+    let _ = large_frame(&mut ui, &mut h, &mut doc, &mut view)
+    assert(!doc.dirty && view.caret == 399996 && view.top_line > 99000)
+    let _ = gui.host_feed(&mut h, &mut ui, Event.Text([b'X']))
+    let _ = gui.host_feed(&mut h, &mut ui, Event.Close)
+    gui.frame(&mut ui, &face, h.width, h.height, h.scale)
+    let _ = large_frame(&mut ui, &mut h, &mut doc, &mut view)
+    assert(h.quit && doc.dirty && view.caret == 399997)
+    assert(!large_close(&mut doc, &name, win.Answer.Cancelled))
+    assert(!large_close(&mut doc, &name, win.Answer.Unavailable))
+    assert(large_close(&mut doc, &name, win.Answer.Primary))
+    assert(!doc.dirty && file.stat(&name).unwrap().size == 500001)
+    let f = file.open(&name).unwrap()
+    var last: [u8; 6] = [0; 6]
+    file.read_exact_at(&f, &mut last, 499995).unwrap()
+    file.close(f).unwrap()
+    assert(str.eq(&last, "Xabc\r\n"))
+    // A second save uses the digest of the published bytes. An external
+    // change of the same length must then block both Save and Save & Close.
+    assert(editor.piece_replace(&mut doc.pieces, 0, editor.piece_len(&doc.pieces), "my\ntext"))
+    doc.dirty = true
+    assert(large_save(&mut doc, &name, false))
+    file.write_all(&name, "external").unwrap()
+    doc.dirty = true
+    assert(!large_close(&mut doc, &name, win.Answer.Primary))
+    assert(doc.dirty && doc.status == LargeStatus.Conflict)
+    assert(large_close(&mut doc, &name, win.Answer.Secondary))
+    assert(!large_save(&mut doc, &name, true) && doc.status == LargeStatus.Exists)
+    var check: [u8; >..<] = []
+    let _ = file.read_to(&name, &mut check).unwrap()
+    assert(str.eq(&check, "external"))
+    file.remove(&name).unwrap()
+    assert(!large_save(&mut doc, &name, false) && !file.exists(&name))
+    assert(large_save(&mut doc, &name, true))
+    check.clear()
+    let _ = file.read_to(&name, &mut check).unwrap()
+    assert(str.eq(&check, "my\r\ntext"))
+    file.chmod(&name, 0x100).unwrap()
+    assert(!large_save(&mut doc, &name, false))
+    file.chmod(&name, 0x180).unwrap()
+    file.write_all(&name, &[0xFF, 0]).unwrap()
+    assert(large_load(&mut doc, &name) == LargeStatus.NotText)
+    assert(editor.piece_len(&doc.pieces) == 7)
+    file.write_all(&name, "a\0b").unwrap()
+    assert(large_load(&mut doc, &name) == LargeStatus.NotText)
+    file.write_all(&name, "first\nsecond\r\n").unwrap()
+    assert(large_load(&mut doc, &name) == LargeStatus.Ready && !doc.crlf)
+    assert(editor.piece_replace(&mut doc.pieces, 5, 5, "!"))
+    assert(large_save(&mut doc, &name, false))
+    check.clear()
+    let _ = file.read_to(&name, &mut check).unwrap()
+    assert(str.eq(&check, "first!\nsecond\r\n"))
+    assert(editor.piece_replace(&mut doc.pieces, 0, editor.piece_len(&doc.pieces), ""))
+    assert(large_save(&mut doc, &name, false) && file.stat(&name).unwrap().size == 0)
+}
+
+// Poll as the UI would, with a deadline so a missing completion fails.
+fn draft_drain(w: &mut DraftWriter, log: &mut recovery.Log, name: &[u8], doc: &LargeDoc, view: &editor.State, now: u64) -> bool {
+    let start = clock.monotonic_us()
+    while w.busy {
+        assert(clock.monotonic_us() - start < 15000000)
+        if !large_checkpoint(w, log, name, doc, view, now) { return false }
+        clock.sleep(1.ms())
+    }
+    true
+}
+
+fn large_recovery_cases(folder: &[u8]) {
+    var name: [u8; >..] = []
+    path.join(&mut name, folder, "source.txt")
+    file.write_all(&name, "before\r\n").unwrap()
+    var doc = large_empty()
+    assert(large_load(&mut doc, &name) == LargeStatus.Ready)
+    var view = editor.new_state()
+    var text: [u8; >..] = []
+    for _ in 0..16000 { text.extend("λabc\n") }
+    assert(editor.piece_replace(&mut doc.pieces, 0, 0, &text))
+    assert(editor.piece_replace(&mut doc.pieces, 10, 10, "new"))
+    doc.dirty = true
+    view.caret = text.len() + 3
+    view.anchor = 2
+    view.scroll_y = 5000.0
+    view.gen = 2
+    var writer = draft_writer()
+    var log = recovery.log_state()
+    let active = large_new_lock(&mut log, folder)
+    assert(active.is_some() && large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 0))
+    assert(log.pending && !file.exists(&log.path))
+    // A failed publish keeps pending work without needing another keystroke.
+    directory.create(&log.path).unwrap()
+    assert(large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 750000) && writer.busy)
+    assert(!draft_drain(&mut writer, &mut log, &name, &doc, &view, 750000) && log.pending)
+    directory.remove(&log.path).unwrap()
+    assert(large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 1500000))
+    assert(draft_drain(&mut writer, &mut log, &name, &doc, &view, 1500000))
+    assert(file.is_file(&log.path) && !log.pending)
+    var target: [u8; >..<] = []
+    assert(!large_resume_from(folder, &mut target))
+    // Simulate process death by unlocking the file without a clean exit.
+    large_unlock(&log, active)
+    let snapshot = log.path
+    file.remove(&name).unwrap()
+    assert(large_resume_from(folder, &mut target) && str.eq(&target, &name))
+    var other = recovery.log_state()
+    target.clear()
+    assert(large_lookup(folder, &name, &mut other, &mut target) && str.eq(&target, &name))
+    let mismatch = large_claim(&mut other, "different-document")
+    assert(mismatch.is_none() && other.path.len() == 0 && file.is_file(&snapshot))
+    recovery.release(mismatch)
+    assert(large_lookup(folder, &name, &mut other, &mut target))
+    let postponed = large_claim(&mut other, &name)
+    assert(postponed.is_some())
+    var restored = large_empty()
+    var selection = editor.new_state()
+    assert(!large_recover_choice(&mut other, &name, &mut restored, &mut selection, win.Answer.Cancelled))
+    assert(other.path.len() == 0 && file.is_file(&snapshot))
+    let independent = large_new_lock(&mut other, folder)
+    assert(independent.is_some() && !str.eq(&other.path, &snapshot))
+    large_unlock(&other, independent)
+    recovery.release(postponed)
+    // Keep the original fingerprint. An external write of exactly the
+    // original size still conflicts after a crash.
+    file.write_all(&name, "edited\r\n").unwrap()
+    let acquired = large_claim(&mut log, &name)
+    assert(acquired.is_some())
+    assert(large_recover_choice(&mut log, &name, &mut restored, &mut selection, win.Answer.Primary))
+    assert(restored.dirty && restored.crlf && restored.disk_size == doc.disk_size && restored.disk_mtime == doc.disk_mtime)
+    assert(str.eq(&restored.digest, &doc.digest) && selection.caret == view.caret && selection.anchor == 2 && selection.scroll_y == 5000.0)
+    var tail: [u8; >..] = []
+    assert(editor.piece_read(&restored.pieces, view.caret, editor.piece_len(&restored.pieces), &mut tail))
+    assert(str.eq(&tail, "before\n"))
+    assert(editor.piece_undo(&mut restored.pieces).unwrap() == 10)
+    assert(editor.piece_undo(&mut restored.pieces).unwrap() == 0)
+    assert(editor.piece_len(&restored.pieces) == 7)
+    assert(editor.piece_redo(&mut restored.pieces).unwrap() == text.len())
+    assert(editor.piece_redo(&mut restored.pieces).unwrap() == 13)
+    assert(!large_close(&mut restored, &name, win.Answer.Primary))
+    assert(restored.status == LargeStatus.Conflict && file.is_file(&snapshot))
+    var dest: [u8; >..] = []
+    path.join(&mut dest, folder, "saved.txt")
+    assert(large_save(&mut restored, &dest, true))
+    assert(large_checkpoint(&mut writer, &mut log, &dest, &restored, &selection, 2000000) && !file.exists(&snapshot))
+    large_unlock(&log, acquired)
+    assert(large_remember(folder, &dest, &restored, &selection))
+    target.clear()
+    assert(large_resume_from(folder, &mut target) && str.eq(&target, &dest))
+    var clean = large_empty()
+    assert(large_load(&mut clean, &dest) == LargeStatus.Ready)
+    var cursor = editor.new_state()
+    large_session_view(folder, &dest, &clean, &mut cursor)
+    assert(cursor.caret == view.caret && cursor.anchor == 2 && cursor.scroll_y == 5000.0 && !clean.dirty)
+    // Same byte count, different UTF-8 boundaries. On discard the unsaved
+    // caret cannot carry over to the disk version of this document.
+    assert(editor.piece_replace(&mut restored.pieces, 0, 2, "ab"))
+    restored.dirty = true
+    selection.caret = 1
+    selection.anchor = 1
+    assert(large_close(&mut restored, &dest, win.Answer.Secondary))
+    assert(large_remember(folder, &dest, &restored, &selection))
+    large_session_view(folder, &dest, &clean, &mut cursor)
+    assert(cursor.caret == 0 && cursor.anchor == 0 && cursor.scroll_y == 0.0)
+    // A damaged record cannot replace the loaded document or become the
+    // current editor's checkpoint target. Only explicit discard removes it.
+    var broken = recovery.log_state()
+    let held = large_new_lock(&mut broken, folder)
+    assert(large_checkpoint(&mut writer, &mut broken, &name, &doc, &view, 0))
+    assert(large_checkpoint(&mut writer, &mut broken, &name, &doc, &view, 750000))
+    assert(draft_drain(&mut writer, &mut broken, &name, &doc, &view, 750000))
+    draft_stop(&mut writer)
+    let saved = broken.path
+    var raw: [u8; >..<] = []
+    let _ = file.read_to(&saved, &mut raw).unwrap()
+    raw[raw.len() - 1] = raw[raw.len() - 1] ^ 1
+    file.write_all(&saved, &raw).unwrap()
+    assert(!large_recover_choice(&mut broken, &name, &mut clean, &mut cursor, win.Answer.Primary))
+    assert(broken.path.len() == 0 && file.exists(&saved) && !clean.dirty)
+    broken.path = saved
+    assert(!large_recover_choice(&mut broken, &name, &mut clean, &mut cursor, win.Answer.Secondary))
+    assert(!file.exists(&saved))
+    large_unlock(&broken, held)
+}
+
+// A document larger than one pump guarantees an edit between two sends,
+// without depending on the worker or the filesystem being slow.
+fn large_writer_cases(folder: &[u8]) {
+    var name: [u8; >..] = []
+    path.join(&mut name, folder, "background.txt")
+    var input: [u8; >..] = []
+    for _ in 0..131072 { input.extend("abcdefghijklmno\n") }
+    var doc = large_empty()
+    var view = editor.new_state()
+    var log = recovery.log_state()
+    var writer = draft_writer()
+    let lock = large_new_lock(&mut log, folder)
+    assert(lock.is_some() && editor.piece_load(&mut doc.pieces, &input))
+    assert(editor.piece_replace(&mut doc.pieces, 0, 1, "X"))
+    assert(editor.piece_replace(&mut doc.pieces, 1, 2, "Y"))
+    assert(editor.piece_undo(&mut doc.pieces).is_some())
+    doc.dirty = true
+    view.gen = 3
+    assert(large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 0))
+    assert(large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 750000))
+    assert(writer.sending.is_some() && !file.exists(&log.path))
+    assert(editor.piece_redo(&mut doc.pieces).is_some())
+    assert(editor.piece_replace(&mut doc.pieces, 2, 3, "Z"))
+    view.gen = 5
+    assert(draft_drain(&mut writer, &mut log, &name, &doc, &view, 800000))
+    assert(log.pending)
+    var restored = large_empty()
+    var cursor = editor.new_state()
+    var f = file.open(&log.path).unwrap()
+    assert(large_read_draft(&mut f, &name, &mut restored, &mut cursor))
+    file.close(f).unwrap()
+    var first: [u8; >..<] = []
+    assert(editor.piece_read(&restored.pieces, 0, 3, &mut first) && str.eq(&first, "Xbc"))
+    assert(editor.piece_redo(&mut restored.pieces).unwrap() == 2)
+    assert(editor.piece_redo(&mut restored.pieces).is_none())
+    // Supersede an unfinished export by editing after Undo. Preserve
+    // the previous good file until the new generation is ready.
+    assert(large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 1550000))
+    assert(writer.sending.is_some())
+    assert(editor.piece_undo(&mut doc.pieces).is_some())
+    assert(editor.piece_replace(&mut doc.pieces, 2, 3, "T"))
+    view.gen = 7
+    assert(draft_drain(&mut writer, &mut log, &name, &doc, &view, 1600000))
+    assert(log.pending && file.exists(&log.path))
+    assert(large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 2350000))
+    assert(draft_drain(&mut writer, &mut log, &name, &doc, &view, 2350000))
+    assert(!log.pending)
+    var current = file.open(&log.path).unwrap()
+    assert(large_read_draft(&mut current, &name, &mut restored, &mut cursor))
+    file.close(current).unwrap()
+    first.clear()
+    assert(editor.piece_read(&restored.pieces, 0, 3, &mut first) && str.eq(&first, "XYT"))
+    assert(editor.piece_redo(&mut restored.pieces).is_none())
+    // A successful Save As revokes an unfinished publication. Joining
+    // the worker afterwards must not resurrect the removed checkpoint.
+    assert(editor.piece_replace(&mut doc.pieces, 0, 1, "q"))
+    view.gen = 8
+    assert(large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 2400000))
+    assert(large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 3150000))
+    assert(writer.sending.is_some() && large_save(&mut doc, &name, true))
+    assert(large_checkpoint(&mut writer, &mut log, &name, &doc, &view, 3200000))
+    draft_stop(&mut writer)
+    assert(!file.exists(&log.path) && !log.pending)
+    // Discard can also arrive after the final block went to the worker.
+    // Both possible orderings of rename and cancellation must leave no draft.
+    doc.dirty = true
+    assert(draft_start(&mut writer, &log, &name, &doc, &view))
+    let start = clock.monotonic_us()
+    while writer.sending.is_some() {
+        assert(clock.monotonic_us() - start < 15000000)
+        draft_pump(&mut writer, &doc, false)
+        clock.sleep(1.ms())
+    }
+    draft_cancel(&mut writer)
+    assert(recovery.publish(&mut log, ""))
+    draft_stop(&mut writer)
+    assert(!file.exists(&log.path))
+    large_unlock(&log, lock)
+}
+
+fn large_legacy_draft(folder: &[u8]) {
+    var name: [u8; >..] = []
+    path.join(&mut name, folder, "old.txt")
+    var log = recovery.log_state()
+    let lock = large_new_lock(&mut log, folder)
+    var doc = large_empty()
+    var view = editor.new_state()
+    assert(editor.piece_load(&mut doc.pieces, "old"))
+    var header = large_record_header(&name, &doc, &view, true)
+    bytes.set_u32le(&mut header, 0, GCI1)
+    bytes.set_u32le(&mut header, 100, crc32c.update(crc32c.update(0xFFFF_FFFF, &header[0..100]), &name))
+    var tail: [u8; 4] = [0; 4]
+    bytes.set_u32le(&mut tail, 0, crc32c.update(0xFFFF_FFFF, "old"))
+    var out = file.create(&log.path).unwrap()
+    file.write(&mut out, &header).unwrap()
+    file.write(&mut out, &name).unwrap()
+    file.write(&mut out, "old").unwrap()
+    file.write(&mut out, &tail).unwrap()
+    file.close(out).unwrap()
+    assert(editor.piece_load(&mut doc.pieces, "other"))
+    assert(large_recover_choice(&mut log, &name, &mut doc, &mut view, win.Answer.Primary))
+    assert(doc.dirty && editor.piece_len(&doc.pieces) == 3 && editor.piece_undo(&mut doc.pieces).is_none())
+    large_unlock(&log, lock)
+}

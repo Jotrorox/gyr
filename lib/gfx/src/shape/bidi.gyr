@@ -1,5 +1,6 @@
 // Bidirectional layout of a single line (Unicode 17, UAX #9) and Arabic
 // joining forms. Logical indices refer to characters, never UTF-8 bytes.
+use gfx.mono
 
 // Bidi classes.
 pub const L: u8 = 0      // left to right
@@ -27,7 +28,7 @@ pub const FSI: u8 = 21
 pub const PDI: u8 = 22
 
 // Directional controls participate in layout but never display glyphs.
-fn bidi_control(cp: u32) -> bool {
+pub fn bidi_control(cp: u32) -> bool {
     cp == 0x061C || cp == 0x200E || cp == 0x200F ||
         cp >= 0x202A && cp <= 0x202E || cp >= 0x2066 && cp <= 0x2069
 }
@@ -88,6 +89,26 @@ pub fn resolve(cls: &mut [u8; >..], base: u8, levels: &mut [u8; >..]) {
     var orig: [u8; >..] = []
     orig.extend(cls)
     resolve_items(cls, base % 2, levels, &orig, &[])
+}
+
+// Resolve a paragraph, including paired brackets, without choosing fonts.
+// One level per decoded scalar. Apply L1 and L2 separately to each row
+// after wrapping. The destination must be empty.
+pub fn resolve_text(s: &[u8], levels: &mut [u8; >..]) -> u8 {
+    var items: [Item; >..] = []
+    var cls: [u8; >..] = []
+    var orig: [u8; >..] = []
+    var at: usize = 0
+    while at < s.len() {
+        let (cp, n) = mono.decode(s, at)
+        items.push(Item { cp: cp, selector: 0, start: at as u32, end: (at + n) as u32, level: 0, form: 0, indic: 0, face: 0, g: 0, gone: false })
+        cls.push(class(cp))
+        at += n
+    }
+    orig.extend(&cls)
+    let base = paragraph_level(&orig)
+    resolve_items(&mut cls, base, levels, &orig, &items)
+    base
 }
 
 // X5c: resolve every FSI in one pass. Each unmatched isolate links

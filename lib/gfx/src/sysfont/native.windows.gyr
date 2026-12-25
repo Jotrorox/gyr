@@ -1,0 +1,71 @@
+// Windows registers per-user and machine fonts separately. Look up
+// common UI roles in both hives, then scan the actual user and system
+// font directories for any suitable face, including non-Latin scripts.
+use hal.host
+
+#[link("advapi32")]
+extern "C" {
+    #[link_name("RegGetValueW")]
+    fn font_registry_value(key: usize, sub: usize, value: usize, flags: u32, kind: usize, data: usize, size: &mut u32) -> i32
+}
+
+#[link("kernel32")]
+extern "C" {
+    #[link_name("WideCharToMultiByte")]
+    fn font_utf8(page: u32, flags: u32, src: usize, count: i32, buf: usize, cap: i32, fallback: usize, used: usize) -> i32
+    fn GetWindowsDirectoryW(dir: usize, size: u32) -> u32
+}
+
+fn directory(out: &mut [u8; >..]) -> bool {
+    var path: [u16; 1024] = [0; 1024]
+    let n = GetWindowsDirectoryW(host.addr_of(&path), 1024)
+    if n == 0 || n >= 1024 { return false }
+    var dest: [u8; 1024] = [0; 1024]
+    let len = font_utf8(65001, 0, host.addr_of(&path), n as i32, host.addr(&dest), 1024, 0, 0)
+    if len <= 0 { return false }
+    out.extend(&dest[0..len as usize])
+    out.extend("/Fonts")
+    true
+}
+
+fn registered(request: Request, name: &[u8]) -> Option<Match> {
+    let subkey = "Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts"
+    var key: [u16; 64] = [0; 64]
+    var value: [u16; 128] = [0; 128]
+    for i in 0..subkey.len() { key[i] = subkey[i] as u16 }
+    for i in 0..name.len() { value[i] = name[i] as u16 }
+    let roots: [usize; 2] = [0xFFFFFFFF80000001, 0xFFFFFFFF80000002]
+    for root in roots {
+        var path: [u16; 1024] = [0; 1024]
+        var size: u32 = 2048
+        if font_registry_value(root, host.addr_of(&key), host.addr_of(&value), 2, 0, host.addr_of(&path), &mut size) != 0 ||
+            size < 4 || size > 2048 { continue }
+        var utf8: [u8; 1024] = [0; 1024]
+        let n = font_utf8(65001, 0, host.addr_of(&path), (size / 2 - 1) as i32, host.addr(&utf8), 1024, 0, 0)
+        if n <= 0 { continue }
+        var full: [u8; >..] = []
+        if utf8[1] != 58 && utf8[0] != 92 {
+            if !directory(&mut full) { continue }
+            full.push(47)
+        }
+        full.extend(&utf8[0..n as usize])
+        if let Some(m) = candidate(&full, request, None) { return Some(m) }
+    }
+    None
+}
+
+pub fn discover(request: Request) -> Option<Match> {
+    let name = match request {
+        Request.Mono => "Consolas (TrueType)",
+        Request.Text => "Segoe UI (TrueType)",
+        Request.ColorEmoji => "Segoe UI Emoji (TrueType)",
+        Request.Character(cp) => {
+            if cp >= 0x900 && cp < 0xE00 { "Nirmala UI (TrueType)" } else if cp >= 0xE00 && cp < 0xE80 { "Leelawadee UI (TrueType)" } else if cp >= 0x4E00 && cp < 0xA000 { "Microsoft YaHei & Microsoft YaHei UI (TrueType)" } else { "Segoe UI (TrueType)" }
+        }
+    }
+    if let Some(m) = registered(request, name) { return Some(m) }
+    if let Some(m) = under("LOCALAPPDATA", "/Microsoft/Windows/Fonts", request) { return Some(m) }
+    var path: [u8; >..] = []
+    if !directory(&mut path) { return None }
+    discover_in(&path, request)
+}

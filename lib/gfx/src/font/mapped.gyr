@@ -1,0 +1,89 @@
+// A mapped file may be hundreds of megabytes, usually due to bitmap
+// strikes. Keep those tables in their original address space. Repack
+// only the selected face's other tables into caller-owned RAM, where
+// the normal parser and shaper can borrow them. Table offsets in TTC
+// directories are relative to the collection, not the face.
+use std.bytes
+
+const TAG_SBIX: u32 = 0x73626978
+const TAG_CBDT: u32 = 0x43424454
+const FACE_BYTES_MAX: usize = 64 * 1024 * 1024
+
+fn directory_of(data: &[u8], index: u32) -> Result<usize, Error> {
+    if index >= count(data) { return Err(Error.NoFace) }
+    let dir = if rd32(data, 0)? == TAG_TTCF { rd32(data, 12 + 4 * index as usize)? as usize } else { 0 }
+    if !sfnt_version(rd32(data, dir)?) { return Err(Error.NotFont) }
+    let tables = rd16(data, dir + 4)?
+    if tables > TABLES_MAX { return Err(Error.Limit(Cap.Tables)) }
+    if dir + 12 + tables as usize * 16 > data.len() { return Err(Error.Truncated) }
+    Ok(dir)
+}
+
+fn metrics_table(tag: u32) -> bool {
+    tag == TAG_HEAD || tag == TAG_HHEA || tag == TAG_HMTX || tag == TAG_MAXP ||
+        tag == TAG_CMAP || tag == TAG_OS2 || tag == 0x434F4C52 || tag == 0x43424C43
+}
+
+fn read_mapped(data: &mapped [u8], index: u32, out: &mut [u8; >..], probe: bool) -> Result<Font, Error> {
+    let dir = directory_of(data, index)?
+    // A native match may expose only a proprietary outline table
+    // (for example hvgl in a system UI font). Reject it here so the
+    // directory search can continue to a drawable face.
+    if probe {
+        if find(data, dir, TAG_GLYF)?.is_some() {
+            if find(data, dir, TAG_LOCA)?.is_none() { return Err(Error.MissingTable) }
+        } else if find(data, dir, TAG_CFF)?.is_none() && find(data, dir, TAG_CFF2)?.is_none() &&
+            find(data, dir, TAG_SBIX)?.is_none() &&
+            (find(data, dir, TAG_CBDT)?.is_none() || find(data, dir, 0x43424C43)?.is_none()) {
+            return Err(Error.MissingTable)
+        }
+    }
+    let tables = rd16(data, dir + 4)? as usize
+    let at = out.len()
+    let header = 12 + tables * 16
+    if !out.try_reserve(header) { return Err(Error.Unsupported) }
+    out.extend(&data[dir..dir + header])
+    var sbix: Option<&mapped [u8]> = None
+    var cbdt: Option<&mapped [u8]> = None
+    for i in 0..tables {
+        let rec = dir + 12 + 16 * i
+        let tag = rd32(data, rec)?
+        let start = rd32(data, rec + 8)? as usize
+        let len = rd32(data, rec + 12)? as usize
+        if start + len > data.len() { return Err(Error.Truncated) }
+        let dst = at + 12 + 16 * i
+        let part = &data[start..start + len]
+        if tag == TAG_SBIX || tag == TAG_CBDT || probe && !metrics_table(tag) {
+            if tag == TAG_SBIX && len > 0 { sbix = Some(part) }
+            if tag == TAG_CBDT && len > 0 { cbdt = Some(part) }
+            // Ignore nonessential tables while probing. Keep empty
+            // bitmap records so the parser accepts a bitmap-only face.
+            if tag != TAG_SBIX && tag != TAG_CBDT { bytes.set_u32be(out, dst, 0) }
+            bytes.set_u32be(out, dst + 8, 0)
+            bytes.set_u32be(out, dst + 12, 0)
+            continue
+        }
+        if out.len() - at + len > FACE_BYTES_MAX || !out.try_reserve(len) { return Err(Error.Unsupported) }
+        bytes.set_u32be(out, dst + 8, (out.len() - at) as u32)
+        out.extend(part)
+    }
+    var f = parse_face(&out[at..out.len()], 0, true, probe)?
+    f.mapped_sbix = sbix
+    f.mapped_cbdt = cbdt
+    if sbix.is_some() || cbdt.is_some() {
+        f.bitmap = true
+        f.color = true
+        if !has_gsub(&f) { f.morx = table(&f, 0x6D6F7278) }
+    }
+    Ok(f)
+}
+
+// Probe metrics and coverage only. The returned face has no outlines.
+pub fn probe(data: &mapped [u8], index: u32, out: &mut [u8; >..]) -> Result<Font, Error> {
+    read_mapped(data, index, out, true)
+}
+
+// A drawable face. Keep both data and out live until rendering ends.
+pub fn mapped_face(data: &mapped [u8], index: u32, out: &mut [u8; >..]) -> Result<Font, Error> {
+    read_mapped(data, index, out, false)
+}

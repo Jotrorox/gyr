@@ -48,6 +48,9 @@ use exec.event
 use exec.full
 use hal.host
 use os.clock
+use os.env
+use os.path as ospath
+use str
 use os.msgloop
 use os.wake as oswake
 use gpu
@@ -74,8 +77,8 @@ extern "C" {
     fn GetMonitorInfoW(m: usize, info: &mut MonitorInfo) -> i32
     fn GetWindowLongPtrW(h: usize, index: i32) -> isize
     fn SetWindowLongPtrW(h: usize, index: i32, v: isize) -> isize
-    fn GetWindowPlacement(h: usize, p: &mut Placement) -> i32
-    fn SetWindowPlacement(h: usize, p: &Placement) -> i32
+    fn GetWindowPlacement(h: usize, p: &mut Win32Placement) -> i32
+    fn SetWindowPlacement(h: usize, p: &Win32Placement) -> i32
     fn LoadCursorW(inst: usize, id: usize) -> usize
     fn SetCursor(c: usize) -> usize
     fn ClipCursor(r: usize) -> i32
@@ -223,7 +226,7 @@ struct MonitorInfo c {
     flags: u32,
 }
 
-struct Placement c {
+struct Win32Placement c {
     length: u32,
     flags: u32,
     show: u32,
@@ -336,7 +339,7 @@ struct SurfaceInfo c {
 }
 
 const NO_RECT: Rect = Rect { left: 0, top: 0, right: 0, bottom: 0 }
-const NO_PLACEMENT: Placement = Placement { length: 44, flags: 0, show: 0, min_x: 0, min_y: 0, max_x: 0, max_y: 0, normal: NO_RECT }
+const NO_PLACEMENT: Win32Placement = Win32Placement { length: 44, flags: 0, show: 0, min_x: 0, min_y: 0, max_x: 0, max_y: 0, normal: NO_RECT }
 
 // ---- the numbers (winuser.h, winerror.h, imm.h, Xinput.h) ------------------------
 
@@ -514,7 +517,7 @@ struct Slot {
     fullscreen: bool,
     borderless: bool,
     saved_style: isize,
-    saved: Placement,  // where the window was before it went fullscreen
+    saved: Win32Placement,  // where the window was before it went fullscreen
     min_w: u32,        // set_min_size and set_max_size, in points (0: none)
     min_h: u32,
     max_w: u32,
@@ -705,6 +708,8 @@ pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
 // dropped.
 pub fn close(w: Window) {
     let Window { slot, hwnd } = w
+    tray_clear(slot as usize)
+    notification_close(hwnd)
     let s = slot as usize
     if SLOTS[s].locked {
         lock_cursor(s, false)
@@ -715,6 +720,7 @@ pub fn close(w: Window) {
     if !SLOTS[s].vsync {
         gpu.set_surface_sync(SLOTS[s].surface, true)
     }
+    uia_close(s)
     // a message that still comes finds no slot
     SLOTS[s] = FREE
     let _ = DestroyWindow(hwnd)
@@ -1035,6 +1041,17 @@ fn owner() -> usize {
 // empty label keeps the system's (in the user's language). Escape and the
 // close box are the second button, as on a Mac.
 pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
+    question(title, message, ok_label, cancel_label, false) == Answer.Primary
+}
+
+pub fn ask(title: &[u8], message: &[u8], primary: &[u8], secondary: &[u8]) -> Answer {
+    if primary.len() == 0 || secondary.len() == 0 { return Answer.Unavailable }
+    question(title, message, primary, secondary, true)
+}
+
+fn question(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8], three: bool) -> Answer {
+    if !transfer_string(title) || !transfer_string(message) || !transfer_string(ok_label) || !transfer_string(cancel_label) { return Answer.Unavailable }
+    if three && (ok_label.len() > 63 || cancel_label.len() > 63) { return Answer.Unavailable }
     var t: [u16; 256] = [0; 256]
     var m: [u16; 2048] = [0; 2048]
     let _ = wide(title, &mut t)
@@ -1044,12 +1061,17 @@ pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8
     let _ = wide(ok_label, &mut CONFIRM_LABELS[0])
     let _ = wide(cancel_label, &mut CONFIRM_LABELS[1])
     CONFIRM_HOOK = 0
-    if ok_label.len() > 0 || cancel_label.len() > 0 {
+    if three || ok_label.len() > 0 || cancel_label.len() > 0 {
         CONFIRM_HOOK = SetWindowsHookExW(WH_CBT, gyr_confirm_hook, 0, GetCurrentThreadId())
     }
-    let r = MessageBoxW(owner(), host.addr_of(&m), host.addr_of(&t), MB_OKCANCEL_QUESTION)
-    unhook_confirm()   // a box that never activated
-    r == IDOK
+    // MB_YESNOCANCEL keeps Escape and the title-bar close distinct from No.
+    if three && CONFIRM_HOOK == 0 { return Answer.Unavailable }
+    let r = MessageBoxW(owner(), host.addr_of(&m), host.addr_of(&t), if three { 0x23 } else { MB_OKCANCEL_QUESTION })
+    let activated = CONFIRM_HOOK == 0
+    unhook_confirm()
+    if r == 0 || (three && !activated) { return Answer.Unavailable }
+    if three && r == 7 { return Answer.Secondary }
+    if r == IDOK || r == 6 { Answer.Primary } else { Answer.Cancelled }
 }
 
 // The labels of the box confirm shows (UTF-16, a unit 0 after each), and
@@ -1119,16 +1141,19 @@ fn child_rect(dlg: usize, h: usize) -> Rect {
 }
 
 fn label_buttons(dlg: usize) {
-    let ok = GetDlgItem(dlg, IDOK)
-    let cancel = GetDlgItem(dlg, IDCANCEL)
+    let three = GetDlgItem(dlg, 6) != 0
+    let first = if three { 6 as i32 } else { IDOK }
+    let second = if three { 7 as i32 } else { IDCANCEL }
+    let ok = GetDlgItem(dlg, first)
+    let cancel = GetDlgItem(dlg, second)
     if ok == 0 || cancel == 0 {
         return
     }
     if CONFIRM_LABELS[0][0] != 0 {
-        let _ = SetDlgItemTextW(dlg, IDOK, host.addr_of(&CONFIRM_LABELS[0]))
+        let _ = SetDlgItemTextW(dlg, first, host.addr_of(&CONFIRM_LABELS[0]))
     }
     if CONFIRM_LABELS[1][0] != 0 {
-        let _ = SetDlgItemTextW(dlg, IDCANCEL, host.addr_of(&CONFIRM_LABELS[1]))
+        let _ = SetDlgItemTextW(dlg, second, host.addr_of(&CONFIRM_LABELS[1]))
     }
     // both as wide as the wider label needs, the second keeping its right
     // edge, the first left of it with the gap between them as it was
@@ -1162,6 +1187,11 @@ fn label_buttons(dlg: usize) {
         right += grow
         left_ok += grow
     }
+    if three {
+        let dismiss = GetDlgItem(dlg, IDCANCEL)
+        let r = child_rect(dlg, dismiss)
+        let _ = SetWindowPos(dismiss, 0, right + gap, r.top, r.right - r.left, bh, SWP_NOZORDER | SWP_NOACTIVATE)
+    }
     let _ = SetWindowPos(cancel, 0, right - need, rc.top, need, bh, SWP_NOZORDER | SWP_NOACTIVATE)
     let _ = SetWindowPos(ok, 0, left_ok, ro.top, need, bh, SWP_NOZORDER | SWP_NOACTIVATE)
 }
@@ -1169,16 +1199,16 @@ fn label_buttons(dlg: usize) {
 // A path Windows gave as UTF-16, as UTF-8 with forward slashes (as std.os
 // gives paths on Windows): its length in out.
 fn path_out(units: &[u16], out: &mut [u8]) -> usize {
-    let n = utf8_of_utf16(units, out, false)
-    for i in 0..n {
-        if out[i] == 92 {
-            out[i] = 47
-        }
-    }
+    if units.len() > 1024 { return 0 }
+    var buf: [u8; 3072] = [0; 3072]
+    let n = utf8_of_utf16(units, &mut buf, false)
+    if n > out.len() { return 0 }
+    for i in 0..n { out[i] = if buf[i] == 92 { 47 } else { buf[i] } }
     n
 }
 
 fn file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8], save: bool, initial_dir: &[u8], extension: &[u8]) -> usize {
+    if !valid_extension(extension) || !transfer_string(initial_dir) || !transfer_string(title) || !transfer_string(default_name) || default_name.len() >= 1024 { return 0 }
     var t: [u16; 256] = [0; 256]
     let _ = wide(title, &mut t)
     var file: [u16; 1024] = [0; 1024]
@@ -1189,7 +1219,6 @@ fn file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8], save: bool, in
     // followed by a second NUL. Use the same *.ext for both.
     var filter: [u16; 520] = [0; 520]
     if extension.len() > 0 {
-        if extension.len() > 255 { return 0 }
         filter[0] = 42
         filter[1] = 46
         let n = 3 + wide(extension, &mut filter[2..260])
@@ -1263,7 +1292,7 @@ pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> us
 // `path` as UTF-16 with backslashes in out, two units 0 after it (what
 // SHFileOperationW's list of paths ends in): false when it does not fit.
 fn wide_path(path: &[u8], out: &mut [u16]) -> bool {
-    if out.len() < 2 {
+    if out.len() < 2 || !transfer_string(path) || path.len() > out.len() - 2 {
         return false
     }
     let n = utf16_of_utf8(path, &mut out[0..out.len() - 1], false)
@@ -1313,10 +1342,17 @@ pub fn reveal(path: &[u8]) -> bool {
 // (SHFileOperationW, FO_DELETE with FOF_ALLOWUNDO), without the shell's
 // own dialogs: whether it moved.
 pub fn trash(path: &[u8]) -> bool {
-    var p: [u16; 1100] = [0; 1100]
-    if path.len() == 0 || !wide_path(path, &mut p) {
-        return false
+    // The shell interprets wildcards and requires a fully qualified
+    // path to move an item to the Recycle Bin.
+    if path.len() == 0 || str.contains(path, "*") || str.contains(path, "?") { return false }
+    var name: [u8; >..] = []
+    if !ospath.is_native_abs(path) {
+        if ospath.is_abs(path) || str.contains(path, ":") || env.cwd(&mut name).is_err() { return false }
+        name.push(b'/')
     }
+    name.extend(path)
+    var p: [u16; 1100] = [0; 1100]
+    if !wide_path(&name, &mut p) { return false }
     // FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI
     var op = FileOp { owner: owner(), func: 3, paths: host.addr_of(&p), to: 0, flags: 0x0004 | 0x0010 | 0x0040 | 0x0400, aborted: 0, mappings: 0, progress_title: 0 }
     SHFileOperationW(&mut op) == 0 && op.aborted == 0
@@ -1467,8 +1503,9 @@ pub fn drop_path(w: &Window, handle: u16, out: &mut [u8]) -> usize {
     let _ = w
     let i = handle as usize % DROP_RING_MAX
     let n = DROP_LENS[i] as usize
+    if n > out.len() { return 0 }
     var k: usize = 0
-    while k < n && k < out.len() {
+    while k < n {
         out[k] = DROP_PATHS[i][k]
         k += 1
     }
@@ -1927,10 +1964,12 @@ fn on_drop(s: usize, drop: usize) {
     let n = DragQueryFileW(drop, 0xFFFF_FFFF, 0, 0)
     for i in 0..n {
         var units: [u16; 1024] = [0; 1024]
+        if DragQueryFileW(drop, i, 0, 0) >= 1024 { continue }
         let k = DragQueryFileW(drop, i, host.addr_of(&units), 1024)
         if k > 0 {
             let slot = DROP_NEXT % DROP_RING_MAX
             let len = path_out(&units[0..k as usize], &mut DROP_PATHS[slot])
+            if len == 0 { continue }
             DROP_LENS[slot] = len as u16
             deliver(s, Event.DropFile(DROP_NEXT as u16))
             DROP_NEXT = (DROP_NEXT + 1) % 65536
@@ -1991,6 +2030,9 @@ fn gyr_win_proc(h: usize, m: u32, w: usize, l: isize) -> isize {
         return DefWindowProcW(h, m, w, l)
     }
     let s = found.unwrap()
+    if tray_message(s, m, w, l) { return 0 }
+    // WM_GETOBJECT for UiaRootObjectId (-25). Other object ids go to DefWindowProc.
+    if m == 0x003D && (l as u32) == 0xFFFFFFE7 && UIA_ACTIVE[s] { return uia_object(s, h, w, l) }
     if m == WM_CLOSE {
         deliver(s, Event.Close)
         return 0
@@ -2032,6 +2074,7 @@ fn gyr_win_proc(h: usize, m: u32, w: usize, l: isize) -> isize {
         }
         return 0
     }
+    if m == 0x001A || m == 0x031A { deliver(s, Event.AppearanceChanged) }   // WM_SETTINGCHANGE, WM_THEMECHANGED
     if m == WM_DPICHANGED {
         let dpi = (w & 0xFFFF) as u32
         SLOTS[s].dpi = if dpi == 0 { 96 } else { dpi }

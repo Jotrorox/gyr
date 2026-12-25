@@ -3,11 +3,11 @@
 #     cd examples/studio && gyr run
 #
 # What it demonstrates:
-#   - Native macOS desktop integration: OS dark/light theme detection
+#   - Desktop integration: OS dark/light theme detection
 #     (win.is_dark_mode), custom menu bar & shortcuts (win.menu_add ->
-#     Event.Menu), native open/save dialogs (NSOpenPanel / NSSavePanel),
+#     Event.Menu), native open/save dialogs and JSON documents,
 #     drag-and-drop files (Event.DropFile + win.drop_path), minimum window
-#     size (win.set_min_size), and close confirmation (win.confirm).
+#     size (win.set_min_size), and close confirmation (win.ask).
 #   - Embedded canvas viewport (gui.viewport + gui.clip_rect) drawn between
 #     gui.draw.render_main and gui.draw.render_overlays so dropdowns,
 #     tooltips, context menus, and modals float cleanly over the canvas.
@@ -21,8 +21,13 @@
 [package]
 name = "studio"
 
+[app]
+name = "Gyr Studio"
+identifier = "org.gyr.studio"
+version = "1.0.0"
+
 [target]
-host = "macos-aarch64"
+host = "native"
 
 [deps]
 gui = { path = "../../lib/gui" }

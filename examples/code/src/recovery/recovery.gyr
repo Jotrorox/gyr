@@ -1,13 +1,18 @@
 // One private, atomically replaced snapshot per editor process. The lock
 // belongs to a separate file so publishing a snapshot keeps the lock held.
+use win
 use bytes
 use exec.event
 use fmt
 use hal.timer
 use os.file
+use os.clock
 use os.temp
+use os.sys
 use os.dir
 use str
+
+pub const CHECKPOINT_US: u64 = 750000
 
 pub struct Log {
     pub path: [u8; ..1024],
@@ -20,18 +25,35 @@ pub struct Log {
 pub fn log_state() -> Log { Log { path: [], pending: false, since: 0, gen: 0, dirty: 0 } }
 
 pub fn claim(l: &mut Log, directory: &[u8]) -> Option<file.File> {
+    reserve_slot(l, directory, 0, 2)
+}
+
+pub fn claim_empty(l: &mut Log, directory: &[u8]) -> Option<file.File> {
+    reserve_slot(l, directory, 1, 2)
+}
+
+pub fn pending(directory: &[u8]) -> bool {
+    var log = log_state()
+    let lock = reserve_slot(&mut log, directory, 0, 1)
+    release(lock)
+    log.path.len() != 0
+}
+
+fn reserve_slot(l: &mut Log, directory: &[u8], first: usize, end: usize) -> Option<file.File> {
     if directory.len() == 0 || directory.len() > 984 { return None }
     var buf: [u8; 1024] = [0; 1024]
     // Prefer a previous crashed instance to an unused slot.
-    for pass in 0..2 {
+    for pass in first..end {
         for slot in 0..16 {
             let n = fmt.write(&mut buf, "{}/recovery-{}.bin", directory, slot).unwrap_or(0)
             if n == 0 || file.exists(&buf[0..n]) != (pass == 0) { continue }
             var lock_name: [u8; >..<] = []
             lock_name.extend(&buf[0..n])
             lock_name.extend(".lock")
-            if let Ok(lock) = file.append(&lock_name) {
-                if file.try_lock(&lock).unwrap_or(false) {
+            // Windows LockFileEx needs a handle opened for reading or
+            // writing. An append-only handle does not grant those rights.
+            if let Ok(lock) = file.open_with(&lock_name, sys.O_RDWR | sys.O_CREAT, 0x180) {
+                if file.try_lock(&lock).unwrap_or(false) && file.exists(&buf[0..n]) == (pass == 0) {
                     for c in &buf[0..n] { let _ = l.path.push(c) }
                     return Some(lock)
                 }
@@ -42,23 +64,35 @@ pub fn claim(l: &mut Log, directory: &[u8]) -> Option<file.File> {
     None
 }
 
+// Only the explicit Discard button may delete the previous snapshot.
+// Detaching the path also protects it from checkpoint and exit cleanup.
+pub fn resolve(l: &mut Log, choice: win.Answer) -> bool {
+    if choice == win.Answer.Primary { return true }
+    if choice != win.Answer.Secondary || !publish(l, "") {
+        l.pending = false
+        l.path.clear()
+    }
+    false
+}
+
 pub fn release(lock: Option<file.File>) {
     if let Some(f) = lock { let _ = file.close(f) }
 }
 
 pub fn observe(l: &mut Log, gen: u32, dirty: u32, now: u64) -> bool {
     if l.path.len() == 0 { return false }
+    let just_clean = dirty == 0 && l.dirty != 0
     if dirty != l.dirty || (dirty != 0 && gen != l.gen) {
         if !l.pending { l.since = now }
         l.pending = true
         l.gen = gen
         l.dirty = dirty
     }
-    l.pending && (dirty == 0 || now - l.since >= 750000)
+    l.pending && (just_clean || now - l.since >= CHECKPOINT_US)
 }
 
 pub async fn wakeup(pending: bool) {
-    if pending { await timer.after(750.ms()) } else { loop { await event.pending() } }
+    if pending { await timer.after((CHECKPOINT_US / 1000).ms()) } else { loop { await event.pending() } }
 }
 
 pub fn append(data: &mut [u8; >..<], path: &[u8], text: &[u8], caret: usize, mtime: u64, size: u64) {
@@ -104,9 +138,15 @@ pub fn decode(data: &[u8], list: &mut [Entry; ..16]) -> bool {
 }
 
 pub fn publish(l: &mut Log, data: &[u8]) -> bool {
-    l.pending = false
-    if data.len() == 0 { return !file.exists(&l.path) || file.remove(&l.path).is_ok() }
-    file.write_atomic_mode(&l.path, data, 0x180).is_ok()
+    let saved = if data.len() == 0 {
+        !file.exists(&l.path) || file.remove(&l.path).is_ok()
+    } else {
+        file.write_atomic_mode(&l.path, data, 0x180).is_ok()
+    }
+    // Retry a transient I/O failure even when no further input arrives.
+    l.pending = !saved && l.path.len() != 0
+    if l.pending { l.since = clock.monotonic_us() }
+    saved
 }
 
 #[test]
@@ -122,6 +162,7 @@ fn recover_multiple_buffers() {
     append(&mut data, "/tmp/é.gyr", "new", 1, 45, 99)
     assert(publish(&mut l, &data))
     release(lock)
+    assert(pending(&folder))
     var restored = log_state()
     let again = claim(&mut restored, &folder)
     var raw: [u8; >..<] = []
@@ -133,5 +174,50 @@ fn recover_multiple_buffers() {
     assert(!decode(&raw[0..(raw.len() - 1)], &mut list))
     assert(publish(&mut restored, ""))
     release(again)
+    assert(!pending(&folder))
+    dir.remove_all(&folder).unwrap()
+}
+
+#[test]
+fn cancel_or_missing_dialog_preserves_snapshot() {
+    var folder: [u8; >..<] = []
+    temp.create_dir("code-cancel-", &mut folder).unwrap()
+    var l = log_state()
+    let lock = claim(&mut l, &folder)
+    assert(publish(&mut l, "draft"))
+    let original = l.path
+    assert(!resolve(&mut l, win.Answer.Cancelled))
+    assert(l.path.len() == 0 && file.exists(&original))
+    let fresh = claim_empty(&mut l, &folder)
+    assert(l.path.len() > 0 && !str.eq(&original, &l.path))
+    assert(publish(&mut l, "new draft") && publish(&mut l, ""))
+    release(fresh)
+    l.path = original
+    assert(!resolve(&mut l, win.Answer.Unavailable))
+    assert(l.path.len() == 0 && file.exists(&original))
+    l.path = original
+    assert(resolve(&mut l, win.Answer.Primary) && file.exists(&original))
+    assert(!resolve(&mut l, win.Answer.Secondary) && !file.exists(&original))
+    release(lock)
+    dir.remove_all(&folder).unwrap()
+}
+
+#[test]
+fn failed_snapshot_retries_without_another_edit() {
+    var folder: [u8; >..<] = []
+    temp.create_dir("code-retry-", &mut folder).unwrap()
+    var l = log_state()
+    let lock = claim(&mut l, &folder)
+    assert(!observe(&mut l, 9, 1, 0))
+    assert(observe(&mut l, 9, 1, 750000))
+    dir.create(&l.path).unwrap()
+    assert(!publish(&mut l, "dirty") && l.pending)
+    dir.remove_all(&l.path).unwrap()
+    let retry = l.since + 750000
+    assert(!observe(&mut l, 9, 1, retry - 1))
+    assert(observe(&mut l, 9, 1, retry) && publish(&mut l, "dirty"))
+    assert(!l.pending && file.exists(&l.path))
+    assert(observe(&mut l, 9, 0, retry) && publish(&mut l, ""))
+    release(lock)
     dir.remove_all(&folder).unwrap()
 }

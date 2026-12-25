@@ -1,0 +1,63 @@
+// gyr: check --host macos-aarch64
+// Common window services. Run with the arguments supplied by run.sh.
+// The automated checks never display a dialog or launch another app.
+use win
+use str
+
+fn launch(w: &win.Window) {
+    var tiny: [u8; 2] = [1; 2]
+    var buf: [u8; win.LAUNCH_BYTES_MAX] = [0; win.LAUNCH_BYTES_MAX]
+    assert(win.launch_args(w) == 3)
+    let (size, url) = win.next_launch(&mut tiny).unwrap()
+    assert(!url && size == 5 && tiny[0] == 1 && tiny[1] == 1)
+    let (a, first) = win.next_launch(&mut buf).unwrap()
+    assert(!first && str.eq(&buf[0..a], "a.txt"))
+    let (b, second) = win.next_launch(&mut buf).unwrap()
+    assert(second && str.eq(&buf[0..b], "gyr-test:sample"))
+    let (c, third) = win.next_launch(&mut buf).unwrap()
+    assert(!third && str.eq(&buf[0..c], "--literal"))
+    assert(win.next_launch(&mut buf).is_none() && win.dropped_launches() == 0)
+    assert(win.post_launch(w, "C:/sample.txt"))
+    let (d, fourth) = win.next_launch(&mut buf).unwrap()
+    assert(!fourth && str.eq(&buf[0..d], "C:/sample.txt"))
+    assert(!win.post_launch(w, "invalid\0launch"))
+    assert(win.dropped_launches() == 1)
+}
+
+fn main() {
+    var w = win.open("Desktop API smoke", 320, 240).unwrap()
+    launch(&w)
+    var activated = false
+    while let Some(e) = win.poll(&mut w) {
+        if let win.Event.Launch = e { activated = true }
+    }
+    assert(activated)
+    var screens: [win.Monitor; 32] = [win.EMPTY_MONITOR; 32]
+    let n = win.monitors(&mut screens)
+    assert(n > 0 && n <= screens.len())
+    for i in 0..n {
+        assert(screens[i].width > 0 && screens[i].height > 0 && screens[i].scale > 0.0)
+    }
+    if let Some((x, y)) = win.position(&w) { let _ = win.set_position(&w, x, y) }
+    var bounds = win.placement(320, 240)
+    win.capture_placement(&w, &mut bounds)
+    assert(bounds.width > 0 && bounds.height > 0)
+    win.restore_placement(&w, &mut bounds)
+    win.set_maximized(&w, win.is_maximized(&w))
+    let _ = win.reduce_motion()
+    let _ = win.high_contrast()
+    let _ = win.is_dark_mode()
+    assert(!win.open_url("missing-scheme"))
+    assert(!win.open_url("https://bad path"))
+    assert(!win.open_url("sample:bad\0path"))
+    assert(!win.open_file(""))
+    assert(!win.open_file("bad\0path"))
+    assert(win.ask("Invalid", "", "Accept", "") == win.Answer.Unavailable)
+    assert(win.ask("Invalid", "", "Accept", "NUL\0label") == win.Answer.Unavailable)
+    assert(!win.confirm("Invalid", "", "NUL\0label", "Cancel"))
+    assert(!win.notify("NUL\0title", ""))
+    assert(!win.trash("") && !win.reveal(""))
+    var untouched: [u8; 8] = [1; 8]
+    assert(win.open_file_dialog_in("", "", "bad;*", &mut untouched) == 0 && untouched[0] == 1)
+    win.close(w)
+}

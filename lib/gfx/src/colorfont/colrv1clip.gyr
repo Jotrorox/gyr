@@ -1,0 +1,89 @@
+// gfx.raster expects all control points to be inside its bitmap. Simply
+// clamping an outside control point bends the visible part of a curve.
+// Subdivide only segments crossing the clip and project the outside
+// segments onto its edges. This preserves the winding of each contour.
+use gfx.font as ttf
+
+struct PaintPoint { x: f32, y: f32 }
+
+fn paint_mid(a: PaintPoint, b: PaintPoint) -> PaintPoint {
+    PaintPoint { x: 0.5 * (a.x + b.x), y: 0.5 * (a.y + b.y) }
+}
+
+fn paint_control(a: PaintPoint, b: PaintPoint) -> PaintPoint {
+    PaintPoint { x: (a.x + 2.0 * b.x) / 3.0, y: (a.y + 2.0 * b.y) / 3.0 }
+}
+
+const SPLIT_DEPTH_MAX: usize = 22
+
+struct Curve {
+    a: PaintPoint,
+    b: PaintPoint,
+    c: PaintPoint,
+    d: PaintPoint,
+    depth: usize,
+}
+
+// Visit left halves first. At most one right half per level is
+// pending, so clipping never grows the call stack inside a paint graph.
+fn paint_split(o: &mut ttf.Outline, w: f32, h: f32, start: PaintPoint, first: PaintPoint, second: PaintPoint, end: PaintPoint) -> Result<(), Error> {
+    var work: [Curve; ..SPLIT_DEPTH_MAX + 1] = []
+    let _ = work.push(Curve { a: start, b: first, c: second, d: end, depth: 0 })
+    while let Some(q) = work.pop() {
+        let (a, b, c, d) = (q.a, q.b, q.c, q.d)
+        let l = a.x.min(b.x).min(c.x).min(d.x)
+        let r = a.x.max(b.x).max(c.x).max(d.x)
+        let bottom = a.y.min(b.y).min(c.y).min(d.y)
+        let top = a.y.max(b.y).max(c.y).max(d.y)
+        if r <= 0.0 || top <= 0.0 || l >= w || bottom >= h || q.depth >= SPLIT_DEPTH_MAX || (r - l).max(top - bottom) < 0.03125 {
+            if ttf.line_to(o, d.x, d.y).is_err() { return Err(Error.TooLarge) }
+        } else if l >= 0.0 && bottom >= 0.0 && r <= w && top <= h {
+            if ttf.cubic_to(o, b.x, b.y, c.x, c.y, d.x, d.y).is_err() { return Err(Error.TooLarge) }
+        } else {
+            let ab = paint_mid(a, b)
+            let bc = paint_mid(b, c)
+            let cd = paint_mid(c, d)
+            let left = paint_mid(ab, bc)
+            let right = paint_mid(bc, cd)
+            let center = paint_mid(left, right)
+            let _ = work.push(Curve { a: center, b: right, c: cd, d: d, depth: q.depth + 1 })
+            let _ = work.push(Curve { a: a, b: ab, c: left, d: center, depth: q.depth + 1 })
+        }
+    }
+    Ok(())
+}
+
+fn paint_point(o: &ttf.Outline, i: usize) -> PaintPoint {
+    PaintPoint { x: o.xs[i], y: o.ys[i] }
+}
+
+fn paint_clipped(o: &ttf.Outline, w: f32, h: f32, out: &mut ttf.Outline) -> Result<(), Error> {
+    var p: usize = 0
+    var a = PaintPoint { x: 0.0, y: 0.0 }
+    var first = a
+    for v in &o.verbs {
+        let q = paint_point(o, p)
+        p += 1
+        if v == ttf.MOVE {
+            if p > 1 { paint_split(out, w, h, a, a, first, first)? }
+            if ttf.move_to(out, q.x, q.y).is_err() { return Err(Error.TooLarge) }
+            first = q
+            a = q
+        } else if v == ttf.LINE {
+            paint_split(out, w, h, a, a, q, q)?
+            a = q
+        } else if v == ttf.QUAD {
+            let d = paint_point(o, p)
+            p += 1
+            paint_split(out, w, h, a, paint_control(a, q), paint_control(d, q), d)?
+            a = d
+        } else {
+            let d = paint_point(o, p + 1)
+            paint_split(out, w, h, a, q, paint_point(o, p), d)?
+            p += 2
+            a = d
+        }
+    }
+    if p > 0 { paint_split(out, w, h, a, a, first, first)? }
+    Ok(())
+}

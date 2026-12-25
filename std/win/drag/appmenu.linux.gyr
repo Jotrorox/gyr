@@ -1,0 +1,89 @@
+// Use the same SDL window properties and Wayland ABI as drag sources.
+// X11 registration uses the native XID. On Wayland the compositor binds
+// this window's actual wl_surface to its exported session-bus menu.
+use hal.host
+
+pub fn menu_xid(window: usize) -> u32 { x_window(SDL_GetWindowProperties(window)) }
+
+struct Protocol c {
+    name: usize,
+    version: i32,
+    methods: i32,
+    requests: usize,
+    events: i32,
+    messages: usize,
+}
+
+struct Request c {
+    name: usize,
+    signature: usize,
+    types: usize,
+}
+
+const NO_PROTOCOL: Protocol = Protocol { name: 0, version: 0, methods: 0, requests: 0, events: 0, messages: 0 }
+const NO_REQUEST: Request = Request { name: 0, signature: 0, types: 0 }
+static var MENU_MANAGER: Protocol = NO_PROTOCOL
+static var WINDOW_MENU: Protocol = NO_PROTOCOL
+static var MANAGER_OPS: [Request; 2] = [NO_REQUEST; 2]
+static var MENU_OPS: [Request; 2] = [NO_REQUEST; 2]
+static var CREATE_TYPES: [usize; 2] = [0; 2]
+static var STRING_TYPES: [usize; 2] = [0; 2]
+static var MANAGER_PROXY: usize = 0
+static var APPMENU_VERSION: u32 = 0
+
+// org_kde_kwin_appmenu_manager v1/v2, plasma-wayland-protocols appmenu.xml.
+// wl_proxy keeps the pointers until destruction, so all metadata is static.
+fn menu_protocol() -> bool {
+    let surface = dlsym(0, host.addr("wl_surface_interface\0"))
+    if surface == 0 { return false }
+    WINDOW_MENU = Protocol { name: host.addr("org_kde_kwin_appmenu\0"), version: 2, methods: 2, requests: host.addr_of(&MENU_OPS), events: 0, messages: 0 }
+    MENU_OPS[0] = Request { name: host.addr("set_address\0"), signature: host.addr("ss\0"), types: host.addr_of(&STRING_TYPES) }
+    MENU_OPS[1] = Request { name: host.addr("release\0"), signature: host.addr("\0"), types: 0 }
+    MENU_MANAGER = Protocol { name: host.addr("org_kde_kwin_appmenu_manager\0"), version: 2, methods: 2, requests: host.addr_of(&MANAGER_OPS), events: 0, messages: 0 }
+    CREATE_TYPES = [host.addr_of(&WINDOW_MENU), surface]
+    MANAGER_OPS[0] = Request { name: host.addr("create\0"), signature: host.addr("no\0"), types: host.addr_of(&CREATE_TYPES) }
+    MANAGER_OPS[1] = Request { name: host.addr("release\0"), signature: host.addr("2\0"), types: 0 }
+    true
+}
+
+#[c_callback]
+fn menu_global(context: usize, proxy: usize, op: u32, message: usize, args: usize) -> i32 {
+    let _ = (context, message)
+    if op != 0 || MANAGER_PROXY != 0 { return 0 }
+    let name = pointer(args, 1)
+    if !wl_named(name, "org_kde_kwin_appmenu_manager") { return 0 }
+    APPMENU_VERSION = word(args, 2).min(2)
+    if APPMENU_VERSION == 0 { return 0 }
+    let seek = [word(args, 0) as usize, name, APPMENU_VERSION as usize, 0]
+    MANAGER_PROXY = wl_proxy_marshal_array_flags(proxy, 0, host.addr_of(&MENU_MANAGER), APPMENU_VERSION, 0, &seek)
+    0
+}
+
+pub fn menu_attach(window: usize, service: usize, path: usize) -> usize {
+    let props = SDL_GetWindowProperties(window)
+    let display = SDL_GetPointerProperty(props, host.addr("SDL.window.wayland.display\0"), 0)
+    let surface = wl_surface(props)
+    if display == 0 || surface == 0 || service == 0 || !menu_protocol() { return 0 }
+    let registry = wl_create(display, 1, "wl_registry_interface\0", 1, &[0; 4])
+    if registry == 0 { return 0 }
+    let ok = wl_proxy_add_dispatcher(registry, menu_global, registry, 0) == 0 && wl_display_roundtrip(display) >= 0
+    wl_proxy_destroy(registry)
+    if MANAGER_PROXY == 0 { return 0 }
+    var proxy: usize = 0
+    if ok {
+        proxy = wl_proxy_marshal_array_flags(MANAGER_PROXY, 0, host.addr_of(&WINDOW_MENU), APPMENU_VERSION, 0, &[0, surface, 0, 0])
+        if proxy != 0 {
+            let _ = wl_proxy_marshal_array_flags(proxy, 0, 0, APPMENU_VERSION, 0, &[service, path, 0, 0])
+        }
+    }
+    if APPMENU_VERSION == 2 { wl_release(MANAGER_PROXY, 1) } else { wl_proxy_destroy(MANAGER_PROXY) }
+    MANAGER_PROXY = 0
+    let _ = wl_display_flush(display)
+    proxy
+}
+
+pub fn menu_release(window: usize, proxy: usize) {
+    let display = SDL_GetPointerProperty(SDL_GetWindowProperties(window), host.addr("SDL.window.wayland.display\0"), 0)
+    wl_release(proxy, 1)
+    if display != 0 { let _ = wl_display_flush(display) }
+}

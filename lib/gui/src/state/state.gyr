@@ -49,6 +49,8 @@ pub const EMPTY_UNDO: UndoSnap = UndoSnap { text: [0; TEXT_MAX], text_len: 0, ca
 pub struct Entry {
     pub id: u32,
     pub used: bool,
+    pub access_base: usize,
+    pub access_partial: bool, // a read-only excerpt of a caller-owned document
     pub frame: u32,       // the frame it was last asked for
     pub hovered: bool,    // the mouse is over it
     pub active: bool,     // the mouse went down on it and is still down
@@ -89,6 +91,8 @@ pub struct Entry {
 pub const FREE: Entry = Entry {
     id: 0,
     used: false,
+    access_base: 0,
+    access_partial: false,
     frame: 0,
     hovered: false,
     active: false,

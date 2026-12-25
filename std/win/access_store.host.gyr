@@ -1,0 +1,72 @@
+// A host retains its own snapshot between frames, including while its
+// application is sleeping. No references into the declaration pass escape.
+use str.utf8
+
+const ACCESS_MAX: usize = 2048
+const ACCESS_BYTES_MAX: usize = 32768 + 512 * ACCESS_EDIT_MAX
+
+struct AccessTree {
+    items: [Accessible; ..ACCESS_MAX],
+    bytes: [u8; ..ACCESS_BYTES_MAX],
+    focus: u32,
+}
+
+const ACCESS_EMPTY: AccessTree = AccessTree { items: [], bytes: [], focus: 0 }
+static var TREES: [AccessTree; 8] = [ACCESS_EMPTY; 8]
+
+fn access_index(s: usize, id: u32) -> usize {
+    if id != 0 {
+        for k in 0..TREES[s].items.len() {
+            if TREES[s].items[k].id == id { return k }
+        }
+    }
+    ACCESS_MAX
+}
+
+fn access_store(s: usize, items: &[Accessible], text: &[u8]) {
+    let t = &mut TREES[s]
+    t.items.clear()
+    t.bytes.clear()
+    t.focus = 0
+    for b in text[0..text.len().min(ACCESS_BYTES_MAX)] { let _ = t.bytes.push(b) }
+    for a in items {
+        if t.items.len() == ACCESS_MAX { break }
+        if a.id == 0 || a.start > t.bytes.len() || a.len > t.bytes.len() - a.start ||
+            a.value_start > t.bytes.len() || a.value_len > t.bytes.len() - a.value_start { continue }
+        let v = &t.bytes[a.value_start..a.value_start + a.value_len]
+        if !utf8.valid(v) || !access_boundary(v, a.anchor) || !access_boundary(v, a.caret) { continue }
+        if a.focused { t.focus = a.id }
+        let _ = t.items.push(a)
+    }
+}
+
+fn access_value(t: &AccessTree, a: &Accessible) -> &[u8] {
+    &t.bytes[a.value_start..a.value_start + a.value_len]
+}
+
+fn access_name(t: &AccessTree, a: &Accessible) -> &[u8] {
+    &t.bytes[a.start..a.start + a.len]
+}
+
+fn access_post(s: usize, a: &Accessible, action: AccessAction) -> bool {
+    if !a.enabled || pending(&SLOTS[s].q) == QUEUE_MAX { return false }
+    match action {
+        AccessAction.Press => if !access_press(a.role) { return false },
+        AccessAction.Focus => if !a.focusable { return false },
+        AccessAction.SetNumber(v) => if a.role != AccessRole.Slider || !(v >= a.min && v <= a.max) { return false },
+        AccessAction.Select { start, end } => {
+            let v = access_value(&TREES[s], a)
+            if !access_text(a.role) || start > end || !access_boundary(v, start) || !access_boundary(v, end) { return false }
+        }
+        _ => return false,
+    }
+    push(&mut SLOTS[s].q, Event.Access(AccessRequest { id: a.id, action: action }))
+    deliver_wake(s)
+    true
+}
+
+fn access_write(s: usize, a: &Accessible, start: usize, end: usize, bytes: &[u8]) -> bool {
+    if !access_replace(&mut SLOTS[s].q, a, access_value(&TREES[s], a), start, end, bytes) { return false }
+    deliver_wake(s)
+    true
+}

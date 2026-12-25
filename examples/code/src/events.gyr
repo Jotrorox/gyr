@@ -33,7 +33,6 @@ fn digit_tab_index(key: Key) -> Option<usize> {
 // gui.wait has already fed the event to the GUI.
 fn on_event(
     w: &Window,
-    h: &mut gui.Host,
     ui: &mut gui.Ui,
     app: &mut App,
     docs: &mut Docs,
@@ -55,11 +54,6 @@ fn on_event(
         }
     }
     match e {
-        Event.Close | Event.Quit => {
-            if !may_quit(app, docs) {
-                h.quit = false
-            }
-        }
         Event.KeyDown { key: Key.Grave, mods, .. } => {
             if mods.ctrl && !mods.cmd && !mods.alt && !commands.custom(&app.bindings, M_TERMINAL) {
                 return M_TERMINAL
@@ -306,18 +300,28 @@ fn on_event(
             let _ = check_disk(app, text, st, st2, false)
             app.git_dirty = true
         }
-        Event.DropFile(d) => {
-            var buf: [u8; PATH_MAX] = [0; PATH_MAX]
-            let n = win.drop_path(w, d, &mut buf)
-            if n > 0 {
-                let p = &buf[0..n]
-                if file.is_dir(p) {
-                    if open_folder(app, nodes, names, p) {
-                        save_session_now(app, docs, st)
-                    }
-                } else {
-                    let _ = open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, p)
+        Event.AppearanceChanged => gui.reduce_motion(ui, win.reduce_motion()),
+        Event.Launch | Event.DropFile(_) => {
+            var buf: [u8; win.LAUNCH_BYTES_MAX] = [0; win.LAUNCH_BYTES_MAX]
+            loop {
+                let n = match e {
+                    Event.DropFile(d) => win.drop_path(w, d, &mut buf),
+                    _ => match win.next_launch(&mut buf) {
+                        Some((n, url)) => { if url { continue }; n }
+                        None => break,
+                    },
                 }
+                if n > PATH_MAX {
+                    say(app, "path too long")
+                } else if n > 0 {
+                    let p = &buf[0..n]
+                    if file.is_dir(p) {
+                        if open_folder(app, nodes, names, p) { save_session_now(app, docs, st) }
+                    } else {
+                        let _ = open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, p)
+                    }
+                }
+                if let Event.DropFile(_) = e { break }
             }
         }
         _ => {}

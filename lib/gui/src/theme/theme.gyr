@@ -145,6 +145,25 @@ pub fn dark(scale: f32) -> Theme { scaled(&BASE, scale) }
 // The light theme, its metrics for a display of `scale` pixels a point.
 pub fn light(scale: f32) -> Theme { scaled(&BASE_LIGHT, scale) }
 
+// A higher-contrast version of either built-in palette. Keep sizes
+// stable while making text, dividers, states and focus easier to see.
+pub fn contrast(light: bool, scale: f32) -> Theme {
+    var t = if light { BASE_LIGHT } else { BASE }
+    t.text_hex = if light { 0x000000 } else { 0xFFFFFF }
+    t.bg_hex = if light { 0xFFFFFF } else { 0x000000 }
+    t.control_hex = if light { 0xF5F5F5 } else { 0x101010 }
+    t.control_hover_hex = if light { 0xD6E8FF } else { 0x263953 }
+    t.control_active_hex = if light { 0xACCDF8 } else { 0x384E6E }
+    t.dim_hex = if light { 0x393939 } else { 0xDCDCDC }
+    t.border_hex = t.text_hex
+    t.divider_hex = t.text_hex
+    t.accent_hex = if light { 0x00389B } else { 0xFFEB66 }
+    t.focus_hex = t.accent_hex
+    t.border_w = 2.0
+    t.scrollbar_a = 0.9
+    scaled(&t, scale)
+}
+
 pub fn text(t: &Theme) -> Color { rgb(t.text_hex) }
 
 pub fn dim(t: &Theme) -> Color { rgb(t.dim_hex) }

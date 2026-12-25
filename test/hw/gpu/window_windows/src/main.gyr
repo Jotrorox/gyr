@@ -27,15 +27,16 @@
 //                                                buttons): exit 0 when all
 //                                                agree
 //
-// The smoke run needs a desktop and a Vulkan driver: it is for a person
-// at a Windows machine, not for CI.
+// Smoke requires an interactive desktop, including on hardware CI runners.
 use fmt
 use gpu
 use gpu.vulkan
+use pacing
 use exec.full.with_timeout
 use hal.host
 use os.clock
 use os.env
+use os.file
 use str
 use win
 use win.{Cursor, Event, Key, Mods, Window}
@@ -314,21 +315,35 @@ async fn frame_rate(w: &mut Window, dev: &mut gpu.Gpu) -> u64 {
     if us == 0 { 1_000_000 } else { 60_000_000 / us }
 }
 
-// With vsync the presents keep the display's pace; without (MAILBOX or
-// IMMEDIATE) they go as fast as the frames are done: much faster, for a
-// frame of a clear alone. A display faster than 240 Hz (or a driver that
-// paces neither) proves nothing: only the flag is checked then.
+// The installed modes and successful presents are observable even when
+// the CPU renderer takes longer than one refresh interval per frame.
 async fn smoke_vsync(w: &mut Window, dev: &mut gpu.Gpu) -> u32 {
     var bad: u32 = 0
+    let adapter = gpu.capabilities(dev)
     win.set_vsync(w, true)
+    bad += check("vsync: on as asked", win.is_vsync(w))
     let on = await frame_rate(w, dev)
+    let first = vulkan.presentation(gpu.device(dev))
     win.set_vsync(w, false)
     bad += check("vsync: off as asked", !win.is_vsync(w))
     let off = await frame_rate(w, dev)
+    let second = vulkan.presentation(gpu.device(dev))
     win.set_vsync(w, true)
+    bad += check("vsync: back on as asked", win.is_vsync(w))
     let again = await frame_rate(w, dev)
+    let third = vulkan.presentation(gpu.device(dev))
     fmt.println("smoke: vsync: {} fps on, {} fps off, {} fps on again", on, off, again)
-    if on <= 240 {
+    if first.is_none() || second.is_none() || third.is_none() {
+        bad += check("vsync: complete surface and swapchain information", false)
+    } else {
+        let a = first.unwrap()
+        let b = second.unwrap()
+        let c = third.unwrap()
+        fmt.println("smoke: vsync: modes {} {} {}, expected off {}", pacing.name(a.mode), pacing.name(b.mode), pacing.name(c.mode), pacing.name(pacing.unsynced(&b)))
+        fmt.println("smoke: vsync: swapchains {} {} {}, successful presents {} {} {}", a.generation, b.generation, c.generation, a.presents, b.presents, c.presents)
+        bad += check("vsync: selected modes, recreations and successful presents", pacing.valid(&a, &b, &c))
+    }
+    if pacing.timed(adapter.device_type, on) {
         bad += check("vsync: presents without it outpace the display", off > on + on / 2)
         bad += check("vsync: back on keeps the display's pace again", again < off)
     }
@@ -408,9 +423,29 @@ fn smoke_confirm() -> u32 {
     bad
 }
 
+// Optional smoke output is the swapchain image only. Keep other windows,
+// the desktop and their contents out of the evidence.
+fn save_capture(pixels: &[u8], width: u32, height: u32, rgba: bool) -> bool {
+    if env.arg_len(2).is_none() { return true }
+    var path: [u8; >..] = []
+    if env.arg_to(2, &mut path).unwrap_or(0) == 0 { return false }
+    var image: [u8; >..] = []
+    let _ = fmt.push(&mut image, "P6\n{} {}\n255\n", width, height)
+    let count = width as usize * height as usize
+    if pixels.len() / 4 != count { return false }
+    for k in 0..count {
+        let i = k * 4
+        image.push(pixels[i + (if rgba { 0 } else { 2 })])
+        image.push(pixels[i + 1])
+        image.push(pixels[i + (if rgba { 2 } else { 0 })])
+    }
+    file.write_atomic(&path, &image).is_ok()
+}
+
 async fn smoke(w: &mut Window, dev: &mut gpu.Gpu) -> u8 {
-    let (vendor, device, driver) = vulkan.adapter(gpu.device(dev))
-    fmt.println("Vulkan vendor {} device {} driver {}", vendor, device, driver)
+    var report: [u8; >..] = []
+    gpu.adapter_report(&gpu.capabilities(dev), &mut report)
+    fmt.print("{}", &report)
     let k = smoke_colour()
     dev.clear_color(k.r, k.g, k.b, 1.0)
     for n in 0..4 {
@@ -436,6 +471,8 @@ async fn smoke(w: &mut Window, dev: &mut gpu.Gpu) -> u8 {
     // offer either
     let f = gpu.format(dev)
     let rgba = f == 37 || f == 43
+    if !rgba && f != 44 && f != 50 { fmt.println("smoke: unsupported capture format {}", f); return 1 }
+    if !save_capture(px, sz.width, sz.height, rgba) { fmt.println("smoke: cannot save frame"); return 1 }
     let want = if rgba { [byte(k.r), byte(k.g), byte(k.b), 255] } else { [byte(k.b), byte(k.g), byte(k.r), 255] }
     let got = [px[i], px[i + 1], px[i + 2], px[i + 3]]
     fmt.println("smoke: {}x{} (format {}), centre {} {} {} {}, want {} {} {} {}", sz.width, sz.height, f, got[0], got[1], got[2], got[3], want[0], want[1], want[2], want[3])

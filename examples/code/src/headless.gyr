@@ -1,4 +1,6 @@
 use os.env
+use os.file
+use win
 use config
 use lsp
 use search
@@ -19,6 +21,14 @@ fn code_interactions(
     app: &mut App, docs: &mut Docs, nodes: &mut [Node; >..<], names: &mut [u8; >..<],
     store: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State,
 ) {
+    let disk = file.Stamp { mtime: 12, size: 50 }
+    let previous = file.Stamp { mtime: app.disk_mtime, size: app.disk_size }
+    assert(!accept_disk_change(app, disk, win.Answer.Cancelled))
+    assert(!accept_disk_change(app, disk, win.Answer.Unavailable))
+    assert(app.disk_mtime == previous.mtime && app.disk_size == previous.size)
+    assert(accept_disk_change(app, disk, win.Answer.Primary))
+    assert(app.disk_mtime == 12 && app.disk_size == 50)
+    assert(accept_disk_change(app, previous, win.Answer.Primary))
     var ui = gui.new()
     var h = gui.host_of(960.0, 660.0, 1.0)
     // A long tab keeps both ends of a UTF-8 name. Reveal the whole tab and
@@ -74,6 +84,11 @@ fn code_interactions(
     app.dirty = true
     run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_SPLIT)
     assert(app.split_view && app.active_tab == 1 && app.other_tab == 0)
+    sync_active_to_tab(app, docs, st, st2)
+    assert(!resolve_quit(win.Answer.Cancelled, app, docs, store, text, st, st2))
+    assert(!resolve_quit(win.Answer.Unavailable, app, docs, store, text, st, st2))
+    assert(docs.tabs.items[0].dirty && docs.tabs.items[1].dirty && eq_bytes(text, "beta"))
+    assert(resolve_quit(win.Answer.Secondary, app, docs, store, text, st, st2))
     assert(eq_bytes(tabs.text_of(&docs.tabs, store, app.other_tab), "call(alpha)"))
     run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_BACK)
     assert(eq_bytes(text, "call(alpha)") && st.caret == 6 && app.right_active)

@@ -1,0 +1,198 @@
+// One indexed window per process. All draft creation, body checksum work,
+// writes, syncing and publication run on a dedicated thread. Only flat,
+// bounded copies cross the queues. The editor never lends a mutable slice.
+use bytes
+use gui.editor
+use hal.timer
+use math.crc32c
+use os.clock
+use os.file
+use os.path
+use os.temp
+use recovery
+use thread
+
+struct DraftJob {
+    dest: [u8; ..1024],
+    record: LargeRecord,
+}
+
+const DRAFT_BYTES: usize = 16384
+
+struct DraftBlock {
+    data: [u8; DRAFT_BYTES],
+    n: usize,
+    last: bool,
+    abort: bool,
+}
+
+struct DraftPermit { publish: bool }
+struct DraftResult { ok: bool }
+
+struct DraftWriter {
+    worker: Option<thread.Thread>,
+    busy: bool,
+    cancelled: bool,
+    sending: Option<editor.PieceHistory>,
+}
+
+fn draft_writer() -> DraftWriter {
+    DraftWriter { worker: None, busy: false, cancelled: false, sending: None }
+}
+
+// Drain to the last block even on failure. The following job always
+// starts on a packet boundary and no sender waits for disk space.
+fn draft_stream(f: &mut file.File, record: &LargeRecord) -> bool {
+    var ok = file.write(f, &record.header).is_ok() && file.write(f, &record.name).is_ok()
+    var crc: u32 = 0xFFFF_FFFF
+    var size: u64 = 0
+    loop {
+        let block = thread.qget<DraftBlock>()
+        if block.abort { return false }
+        size += block.n as u64
+        if size >= INDEXED_FILE_LIMIT { ok = false }
+        if ok {
+            let part = &block.data[0..block.n]
+            crc = crc32c.update(crc, part)
+            ok = file.write(f, part).is_ok()
+        }
+        if block.last { break }
+    }
+    var tail: [u8; 4] = [0; 4]
+    bytes.set_u32le(&mut tail, 0, crc)
+    ok && file.write(f, &tail).is_ok() && file.sync(f).is_ok()
+}
+
+fn draft_stage(job: &DraftJob, tmp: &mut [u8; >..]) -> bool {
+    var f = match temp.create_file_in(path.dirname(&job.dest), ".indexed-write-", tmp) {
+        Ok(f) => f,
+        Err(_) => {
+            while !thread.qget<DraftBlock>().last {}
+            return false
+        }
+    }
+    let ok = draft_stream(&mut f, &job.record)
+    file.close(f).is_ok() && ok
+}
+
+#[thread] fn draft_worker() {
+    loop {
+        let job = thread.qget<DraftJob>()
+        if job.dest.len() == 0 { return }
+        var tmp: [u8; >..] = []
+        let staged = draft_stage(&job, &mut tmp)
+        // The worker and Save/Discard compete for the single permit.
+        // Once consumed, only the atomic rename can precede the reply.
+        var permit = DraftPermit { publish: false }
+        let allowed = thread.qpoll(&mut permit) && permit.publish
+        let ok = allowed && staged && file.rename(&tmp, &job.dest).is_ok()
+        if !ok && tmp.len() > 0 { let _ = file.remove(&tmp) }
+        thread.qput(DraftResult { ok: ok })
+    }
+}
+
+// Save and Discard revoke an in-flight write before deleting the draft.
+// If the worker already took the permit, finish that rename first.
+fn draft_cancel(w: &mut DraftWriter) {
+    if !w.busy || w.cancelled { return }
+    w.cancelled = true
+    var permit = DraftPermit { publish: false }
+    if !thread.qpoll(&mut permit) {
+        let _ = thread.qget<DraftResult>()
+        w.busy = false
+    }
+}
+
+fn draft_stop(w: &mut DraftWriter) {
+    if let Some(t) = w.worker {
+        draft_cancel(w)
+        if w.sending.is_some() {
+            thread.qput(DraftBlock { data: [0; DRAFT_BYTES], n: 0, last: true, abort: true })
+        }
+        if w.busy { let _ = thread.qget<DraftResult>() }
+        thread.qput(DraftJob { dest: [], record: LargeRecord { header: [0; LARGE_HEADER], name: [] } })
+        thread.join(t)
+        w.worker = None
+        w.busy = false
+        w.cancelled = false
+        w.sending = None
+    }
+}
+
+fn draft_start(w: &mut DraftWriter, log: &recovery.Log, name: &[u8], doc: &LargeDoc, view: &editor.State) -> bool {
+    if w.busy || log.path.len() == 0 || name.len() == 0 || name.len() > 4096 || !path.is_abs(name) ||
+        editor.piece_len(&doc.pieces) as u64 >= INDEXED_FILE_LIMIT { return false }
+    if w.worker.is_none() {
+        w.worker = match thread.spawn(draft_worker) { Ok(t) => Some(t), Err(_) => return false }
+    }
+    var record = LargeRecord { header: large_record_header(name, doc, view, true), name: [] }
+    copy_to(&mut record.name, name)
+    // Only one job may be outstanding, so both control queues are empty.
+    thread.qput(DraftPermit { publish: true })
+    thread.qput(DraftJob { dest: log.path, record: record })
+    w.busy = true
+    w.cancelled = false
+    w.sending = Some(editor.piece_history(&doc.pieces))
+    true
+}
+
+// Yield after a millisecond, a full queue or 1 MiB, whichever comes
+// first. Advance the cursor only after the queue accepts the block.
+fn draft_pump(w: &mut DraftWriter, doc: &LargeDoc, pending: bool) {
+    let start = clock.monotonic_us()
+    for _ in 0..64 {
+        var next = match w.sending { Some(c) => c, None => return }
+        var b = DraftBlock { data: [0; DRAFT_BYTES], n: 0, last: true, abort: w.cancelled }
+        if !w.cancelled {
+            if let Some((n, last)) = editor.piece_history_read(&doc.pieces, &mut next, &mut b.data) {
+                b.n = n
+                b.last = last
+            } else {
+                // A new edit after Undo invalidated the captured redo tail.
+                // The new generation is already pending. Let the worker
+                // drain this job without reporting a disk error.
+                w.cancelled = pending
+                b.abort = true
+            }
+        }
+        if !thread.qoffer(b) { return }
+        if b.last { w.sending = None; return }
+        w.sending = Some(next)
+        if clock.monotonic_us() - start >= 1000 { return }
+    }
+}
+
+fn large_checkpoint(w: &mut DraftWriter, log: &mut recovery.Log, name: &[u8], doc: &LargeDoc, view: &editor.State, now: u64) -> bool {
+    let due = recovery.observe(log, view.gen, if doc.dirty { 1 } else { 0 }, now)
+    if due && !doc.dirty {
+        draft_cancel(w)
+        if !recovery.publish(log, "") { return false }
+    }
+    if w.busy {
+        var result = DraftResult { ok: false }
+        if thread.qpoll(&mut result) {
+            w.busy = false
+            if !result.ok && !w.cancelled {
+                log.pending = true
+                log.since = now
+                return false
+            }
+        }
+    }
+    if due && doc.dirty && !w.busy {
+        if !draft_start(w, log, name, doc, view) { log.since = now; return false }
+        log.pending = false
+    }
+    if w.busy { draft_pump(w, doc, log.pending) }
+    true
+}
+
+async fn draft_wakeup(sending: bool, busy: bool, pending: bool, since: u64) {
+    if sending { await timer.after(1.ms()) } else if busy { await timer.after(10.ms()) } else if pending {
+        let elapsed = clock.monotonic_us() - since
+        if elapsed < recovery.CHECKPOINT_US {
+            let ms = (recovery.CHECKPOINT_US - elapsed + 999) / 1000
+            await timer.after(ms.ms())
+        }
+    } else { await recovery.wakeup(false) }
+}

@@ -1,0 +1,79 @@
+// Retain event classes and widget ids only. Text, composition strings,
+// key values, cursor positions and clipboard contents never enter the log.
+use fmt
+
+const TRACE_MAX: usize = 6
+
+struct Entry {
+    event: [u8; ..12],
+    focus: u32,
+    active: u32,
+}
+
+struct Trace {
+    enabled: bool,
+    pin: u32,
+    history: [Entry; ..TRACE_MAX],
+}
+
+const NO_TRACE: Trace = Trace { enabled: false, pin: 0, history: [] }
+
+pub fn set_trace(ui: &mut Ui, on: bool) {
+    ui.trace.enabled = on
+    if !on { ui.trace.history.clear() }
+}
+
+pub fn tracing(ui: &Ui) -> bool { ui.trace.enabled }
+
+// Widget ids survive frame changes, unlike box indexes. Pin zero to
+// resume following the mouse. A hidden widget temporarily falls back.
+pub fn pin_inspector(ui: &mut Ui, id: u32) { ui.trace.pin = id }
+
+pub fn toggle_pin(ui: &mut Ui) {
+    if ui.trace.pin != 0 { ui.trace.pin = 0; return }
+    let i = inspected(ui)
+    if i < ui.tree.nodes.len() { ui.trace.pin = ui.tree.nodes[i].id }
+}
+
+fn record_event(ui: &mut Ui, e: Event) {
+    let name: &[u8] = match e {
+        Event.KeyDown { .. } => "key down",
+        Event.KeyUp { .. } => "key up",
+        Event.Text(_) => "text",
+        Event.Preedit { .. } => "composition",
+        Event.MouseDown { .. } => "press",
+        Event.MouseUp { .. } => "release",
+        Event.Scroll { .. } => "scroll",
+        Event.Focus(_) => "focus",
+        Event.Access(_) => "access",
+        Event.Menu(_) => "menu",
+        Event.Resize { .. } | Event.ScaleChanged(_) => "resize",
+        Event.AppearanceChanged => "appearance",
+        _ => return,
+    }
+    let history = &mut ui.trace.history
+    if history.len() == TRACE_MAX {
+        for k in 1..TRACE_MAX { history[k - 1] = history[k] }
+        let _ = history.pop()
+    }
+    var item = Entry { event: [], focus: ui.st.focus, active: ui.active }
+    for b in name { let _ = item.event.push(b) }
+    let _ = history.push(item)
+}
+
+fn trace_text(ui: &Ui, out: &mut [u8; >..]) -> usize {
+    var n: usize = 0
+    if ui.trace.pin != 0 {
+        let _ = fmt.push(out, "pin {:08x}\n", ui.trace.pin)
+        n += 1
+    }
+    if ui.trace.enabled {
+        let _ = fmt.push(out, "focus {:08x}  hover {:08x}  active {:08x}\n", ui.st.focus, ui.hovered, ui.active)
+        n += 1
+        for item in ui.trace.history {
+            let _ = fmt.push(out, "{}  focus {:08x}  active {:08x}\n", &item.event, item.focus, item.active)
+            n += 1
+        }
+    }
+    n
+}

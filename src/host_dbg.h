@@ -26,8 +26,9 @@ int host_dbg_elf(arena *a, const struct a64_image *img, const struct ir_program 
 
 /* PATH.dSYM/Contents/Resources/DWARF/NAME beside the Mach-O image written
  * at path (img->bytes): an MH_DSYM file with the image's UUID and
- * segments and a __DWARF segment (§14.3). 0, or -1 after reporting. */
-int host_dbg_dsym(const struct a64_image *img, const struct ir_program *ir, const char *path);
+ * segments and a __DWARF segment (§14.3). If bundle is set, the dSYM
+ * sits beside the entire app bundle. 0, or -1 after reporting. */
+int host_dbg_dsym(const struct a64_image *img, const struct ir_program *ir, const char *path, const char *bundle);
 
 /* gyr debug's pretty-printer file for gdb (lldb set: for lldb), in the
  * debugger's own command language, no Python (§14.4). */

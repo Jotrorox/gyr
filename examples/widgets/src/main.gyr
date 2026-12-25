@@ -1,4 +1,4 @@
-// gyr: check --host macos-aarch64
+// gyr: check
 // Every widget of lib/gui's starter set in a std.win window, event-driven:
 // each event is fed to the GUI, a frame is declared and drawn only when
 // something changed, and the program waits in `await w.next()` otherwise.
@@ -15,6 +15,7 @@ use gfx
 use gfx.font.Font
 use gfx.sysfont
 use gui
+use gui.app as window
 use gui.draw
 use gui.layout
 
@@ -46,7 +47,7 @@ async fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, h
     let controls = gui.open(ui, &layout.col(gap).grow_h().fixed_w((260.0 * h.scale).round()).padded(pad))
     gui.label(ui, "gui widgets")
     let _ = gui.text_input_bind(ui, "your name", &mut app.name)
-    let _ = gui.checkbox_bind(ui, "dark", &mut app.dark)
+    let changed = gui.checkbox_bind(ui, "dark", &mut app.dark)
     let _ = gui.slider_bind(ui, "volume", &mut app.volume, 0.0, 100.0)
     let add = gui.button(ui, "add a line")
     gui.end_of(ui, controls)
@@ -92,6 +93,10 @@ async fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, h
     // pass 1's end, pass 2 (the input answered, the frame drawn), and the
     // frame presented; what the widgets answered is read after it
     await draw.end(ui, r)
+    if changed {
+        gui.set_theme(ui, if app.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
+        ui.changed = true
+    }
 
     if gui.clicked(ui, add) {
         app.clicks += 1
@@ -120,12 +125,17 @@ async fn main() -> u8 {
         }
     }
     var ui = gui.new()
-    var app = App { clicks: 0, lines: 8, name: [], dark: true, volume: 40.0 }
+    window.sync_appearance(&mut ui)
+    var app = App { clicks: 0, lines: 8, name: [], dark: ui.theme_kind == gui.THEME_DARK, volume: 40.0 }
     // the window's side: its size in pixels (900 x 640 points are twice
     // that on a Retina display), the events, and waiting for them when
     // nothing changed
     var h = gui.host(&w)
     while await gui.wait(&mut h, &mut ui, &mut w) {
+        if ui.inp.appearance_changed {
+            window.sync_appearance(&mut ui)
+            app.dark = ui.theme_kind == gui.THEME_DARK
+        }
         while let Some(e) = gui.event(&mut h) {
             // Escape in a text field gives up its focus (the GUI does
             // that); only with nothing focused does it end the program

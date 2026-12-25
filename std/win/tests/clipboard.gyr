@@ -1,0 +1,84 @@
+// The conversions used for clipboard files and outgoing drags. No desktop
+// session or changes to the user's clipboard required.
+use str
+use win
+
+#[test]
+fn file_list_preserves_record_boundaries_and_utf8() {
+    let paths: [&[u8]; 2] = ["/tmp/a b#1%?\r\n.txt", "/café/☃"]
+    let encoded = "file:///tmp/a%20b%231%25%3F%0D%0A.txt\r\nfile:///caf%C3%A9/%E2%98%83\r\n"
+    var bytes: [u8; 100] = [0; 100]
+    let n = win.file_uris(&paths, &mut bytes)
+    assert(n == encoded.len())
+    assert(str.eq(&bytes[0..n], encoded))
+    var path: [u8; 40] = [0; 40]
+    for i in 0..paths.len() {
+        let size = win.file_from_uris(&bytes[0..n], i, &mut path)
+        assert(str.eq(&path[0..size], paths[i]))
+    }
+    assert(win.file_from_uris(&bytes[0..n], 2, &mut path) == 0)
+}
+
+#[test]
+fn uri_list_skips_comments_remote_hosts_and_broken_records() {
+    let data = "# comment\r\n\nfile://server/path\nhttp://test/\nfile:///bad%00path\nfile:///bad%fg\nfile:///bad%\nfile:///invalid%FF\nfile:///a#b\nfile://localhost/foo\nfile:/bar"
+    var path: [u8; 8] = [0; 8]
+    assert(win.file_from_uris(data, 0, &mut path) == 4)
+    assert(str.eq(&path[0..4], "/foo"))
+    assert(win.file_from_uris(data, 1, &mut path) == 4)
+    assert(str.eq(&path[0..4], "/bar"))
+    assert(win.file_from_uris(data, 2, &mut path) == 0)
+}
+
+#[test]
+fn uri_list_rejects_embedded_nuls_without_shortening_names() {
+    let data = "file:///bad\0path\nfile:///real\0"
+    var out: [u8; 8] = [0; 8]
+    assert(win.file_from_uris(data, 0, &mut out) == 5)
+    assert(str.eq(&out[0..5], "/real"))
+    assert(win.file_from_uris(data, 1, &mut out) == 0)
+}
+
+#[test]
+fn file_offer_limits_are_inclusive() {
+    var path: [u8; win.TRANSFER_PATH_MAX + 1] = [b'x'; win.TRANSFER_PATH_MAX + 1]
+    path[0] = b'/'
+    var short: [u8; 1] = [42]
+    assert(win.file_uris(&[&path[0..win.TRANSFER_PATH_MAX]], &mut short) == win.TRANSFER_PATH_MAX + 9)
+    assert(win.file_uris(&[&path], &mut short) == 0)
+    let paths: [&[u8]; win.TRANSFER_FILES_MAX + 1] = ["/"; win.TRANSFER_FILES_MAX + 1]
+    assert(win.file_uris(&paths[0..win.TRANSFER_FILES_MAX], &mut short) == win.TRANSFER_FILES_MAX * 10)
+    assert(win.file_uris(&paths, &mut short) == 0)
+    assert(short[0] == 42)
+}
+
+#[test]
+fn no_partial_paths_or_partial_offers() {
+    var short: [u8; 2] = [42; 2]
+    assert(win.file_uris(&["/a b"], &mut short) == 15)
+    assert(win.file_from_uris("file:///a%20b", 0, &mut short) == 4)
+    assert(win.file_uris(&["/ok", "relative"], &mut short) == 0)
+    assert(win.file_uris(&["/bad\0path"], &mut short) == 0)
+    assert(win.file_uris(&[""], &mut short) == 0)
+    assert(short[0] == 42 && short[1] == 42)
+}
+
+#[test]
+fn clipboard_png_extracts_exact_bytes_from_a_padded_block() {
+    // One grey+alpha pixel and four bytes of allocator padding.
+    var png: [u8; 72] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2,
+        0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0,
+        1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68,
+        174, 66, 96, 130, 0, 0, 0, 0,
+    ]
+    assert(win.clipboard_png_size(&png) == 68)
+    assert(win.clipboard_png_size(&png[0..68]) == 68)
+    for n in 0..68 { assert(win.clipboard_png_size(&png[0..n]) == 0) }
+    png[33] = 255 // untrusted chunk length
+    assert(win.clipboard_png_size(&png) == 0)
+    png[33] = 0
+    png[37] = 0 // no image data
+    assert(win.clipboard_png_size(&png) == 0)
+}

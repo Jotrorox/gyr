@@ -1,0 +1,80 @@
+// Documents and URL scheme activations, in launch order. LaunchServices
+// calls the delegate on macOS. Use launch_args for command-line activations.
+use os.env
+use str
+
+pub const LAUNCH_MAX: usize = 32
+pub const LAUNCH_BYTES_MAX: usize = 4096
+static var LAUNCH_ITEMS: [[u8; LAUNCH_BYTES_MAX]; LAUNCH_MAX] = [[0; LAUNCH_BYTES_MAX]; LAUNCH_MAX]
+static var LAUNCH_LENS: [usize; LAUNCH_MAX] = [0; LAUNCH_MAX]
+static var LAUNCH_URLS: [bool; LAUNCH_MAX] = [false; LAUNCH_MAX]
+static var LAUNCH_COUNT: usize = 0
+static var LAUNCH_HEAD: usize = 0
+static var LAUNCH_DROPPED: u32 = 0
+
+pub fn dropped_launches() -> u32 { LAUNCH_DROPPED }
+
+fn enqueue_launch(name: &[u8], url: bool) -> bool {
+    if name.len() == 0 || name.len() > LAUNCH_BYTES_MAX || LAUNCH_COUNT >= LAUNCH_MAX || !transfer_string(name) {
+        LAUNCH_DROPPED +%= 1
+        return false
+    }
+    let i = (LAUNCH_HEAD + LAUNCH_COUNT) % LAUNCH_MAX
+    LAUNCH_URLS[i] = url
+    LAUNCH_LENS[i] = name.len()
+    for k in 0..name.len() { LAUNCH_ITEMS[i][k] = name[k] }
+    LAUNCH_COUNT += 1
+    true
+}
+
+// Read the next payload and whether it is a URL. An undersized destination
+// returns the required length, leaves out untouched and retains the item.
+pub fn next_launch(out: &mut [u8]) -> Option<(usize, bool)> {
+    if LAUNCH_COUNT == 0 { return None }
+    let i = LAUNCH_HEAD
+    let n = LAUNCH_LENS[i]
+    if n <= out.len() {
+        for k in 0..n { out[k] = LAUNCH_ITEMS[i][k] }
+        LAUNCH_HEAD = (i + 1) % LAUNCH_MAX
+        LAUNCH_COUNT -= 1
+    }
+    Some((n, LAUNCH_URLS[i]))
+}
+
+fn launch_name(name: &[u8]) -> bool {
+    let drive = name.len() >= 3 && name[1] == b':' && (name[2] == b'/' || name[2] == 92)
+    enqueue_launch(name, !drive && valid_url(name))
+}
+
+// Deliver a positional argument forwarded by another process or parsed
+// by the application itself. It is never executed or opened implicitly.
+pub fn post_launch(w: &Window, name: &[u8]) -> bool {
+    if !launch_name(name) { return false }
+    signal_launch(w)
+    true
+}
+
+// Call once on the target window if the program accepts positional paths
+// and URL activations. Applications with their own flags can instead
+// handle argv themselves. An explicit -- ends option recognition.
+pub fn launch_args(w: &Window) -> usize {
+    var added: usize = 0
+    var names = false
+    for i in 1..env.count() {
+        var b: [u8; LAUNCH_BYTES_MAX] = [0; LAUNCH_BYTES_MAX]
+        if env.arg_len(i).unwrap_or(0) > b.len() {
+            LAUNCH_DROPPED +%= 1
+            continue
+        }
+        let n = env.arg(i, &mut b).unwrap_or(0)
+        if n == 0 { continue }
+        let name = &b[0..n]
+        if !names && b[0] == b'-' {
+            if str.eq(name, "--") { names = true }
+            continue
+        }
+        if launch_name(name) { added += 1 }
+    }
+    if added > 0 { signal_launch(w) }
+    added
+}

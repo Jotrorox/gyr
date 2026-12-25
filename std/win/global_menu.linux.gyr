@@ -1,0 +1,183 @@
+// Each SDL window publishes a distinct object, using the same ordered
+// menu definitions and shortcuts. D-Bus messages are handled only by the
+// window thread, including requests made during RegisterWindow.
+use win.atspi as db
+use win.drag
+use win.sdl
+use hal.host
+use str
+
+const REGISTRAR = "com.canonical.AppMenu.Registrar\0"
+const REGISTRAR_PATH = "/com/canonical/AppMenu/Registrar\0"
+const MENU_MATCH = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='com.canonical.AppMenu.Registrar'\0"
+const MENU_PREFIX = "/MenuBar/"
+const MENU_IFACE = "com.canonical.dbusmenu"
+
+struct Export {
+    tried: bool,
+    ready: bool,
+    xid: u32,
+    proxy: usize,
+    pending: u32,
+    revision: u32,
+}
+
+const NO_EXPORT: Export = Export { tried: false, ready: false, xid: 0, proxy: 0, pending: 0, revision: 0 }
+static var EXPORTS: [Export; 8] = [NO_EXPORT; 8]
+static var MENU_BUS: usize = 0
+static var MENU_TRIED: bool = false
+static var REGISTRAR_PRESENT: bool = false
+
+pub fn menu_native(w: &Window) -> bool { EXPORTS[w.slot].ready }
+
+fn menu_path(s: usize, path: &mut [u8; >..]) {
+    path.extend(MENU_PREFIX)
+    str.push_u32(path, SLOTS[s].id)
+    path.push(0)
+}
+
+fn menu_destination(path: &[u8]) -> Option<usize> {
+    if !str.starts_with(path, MENU_PREFIX) { return None }
+    let id = str.parse_u32(&path[MENU_PREFIX.len()..path.len()]).unwrap_or(0)
+    if id == 0 { return None }
+    for i in 0..WINDOWS_MAX {
+        if SLOTS[i].id == id && (EXPORTS[i].ready || EXPORTS[i].pending != 0) { return Some(i) }
+    }
+    None
+}
+
+fn menu_ready(s: usize, ready: bool) {
+    if EXPORTS[s].ready == ready { return }
+    EXPORTS[s].ready = ready
+    // Rebuild this window's layout if the shell gains or loses its bar.
+    push(&mut SLOTS[s].q, Event.AppearanceChanged)
+    sdl.notify_waiters()
+}
+
+fn menu_register(s: usize) {
+    var path: [u8; >..] = []
+    menu_path(s, &mut path)
+    EXPORTS[s].tried = true
+    EXPORTS[s].revision = APP_ROWS.len() as u32
+    let xid = drag.menu_xid(SLOTS[s].ptr)
+    if xid == 0 {
+        let proxy = drag.menu_attach(SLOTS[s].ptr, db.unique(MENU_BUS), host.addr(&path))
+        EXPORTS[s].proxy = proxy
+        menu_ready(s, proxy != 0)
+        return
+    }
+    let msg = db.call(REGISTRAR, REGISTRAR_PATH, REGISTRAR, "RegisterWindow\0")
+    if msg == 0 { return }
+    var it = db.append(msg)
+    db.uint(&mut it, xid)
+    db.object(&mut it, &path)
+    EXPORTS[s].xid = xid
+    EXPORTS[s].pending = db.dispatch(MENU_BUS, msg)
+}
+
+fn menu_release(s: usize, closing: bool) {
+    let entry = EXPORTS[s]
+    if entry.proxy != 0 { drag.menu_release(SLOTS[s].ptr, entry.proxy) }
+    if closing && entry.xid != 0 && (entry.ready || entry.pending != 0) && MENU_BUS != 0 {
+        let msg = db.call(REGISTRAR, REGISTRAR_PATH, REGISTRAR, "UnregisterWindow\0")
+        if msg != 0 {
+            var it = db.append(msg)
+            db.uint(&mut it, entry.xid)
+            db.send(MENU_BUS, msg)
+            db.flush(MENU_BUS)
+        }
+    }
+    if !closing { menu_ready(s, false) }
+    EXPORTS[s] = NO_EXPORT
+}
+
+fn menu_disconnect() {
+    if MENU_BUS != 0 {
+        sdl.unwatch_menu()
+        db.close(MENU_BUS)
+        MENU_BUS = 0
+    }
+    REGISTRAR_PRESENT = false
+}
+
+fn menu_close(s: usize) {
+    menu_release(s, true)
+    if COUNT == 1 {
+        menu_disconnect()
+        MENU_TRIED = false
+    }
+}
+
+// Ignore ordinary signals and application messages imitating a name change.
+fn menu_owner_change(msg: usize) {
+    if !str.eq(db.bytes(&msg, db.dbus_message_get_sender(msg)), "org.freedesktop.DBus") ||
+        !str.eq(db.bytes(&msg, db.dbus_message_get_member(msg)), "NameOwnerChanged") ||
+        !str.eq(db.bytes(&msg, db.dbus_message_get_signature(msg)), "sss") { return }
+    var it = db.read(msg)
+    if !str.eq(db.bytes(&msg, db.take(&mut it, b's')), "com.canonical.AppMenu.Registrar") { return }
+    let _ = db.take(&mut it, b's')
+    let present = db.bytes(&msg, db.take(&mut it, b's')).len() != 0
+    for s in 0..WINDOWS_MAX { menu_release(s, false) }
+    REGISTRAR_PRESENT = present
+}
+
+fn menu_revision(s: usize) {
+    let revision = APP_ROWS.len() as u32
+    if !EXPORTS[s].ready || EXPORTS[s].revision == revision { return }
+    var path: [u8; >..] = []
+    menu_path(s, &mut path)
+    let msg = db.dbus_message_new_signal(host.addr(&path), &"com.canonical.dbusmenu\0"[0], &"LayoutUpdated\0"[0])
+    if msg == 0 { return }
+    EXPORTS[s].revision = revision
+    var it = db.append(msg)
+    db.uint(&mut it, revision)
+    db.int(&mut it, 0)
+    db.send(MENU_BUS, msg)
+}
+
+fn menu_dispatch() -> u32 {
+    if APP_ROWS.len() == 0 || COUNT == 0 { return 0 }
+    if !MENU_TRIED {
+        MENU_TRIED = true
+        MENU_BUS = db.session(MENU_MATCH)
+        if MENU_BUS != 0 { REGISTRAR_PRESENT = db.session_owner(MENU_BUS, REGISTRAR) }
+    }
+    if MENU_BUS == 0 { return 0 }
+    if db.dbus_connection_read_write(MENU_BUS, 0) == 0 {
+        for s in 0..WINDOWS_MAX { menu_release(s, false) }
+        menu_disconnect()
+        return 1
+    }
+    var n: u32 = 0
+    for _ in 0..64 {
+        let msg = db.dbus_connection_pop_message(MENU_BUS)
+        if msg == 0 { break }
+        let kind = db.dbus_message_get_type(msg)
+        if kind == 1 {
+            menu_reply(msg)
+        } else if kind == 4 {
+            menu_owner_change(msg)
+        } else {
+            let serial = db.dbus_message_get_reply_serial(msg)
+            for s in 0..WINDOWS_MAX {
+                if serial != 0 && serial == EXPORTS[s].pending {
+                    EXPORTS[s].pending = 0
+                    menu_ready(s, kind == 2)
+                }
+            }
+        }
+        db.dbus_message_unref(msg)
+        n += 1
+    }
+    if n == 64 { wake() }
+    if REGISTRAR_PRESENT {
+        for s in 0..WINDOWS_MAX {
+            if SLOTS[s].ptr == 0 { continue }
+            if !EXPORTS[s].tried { menu_register(s); n += 1 }
+            menu_revision(s)
+        }
+    }
+    db.flush(MENU_BUS)
+    sdl.watch_menu(db.descriptor(MENU_BUS))
+    n
+}

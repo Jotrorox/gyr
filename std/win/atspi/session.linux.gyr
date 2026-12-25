@@ -1,0 +1,57 @@
+// Session bus utilities shared with the desktop's menu exporter. This is
+// a separate private connection. AT-SPI runs on its own accessibility bus.
+use hal.host
+use os.env
+
+extern "C" {
+    fn dbus_bus_add_match(bus: usize, rule: &u8, error: usize)
+    fn dbus_bus_name_has_owner(bus: usize, name: &u8, error: usize) -> i32
+    fn dbus_connection_get_unix_fd(bus: usize, fd: &mut i32) -> i32
+    pub fn dbus_message_get_sender(message: usize) -> usize
+    pub fn dbus_message_get_reply_serial(message: usize) -> u32
+    pub fn dbus_message_get_no_reply(message: usize) -> i32
+}
+
+pub fn session(rule: &[u8]) -> usize {
+    if !env.has("DBUS_SESSION_BUS_ADDRESS") { return 0 }
+    let bus = dbus_bus_get_private(0, 0)
+    if bus == 0 { return 0 }
+    dbus_connection_set_exit_on_disconnect(bus, 0)
+    dbus_bus_add_match(bus, &rule[0], 0)
+    bus
+}
+
+pub fn session_owner(bus: usize, name: &[u8]) -> bool {
+    dbus_bus_name_has_owner(bus, &name[0], 0) != 0
+}
+
+pub fn unique(bus: usize) -> usize { dbus_bus_get_unique_name(bus) }
+
+pub fn descriptor(bus: usize) -> i32 {
+    var fd: i32 = -1
+    if dbus_connection_get_unix_fd(bus, &mut fd) == 0 { -1 } else { fd }
+}
+
+pub fn call(name: &[u8], path: &[u8], iface: &[u8], method: &[u8]) -> usize {
+    dbus_message_new_method_call(&name[0], &path[0], &iface[0], &method[0])
+}
+
+pub fn object(it: &mut Iter, path: &[u8]) { basic(it, b'o', host.addr(path)) }
+
+pub fn dispatch(bus: usize, msg: usize) -> u32 {
+    var serial: u32 = 0
+    let ok = dbus_connection_send(bus, msg, host.addr_of(&serial))
+    dbus_message_unref(msg)
+    if ok != 0 { serial } else { 0 }
+}
+
+pub fn flush(bus: usize) { dbus_connection_flush(bus) }
+
+pub fn child(it: &mut Iter) -> Iter {
+    var inner = EMPTY
+    dbus_message_iter_recurse(it, &mut inner)
+    let _ = dbus_message_iter_next(it)
+    inner
+}
+
+pub fn more(it: &Iter) -> bool { dbus_message_iter_get_arg_type(it) != 0 }

@@ -350,3 +350,17 @@ pub fn write_chain(u: &mut Uring, fd: i32, address: usize, len: usize, offset: u
     sqe_flags(u, flags)
     Ok(())
 }
+
+// Flush queued SQEs before handing the fd to another wait loop. The
+// ring is readable while it holds completions. Reap only on this thread.
+pub fn poll_fd(u: &mut Uring) -> i32 {
+    let _ = enter(u, 0, 0, 0)
+    u.fd
+}
+
+pub fn drain(u: &mut Uring) {
+    let none: u64 = 0
+    let mask = if host.HANDLED != 0 { host.addr_of(&none) } else { 0 }
+    let _ = enter(u, 0, ENTER_GETEVENTS, mask)
+    reap(u)
+}

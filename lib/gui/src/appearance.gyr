@@ -1,0 +1,90 @@
+// Named colour roles resolve against the active theme. A component may
+// override the default for a kind of widget, or a single widget by id.
+// An id-specific rule always wins. Distances are in logical points.
+use gui.layout
+use gui.layout.Kind
+use gui.theme
+
+pub enum Tone { Surface, Control, Text, Muted, Accent, Focus, Border, Success, Warning, Danger, RGB(u32) }
+
+pub struct Appearance {
+    pub fill: Option<Tone>,
+    pub text: Option<Tone>,
+    pub border: Option<Tone>,
+    pub radius: Option<f32>,
+    pub width: Option<f32>,
+}
+
+pub const DEFAULT_APPEARANCE: Appearance = Appearance {
+    fill: None, text: None, border: None, radius: None, width: None,
+}
+
+pub const RULES_MAX: usize = 64
+struct Rule {
+    id: u32,
+    kind: Kind,
+    style: Appearance,
+}
+
+pub fn tone(t: &theme.Theme, c: Tone) -> theme.Color {
+    let bg = theme.bg(t)
+    let light = bg.r * 0.2126 + bg.g * 0.7152 + bg.b * 0.0722 >= 0.5
+    match c {
+        Tone.Surface => theme.bg(t),
+        Tone.Control => theme.control(t),
+        Tone.Text => theme.text(t),
+        Tone.Muted => theme.dim(t),
+        Tone.Accent => theme.accent(t),
+        Tone.Focus => theme.focus(t),
+        Tone.Border => theme.border(t),
+        Tone.Success => theme.rgb(if light { 0x116329 } else { 0x98C379 }),
+        Tone.Warning => theme.rgb(if light { 0x7D4E00 } else { 0xE5C07B }),
+        Tone.Danger => theme.rgb(if light { 0xB42318 } else { 0xFF8891 }),
+        Tone.RGB(value) => theme.rgb(value),
+    }
+}
+
+pub fn set_appearance(ui: &mut Ui, kind: Kind, id: u32, style: Appearance) -> bool {
+    for k in 0..ui.rules.len() {
+        if ui.rules[k].kind == kind && ui.rules[k].id == id {
+            ui.rules[k].style = style
+            return true
+        }
+    }
+    ui.rules.push(Rule { kind: kind, id: id, style: style }).is_some()
+}
+
+pub fn reset_appearance(ui: &mut Ui) { ui.rules.clear() }
+
+fn paint_rules(ui: &mut Ui) {
+    if ui.rules.len() == 0 { return }
+    for pass in 0..2 {
+        for rule in ui.rules {
+            if (rule.id == 0) != (pass == 0) { continue }
+            for i in 1..ui.tree.nodes.len() {
+                let b = &mut ui.tree.nodes[i]
+                if b.kind != rule.kind || (rule.id != 0 && b.id != rule.id) { continue }
+                if let Some(fill) = rule.style.fill { b.bg = tone(&ui.theme, fill) }
+                if let Some(text) = rule.style.text { b.fg = tone(&ui.theme, text) }
+                if let Some(border) = rule.style.border { b.border = tone(&ui.theme, border) }
+                if let Some(width) = rule.style.width { b.border_w = (width * ui.tree.scale).max(0.0) }
+                if let Some(radius) = rule.style.radius { b.radius = (radius * ui.tree.scale).max(0.0) }
+            }
+        }
+    }
+}
+
+// Stop any current coasting as soon as the preference takes effect.
+// Keep dt and time available to clocks and application logic.
+pub fn reduce_motion(ui: &mut Ui, reduce: bool) {
+    ui.reduced_motion = reduce
+    if reduce {
+        ui.animating = false
+        for k in 0..ui.st.entries.len() {
+            ui.st.entries[k].vel = 0.0
+            ui.st.entries[k].run = 0
+        }
+    }
+}
+
+pub fn motion_dt(ui: &Ui) -> f32 { if ui.reduced_motion { 0.0 } else { ui.dt } }

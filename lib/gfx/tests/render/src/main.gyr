@@ -1,0 +1,134 @@
+// Exercise the complete text pipeline, including its atlas, shader,
+// palette and foreground cache keys. No window or installed font needed.
+use fmt
+use os.env
+use os.file
+use gfx
+use gfx.colorfont
+use gfx.font
+use gfx.testfont
+use gpu
+use img.png
+use std.bytes
+use std.encoding.flate
+use std.str
+
+static var Z: flate.Deflater<1024> = flate.Deflater.new()
+
+fn table(raw: &mut [u8; >..], replace: &[u8], tag: u32, data: &[u8]) {
+    let at = str.find_str(raw, replace).unwrap()
+    bytes.set_u32be(raw, at, tag)
+    bytes.set_u32be(raw, at + 8, raw.len() as u32)
+    bytes.set_u32be(raw, at + 12, data.len() as u32)
+    raw.extend(data)
+}
+
+fn words(raw: &mut [u8; >..], data: &[u16]) {
+    for w in data {
+        raw.push((w >> 8) as u8)
+        raw.push(w as u8)
+    }
+}
+
+// Give A two PNG strikes. Check selection for display and PDF.
+fn bitmap(raw: &mut [u8; >..]) -> font.Font {
+    testfont.ttf(raw)
+    var d: [u8; >..] = []
+    words(&mut d, &[1, 1, 0, 2, 0, 0, 0, 0])
+    for k in 0..2 {
+        let start = d.len()
+        bytes.set_u32be(&mut d, 8 + 4 * k, start as u32)
+        words(&mut d, &[2 + 2 * k as u16, 72])
+        for _ in 0..9 { words(&mut d, &[0, 40]) }
+        d.extend(b"\0\0\0\0png ")
+        png.encode(&mut Z, 2, 1, &[255, 0, 0, 255, 0, 255, 0, 255], &mut d, 0).unwrap()
+        for i in 6..9 { bytes.set_u32be(&mut d, start + 4 + 4 * i, (d.len() - start) as u32) }
+    }
+    table(raw, "kern", 0x73626978, &d)
+    let f = font.parse_color(raw, 0).unwrap()
+    assert(colorfont.strike(&f, 5, 2).unwrap().unwrap().ppem_y == 2)
+    assert(colorfont.strike(&f, 5, 3).unwrap().unwrap().ppem_y == 4)
+    assert(colorfont.strike(&f, 5, 0).unwrap().unwrap().ppem_y == 4)
+    f
+}
+
+// A paints the H outline with a CPAL colour or PaintSolid foreground.
+fn vector(raw: &mut [u8; >..], graph: bool) -> font.Font {
+    testfont.ttf(raw)
+    var d: [u8; >..] = []
+    if graph {
+        words(&mut d, &[1, 0, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 5, 0, 10, 0x0A00, 6, 2])
+        d.extend(b"\x02\xFF\xFF\x40\0")
+    } else {
+        words(&mut d, &[0, 1, 0, 14, 0, 20, 1, 5, 0, 1, 2, 0])
+        var palette: [u8; >..] = []
+        words(&mut palette, &[0, 1, 1, 1, 0, 14, 0, 0, 65535])
+        table(raw, "OS/2", 0x4350414C, &palette)
+    }
+    table(raw, "kern", 0x434F4C52, &d)
+    font.parse_color(raw, 0).unwrap()
+}
+
+fn count(pixels: &[u8], left: usize, right: usize, channel: usize) -> usize {
+    var total: usize = 0
+    for y in 0..40 {
+        for x in left..right {
+            let at = 4 * (128 * y + x)
+            if pixels[at + channel] > 128 && pixels[at + (channel + 1) % 3] < 32 && pixels[at + (channel + 2) % 3] < 32 { total += 1 }
+        }
+    }
+    total
+}
+
+fn describe_adapter(dev: &gpu.Gpu) {
+    if env.has("GYR_GPU_VENDOR") {
+        var report: [u8; >..] = []
+        gpu.adapter_report(&gpu.capabilities(dev), &mut report)
+        fmt.eprint("{}", &report)
+    }
+}
+
+fn main() {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    var c: [u8; >..] = []
+    let png_face = bitmap(&mut a)
+    let layers = vector(&mut b, false)
+    let graph = vector(&mut c, true)
+    var dev = gpu.open_compute().unwrap()
+    describe_adapter(&dev)
+    let target = gpu.texture(&dev, 128, 40, gpu.Format.U8x4).unwrap()
+    assert(gpu.target(&mut dev, &target))
+    var r = gfx.offscreen_with_capacity(&mut dev, 16).unwrap()
+    gfx.begin(&mut r)
+    gfx.target_size(&mut r, 128.0, 40.0)
+    gfx.rect(&mut r, 0.0, 0.0, 128.0, 40.0, gfx.rgb(0))
+    let _ = gfx.text(&mut r, &png_face, 32.0, 0.0, 34.0, "AA", gfx.rgb(0))
+    let _ = gfx.text(&mut r, &layers, 32.0, 48.0, 34.0, "A", gfx.rgb(0))
+    let _ = gfx.text(&mut r, &graph, 32.0, 72.0, 34.0, "A", gfx.rgb(0x00FF00))
+    let _ = gfx.text(&mut r, &graph, 32.0, 96.0, 34.0, "A", gfx.rgb(0x0000FF))
+    gfx.end(&mut r)
+    assert(r.dropped == 0 && gfx.stats(&r).cache_hits >= 1)
+    gfx.close(r)
+    gpu.finish(&mut dev)
+    var pixels: [u8; 20480] = [0; 20480]
+    gpu.read_texture(&target, &mut dev, &mut pixels)
+    gpu.target_window(&mut dev)
+    gpu.release_texture(target)
+    gpu.close(dev)
+    if env.arg_len(1).is_some() {
+        var path: [u8; >..] = []
+        let _ = env.arg_to(1, &mut path).unwrap()
+        var data: [u8; >..] = []
+        png.encode(&mut Z, 128, 40, &pixels, &mut data, 6).unwrap()
+        file.write_atomic(&path, &data).unwrap()
+        fmt.eprint("colour pixels: sbix red {} green {}, COLR v0 red {}, COLR v1 green {} blue {}\n",
+            count(&pixels, 0, 19, 0), count(&pixels, 0, 19, 1), count(&pixels, 48, 72, 0),
+            count(&pixels, 72, 96, 1), count(&pixels, 96, 128, 2))
+    }
+    assert(count(&pixels, 0, 19, 0) > 8 && count(&pixels, 0, 19, 1) > 8)
+    assert(count(&pixels, 19, 48, 0) > 8 && count(&pixels, 19, 48, 1) > 8)
+    assert(count(&pixels, 48, 72, 0) > 32)
+    assert(count(&pixels, 72, 96, 1) > 32 && count(&pixels, 96, 128, 2) > 32)
+    fmt.println("ok    sbix, COLR v0, COLR v1, cached pixels")
+}

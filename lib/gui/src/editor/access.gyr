@@ -1,0 +1,58 @@
+use gui
+use gui.layout
+use gui.state
+use gfx.grapheme
+use win
+use win.AccessAction
+
+// Never keep a reference to the caller's document. For a long document
+// publish a read-only excerpt around the caret, never a partial value
+// that a native client could accidentally replace as a whole.
+fn access_document(ui: &mut gui.Ui, id: u32, t: &[u8], st: &State) {
+    let i = state.slot(&mut ui.st, id)
+    let e = &mut ui.st.entries[i]
+    var base: usize = 0
+    if t.len() > state.TEXT_MAX && st.caret > state.TEXT_MAX / 2 {
+        base = (st.caret - state.TEXT_MAX / 2).min(t.len() - state.TEXT_MAX)
+        while base < t.len() && t[base] & 0xC0 == 0x80 { base += 1 }
+    }
+    let n = grapheme.prefix(&t[base..t.len()], state.TEXT_MAX)
+    for k in 0..n { e.text[k] = t[base + k] }
+    e.text_len = n
+    e.access_partial = n != t.len()
+    e.access_base = base
+    e.anchor = (st.anchor.max(base) - base).min(n) as u16
+    e.caret = (st.caret.max(base) - base).min(n) as u16
+}
+
+fn access_input(ui: &mut gui.Ui, i: usize, id: u32, t: &mut [u8; >..<], st: &mut State) {
+    let e = state.slot(&mut ui.st, id)
+    let base = ui.st.entries[e].access_base
+    let n = ui.st.entries[e].text_len
+    if base > t.len() || n > t.len() - base { return }
+    for k in 0..n { if t[base + k] != ui.st.entries[e].text[k] { return } }
+    for k in 0..ui.inp.access.len() {
+        let request = ui.inp.access[k]
+        if request.id != id { continue }
+        match request.action {
+            AccessAction.Select { start, end } => {
+                if start > end || end > n || !win.access_boundary(t, base + start) || !win.access_boundary(t, base + end) { continue }
+                single(st)
+                st.anchor = base + start
+                st.caret = base + end
+                reveal_id(ui, id, t, st)
+            }
+            AccessAction.Replace { start, end, len } => {
+                if n != t.len() || ui.tree.nodes[i].flags & layout.READ_ONLY != 0 ||
+                    start > end || !win.access_boundary(t, start) || !win.access_boundary(t, end) { continue }
+                var bytes: [u8; ..win.ACCESS_EDIT_MAX] = []
+                if !win.access_payload(&ui.inp.access, k, len, &mut bytes) { continue }
+                single(st)
+                let _ = replace(t, st, start, end, &bytes, RUN_NONE)
+                finish_edit(ui, id, i, t, st)
+                return
+            }
+            _ => {}
+        }
+    }
+}

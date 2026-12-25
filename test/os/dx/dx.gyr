@@ -35,6 +35,16 @@ fn test_fmt_buf_and_floats() {
 }
 
 fn test_path() {
+    var resource: [u8; >..<] = []
+    assert(path.asset_for("/Applications/Art.app/Contents/MacOS/Art", "icons/open.png", &mut resource))
+    assert(str.eq(&resource, "/Applications/Art.app/Contents/Resources/assets/icons/open.png"))
+    assert(path.asset_for("C:/Program Files/Art/art.exe", "ui.json", &mut resource))
+    assert(str.eq(&resource, "C:/Program Files/Art/assets/ui.json"))
+    assert(!path.asset_for("/opt/art", "../outside", &mut resource))
+    assert(!path.asset_for("/opt/art", "dir\\..\\outside", &mut resource))
+    assert(!path.asset_for("/opt/art", "C:/outside", &mut resource))
+    assert(path.asset("image.png", &mut resource) && str.ends_with(&resource, "/assets/image.png"))
+
     assert(str.eq(path.basename("/a/b/c.gyr"), "c.gyr"))
     assert(str.eq(path.basename("/a/b/"), "b"))
     assert(str.eq(path.basename("/"), "/"))

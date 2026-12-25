@@ -18,7 +18,7 @@
 name = "widgets"
 
 [target]
-host = "macos-aarch64"
+host = "native"
 
 [deps]
 gui = { path = "../../lib/gui" }

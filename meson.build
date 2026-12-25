@@ -165,6 +165,7 @@ core_src = files(
   'src/doc.c',
   'src/library.c',
   'src/driver.c',
+  'src/desktop.c',
   'src/dwarf.c',
   'src/dwarf64.c',
   'src/dwarf64_read.c',
@@ -441,6 +442,8 @@ json_pack = executable('gyr-json-pack', 'tools/json-pack.c',
   include_directories : inc,
   install : true,
 )
+install_data('tools/desktop-release.sh', install_dir : get_option('bindir'),
+  rename : 'gyr-desktop-release', install_mode : 'rwxr-xr-x')
 install_data('tools/json-build.sh', install_dir : get_option('bindir'),
   rename : 'gyr-json-build', install_mode : 'rwxr-xr-x')
 

@@ -8,3 +8,4 @@ wake = "epoll"
 [deps]
 audio = { path = "../../../lib/audio" }
 gfx = { path = "../../../lib/gfx" }
+gui = { path = "../../../lib/gui" }

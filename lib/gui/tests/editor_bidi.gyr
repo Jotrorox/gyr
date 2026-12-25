@@ -1,0 +1,158 @@
+use gui.editor
+use gui
+use gfx.font
+use gfx.testfont
+use win
+use win.Key
+
+#[test]
+fn editor_visual_edges_support_both_caret_positions_and_split_ranges() {
+    let m = cells()
+    let s = "aאבb"
+    var v = editor.visual()
+    editor.layout_row(&mut v, &m, s, &editor.Row { s: 0, e: s.len(), ls: 0, le: s.len() })
+    assert(v.base == 0 && v.width == 4 && v.order.len() == 4)
+    assert(v.order[0] == 0 && v.order[1] == 2 && v.order[2] == 1 && v.order[3] == 3)
+    // The logical offset between a and aleph has two positions. Hit
+    // either one, including which side of the directional run it was.
+    let a = editor.visual_hit(&v, &m, s, 11.0)
+    let b = editor.visual_hit(&v, &m, s, 35.0)
+    assert(a.at == 1 && b.at == 1 && a.trailing && !b.trailing)
+    assert(editor.visual_col(&v, &m, s, a.at, a.trailing) == 1)
+    assert(editor.visual_col(&v, &m, s, b.at, b.trailing) == 3)
+    assert(editor.offset_at(&m, s, 24.0) == 3)
+    var spans: [(u32, u32); ..4] = []
+    editor.visual_spans(&v, &m, s, 0, 3, fn(left: u32, right: u32) { let _ = spans.push((left, right)) })
+    assert(spans.len() == 2 && spans[0] == (0, 1) && spans[1] == (2, 3))
+    var whole: [(u32, u32); ..4] = []
+    editor.visual_spans(&v, &m, s, 1, 5, fn(left: u32, right: u32) { let _ = whole.push((left, right)) })
+    assert(whole.len() == 1 && whole[0] == (1, 3))
+}
+
+#[test]
+fn editor_rtl_click_shift_edit_undo_and_ime_share_one_visual_column() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("אבג\nabc\nדהו")
+    var st = editor.new_state()
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    let g = ei_geo(&ui, id, 3)
+    ei_click(&mut ui, id, &mut text, &mut st, g.x, g.y + 1.0, 1)
+    assert(st.caret == 6 && ui.ime[0] == g.x)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Right, ei_shift())
+    assert(st.caret == 4 && st.anchor == 6 && gui.editor_caret(&ui, id, &text, &st) == (0, 1))
+    assert((ui.ime[0] - g.x - g.m.cell).abs() < 0.01)
+    ei_type(&mut ui, id, &mut text, &mut st, "ד")
+    assert(ei_is(&text, "אבד\nabc\nדהו"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(ei_is(&text, "אבג\nabc\nדהו"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.End, win.NO_MODS)
+    assert(st.caret == 0 && (ui.ime[0] - g.x - 3.0 * g.m.cell).abs() < 0.01)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Left, win.NO_MODS)
+    assert(st.caret == 2)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Down, win.NO_MODS)
+    assert(st.caret == 9)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Down, win.NO_MODS)
+    assert(st.caret == 13)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Home, win.NO_MODS)
+    assert(st.caret == text.len() && ui.ime[0] == g.x)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Right, ei_alt())
+    assert(st.caret == 11)
+}
+
+#[test]
+fn mixed_editor_arrow_stops_reverse_and_keep_pointer_affinity() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("aאבגb")
+    var st = editor.new_state()
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    let g = ei_geo(&ui, id, 1)
+    let offsets: [usize; 6] = [0, 1, 5, 3, 7, 8]
+    for j in 1..6 {
+        ei_press_key(&mut ui, id, &mut text, &mut st, Key.Right, win.NO_MODS)
+        assert(st.caret == offsets[j] && st.anchor == st.caret)
+        assert((ui.ime[0] - g.x - j as f32 * g.m.cell).abs() < 0.01)
+    }
+    for j in (0..5).rev() {
+        ei_press_key(&mut ui, id, &mut text, &mut st, Key.Left, win.NO_MODS)
+        assert(st.caret == offsets[j])
+        assert((ui.ime[0] - g.x - j as f32 * g.m.cell).abs() < 0.01)
+    }
+    ei_click(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 3.9, g.y + 1.0, 1)
+    assert(st.caret == 1 && !st.trailing)
+    assert((ui.ime[0] - g.x - 4.0 * g.m.cell).abs() < 0.01)
+    ei_click(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 0.9, g.y + 1.0, 1)
+    assert(st.caret == 1 && st.trailing)
+    assert((ui.ime[0] - g.x - g.m.cell).abs() < 0.01)
+}
+
+#[test]
+fn bidi_wrap_keeps_paragraph_direction_and_never_splits_a_cluster() {
+    let m = cells()
+    let s = "אב 123 abc"
+    var v = editor.visual()
+    editor.layout_row(&mut v, &m, s, &editor.Row { s: 5, e: s.len(), ls: 0, le: s.len() })
+    assert(v.base == 1 && v.order[0] == 4)
+    let marked = "א\u{5B0}ב"
+    assert(editor.offset_at(&m, marked, 0.0) == marked.len())
+    assert(editor.offset_at(&m, marked, 12.0) == 4)
+    for x in 0..50 {
+        let at = editor.offset_at(&m, marked, x as f32)
+        assert(at == 0 || at == 4 || at == 6)
+    }
+    let override = "a\u{202E}bc\u{202C}d"
+    var ov = editor.visual()
+    editor.layout_row(&mut ov, &m, override, &editor.Row { s: 0, e: override.len(), ls: 0, le: override.len() })
+    assert(ov.width == 4 && ov.clusters[2].left > ov.clusters[3].left)
+}
+
+#[test]
+fn bidi_line_endpoints_remain_reachable_next_to_an_opposite_run() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("aאב\nאב\nxy")
+    var st = editor.new_state()
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    let right: [usize; 4] = [5, 3, 1, 6]
+    for at in right {
+        ei_press_key(&mut ui, id, &mut text, &mut st, Key.Right, win.NO_MODS)
+        assert(st.caret == at)
+    }
+    let left: [usize; 3] = [8, 10, 11]
+    for at in left {
+        ei_press_key(&mut ui, id, &mut text, &mut st, Key.Left, win.NO_MODS)
+        assert(st.caret == at)
+    }
+    // Both carets on RTL rows move in visual order and undo together.
+    st.caret = 5
+    st.anchor = 5
+    assert(editor.add_caret(&mut st, 10, 10))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Right, win.NO_MODS)
+    assert(st.caret == 8 && editor.extra_of(&st, 0) == (3, 3))
+    ei_type(&mut ui, id, &mut text, &mut st, "!")
+    assert(ei_is(&text, "aא!ב\nא!ב\nxy"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(ei_is(&text, "aאב\nאב\nxy"))
+}
+
+#[test]
+fn wrapped_visual_rows_reuse_levels_across_an_isolate() {
+    let m = cells()
+    let s = "א\u{2066}12 34\u{2069} ב"
+    var p = editor.paragraph()
+    var first = editor.visual()
+    var next = editor.visual()
+    editor.layout_next(&mut p, &mut first, &m, s, &editor.Row { s: 0, e: 8, ls: 0, le: s.len() })
+    editor.layout_next(&mut p, &mut next, &m, s, &editor.Row { s: 8, e: s.len(), ls: 0, le: s.len() })
+    assert(first.base == 1 && next.base == 1)
+    assert(first.width == 4 && next.width == 4)
+    assert(next.clusters[0].level == 2 && next.clusters[0].left < next.clusters[1].left)
+    assert(next.clusters[4].left == 0)
+}

@@ -1,0 +1,165 @@
+use gpu.objc
+use gpu.objc.{msg, msg1, sel, class, Super}
+
+#[link_name("class_addMethod")]
+extern "C" {
+    fn add_launch_method(c: usize, op: usize, imp: fn(usize, usize, usize, usize), types: &u8) -> u32
+}
+
+fn screen_top(displays: usize) -> f64 {
+    if msg(displays, sel("count\0")) == 0 { return 0.0 }
+    let first = msg1(displays, sel("objectAtIndex:\0"), 0)
+    objc.msg_rect(first, sel("frame\0")).size.height
+}
+
+pub fn monitors(out: &mut [Monitor]) -> usize {
+    let p = objc.pool()
+    let screens = msg(class("NSScreen\0"), sel("screens\0"))
+    let top = screen_top(screens)
+    let n = msg(screens, sel("count\0")).min(out.len())
+    for i in 0..n {
+        let display = msg1(screens, sel("objectAtIndex:\0"), i)
+        let r = objc.msg_rect(display, sel("visibleFrame\0"))
+        out[i] = Monitor {
+            x: r.origin.x as i32, y: (top - r.origin.y - r.size.height) as i32,
+            width: r.size.width as u32, height: r.size.height as u32,
+            scale: objc.msg_f64(display, sel("backingScaleFactor\0")) as f32, primary: i == 0,
+        }
+    }
+    objc.drain(p)
+    n
+}
+
+pub fn position(w: &Window) -> Option<(i32, i32)> {
+    let p = objc.pool()
+    let r = objc.msg_rect(w.window, sel("frame\0"))
+    let top = screen_top(msg(class("NSScreen\0"), sel("screens\0")))
+    objc.drain(p)
+    Some((r.origin.x as i32, (top - r.origin.y - r.size.height) as i32))
+}
+
+pub fn set_position(w: &Window, x: i32, y: i32) -> bool {
+    let p = objc.pool()
+    var r = objc.msg_rect(w.window, sel("frame\0"))
+    r.origin.x = x as f64
+    r.origin.y = screen_top(msg(class("NSScreen\0"), sel("screens\0"))) - r.size.height - y as f64
+    let _ = objc.msg_set_frame(w.window, sel("setFrame:display:\0"), r, 1)
+    objc.drain(p)
+    true
+}
+
+pub fn is_maximized(w: &Window) -> bool { objc.yes(objc.msg_bool(w.window, sel("isZoomed\0"))) }
+pub fn set_maximized(w: &Window, enabled: bool) {
+    if is_maximized(w) != enabled { let _ = msg1(w.window, sel("zoom:\0"), 0) }
+}
+
+pub fn reduce_motion() -> bool {
+    let p = objc.pool()
+    let workspace = msg(class("NSWorkspace\0"), sel("sharedWorkspace\0"))
+    let enabled = objc.yes(objc.msg_bool(workspace, sel("accessibilityDisplayShouldReduceMotion\0")))
+    objc.drain(p)
+    enabled
+}
+
+pub fn high_contrast() -> bool {
+    let p = objc.pool()
+    let workspace = msg(class("NSWorkspace\0"), sel("sharedWorkspace\0"))
+    let enabled = objc.yes(objc.msg_bool(workspace, sel("accessibilityDisplayShouldIncreaseContrast\0")))
+    objc.drain(p)
+    enabled
+}
+
+#[c_callback]
+fn gyr_win_appearance(this: usize, op: usize) {
+    let sup = Super { receiver: this, superclass: VIEW_SUPER }
+    let _ = objc.msg_super(&sup, op)
+    if let Some(i) = view_slot(this) { deliver(i, Event.AppearanceChanged) }
+}
+
+#[c_callback]
+fn gyr_win_access_preferences(this: usize, op: usize, note: usize) {
+    let _ = (this, op, note)
+    for i in 0..WINDOWS_MAX {
+        if SLOTS[i].used { deliver(i, Event.AppearanceChanged) }
+    }
+}
+
+fn observe_preferences(delegate: usize) {
+    let ws = msg(class("NSWorkspace\0"), sel("sharedWorkspace\0"))
+    let center = msg(ws, sel("notificationCenter\0"))
+    let name = make_nsstring("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification")
+    let _ = objc.msg4(center, sel("addObserver:selector:name:object:\0"), delegate, sel("gyrPreferenceChanged:\0"), name, 0)
+    objc.release(name)
+}
+
+fn workspace_open(input: &[u8], file: bool) -> bool {
+    if input.len() == 0 || !transfer_string(input) { return false }
+    let p = objc.pool()
+    let s = make_nsstring(input)
+    let method = if file { sel("fileURLWithPath:\0") } else { sel("URLWithString:\0") }
+    let url = msg1(class("NSURL\0"), method, s)
+    let workspace = msg(class("NSWorkspace\0"), sel("sharedWorkspace\0"))
+    let ok = url != 0 && objc.yes(objc.msg1_bool(workspace, sel("openURL:\0"), url))
+    objc.release(s)
+    objc.drain(p)
+    ok
+}
+
+pub fn open_url(url: &[u8]) -> bool { valid_url(url) && workspace_open(url, false) }
+pub fn open_file(name: &[u8]) -> bool { workspace_open(name, true) }
+
+pub fn notify(title: &[u8], message: &[u8]) -> bool {
+    if !transfer_string(title) || !transfer_string(message) { return false }
+    let p = objc.pool()
+    let bundle = msg(class("NSBundle\0"), sel("mainBundle\0"))
+    var sent = false
+    if msg(bundle, sel("bundleIdentifier\0")) != 0 {
+        let center = msg(class("NSUserNotificationCenter\0"), sel("defaultUserNotificationCenter\0"))
+        let note = objc.new("NSUserNotification\0")
+        if center != 0 && note != 0 {
+            let t = make_nsstring(title)
+            let m = make_nsstring(message)
+            let _ = msg1(note, sel("setTitle:\0"), t)
+            let _ = msg1(note, sel("setInformativeText:\0"), m)
+            let _ = msg1(center, sel("deliverNotification:\0"), note)
+            objc.release(m)
+            objc.release(t)
+            sent = true
+        }
+        objc.release(note)
+    }
+    objc.drain(p)
+    sent
+}
+
+fn signal_launch(w: &Window) { deliver(w.slot as usize, Event.Launch) }
+
+// LaunchServices may call this while finishLaunching is creating the app,
+// before the first window has a slot.
+#[c_callback]
+fn gyr_win_open_urls(this: usize, op: usize, app: usize, urls: usize) {
+    let _ = (this, op, app)
+    let n = msg(urls, sel("count\0"))
+    var buf: [u8; LAUNCH_BYTES_MAX] = [0; LAUNCH_BYTES_MAX]
+    for i in 0..n {
+        let url = msg1(urls, sel("objectAtIndex:\0"), i)
+        let file = objc.yes(objc.msg_bool(url, sel("isFileURL\0")))
+        let s = if file { msg(url, sel("path\0")) } else { msg(url, sel("absoluteString\0")) }
+        let count = msg1(s, sel("lengthOfBytesUsingEncoding:\0"), UTF8)
+        if count <= LAUNCH_BYTES_MAX && copy_nsstring(s, &mut buf) == count {
+            let _ = enqueue_launch(&buf[0..count], !file)
+        } else {
+            LAUNCH_DROPPED +%= 1
+        }
+    }
+    if LAUNCH_COUNT > 0 {
+        for i in 0..WINDOWS_MAX {
+            if SLOTS[i].used {
+                deliver(i, Event.Launch)
+                return
+            }
+        }
+    }
+}
+
+fn placement_density(w: &Window) -> f32 { scale(w) }

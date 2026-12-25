@@ -1,0 +1,12 @@
+// SDL pumps the GTK tray in SDL_PumpEvents. A GTK activation alone
+// need not wake SDL's Wayland/X11 connection.
+static var TRAY_ACTIVE: bool = false
+pub fn tray_active(active: bool) { TRAY_ACTIVE = active }
+
+extern "C" {
+    pub fn SDL_CreateTray(icon: usize, tip: usize) -> usize
+    pub fn SDL_CreateTrayMenu(tray: usize) -> usize
+    pub fn SDL_InsertTrayEntryAt(menu: usize, at: i32, title: usize, flags: u32) -> usize
+    pub fn SDL_SetTrayEntryCallback(entry: usize, cb: fn(usize, usize), user: usize)
+    pub fn SDL_DestroyTray(tray: usize)
+}

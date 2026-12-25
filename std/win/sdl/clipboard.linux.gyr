@@ -1,0 +1,5 @@
+extern "C" {
+    pub fn SDL_malloc(size: usize) -> usize
+    pub fn SDL_SetClipboardData(provide: fn(usize, usize, usize) -> usize, cleanup: fn(usize), data: usize, mimes: &usize, count: usize) -> bool
+    pub fn SDL_GetClipboardData(mime: usize, size: &mut usize) -> usize
+}

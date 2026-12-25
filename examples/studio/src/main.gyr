@@ -7,7 +7,10 @@
 // a frame when something changed.
 use fmt
 use hal.host
-use os.file
+use os.env
+use os.temp
+use os.dir
+use str
 use win
 use win.{Event, Key, Mods, Window}
 use gfx
@@ -41,6 +44,7 @@ const CARDS: u32 = 6
 struct Studio {
     dark: bool,
     dirty_doc: bool,
+    pending: u32,
     shape_kind: u32,       // 0 = Circles, 1 = Squares, 2 = Rings
     fill_mode: u32,        // 0 = Solid, 1 = Outline, 2 = Glow
     show_grid: bool,
@@ -58,12 +62,14 @@ struct Studio {
     done_len: usize,
     status: [u8; ..160],
     title_buf: [u8; ..64],
+    notes: [u8; ..1024],
 }
 
 fn empty_studio(dark: bool) -> Studio {
     var st = Studio {
         dark: dark,
         dirty_doc: false,
+        pending: 0,
         shape_kind: 0,
         fill_mode: 0,
         show_grid: true,
@@ -80,6 +86,7 @@ fn empty_studio(dark: bool) -> Studio {
         done_len: 2,
         status: [],
         title_buf: [],
+        notes: [],
     }
     set_status(&mut st, "Ready — right-click the canvas or drop a file onto the window")
     copy_into(&mut st.title_buf, "Gyr Studio")
@@ -229,6 +236,7 @@ fn move_card(st: &mut Studio, card: u32, to_done: bool) {
             st.backlog_len += 1
         }
     }
+    st.dirty_doc = true
 }
 
 fn ink(c: Color) -> gfx.Color {
@@ -337,24 +345,19 @@ fn draw_canvas(ui: &gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &Studio, vp_id: 
 }
 
 fn do_open_file(st: &mut Studio) {
-    var path: [u8; 512] = [0; 512]
-    let n = win.open_file_dialog("Open Scene File", &mut path)
-    if n > 0 {
-        set_status_prefixed(st, "Opened: ", &path[0..n])
-        st.dirty_doc = false
-    }
+    var path: [u8; 4096] = [0; 4096]
+    let n = win.open_file_dialog_in("Open Scene", "", "json", &mut path)
+    if n > 0 { let _ = open_scene(st, &path[0..n]) }
 }
 
-fn do_save_file(st: &mut Studio) {
-    var path: [u8; 512] = [0; 512]
-    let n = win.save_file_dialog("Save Scene As", "scene.gyr", &mut path)
-    if n > 0 {
-        set_status_prefixed(st, "Saved: ", &path[0..n])
-        st.dirty_doc = false
-    }
+fn do_save_file(st: &mut Studio) -> bool {
+    var path: [u8; 4096] = [0; 4096]
+    let n = win.save_file_dialog("Save Scene As", "scene.json", &mut path)
+    n > 0 && save_scene(st, &path[0..n])
 }
 
 fn reset_scene(st: &mut Studio) {
+    if !may_replace(st) { return }
     st.shape_kind = 0
     st.fill_mode = 0
     st.show_grid = true
@@ -364,7 +367,7 @@ fn reset_scene(st: &mut Studio) {
     st.offset_y = 0.0
     st.rotation = 20.0
     st.tint = theme.rgb(0x61AFEF)
-    st.dirty_doc = false
+    st.dirty_doc = true
     set_status(st, "Scene reset to defaults")
 }
 
@@ -413,7 +416,6 @@ fn frame(
     var id_open_btn: u32 = 0
     var id_save_btn: u32 = 0
     var id_about_btn: u32 = 0
-    var id_notes: u32 = 0
     var id_list_sc: u32 = 0
     var list_rows: [(usize, u32); ..64] = []
     var id_table: u32 = 0
@@ -434,7 +436,7 @@ fn frame(
             edited = gui.drag_float_bind(ui, "Offset X", &mut st.offset_x, -200.0, 200.0, 2.0) || edited
             edited = gui.drag_float_bind(ui, "Offset Y", &mut st.offset_y, -200.0, 200.0, 2.0) || edited
             edited = gui.slider_bind(ui, "Angle", &mut st.rotation, 0.0, 360.0) || edited
-            restyled = gui.toggle_bind(ui, "Show Grid", &mut st.show_grid) || restyled
+            edited = gui.toggle_bind(ui, "Show Grid", &mut st.show_grid) || edited
             gui.progress(ui, st.count / 24.0, "Complexity")
         }
 
@@ -468,11 +470,11 @@ fn frame(
         if open_act {
             let actions = gui.row(ui, gap)
             id_open_btn = gui.button(ui, "Open...")
-            gui.tooltip(ui, id_open_btn, "Open a file with NSOpenPanel (Cmd+O)")
+            gui.tooltip(ui, id_open_btn, "Open a scene (Cmd/Ctrl+O)")
             id_save_btn = gui.button(ui, "Save...")
             gui.with_bg(ui, theme.accent(&ui.theme))
             gui.with_fg(ui, theme.rgb(0xFFFFFF))
-            gui.tooltip(ui, id_save_btn, "Save with NSSavePanel (Cmd+S)")
+            gui.tooltip(ui, id_save_btn, "Save a scene (Cmd/Ctrl+S)")
             id_about_btn = gui.button(ui, "About")
             gui.tooltip(ui, id_about_btn, "Open modal dialog")
             gui.end_of(ui, actions)
@@ -483,7 +485,7 @@ fn frame(
         gui.label(ui, "Scene Title (Alt+Arrows, Double-Click, Cmd+Z)")
         edited = gui.text_input_bind(ui, "Enter title...", &mut st.title_buf) || edited
         gui.label(ui, "Notes (multiline text_area)")
-        id_notes = gui.text_area(ui, "Type multiline notes here...", 6)
+        edited = gui.text_area_bind(ui, "Type multiline notes here...", 6, &mut st.notes) || edited
         gui.separator(ui)
         gui.label(ui, "Wrapped Paragraph")
         gui.label_wrapped(ui, "This label automatically wraps across multiple lines using gfx.paragraph so long descriptions fit cleanly inside narrow inspector panes.", (240.0 * scale).round())
@@ -593,7 +595,7 @@ fn frame(
     // ---- Modal Dialog (About) --------------------------------------------------------
     var modal_close: u32 = 0
     if gui.modal_begin(ui, MODAL_ABOUT, "About Gyr Studio") {
-        gui.label_wrapped(ui, "Built with lib/gui + std.win.\nZero heap allocations, two-pass layout, deferred overlays, native macOS dialogs & menus.", (280.0 * scale).round())
+        gui.label_wrapped(ui, "Built with lib/gui + std.win.\nZero heap allocations, two-pass layout, deferred overlays, desktop dialogs and menus.", (280.0 * scale).round())
         gui.spacer(ui, pad)
         modal_close = gui.button(ui, "Close")
         gui.with_bg(ui, theme.accent(&ui.theme))
@@ -620,21 +622,17 @@ fn frame(
     }
     if id_open_btn != 0 {
         if gui.clicked(ui, id_open_btn) {
-            do_open_file(st)
+            st.pending = MENU_OPEN
             mutated = true
         }
         if gui.clicked(ui, id_save_btn) {
-            do_save_file(st)
+            st.pending = MENU_SAVE
             mutated = true
         }
         if gui.clicked(ui, id_about_btn) {
             gui.open_popup(ui, MODAL_ABOUT)
             mutated = true
         }
-    }
-    if id_notes != 0 && gui.changed(ui, id_notes) {
-        st.dirty_doc = true
-        mutated = true
     }
     for k in 0..list_rows.len() {
         let (row_idx, bid) = list_rows[k]
@@ -674,11 +672,12 @@ fn frame(
         }
     }
     if ctx_reset != 0 && gui.clicked(ui, ctx_reset) {
-        reset_scene(st)
+        st.pending = MENU_RESET
         gui.close_popup(ui, CTX_VIEWPORT)
         mutated = true
     }
     if ctx_grid != 0 && gui.clicked(ui, ctx_grid) {
+        st.dirty_doc = true
         st.show_grid = !st.show_grid
         gui.close_popup(ui, CTX_VIEWPORT)
         mutated = true
@@ -696,22 +695,13 @@ fn frame(
     mutated
 }
 
-// The frame's size in pixels and its backing scale.
-// What one event does to the studio, beside the GUI (gui.wait fed it
-// that already): a close with unsaved changes asks first, and taking it
-// back is h.quit cleared.
-fn on_event(w: &Window, h: &mut gui.Host, ui: &mut gui.Ui, st: &mut Studio, e: Event) {
+fn on_event(w: &Window, ui: &mut gui.Ui, st: &mut Studio, e: Event) {
     match e {
-        Event.Close => {
-            if st.dirty_doc && !win.confirm("Unsaved Changes", "Discard your scene changes and quit?", "Discard", "Cancel") {
-                h.quit = false
-            }
-        }
         Event.Menu(id) => {
             if id == MENU_OPEN {
                 do_open_file(st)
             } else if id == MENU_SAVE {
-                do_save_file(st)
+                let _ = do_save_file(st)
             } else if id == MENU_THEME {
                 st.dark = !st.dark
                 gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
@@ -721,11 +711,22 @@ fn on_event(w: &Window, h: &mut gui.Host, ui: &mut gui.Ui, st: &mut Studio, e: E
                 gui.open_popup(ui, MODAL_ABOUT)
             }
         }
+        Event.AppearanceChanged => {
+            gui.reduce_motion(ui, win.reduce_motion())
+            st.dark = win.is_dark_mode()
+            gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
+        }
+        Event.Launch => {
+            var buf: [u8; win.LAUNCH_BYTES_MAX] = [0; win.LAUNCH_BYTES_MAX]
+            while let Some((n, url)) = win.next_launch(&mut buf) {
+                if !url { let _ = open_scene(st, &buf[0..n]) }
+            }
+        }
         Event.DropFile(d) => {
-            var pbuf: [u8; 512] = [0; 512]
+            var pbuf: [u8; win.DROP_PATH_MAX] = [0; win.DROP_PATH_MAX]
             let n = win.drop_path(w, d, &mut pbuf)
             if n > 0 {
-                set_status_prefixed(st, "Dropped: ", &pbuf[0..n])
+                let _ = open_scene(st, &pbuf[0..n])
             }
         }
         _ => {}
@@ -743,6 +744,20 @@ fn setup_menus() {
 }
 
 async fn main() -> u8 {
+    var arg: [u8; 16] = [0; 16]
+    if let Some(n) = env.arg(1, &mut arg) {
+        if str.eq(&arg[0..n], "--headless") {
+            var folder: [u8; >..<] = []
+            temp.create_dir("studio-test-", &mut folder).unwrap()
+            var path: [u8; >..<] = []
+            path.extend(&folder)
+            path.extend("/scene.json")
+            scene_checks(&path)
+            dir.remove_all(&folder).unwrap()
+            fmt.println("studio persistence passed")
+            return 0
+        }
+    }
     var fa: [u8; >..] = []
     let f = sysfont.text(&mut fa)
 
@@ -755,6 +770,7 @@ async fn main() -> u8 {
     }
     win.set_min_size(&w, 720, 480)
     setup_menus()
+    let _ = win.launch_args(&w)
     var r = match gfx.new(&mut dev) {
         Ok(r) => r,
         Err(e) => {
@@ -766,6 +782,7 @@ async fn main() -> u8 {
 
     let dark = win.is_dark_mode()
     var ui = if dark { gui.new() } else { gui.new_light() }
+    gui.reduce_motion(&mut ui, win.reduce_motion())
     var st = empty_studio(dark)
     // the table's rows: what each person is, and the order they are shown in
     var names: [u8; PEOPLE * NAME_W] = [0; PEOPLE * NAME_W]
@@ -776,19 +793,40 @@ async fn main() -> u8 {
     gui.table_order(&mut order, PEOPLE)
 
     var h = gui.host(&w)
-    while await gui.wait(&mut h, &mut ui, &mut w) {
-        while let Some(e) = gui.event(&mut h) {
-            on_event(&w, &mut h, &mut ui, &mut st, e)
-        }
-        if h.quit {
-            break
-        }
+    loop {
+        let _ = await gui.wait(&mut h, &mut ui, &mut w)
         // a frame that changed the scene or an overlay of its own (pass 2)
         // asks for the next at once, without waiting for an event
         if frame(&mut ui, &mut r, &f, &mut st, &mut order, &names, &ages, &roles, &h) {
             gui.redraw(&mut h)
         }
         await dev.present()
+        // A bound control publishes an edit on the next declaration.
+        // Settle pending changes before any command can replace the scene.
+        var next = gui.event(&mut h)
+        while let Some(e) = next {
+            match e {
+                Event.DropFile(_) | Event.Menu(_) | Event.Launch | Event.AppearanceChanged => break,
+                _ => {}
+            }
+            next = gui.event(&mut h)
+        }
+        if ui.changed && (h.quit || st.pending != 0 || next.is_some()) {
+            if frame(&mut ui, &mut r, &f, &mut st, &mut order, &names, &ages, &roles, &h) { gui.redraw(&mut h) }
+            await dev.present()
+        }
+        if st.pending != 0 {
+            let action = st.pending
+            st.pending = 0
+            on_event(&w, &mut ui, &mut st, Event.Menu(action))
+            gui.redraw(&mut h)
+        }
+        while let Some(e) = next {
+            on_event(&w, &mut ui, &mut st, e)
+            gui.redraw(&mut h)
+            next = gui.event(&mut h)
+        }
+        if h.quit && gui.resolve_close(&mut h, may_replace(&mut st)) { break }
     }
 
     gfx.close(r)

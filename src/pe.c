@@ -971,9 +971,15 @@ int pe_write(arena *a, const struct pe_input *in, struct pe_buf *out,
 			strpos += (uint32_t)strlen(nm) + 1u;
 			nm = shortnm;
 		}
+		uint32_t flags = PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_READ;
+		if (!strcmp(nm, ".rsrc")) {
+			wr32(dirs + PE_DIR_RESOURCE * 8u, l.extra_rva[i]);
+			wr32(dirs + PE_DIR_RESOURCE * 8u + 4u, in->extra[i].size);
+		} else {
+			flags |= PE_SCN_MEM_DISCARDABLE;
+		}
 		emit_section_header(sh, nm, in->extra[i].size, l.extra_rva[i], l.extra_raw_size[i],
-				    l.extra_raw_off[i],
-				    PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_DISCARDABLE | PE_SCN_MEM_READ);
+				    l.extra_raw_off[i], flags);
 		sh += PE_SECT_HDR_SIZE;
 		if (in->extra[i].size)
 			memcpy(buf + l.extra_raw_off[i], in->extra[i].bytes, in->extra[i].size);

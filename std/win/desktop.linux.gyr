@@ -1,0 +1,278 @@
+// SDL 3.2 selects the desktop portal or its platform dialog fallback.
+// Keep the filter and strings alive until the provider finishes, even
+// when SDL calls back on another thread.
+use hal.host
+use win.sdl
+use os.env
+use os.path
+use os.process
+use str
+
+fn parent_window() -> usize {
+    let front = sdl.SDL_GetKeyboardFocus()
+    if front != 0 { return front }
+    for i in 0..WINDOWS_MAX {
+        if SLOTS[i].ptr != 0 { return SLOTS[i].ptr }
+    }
+    0
+}
+
+fn question(title: &[u8], message: &[u8], primary: &[u8], secondary: &[u8], three: bool) -> Answer {
+    if !transfer_string(title) || !transfer_string(message) || !transfer_string(primary) || !transfer_string(secondary) { return Answer.Unavailable }
+    var t: [u8; >..] = []
+    var m: [u8; >..] = []
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    terminated(title, &mut t)
+    terminated(message, &mut m)
+    terminated(if primary.len() == 0 { "OK" } else { primary }, &mut a)
+    terminated(if secondary.len() == 0 { "Cancel" } else { secondary }, &mut b)
+    let choices: [sdl.Choice; 3] = [
+        sdl.Choice { flags: 1, id: 1, text: host.addr(&a) },
+        sdl.Choice { flags: if three { 0 } else { 2 }, id: 2, text: host.addr(&b) },
+        sdl.Choice { flags: 2, id: 3, text: host.addr("Cancel\0") },
+    ]
+    let data = sdl.Message { flags: 0x40, window: parent_window(), title: host.addr(&t), message: host.addr(&m), count: if three { 3 } else { 2 }, buttons: host.addr_of(&choices), colors: 0 }
+    var id: i32 = -1
+    if !sdl.SDL_ShowMessageBox(&data, &mut id) { return Answer.Unavailable }
+    if id == 1 { Answer.Primary } else if three && id == 2 { Answer.Secondary } else { Answer.Cancelled }
+}
+
+pub fn ask(title: &[u8], message: &[u8], primary: &[u8], secondary: &[u8]) -> Answer {
+    if primary.len() == 0 || secondary.len() == 0 { return Answer.Unavailable }
+    question(title, message, primary, secondary, true)
+}
+
+pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
+    question(title, message, ok_label, cancel_label, false) == Answer.Primary
+}
+
+const DIALOG_PATH_MAX: usize = 4096
+static var DIALOG_PATH: [u8; DIALOG_PATH_MAX] = [0; DIALOG_PATH_MAX]
+static var DIALOG_DONE: Atomic<u32> = Atomic.new(0)
+
+#[c_callback]
+fn dialog_result(user: usize, list: usize, filter: i32) {
+    let _ = (user, filter)
+    let ptr = if list == 0 { 0 } else { host.mem_word(list) }
+    var n: usize = 0
+    if ptr != 0 {
+        let len = sdl.SDL_strlen(ptr)
+        if len <= DIALOG_PATH_MAX {
+            n = len
+            for i in 0..n { DIALOG_PATH[i] = host.mem_u8(ptr + i) }
+        }
+    }
+    // Finish the SDL call before publishing completion to the main thread.
+    wake()
+    DIALOG_DONE.store(n as u32 + 1)
+}
+
+fn file_dialog(kind: i32, title: &[u8], location: &[u8], extension: &[u8], out: &mut [u8]) -> usize {
+    if !valid_extension(extension) || !transfer_string(location) || !transfer_string(title) { return 0 }
+    var t: [u8; >..] = []
+    var loc: [u8; >..] = []
+    var ext: [u8; >..] = []
+    terminated(title, &mut t)
+    terminated(location, &mut loc)
+    terminated(extension, &mut ext)
+    let filter: [usize; 2] = [host.addr(&ext), host.addr(&ext)]
+    let props = sdl.SDL_CreateProperties()
+    if props == 0 { return 0 }
+    let parent = parent_window()
+    var ok = parent == 0 || sdl.SDL_SetPointerProperty(props, &"SDL.filedialog.window\0"[0], parent)
+    if title.len() > 0 { ok = ok && sdl.SDL_SetStringProperty(props, &"SDL.filedialog.title\0"[0], host.addr(&t)) }
+    if location.len() > 0 { ok = ok && sdl.SDL_SetStringProperty(props, &"SDL.filedialog.location\0"[0], host.addr(&loc)) }
+    if extension.len() > 0 {
+        ok = ok && sdl.SDL_SetPointerProperty(props, &"SDL.filedialog.filters\0"[0], host.addr_of(&filter))
+        ok = ok && sdl.SDL_SetNumberProperty(props, &"SDL.filedialog.nfilters\0"[0], 1)
+    }
+    if !ok {
+        sdl.SDL_DestroyProperties(props)
+        return 0
+    }
+    DIALOG_DONE.store(0)
+    sdl.SDL_ShowFileDialogWithProperties(kind, dialog_result, 0, props)
+    // Portal responses may arrive through the SDL event pump. Keep the
+    // other windows' events queued and remain responsive while modal.
+    while DIALOG_DONE.load() == 0 { let _ = wait_event(50000) }
+    sdl.SDL_DestroyProperties(props)
+    let n = (DIALOG_DONE.load() - 1) as usize
+    if n > out.len() { return 0 }
+    for i in 0..n { out[i] = DIALOG_PATH[i] }
+    n
+}
+
+pub fn open_file_dialog_in(title: &[u8], initial_dir: &[u8], extension: &[u8], out: &mut [u8]) -> usize {
+    file_dialog(0, title, initial_dir, extension, out)
+}
+
+pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
+    file_dialog(2, title, "", "", out)
+}
+
+pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize {
+    file_dialog(1, title, default_name, "", out)
+}
+
+pub fn open_url(url: &[u8]) -> bool {
+    if !valid_url(url) { return false }
+    var buf: [u8; >..] = []
+    terminated(url, &mut buf)
+    sdl.SDL_OpenURL(host.addr(&buf))
+}
+
+// Linux FileManager1 accepts URI lists. Encode every byte except RFC
+// 3986 unreserved characters and '/' (including comma and percent).
+fn file_uri(name: &[u8], out: &mut [u8; >..]) {
+    let hex = "0123456789ABCDEF"
+    out.extend("file://")
+    for b in name {
+        if uri_plain(b) {
+            out.push(b)
+        } else {
+            out.push(b'%')
+            out.push(hex[(b >> 4) as usize])
+            out.push(hex[(b & 15) as usize])
+        }
+    }
+}
+
+fn absolute_file(name: &[u8], out: &mut [u8; >..]) -> bool {
+    if name.len() == 0 || str.contains(name, "\0") { return false }
+    if name[0] != b'/' {
+        if env.cwd(out).is_err() { return false }
+        out.push(b'/')
+    }
+    out.extend(name)
+    true
+}
+
+pub fn open_file(name: &[u8]) -> bool {
+    var full: [u8; >..] = []
+    if !absolute_file(name, &mut full) { return false }
+    var url: [u8; >..] = []
+    file_uri(&full, &mut url)
+    open_url(&url)
+}
+
+fn succeeded(c: &mut process.Command) -> bool {
+    var out: [u8; >..] = []
+    var err: [u8; >..] = []
+    match process.capture(c, &mut out, &mut err) {
+        Ok(status) => process.success(&status),
+        Err(_) => false,
+    }
+}
+
+pub fn reveal(name: &[u8]) -> bool {
+    var full: [u8; >..] = []
+    if !absolute_file(name, &mut full) { return false }
+    var arg: [u8; >..] = []
+    arg.extend("array:string:")
+    file_uri(&full, &mut arg)
+    var c = process.command("dbus-send")
+    process.args(&mut c, &["--session", "--print-reply", "--reply-timeout=2000", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
+    process.arg(&mut c, &arg)
+    process.arg(&mut c, "string:")
+    succeeded(&mut c) || open_file(path.dirname(&full))
+}
+
+pub fn trash(name: &[u8]) -> bool {
+    var full: [u8; >..] = []
+    if !absolute_file(name, &mut full) { return false }
+    var c = process.command("gio")
+    process.args(&mut c, &["trash", "--"])
+    process.arg(&mut c, &full)
+    succeeded(&mut c)
+}
+
+pub fn notify(title: &[u8], message: &[u8]) -> bool {
+    if !transfer_string(title) || !transfer_string(message) { return false }
+    var c = process.command("notify-send")
+    process.arg(&mut c, "--")
+    process.arg(&mut c, title)
+    process.arg(&mut c, message)
+    succeeded(&mut c)
+}
+
+static var MOTION: u8 = 0
+static var CONTRAST: u8 = 0
+
+fn preference(schema: &[u8], key: &[u8], expected: &[u8]) -> u8 {
+    var c = process.command("gsettings")
+    process.arg(&mut c, "get")
+    process.arg(&mut c, schema)
+    process.arg(&mut c, key)
+    var out: [u8; >..] = []
+    var err: [u8; >..] = []
+    let enabled = match process.capture(&mut c, &mut out, &mut err) {
+        Ok(status) => process.success(&status) && str.starts_with(&out, expected),
+        Err(_) => false,
+    }
+    if enabled { 2 } else { 1 }
+}
+
+pub fn reduce_motion() -> bool {
+    if MOTION == 0 { MOTION = preference("org.gnome.desktop.interface", "enable-animations", "false") }
+    MOTION == 2
+}
+
+pub fn high_contrast() -> bool {
+    if CONTRAST == 0 { CONTRAST = preference("org.gnome.desktop.a11y.interface", "high-contrast", "true") }
+    CONTRAST == 2
+}
+
+// An animations or contrast change need not produce an SDL theme event.
+// Recheck only preferences actually used by this application on refocus.
+fn check_preferences() {
+    let motion = MOTION
+    let contrast = CONTRAST
+    MOTION = 0
+    CONTRAST = 0
+    if motion != 0 { let _ = reduce_motion() }
+    if contrast != 0 { let _ = high_contrast() }
+    if motion != MOTION || contrast != CONTRAST {
+        for i in 0..WINDOWS_MAX {
+            if SLOTS[i].ptr != 0 { push(&mut SLOTS[i].q, Event.AppearanceChanged) }
+        }
+    }
+}
+
+pub fn position(w: &Window) -> Option<(i32, i32)> {
+    var x: i32 = 0
+    var y: i32 = 0
+    if sdl.SDL_GetWindowPosition(w.ptr, &mut x, &mut y) { Some((x, y)) } else { None }
+}
+
+pub fn set_position(w: &Window, x: i32, y: i32) -> bool { sdl.SDL_SetWindowPosition(w.ptr, x, y) }
+pub fn is_maximized(w: &Window) -> bool { sdl.SDL_GetWindowFlags(w.ptr) & 0x80 != 0 }
+pub fn set_maximized(w: &Window, enabled: bool) {
+    if enabled { let _ = sdl.SDL_MaximizeWindow(w.ptr) } else { let _ = sdl.SDL_RestoreWindow(w.ptr) }
+}
+
+pub fn monitors(out: &mut [Monitor]) -> usize {
+    var count: i32 = 0
+    let ids = sdl.SDL_GetDisplays(&mut count)
+    if ids == 0 { return 0 }
+    let primary = sdl.SDL_GetPrimaryDisplay()
+    var n: usize = 0
+    for i in 0..count.max(0) as usize {
+        if n == out.len() { break }
+        let id = host.mem_u32(ids + i * 4)
+        var r = sdl.Rect { x: 0, y: 0, w: 0, h: 0 }
+        if sdl.SDL_GetDisplayUsableBounds(id, &mut r) || sdl.SDL_GetDisplayBounds(id, &mut r) {
+            out[n] = Monitor { x: r.x, y: r.y, width: r.w as u32, height: r.h as u32, scale: sdl.SDL_GetDisplayContentScale(id).max(0.01), primary: id == primary }
+            n += 1
+        }
+    }
+    sdl.SDL_free(ids)
+    n
+}
+
+fn signal_launch(w: &Window) {
+    push(&mut SLOTS[w.slot].q, Event.Launch)
+    sdl.notify_waiters()
+}
+
+fn placement_density(w: &Window) -> f32 { sdl.SDL_GetWindowPixelDensity(w.ptr) }

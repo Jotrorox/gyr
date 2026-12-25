@@ -1,0 +1,655 @@
+// Linux exposes one AT-SPI application, with one frame per published
+// window. The SDL main thread owns the bus and dispatches its requests.
+use win.atspi as db
+use win.sdl
+use hal.host
+use str
+
+pub const ACCESSIBILITY: bool = true
+static var SPI_BUS: usize = 0
+static var SPI_EMBED: u32 = 0
+static var SPI_REGISTRY: [u8; ..255] = []
+static var SPI_TRIED: bool = false
+static var SPI_WINDOWS: [bool; 8] = [false; 8]
+static var SPI_ACTIVE: [bool; 8] = [false; 8]
+static var SPI_ID: i32 = 0
+
+fn deliver_wake(s: usize) { let _ = s; wake() }
+
+pub fn accessibility(w: &Window, items: &[Accessible], text: &[u8]) {
+    if !SPI_TRIED {
+        SPI_TRIED = true
+        let (bus, serial) = db.connect()
+        SPI_BUS = bus
+        SPI_EMBED = serial
+        SPI_REGISTRY.clear()
+    }
+    if SPI_BUS == 0 { return }
+    let s = w.slot
+    let first = !SPI_WINDOWS[s]
+    SPI_WINDOWS[s] = true
+    let old = TREES[s].focus
+    let before = access_index(s, old)
+    let caret = if before == ACCESS_MAX { 0 } else { TREES[s].items[before].caret }
+    let anchor = if before == ACCESS_MAX { 0 } else { TREES[s].items[before].anchor }
+    let checked = before < ACCESS_MAX && TREES[s].items[before].checked
+    let number: f32 = if before == ACCESS_MAX { 0.0 } else { TREES[s].items[before].number }
+    var previous: [u8; >..] = []
+    if before < ACCESS_MAX && access_text(TREES[s].items[before].role) {
+        previous.extend(access_value(&TREES[s], &TREES[s].items[before]))
+    }
+    access_store(s, items, text)
+    if first {
+        spi_window(s, "Create\0")
+        spi_activate(s, sdl.SDL_GetKeyboardFocus() == w.ptr)
+    }
+    let focus = TREES[s].focus
+    if old != focus {
+        if old != 0 { spi_event(s, old, "StateChanged\0", "focused", 0) }
+        if focus != 0 { spi_event(s, focus, "StateChanged\0", "focused", 1) }
+    }
+    let after = access_index(s, focus)
+    if after < ACCESS_MAX {
+        let a = &TREES[s].items[after]
+        if old == focus {
+            if checked != a.checked {
+                let state = if a.role == AccessRole.Tab || a.role == AccessRole.TreeItem { "selected" } else { "checked" }
+                spi_event(s, focus, "StateChanged\0", state, if a.checked { 1 } else { 0 })
+            }
+            if a.role == AccessRole.Slider && number != a.number {
+                spi_event(s, focus, "PropertyChange\0", "accessible-value", 0)
+            }
+            if access_text(a.role) { spi_changed(s, focus, &previous, access_value(&TREES[s], a)) }
+        }
+        if access_text(a.role) && (caret != a.caret || anchor != a.anchor) {
+            let v = access_value(&TREES[s], a)
+            spi_event(s, focus, "TextCaretMoved\0", "", access_units(&v[0..a.caret], false) as i32)
+            if caret != anchor || a.caret != a.anchor { spi_event(s, focus, "TextSelectionChanged\0", "", 0) }
+        }
+    }
+}
+
+fn spi_event(s: usize, id: u32, event: &[u8], detail: &[u8], number: i32) {
+    spi_signal(s, id, false, event, detail, number, "")
+}
+
+fn spi_window(s: usize, event: &[u8]) {
+    spi_signal(s, 0, true, event, "", 0, "")
+}
+
+fn spi_activate(s: usize, active: bool) {
+    if SPI_BUS == 0 || !SPI_WINDOWS[s] || SPI_ACTIVE[s] == active { return }
+    SPI_ACTIVE[s] = active
+    spi_window(s, if active { "Activate\0" } else { "Deactivate\0" })
+    spi_event(s, 0, "StateChanged\0", "active", if active { 1 } else { 0 })
+}
+
+// AT-SPI edit notifications count Unicode scalars, including when two
+// different characters have the same first or last UTF-8 byte.
+fn spi_changed(s: usize, id: u32, old: &[u8], new: &[u8]) {
+    if str.eq(old, new) { return }
+    var start: usize = 0
+    while start < old.len().min(new.len()) && old[start] == new[start] { start += 1 }
+    while !access_boundary(old, start) || !access_boundary(new, start) { start -= 1 }
+    var end = old.len()
+    var next = new.len()
+    while end > start && next > start && old[end - 1] == new[next - 1] { end -= 1; next -= 1 }
+    while !access_boundary(old, end) || !access_boundary(new, next) { end += 1; next += 1 }
+    let at = access_units(&old[0..start], false) as i32
+    if end > start { spi_signal(s, id, false, "TextChanged\0", "delete", at, &old[start..end]) }
+    if next > start { spi_signal(s, id, false, "TextChanged\0", "insert", at, &new[start..next]) }
+}
+
+fn spi_signal(s: usize, id: u32, window: bool, event: &[u8], detail: &[u8], number: i32, text: &[u8]) {
+    var path: [u8; >..] = []
+    spi_path(s, id, &mut path)
+    let iface: &[u8] = if window { "org.a11y.atspi.Event.Window\0" } else { "org.a11y.atspi.Event.Object\0" }
+    let msg = db.dbus_message_new_signal(host.addr(&path), &iface[0], &event[0])
+    if msg == 0 { return }
+    var it = db.append(msg)
+    db.string(&mut it, detail)
+    db.int(&mut it, number)
+    db.int(&mut it, access_units(text, false) as i32)
+    if text.len() != 0 || window {
+        var data = db.begin(&mut it, b'v', "s\0")
+        db.string(&mut data, text)
+        db.end(&mut it, &mut data)
+    } else {
+        var data = db.begin(&mut it, b'v', "i\0")
+        db.int(&mut data, 0)
+        db.end(&mut it, &mut data)
+    }
+    var props = db.begin(&mut it, b'a', "{sv}\0")
+    db.end(&mut it, &mut props)
+    db.send(SPI_BUS, msg)
+    // The next input may be minutes away. Send the notification now.
+    db.flush(SPI_BUS)
+}
+
+fn spi_close(s: usize) {
+    if SPI_BUS != 0 && SPI_WINDOWS[s] {
+        spi_activate(s, false)
+        spi_window(s, "Destroy\0")
+    }
+    SPI_WINDOWS[s] = false
+    SPI_ACTIVE[s] = false
+    TREES[s].items.clear()
+    TREES[s].bytes.clear()
+    TREES[s].focus = 0
+    if COUNT != 1 { return }
+    if SPI_BUS != 0 { sdl.unwatch_access(); db.close(SPI_BUS) }
+    SPI_BUS = 0
+    SPI_TRIED = false
+}
+
+fn spi_dispatch() {
+    if SPI_BUS == 0 { return }
+    if db.dbus_connection_read_write(SPI_BUS, 0) == 0 {
+        sdl.unwatch_access()
+        db.close(SPI_BUS)
+        SPI_BUS = 0
+        return
+    }
+    for _ in 0..64 {
+        let msg = db.dbus_connection_pop_message(SPI_BUS)
+        if msg == 0 {
+            sdl.watch_access(db.descriptor(SPI_BUS))
+            return
+        }
+        let kind = db.dbus_message_get_type(msg)
+        if kind == 1 { spi_reply(msg) }
+        // Orca compares the application's parent to the desktop by bus
+        // identity. Remember the registry's unique name from Socket.Embed.
+        if kind == 2 && SPI_EMBED != 0 && db.dbus_message_get_reply_serial(msg) == SPI_EMBED {
+            SPI_EMBED = 0
+            let sender = db.dbus_message_get_sender(msg)
+            for b in db.bytes(&msg, sender) { let _ = SPI_REGISTRY.push(b) }
+        }
+        db.dbus_message_unref(msg)
+    }
+    // libdbus can hold more messages even with an empty socket.
+    wake()
+}
+
+extern "C" {
+    fn SDL_GetWindowTitle(window: usize) -> usize
+}
+
+const SPI_PATH = "/org/a11y/atspi/accessible/"
+const SPI_APP = "org.a11y.atspi.Application"
+const SPI_ACCESS = "org.a11y.atspi.Accessible"
+const SPI_ACTION = "org.a11y.atspi.Action"
+const SPI_COMPONENT = "org.a11y.atspi.Component"
+const SPI_TEXT = "org.a11y.atspi.Text"
+const SPI_EDIT = "org.a11y.atspi.EditableText"
+const SPI_VALUE = "org.a11y.atspi.Value"
+
+struct SpiNode { s: usize, k: usize }
+const SPI_ROOT: SpiNode = SpiNode { s: WINDOWS_MAX, k: ACCESS_MAX }
+
+fn spi_lookup(path: &[u8]) -> Option<SpiNode> {
+    if !str.starts_with(path, SPI_PATH) { return None }
+    let rest = &path[SPI_PATH.len()..path.len()]
+    if str.eq(rest, "root") { return Some(SPI_ROOT) }
+    if rest.len() < 3 || rest[0] < b'0' || rest[0] > b'7' || rest[1] != b'_' { return None }
+    let s = (rest[0] - b'0') as usize
+    if !SPI_WINDOWS[s] { return None }
+    let id = match str.parse_u32(&rest[2..rest.len()]) { Some(v) => v, None => return None }
+    let k = access_index(s, id)
+    if k == ACCESS_MAX && id != 0 { return None }
+    Some(SpiNode { s: s, k: k })
+}
+
+fn spi_path(s: usize, id: u32, path: &mut [u8; >..]) {
+    path.extend(SPI_PATH)
+    if s == WINDOWS_MAX {
+        path.extend("root")
+    } else {
+        str.push_u32(path, s as u32)
+        path.push(b'_')
+        str.push_u32(path, id)
+    }
+    path.push(0)
+}
+
+fn spi_ref(it: &mut db.Iter, s: usize, id: u32) {
+    var path: [u8; >..] = []
+    spi_path(s, id, &mut path)
+    db.reference(it, SPI_BUS, &path)
+}
+
+fn spi_null(it: &mut db.Iter) { db.reference(it, 0, "/org/a11y/atspi/null\0") }
+
+fn spi_parent(it: &mut db.Iter, node: SpiNode) {
+    if node.s == WINDOWS_MAX {
+        var pair = db.begin(it, b'r', "")
+        db.string(&mut pair, if SPI_REGISTRY.len() > 0 { &SPI_REGISTRY[0..SPI_REGISTRY.len()] } else { "org.a11y.atspi.Registry" })
+        db.object(&mut pair, "/org/a11y/atspi/accessible/root\0")
+        db.end(it, &mut pair)
+    } else if node.k == ACCESS_MAX { spi_ref(it, WINDOWS_MAX, 0) } else { spi_ref(it, node.s, TREES[node.s].items[node.k].parent) }
+}
+
+// The same traversal implements ChildCount, GetChildren and
+// GetChildAtIndex. Child order follows the application's reading order.
+fn spi_children(node: SpiNode, mode: u8, at: i32, it: &mut db.Iter) -> i32 {
+    var n: i32 = 0
+    if node.s == WINDOWS_MAX {
+        for s in 0..WINDOWS_MAX {
+            if !SPI_WINDOWS[s] { continue }
+            if mode == 1 || (mode == 2 && n == at) { spi_ref(it, s, 0) }
+            n += 1
+        }
+    } else {
+        let t = &TREES[node.s]
+        let id = if node.k == ACCESS_MAX { 0 } else { t.items[node.k].id }
+        for a in t.items {
+            if a.parent != id { continue }
+            if mode == 1 || (mode == 2 && n == at) { spi_ref(it, node.s, a.id) }
+            n += 1
+        }
+    }
+    if mode == 2 && (at < 0 || at >= n) { spi_null(it) }
+    n
+}
+
+fn spi_index(node: SpiNode) -> i32 {
+    if node.s == WINDOWS_MAX { return -1 }
+    var n: i32 = 0
+    if node.k == ACCESS_MAX {
+        for s in 0..node.s { if SPI_WINDOWS[s] { n += 1 } }
+    } else {
+        let t = &TREES[node.s]
+        for k in 0..node.k { if t.items[k].parent == t.items[node.k].parent { n += 1 } }
+    }
+    n
+}
+
+fn spi_name(it: &mut db.Iter, node: SpiNode) {
+    if node.k < ACCESS_MAX {
+        db.string(it, access_name(&TREES[node.s], &TREES[node.s].items[node.k]))
+        return
+    }
+    for s in 0..WINDOWS_MAX {
+        if SPI_WINDOWS[s] && (node.s == WINDOWS_MAX || node.s == s) {
+            let ptr = SDL_GetWindowTitle(SLOTS[s].ptr)
+            db.string(it, db.bytes(&ptr, ptr))
+            return
+        }
+    }
+    db.string(it, "Gyr")
+}
+
+fn spi_role(node: SpiNode) -> u32 {
+    if node.s == WINDOWS_MAX { return 75 }
+    if node.k == ACCESS_MAX { return 23 }
+    match TREES[node.s].items[node.k].role {
+        AccessRole.Button => 43,
+        AccessRole.Checkbox => 7,
+        AccessRole.Radio => 44,
+        AccessRole.Popup => 11,
+        AccessRole.TextField => 79,
+        AccessRole.TextArea => 61,
+        AccessRole.StaticText => 29,
+        AccessRole.Slider => 51,
+        AccessRole.Progress => 42,
+        AccessRole.MenuItem => 35,
+        AccessRole.MenuBar => 34,
+        AccessRole.Group => 39,
+        AccessRole.Scroll => 49,
+        AccessRole.Tree => 65,
+        AccessRole.TreeItem => 91,
+        AccessRole.Table => 55,
+        AccessRole.Row => 90,
+        AccessRole.Tab => 37,
+        AccessRole.TabGroup => 38,
+        AccessRole.Dialog => 16,
+    }
+}
+
+fn spi_role_name(role: u32) -> &flash [u8] {
+    match role {
+        75 => "application", 23 => "frame", 43 => "push button", 7 => "check box",
+        44 => "radio button", 11 => "combo box", 79 => "entry", 61 => "text",
+        29 => "label", 51 => "slider", 42 => "progress bar", 35 => "menu item",
+        34 => "menu bar", 39 => "panel", 49 => "scroll pane", 65 => "tree",
+        91 => "tree item", 55 => "table", 90 => "table row", 37 => "page tab",
+        38 => "page tab list", 16 => "dialog", _ => "unknown",
+    }
+}
+
+fn spi_supports(node: SpiNode, iface: &[u8]) -> bool {
+    if str.eq(iface, SPI_ACCESS) { return true }
+    if node.s == WINDOWS_MAX { return str.eq(iface, SPI_APP) }
+    if str.eq(iface, SPI_COMPONENT) { return true }
+    if node.k == ACCESS_MAX { return false }
+    let a = &TREES[node.s].items[node.k]
+    if str.eq(iface, SPI_ACTION) { return access_press(a.role) }
+    if str.eq(iface, SPI_TEXT) { return access_text(a.role) }
+    if str.eq(iface, SPI_EDIT) { return a.editable }
+    str.eq(iface, SPI_VALUE) && (a.role == AccessRole.Slider || a.role == AccessRole.Progress)
+}
+
+fn spi_interfaces(node: SpiNode, it: &mut db.Iter) {
+    var sub = db.begin(it, b'a', "s\0")
+    db.string(&mut sub, SPI_ACCESS)
+    if node.s == WINDOWS_MAX { db.string(&mut sub, SPI_APP) } else { db.string(&mut sub, SPI_COMPONENT) }
+    if spi_supports(node, SPI_ACTION) { db.string(&mut sub, SPI_ACTION) }
+    if spi_supports(node, SPI_TEXT) { db.string(&mut sub, SPI_TEXT) }
+    if spi_supports(node, SPI_EDIT) { db.string(&mut sub, SPI_EDIT) }
+    if spi_supports(node, SPI_VALUE) { db.string(&mut sub, SPI_VALUE) }
+    db.end(it, &mut sub)
+}
+
+fn spi_state(node: SpiNode, it: &mut db.Iter) {
+    var bits: u32 = (1 << 25) | (1 << 30) // showing and visible
+    var upper: u32 = 0
+    if node.s < WINDOWS_MAX && node.k == ACCESS_MAX && SPI_ACTIVE[node.s] { bits |= 1 << 1 }
+    if node.k == ACCESS_MAX || TREES[node.s].items[node.k].enabled { bits |= (1 << 8) | (1 << 24) }
+    if node.k < ACCESS_MAX {
+        let a = &TREES[node.s].items[node.k]
+        if a.role == AccessRole.Checkbox || a.role == AccessRole.Radio { upper |= 1 << 9 }
+        if a.focusable { bits |= 1 << 11 }
+        if a.focused { bits |= 1 << 12 }
+        if a.editable { bits |= 1 << 7 }
+        if a.role == AccessRole.Tab || a.role == AccessRole.TreeItem {
+            bits |= 1 << 22
+            if a.checked { bits |= 1 << 23 }
+        } else if a.checked { bits |= 1 << 4 }
+        if a.expanded { bits |= 1 << 10 }
+        if a.role == AccessRole.TextArea { bits |= 1 << 17 }
+        if a.role == AccessRole.TextField { bits |= 1 << 26 }
+        if a.role == AccessRole.Dialog { bits |= 1 << 16 }
+        if access_text(a.role) { upper |= 1 << 6 }
+    }
+    var sub = db.begin(it, b'a', "u\0")
+    db.uint(&mut sub, bits)
+    db.uint(&mut sub, upper)
+    db.end(it, &mut sub)
+}
+
+fn spi_get(node: SpiNode, iface: &[u8], name: &[u8], out: &mut db.Iter) -> bool {
+    if !spi_supports(node, iface) { return false }
+    if str.eq(iface, SPI_ACCESS) {
+        if str.eq(name, "Parent") {
+            var v = db.begin(out, b'v', "(so)\0")
+            spi_parent(&mut v, node)
+            db.end(out, &mut v)
+        } else if str.eq(name, "ChildCount") {
+            var v = db.begin(out, b'v', "i\0")
+            let count = spi_children(node, 0, 0, &mut v)
+            db.int(&mut v, count)
+            db.end(out, &mut v)
+        } else {
+            var v = db.begin(out, b'v', "s\0")
+            if str.eq(name, "Name") { spi_name(&mut v, node) } else if str.eq(name, "AccessibleId") && node.k < ACCESS_MAX {
+                var id: [u8; >..] = []
+                str.push_u32(&mut id, TREES[node.s].items[node.k].id)
+                db.string(&mut v, &id)
+            } else { db.string(&mut v, "") }
+            db.end(out, &mut v)
+        }
+    } else if str.eq(iface, SPI_APP) {
+        if str.eq(name, "Id") {
+            var v = db.begin(out, b'v', "i\0")
+            db.int(&mut v, SPI_ID)
+            db.end(out, &mut v)
+        } else {
+            var v = db.begin(out, b'v', "s\0")
+            db.string(&mut v, if str.eq(name, "ToolkitName") { "Gyr" } else { "1.0" })
+            db.end(out, &mut v)
+        }
+    } else if str.eq(iface, SPI_ACTION) && str.eq(name, "NActions") {
+        var v = db.begin(out, b'v', "i\0")
+        db.int(&mut v, 1)
+        db.end(out, &mut v)
+    } else if str.eq(iface, SPI_TEXT) {
+        let a = &TREES[node.s].items[node.k]
+        let text = access_value(&TREES[node.s], a)
+        let n = if str.eq(name, "CaretOffset") { a.caret } else { text.len() }
+        var v = db.begin(out, b'v', "i\0")
+        db.int(&mut v, access_units(&text[0..n], false) as i32)
+        db.end(out, &mut v)
+    } else if str.eq(iface, SPI_VALUE) && str.eq(name, "Text") {
+        var v = db.begin(out, b'v', "s\0")
+        db.string(&mut v, "")
+        db.end(out, &mut v)
+    } else if str.eq(iface, SPI_VALUE) {
+        let a = &TREES[node.s].items[node.k]
+        let num = if str.eq(name, "MaximumValue") { a.max } else if str.eq(name, "MinimumValue") { a.min } else if str.eq(name, "MinimumIncrement") { a.step } else { a.number }
+        var v = db.begin(out, b'v', "d\0")
+        db.number(&mut v, num)
+        db.end(out, &mut v)
+    } else { return false }
+    true
+}
+
+fn spi_property(node: SpiNode, msg: usize, method: &[u8], sig: &[u8], args: &mut db.Iter, out: &mut db.Iter) -> bool {
+    if str.eq(method, "GetAll") && str.eq(sig, "s") {
+        return spi_get_all(node, db.bytes(&msg, db.take(args, b's')), out)
+    }
+    if !str.eq(sig, "ss") && !str.eq(sig, "ssv") { return false }
+    let iface = db.bytes(&msg, db.take(args, b's'))
+    let name = db.bytes(&msg, db.take(args, b's'))
+    if str.eq(method, "Get") { return spi_get(node, iface, name, out) }
+    if !str.eq(method, "Set") || !str.eq(sig, "ssv") || !spi_supports(node, iface) { return false }
+    var v = db.get_variant(args)
+    if str.eq(iface, SPI_APP) && str.eq(name, "Id") {
+        SPI_ID = db.take(&mut v, b'i') as i32
+        return true
+    }
+    if str.eq(iface, SPI_VALUE) && str.eq(name, "CurrentValue") {
+        if let Some(number) = db.real(&v) {
+            return access_post(node.s, &TREES[node.s].items[node.k], AccessAction.SetNumber(number as f32))
+        }
+    }
+    false
+}
+
+fn spi_accessible(node: SpiNode, method: &[u8], sig: &[u8], args: &mut db.Iter, out: &mut db.Iter) -> bool {
+    if str.eq(method, "GetRole") { db.uint(out, spi_role(node)) } else if str.eq(method, "GetRoleName") || str.eq(method, "GetLocalizedRoleName") { db.string(out, spi_role_name(spi_role(node))) } else if str.eq(method, "GetInterfaces") { spi_interfaces(node, out) } else if str.eq(method, "GetApplication") { spi_ref(out, WINDOWS_MAX, 0) } else if str.eq(method, "GetIndexInParent") { db.int(out, spi_index(node)) } else if str.eq(method, "GetState") { spi_state(node, out) } else if str.eq(method, "GetChildren") {
+        var sub = db.begin(out, b'a', "(so)\0")
+        let _ = spi_children(node, 1, 0, &mut sub)
+        db.end(out, &mut sub)
+    } else if str.eq(method, "GetChildAtIndex") && str.eq(sig, "i") {
+        let _ = spi_children(node, 2, db.take(args, b'i') as i32, out)
+    } else if str.eq(method, "GetAttributes") || str.eq(method, "GetRelationSet") {
+        var sub = db.begin(out, b'a', if str.eq(method, "GetAttributes") { "{ss}\0" } else { "(ua(so))\0" })
+        db.end(out, &mut sub)
+    } else { return false }
+    true
+}
+
+fn spi_action(node: SpiNode, method: &[u8], sig: &[u8], args: &mut db.Iter, out: &mut db.Iter) -> bool {
+    if str.eq(method, "GetActions") {
+        var array = db.begin(out, b'a', "(sss)\0")
+        var desc = db.begin(&mut array, b'r', "")
+        db.string(&mut desc, "click")
+        db.string(&mut desc, "Activate")
+        db.string(&mut desc, "")
+        db.end(&mut array, &mut desc)
+        db.end(out, &mut array)
+        return true
+    }
+    if !str.eq(sig, "i") || db.take(args, b'i') != 0 { return false }
+    if str.eq(method, "DoAction") { db.boolean(out, access_post(node.s, &TREES[node.s].items[node.k], AccessAction.Press)) } else if str.eq(method, "GetName") || str.eq(method, "GetLocalizedName") { db.string(out, "click") } else if str.eq(method, "GetDescription") { db.string(out, "Activate") } else if str.eq(method, "GetKeyBinding") { db.string(out, "") } else { return false }
+    true
+}
+
+fn spi_offset(text: &[u8], pos: i32) -> usize {
+    if pos == -1 { return text.len() }
+    access_byte(text, pos as usize, false).unwrap_or(text.len() + 1)
+}
+
+// AT-SPI GetStringAtOffset uses character indices even for multi-byte
+// strings. Segment runs on UTF-8 boundaries. Lines include the trailing
+// LF, so an offset after the final LF identifies an empty line.
+fn spi_break(text: &[u8], at: usize, unit: usize) -> bool {
+    if at == 0 || at >= text.len() { return true }
+    if !access_boundary(text, at) { return false }
+    if unit == 0 { return true }
+    let b = text[at - 1]
+    if b == 10 { return true }
+    if unit == 1 { return str.is_blank(b) != str.is_blank(text[at]) || text[at] == 10 }
+    unit == 2 && (b == b'.' || b == b'!' || b == b'?') && str.is_blank(text[at])
+}
+
+fn spi_span(text: &[u8], offset: usize, unit: usize) -> (usize, usize) {
+    var start = offset
+    while !spi_break(text, start, unit) { start -= 1 }
+    var end = offset
+    if end < text.len() {
+        end += 1
+        while !spi_break(text, end, unit) { end += 1 }
+    }
+    (start, end)
+}
+
+fn spi_text(node: SpiNode, msg: usize, edit: bool, method: &[u8], sig: &[u8], args: &mut db.Iter, out: &mut db.Iter) -> bool {
+    let a = &TREES[node.s].items[node.k]
+    let text = access_value(&TREES[node.s], a)
+    if edit {
+        var lo: usize = 0
+        var hi = text.len()
+        var ptr: usize = 0
+        var limit: i32 = -1
+        if str.eq(method, "SetTextContents") && str.eq(sig, "s") {
+            ptr = db.take(args, b's')
+        } else if str.eq(method, "InsertText") && str.eq(sig, "isi") {
+            lo = spi_offset(text, db.take(args, b'i') as i32)
+            hi = lo
+            ptr = db.take(args, b's')
+            limit = db.take(args, b'i') as i32
+        } else if str.eq(method, "DeleteText") && str.eq(sig, "ii") {
+            lo = spi_offset(text, db.take(args, b'i') as i32)
+            hi = spi_offset(text, db.take(args, b'i') as i32)
+        } else { return false }
+        let bytes = db.bytes(&msg, ptr)
+        let n = if limit < 0 { bytes.len() } else { bytes.len().min(limit as usize) }
+        db.boolean(out, access_write(node.s, a, lo, hi, &bytes[0..n]))
+    } else if str.eq(method, "GetStringAtOffset") && str.eq(sig, "iu") {
+        let offset = spi_offset(text, db.take(args, b'i') as i32)
+        let unit = db.take(args, b'u')
+        if offset > text.len() || unit > 4 { return false }
+        let (start, end) = spi_span(text, offset, unit)
+        db.string(out, &text[start..end])
+        db.int(out, access_units(&text[0..start], false) as i32)
+        db.int(out, access_units(&text[0..end], false) as i32)
+    } else if str.eq(method, "GetText") && str.eq(sig, "ii") {
+        let start = spi_offset(text, db.take(args, b'i') as i32)
+        let end = spi_offset(text, db.take(args, b'i') as i32)
+        if start > end || end > text.len() { return false }
+        db.string(out, &text[start..end])
+    } else if str.eq(method, "GetNSelections") {
+        db.int(out, if a.anchor != a.caret { 1 } else { 0 })
+    } else if str.eq(method, "GetSelection") && str.eq(sig, "i") && db.take(args, b'i') == 0 {
+        db.int(out, access_units(&text[0..a.anchor.min(a.caret)], false) as i32)
+        db.int(out, access_units(&text[0..a.anchor.max(a.caret)], false) as i32)
+    } else {
+        var lo = a.caret
+        var hi = a.caret
+        if str.eq(method, "SetCaretOffset") && str.eq(sig, "i") {
+            lo = spi_offset(text, db.take(args, b'i') as i32)
+            hi = lo
+        } else if (str.eq(method, "SetSelection") && str.eq(sig, "iii") && db.take(args, b'i') == 0) || (str.eq(method, "AddSelection") && str.eq(sig, "ii")) {
+            lo = spi_offset(text, db.take(args, b'i') as i32)
+            hi = spi_offset(text, db.take(args, b'i') as i32)
+        } else if !str.eq(method, "RemoveSelection") || !str.eq(sig, "i") || db.take(args, b'i') != 0 { return false }
+        db.boolean(out, access_post(node.s, a, AccessAction.Select { start: lo, end: hi }))
+    }
+    true
+}
+
+fn spi_bounds(node: SpiNode, coordinates: usize) -> [i32; 4] {
+    let ptr = SLOTS[node.s].ptr
+    let density = sdl.SDL_GetWindowPixelDensity(ptr).max(0.01)
+    let size = pixel_size(ptr)
+    var r: [f32; 4] = [0.0, 0.0, size.width as f32, size.height as f32]
+    if node.k != ACCESS_MAX {
+        let a = &TREES[node.s].items[node.k]
+        r = a.frame
+        if coordinates == 2 {
+            let parent = access_index(node.s, a.parent)
+            if parent != ACCESS_MAX {
+                r[0] -= TREES[node.s].items[parent].frame[0]
+                r[1] -= TREES[node.s].items[parent].frame[1]
+            }
+        }
+    }
+    var x: i32 = 0
+    var y: i32 = 0
+    if coordinates == 0 { let _ = sdl.SDL_GetWindowPosition(ptr, &mut x, &mut y) }
+    [x + (r[0] / density) as i32, y + (r[1] / density) as i32, (r[2] / density) as i32, (r[3] / density) as i32]
+}
+
+fn spi_component(node: SpiNode, method: &[u8], sig: &[u8], args: &mut db.Iter, out: &mut db.Iter) -> bool {
+    if str.eq(method, "GrabFocus") {
+        db.boolean(out, node.k < ACCESS_MAX && access_post(node.s, &TREES[node.s].items[node.k], AccessAction.Focus))
+    } else if str.eq(method, "GetExtents") && str.eq(sig, "u") {
+        let bounds = spi_bounds(node, db.take(args, b'u'))
+        var sub = db.begin(out, b'r', "")
+        for v in bounds { db.int(&mut sub, v) }
+        db.end(out, &mut sub)
+    } else if str.eq(method, "GetPosition") && str.eq(sig, "u") {
+        let r = spi_bounds(node, db.take(args, b'u'))
+        db.int(out, r[0])
+        db.int(out, r[1])
+    } else if str.eq(method, "GetSize") {
+        let r = spi_bounds(node, 1)
+        db.int(out, r[2])
+        db.int(out, r[3])
+    } else if str.eq(sig, "iiu") && (str.eq(method, "Contains") || str.eq(method, "GetAccessibleAtPoint")) {
+        let x = db.take(args, b'i') as i32
+        let y = db.take(args, b'i') as i32
+        let coord = db.take(args, b'u')
+        let r = spi_bounds(node, coord)
+        let inside = x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
+        if str.eq(method, "Contains") { db.boolean(out, inside); return true }
+        let t = &TREES[node.s]
+        let parent = if node.k == ACCESS_MAX { 0 } else { t.items[node.k].id }
+        var k = t.items.len()
+        while inside && k != 0 {
+            k -= 1
+            if t.items[k].parent != parent { continue }
+            let child = spi_bounds(SpiNode { s: node.s, k: k }, coord)
+            if x >= child[0] && y >= child[1] && x < child[0] + child[2] && y < child[1] + child[3] {
+                spi_ref(out, node.s, t.items[k].id)
+                return true
+            }
+        }
+        spi_null(out)
+    } else { return false }
+    true
+}
+
+fn spi_request(msg: usize, out: &mut db.Iter) -> bool {
+    let path = db.bytes(&msg, db.dbus_message_get_path(msg))
+    let node = match spi_lookup(path) { Some(v) => v, None => return false }
+    let iface = db.bytes(&msg, db.dbus_message_get_interface(msg))
+    let method = db.bytes(&msg, db.dbus_message_get_member(msg))
+    let sig = db.bytes(&msg, db.dbus_message_get_signature(msg))
+    var args = db.read(msg)
+    if str.eq(iface, "org.freedesktop.DBus.Introspectable") && str.eq(method, "Introspect") {
+        spi_introspect(node, out)
+        return true
+    }
+    if str.eq(iface, "org.freedesktop.DBus.Properties") { return spi_property(node, msg, method, sig, &mut args, out) }
+    if !spi_supports(node, iface) { return false }
+    if str.eq(iface, SPI_ACCESS) { return spi_accessible(node, method, sig, &mut args, out) }
+    if str.eq(iface, SPI_ACTION) { return spi_action(node, method, sig, &mut args, out) }
+    if str.eq(iface, SPI_COMPONENT) { return spi_component(node, method, sig, &mut args, out) }
+    if str.eq(iface, SPI_TEXT) || str.eq(iface, SPI_EDIT) { return spi_text(node, msg, str.eq(iface, SPI_EDIT), method, sig, &mut args, out) }
+    if str.eq(iface, SPI_APP) && str.eq(method, "GetApplicationBusAddress") { db.string(out, ""); return true }
+    false
+}
+
+fn spi_reply(msg: usize) {
+    let response = db.dbus_message_new_method_return(msg)
+    if response == 0 { return }
+    var out = db.append(response)
+    if spi_request(msg, &mut out) {
+        db.send(SPI_BUS, response)
+    } else {
+        db.dbus_message_unref(response)
+        db.send(SPI_BUS, db.dbus_message_new_error(msg, &"org.freedesktop.DBus.Error.UnknownMethod\0"[0], &"Unsupported AT-SPI request\0"[0]))
+    }
+}

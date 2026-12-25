@@ -1,0 +1,17 @@
+use win
+
+#[test]
+fn desktop_changes_are_kept_in_order() {
+    var q = win.queue()
+    win.push(&mut q, win.Event.AppearanceChanged)
+    win.push(&mut q, win.Event.Launch)
+    match win.pop(&mut q) {
+        Some(win.Event.AppearanceChanged) => {}
+        _ => assert(false),
+    }
+    match win.pop(&mut q) {
+        Some(win.Event.Launch) => {}
+        _ => assert(false),
+    }
+    assert(win.pop(&mut q).is_none())
+}

@@ -59,3 +59,40 @@ extern "C" {
     pub fn SDL_GetGamepadButton(p: usize, b: i32) -> bool
     pub fn SDL_GetGamepadAxis(p: usize, axis: i32) -> i16
 }
+
+pub struct Choice c {
+    pub flags: u32,
+    pub id: i32,
+    pub text: usize,
+}
+
+pub struct Message c {
+    pub flags: u32,
+    pub window: usize,
+    pub title: usize,
+    pub message: usize,
+    pub count: i32,
+    pub buttons: usize,
+    pub colors: usize,
+}
+
+extern "C" {
+    pub fn SDL_GetKeyboardFocus() -> usize
+    pub fn SDL_ShowMessageBox(data: &Message, button: &mut i32) -> bool
+    pub fn SDL_CreateProperties() -> u32
+    pub fn SDL_DestroyProperties(props: u32)
+    pub fn SDL_SetStringProperty(props: u32, name: &u8, value: usize) -> bool
+    pub fn SDL_SetPointerProperty(props: u32, name: &u8, value: usize) -> bool
+    pub fn SDL_SetNumberProperty(props: u32, name: &u8, value: i64) -> bool
+    pub fn SDL_ShowFileDialogWithProperties(kind: i32, cb: fn(usize, usize, i32), user: usize, props: u32)
+    pub fn SDL_OpenURL(url: usize) -> bool
+    pub fn SDL_GetDisplays(count: &mut i32) -> usize
+    pub fn SDL_GetPrimaryDisplay() -> u32
+    pub fn SDL_GetDisplayUsableBounds(id: u32, rect: &mut Rect) -> bool
+    pub fn SDL_GetDisplayBounds(id: u32, rect: &mut Rect) -> bool
+    pub fn SDL_GetDisplayContentScale(id: u32) -> f32
+    pub fn SDL_GetWindowPosition(w: usize, x: &mut i32, y: &mut i32) -> bool
+    pub fn SDL_SetWindowPosition(w: usize, x: i32, y: i32) -> bool
+    pub fn SDL_MaximizeWindow(w: usize) -> bool
+    pub fn SDL_RestoreWindow(w: usize) -> bool
+}

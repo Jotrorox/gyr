@@ -4,7 +4,9 @@
 // out in monospace cells with gfx.mono: a line is a row of cells of the
 // frame's monospace face (a code point the face's cmap lacks comes from
 // the frame's fallback face, a wide one takes two cells, a tab reaches
-// the next stop), so columns agree with a terminal's.
+// the next stop). A mixed-direction line is reordered by grapheme in
+// visual.gyr. The indexed alternative is piece_editor (piece_input.gyr)
+// for a PieceTable (pieces.gyr).
 //
 //     var text: [u8; >..<] = []          // the document: the caller's
 //     var st = gui.editor_state()        // what the editor keeps about it
@@ -56,6 +58,7 @@
 use gfx.mono
 use gfx.mono.Mono
 use gfx.grapheme
+use gfx.shape
 use gui
 use gui.input as gin
 use gui.layout
@@ -110,10 +113,12 @@ pub const CARETS_MAX: usize = 1024
 pub struct Sel {
     pub anchor: usize,
     pub caret: usize,
+    pub trailing: bool,          // use the end of the preceding logical cluster
+    pub anchor_trailing: bool,
     pub col: u32,
 }
 
-pub const EMPTY_SEL: Sel = Sel { anchor: 0, caret: 0, col: 0 }
+pub const EMPTY_SEL: Sel = Sel { anchor: 0, caret: 0, col: 0, trailing: false, anchor_trailing: false }
 
 // The folded blocks an editor holds.
 pub const FOLD_MAX: usize = 256
@@ -146,6 +151,8 @@ pub struct State {
     pub counted: u32,
     pub top: u32,           // the byte offset of the first line in view
     pub top_line: u32,      // and that line's number
+    pub trailing: bool,          // use the end of the preceding logical cluster
+    pub anchor_trailing: bool,
     pub col: u32,           // the column Up and Down keep to
     pub undo: [EditRec; EDIT_UNDO_MAX],
     pub undo_len: usize,    // the records in undo[0..undo_len]
@@ -180,6 +187,8 @@ pub struct State {
 pub const EMPTY: State = State {
     caret: 0,
     anchor: 0,
+    trailing: false,
+    anchor_trailing: false,
     scroll_x: 0.0,
     scroll_y: 0.0,
     wheel_left: [0.0, 0.0],
@@ -237,6 +246,8 @@ pub fn state_of(text: &[u8]) -> State {
 pub fn reset(st: &mut State, text: &[u8]) {
     st.caret = text.len()
     st.anchor = text.len()
+    st.trailing = false
+    st.anchor_trailing = false
     st.scroll_x = 0.0
     st.scroll_y = 0.0
     st.wheel_left = [0.0, 0.0]
@@ -258,6 +269,8 @@ pub fn reset(st: &mut State, text: &[u8]) {
 pub fn copy_state(dst: &mut State, src: &State) {
     dst.caret = src.caret
     dst.anchor = src.anchor
+    dst.trailing = src.trailing
+    dst.anchor_trailing = src.anchor_trailing
     dst.scroll_x = src.scroll_x
     dst.scroll_y = src.scroll_y
     dst.wheel_left = [0.0, 0.0]
@@ -388,10 +401,13 @@ pub fn line_end(t: &[u8], at: usize) -> usize {
 // ---- cells (gfx.mono's rules) --------------------------------------------------------
 
 // The cells a code point takes at column `col`: a tab reaches the next
-// stop, an East Asian Wide or Fullwidth code point takes two.
+// stop, a nonspacing mark or bidi control takes none, an East Asian
+// Wide or Fullwidth code point takes two.
 fn cells_of(m: &Mono, cp: u32, col: u32) -> u32 {
     if cp == 0x09 {
         m.tab - col % m.tab
+    } else if cp >= 0x300 && (shape.bidi_control(cp) || shape.class(cp) == shape.NSM) {
+        0
     } else if mono.wide(cp) {
         2
     } else {
@@ -426,7 +442,7 @@ pub fn advance_cols(m: &Mono, line: &[u8], start: usize, col: u32, to: usize) ->
 }
 
 // The byte offset in `line` nearest to `x` pixels from its left.
-pub fn offset_at(m: &Mono, line: &[u8], x: f32) -> usize {
+fn logical_hit(m: &Mono, line: &[u8], x: f32) -> usize {
     var col: u32 = 0
     var at: usize = 0
     while at < line.len() {
@@ -801,12 +817,7 @@ pub fn row_numbered(g: &Geo, t: &[u8], st: &State, want: u32) -> (u32, Row) {
 // edge: not the row's end when the line goes on on the next row (the
 // caret there would be on that row).
 pub fn offset_in(g: &Geo, t: &[u8], r: &Row, x: f32) -> usize {
-    let at = r.s + offset_at(&g.m, &t[r.s..r.e], x)
-    if at == r.e && r.e < r.le && r.e > r.s {
-        prev_char(t, r.e)
-    } else {
-        at
-    }
+    hit_in(g, t, r, x).at
 }
 
 // Where byte offset `at` is drawn: the left edge of its cell and the top
@@ -815,7 +826,7 @@ pub fn offset_in(g: &Geo, t: &[u8], r: &Row, x: f32) -> usize {
 pub fn point_of(g: &Geo, t: &[u8], st: &State, at: usize) -> (f32, f32) {
     let (row, r) = row_of(g, t, st, at)
     let at = at.max(r.s).min(r.e)
-    let cols = cols_before(&g.m, &t[r.s..r.e], at - r.s)
+    let cols = row_col(g, t, &r, at, at == st.caret && st.trailing)
     (g.x - st.scroll_x + cols as f32 * g.m.cell, g.y + row as f32 * g.m.line - st.scroll_y)
 }
 
@@ -1072,6 +1083,8 @@ fn reverse(t: &mut [u8; >..<], lo: usize, hi: usize) {
 fn edited(t: &[u8], st: &mut State, lo: usize, hi: usize, ins_len: usize, gone: u32, came: u32) {
     st.lines = st.lines - gone + came
     st.counted = t.len() as u32
+    st.trailing = ins_len > 0
+    st.anchor_trailing = st.trailing
     st.caret = lo + ins_len
     st.anchor = st.caret
     st.col = 0
@@ -1313,10 +1326,7 @@ pub fn line_at(g: &Geo, t: &[u8], st: &State, y: f32) -> (usize, usize) {
 
 // The byte offset nearest to the pixel (px, py) of the editor.
 pub fn offset_at_xy(g: &Geo, t: &[u8], st: &State, px: f32, py: f32) -> usize {
-    let y = py - g.y + st.scroll_y
-    let want = if y <= 0.0 { 0 } else { (y / g.m.line).floor() as u32 }
-    let (_, r) = row_numbered(g, t, st, want)
-    offset_in(g, t, &r, px - g.x + st.scroll_x)
+    hit_at_xy(g, t, st, px, py).at
 }
 
 // Keeps the caret in view: the vertical scroll so that the caret's row
@@ -1342,7 +1352,7 @@ pub fn reveal(g: &Geo, t: &[u8], st: &mut State) {
         st.scroll_x = 0.0
         return
     }
-    let cols = cols_before(&g.m, &t[r.s..r.e], st.caret.max(r.s) - r.s)
+    let cols = row_col(g, t, &r, st.caret, st.trailing)
     let caret_x = cols as f32 * g.m.cell
     if caret_x < st.scroll_x {
         st.scroll_x = caret_x
@@ -1398,7 +1408,8 @@ pub fn caret_of(ui: &gui.Ui, id: u32, t: &[u8], st: &State) -> (u32, u32) {
     let n = if st.counted != t.len() as u32 { count_lines(t) } else { st.lines }
     let g = geo(ui, i, n)
     let (line, ls) = line_of(t, st, st.caret)
-    (line, cols_before(&g.m, &t[ls..line_end(t, ls)], st.caret - ls))
+    let le = line_end(t, ls)
+    (line, row_col(&g, t, &Row { s: ls, e: le, ls: ls, le: le }, st.caret, st.trailing))
 }
 
 // The selection: the byte offsets it runs from and to (equal when there
@@ -2256,6 +2267,18 @@ pub fn unfold_all(st: &mut State) -> bool {
 
 // ---- carets --------------------------------------------------------------------------------
 
+fn current_sel(st: &State) -> Sel {
+    Sel { anchor: st.anchor, caret: st.caret, col: st.col, trailing: st.trailing, anchor_trailing: st.anchor_trailing }
+}
+
+fn restore_sel(st: &mut State, s: Sel) {
+    st.anchor = s.anchor
+    st.caret = s.caret
+    st.col = s.col
+    st.trailing = s.trailing
+    st.anchor_trailing = s.anchor_trailing
+}
+
 fn lo_of(s: &Sel) -> usize { if s.anchor < s.caret { s.anchor } else { s.caret } }
 
 fn hi_of(s: &Sel) -> usize { if s.anchor > s.caret { s.anchor } else { s.caret } }
@@ -2271,7 +2294,7 @@ fn overlap(a: &Sel, b: &Sel) -> bool {
 fn merged(a: &Sel, b: &Sel) -> Sel {
     let lo = lo_of(a).min(lo_of(b))
     let hi = hi_of(a).max(hi_of(b))
-    if a.caret >= a.anchor { Sel { anchor: lo, caret: hi, col: 0 } } else { Sel { anchor: hi, caret: lo, col: 0 } }
+    if a.caret >= a.anchor { Sel { anchor: lo, caret: hi, ..EMPTY_SEL } } else { Sel { anchor: hi, caret: lo, ..EMPTY_SEL } }
 }
 
 // The extra carets in the text's order, and the carets that overlap made
@@ -2299,7 +2322,7 @@ fn normalize(st: &mut State) {
             w += 1
         }
     }
-    var p = Sel { anchor: st.anchor, caret: st.caret, col: st.col }
+    var p = current_sel(st)
     var k: usize = 0
     for i in 0..w {
         let x = st.extra[i]
@@ -2311,9 +2334,7 @@ fn normalize(st: &mut State) {
         }
     }
     st.extras = k
-    st.anchor = p.anchor
-    st.caret = p.caret
-    st.col = p.col
+    restore_sel(st, p)
 }
 
 // The editor's carets: its own and the extra ones.
@@ -2336,11 +2357,9 @@ pub fn add_caret(st: &mut State, anchor: usize, caret: usize) -> bool {
     if st.extras >= CARETS_MAX {
         return false
     }
-    st.extra[st.extras] = Sel { anchor: st.anchor, caret: st.caret, col: st.col }
+    st.extra[st.extras] = current_sel(st)
     st.extras += 1
-    st.anchor = anchor
-    st.caret = caret
-    st.col = 0
+    restore_sel(st, Sel { anchor: anchor, caret: caret, ..EMPTY_SEL })
     st.run = RUN_NONE
     normalize(st)
     let _ = open_folds_at(st, anchor)
@@ -2455,7 +2474,7 @@ enum Act {
 #[noinline]
 fn at_each_caret(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, act: Act, clip: &[u8]) -> bool {
     normalize(st)
-    let own = Sel { anchor: st.anchor, caret: st.caret, col: st.col }
+    let own = current_sel(st)
     var list: [Sel; >..<] = []
     let _ = list.push(own)
     for k in 0..st.extras {
@@ -2485,9 +2504,7 @@ fn at_each_caret(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, 
     var changed = false
     var typing = false
     for k in 0..count {
-        st.anchor = list[k].anchor
-        st.caret = list[k].caret
-        st.col = list[k].col
+        restore_sel(st, list[k])
         if count > 1 {
             // an edit at one caret does not join one at another
             st.run = RUN_NONE
@@ -2517,7 +2534,7 @@ fn at_each_caret(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, 
                 changed = replace(t, st, sel_lo(st), sel_hi(st), &clip[s..e], RUN_NONE) || changed
             }
         }
-        list[k] = Sel { anchor: st.anchor, caret: st.caret, col: st.col }
+        list[k] = current_sel(st)
         if st.gen != gen {
             for j in 0..k {
                 list[j].anchor = moved(list[j].anchor, st.edit_lo, st.edit_hi, st.edit_ins)
@@ -2530,9 +2547,7 @@ fn at_each_caret(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, 
     if typing && run0 == RUN_TYPING && st.run == RUN_TYPING {
         merge_typing(st, st.group_n)
     }
-    st.anchor = list[prim].anchor
-    st.caret = list[prim].caret
-    st.col = list[prim].col
+    restore_sel(st, list[prim])
     var w: usize = 0
     var k = count
     while k > 0 {
@@ -2595,7 +2610,7 @@ pub fn copy_all(t: &[u8], st: &State, set: fn(&[u8])) -> bool {
     if st.extras == 0 {
         return copy(t, st, set)
     }
-    let own = Sel { anchor: st.anchor, caret: st.caret, col: 0 }
+    let own = current_sel(st)
     var out: [u8; >..<] = []
     var any = false
     var put_own = false
@@ -2741,9 +2756,15 @@ fn sel_hi(st: &State) -> usize { if st.anchor > st.caret { st.anchor } else { st
 // The caret to `at`; the selection's other end stays unless `keep` is
 // false (then it follows). The column Up and Down keep is dropped.
 fn move_to(st: &mut State, at: usize, keep: bool) {
-    st.caret = at
+    move_hit(st, Hit { at: at, trailing: false }, keep)
+}
+
+fn move_hit(st: &mut State, hit: Hit, keep: bool) {
+    st.caret = hit.at
+    st.trailing = hit.trailing
     if !keep {
-        st.anchor = at
+        st.anchor = hit.at
+        st.anchor_trailing = hit.trailing
     }
     st.col = 0
     st.run = RUN_NONE
@@ -2867,30 +2888,10 @@ fn key_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: K
     let hi = sel_hi(st)
     let g = geo(ui, i, lines(t, st))
     match key {
-        Key.Left => {
-            let to = if mods.cmd {
-                line_start(t, caret)
-            } else if mods.alt {
-                word_left(t, caret)
-            } else if lo != hi && !mods.shift {
-                lo
-            } else {
-                prev_char(t, caret)
-            }
-            move_to(st, to, mods.shift)
-            ui.changed = true
-        }
-        Key.Right => {
-            let to = if mods.cmd {
-                line_end(t, caret)
-            } else if mods.alt {
-                word_right(t, caret)
-            } else if lo != hi && !mods.shift {
-                hi
-            } else {
-                next_char(t, caret)
-            }
-            move_to(st, to, mods.shift)
+        Key.Left | Key.Right => {
+            let right = match key { Key.Right => true, _ => false }
+            let h = horizontal(&g, t, st, right, mods.cmd, mods.alt && !mods.cmd, lo != hi && !mods.shift && !mods.alt && !mods.cmd)
+            move_hit(st, h, mods.shift)
             ui.changed = true
         }
         Key.Up | Key.Down => {
@@ -2910,30 +2911,27 @@ fn key_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: K
                 // on the row above or below
                 let _ = rows(&g, t, st)
                 let (_, r) = row_of(&g, t, st, caret)
-                let want = if st.col != 0 { st.col } else { cols_before(&g.m, &t[r.s..r.e], caret.max(r.s) - r.s) }
-                let x = want as f32 * g.m.cell + 0.01
+                let want = if st.col != 0 { st.col } else { row_col(&g, t, &r, caret, st.trailing) }
+                let x = want as f32 * g.m.cell
                 let next = if down { row_next(&g, t, st, &r) } else { row_prev(&g, t, st, &r) }
-                let to = match next {
-                    Some(q) => offset_in(&g, t, &q, x),
-                    None => if down { n } else { 0 },
+                let h = match next {
+                    Some(q) => hit_in(&g, t, &q, x),
+                    None => Hit { at: if down { n } else { 0 }, trailing: false },
                 }
-                st.caret = to
-                if !mods.shift {
-                    st.anchor = to
-                }
+                move_hit(st, h, mods.shift)
                 st.col = want
                 st.run = RUN_NONE
                 ui.changed = true
             }
         }
-        Key.Home => {
-            let to = if mods.cmd { 0 } else { line_start(t, caret) }
-            move_to(st, to, mods.shift)
-            ui.changed = true
-        }
-        Key.End => {
-            let to = if mods.cmd { n } else { line_end(t, caret) }
-            move_to(st, to, mods.shift)
+        Key.Home | Key.End => {
+            let end = match key { Key.End => true, _ => false }
+            if mods.cmd {
+                move_to(st, if end { n } else { 0 }, mods.shift)
+            } else {
+                let h = horizontal(&g, t, st, end, true, false, false)
+                move_hit(st, h, mods.shift)
+            }
             ui.changed = true
         }
         Key.PageUp | Key.PageDown => {
@@ -2941,7 +2939,7 @@ fn key_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: K
             let page = if shown > 1 { shown - 1 } else { 1 }
             let _ = rows(&g, t, st)
             let (_, r) = row_of(&g, t, st, caret)
-            let col = cols_before(&g.m, &t[r.s..r.e], caret.max(r.s) - r.s)
+            let col = row_col(&g, t, &r, caret, st.trailing)
             let up = match key {
                 Key.PageUp => true,
                 _ => false,
@@ -2959,11 +2957,7 @@ fn key_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: K
                 }
                 k += 1
             }
-            let to = offset_in(&g, t, &q, col as f32 * g.m.cell + 0.01)
-            st.caret = to
-            if !mods.shift {
-                st.anchor = to
-            }
+            move_hit(st, hit_in(&g, t, &q, col as f32 * g.m.cell), mods.shift)
             st.col = col
             st.run = RUN_NONE
             // the view follows the caret a page at a time
@@ -3224,7 +3218,8 @@ fn right_click(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, x: f32, y: f
     let id = ui.tree.nodes[i].id
     let g = geo(ui, i, lines(t, st))
     sync_view(&g, t, st)
-    let at = offset_at_xy(&g, t, st, x, y)
+    let hit = hit_at_xy(&g, t, st, x, y)
+    let at = hit.at
     let lo = sel_lo(st)
     let hi = sel_hi(st)
     var in_sel = lo != hi && at >= lo && at <= hi
@@ -3236,10 +3231,7 @@ fn right_click(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, x: f32, y: f
     }
     if !in_sel {
         single(st)
-        st.anchor = at
-        st.caret = at
-        st.col = 0
-        st.run = RUN_NONE
+        move_hit(st, hit, false)
     }
     state.set_focus(&mut ui.st, id)
     ui.changed = true
@@ -3274,7 +3266,8 @@ fn mouse(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, mx: f32, my: f32) 
                 return
             }
         }
-        let at = offset_at_xy(&g, t, st, px, py)
+        let hit = hit_at_xy(&g, t, st, px, py)
+        let at = hit.at
         st.boxing = false
         if mods.alt && !mods.cmd && clicks < 2 {
             // Option: a column, from here to where the drag goes
@@ -3283,24 +3276,22 @@ fn mouse(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, mx: f32, my: f32) 
             st.box_x = px - g.x + st.scroll_x
             let y = py - g.y + st.scroll_y
             st.box_row = if y <= 0.0 { 0 } else { (y / g.m.line).floor() as u32 }
-            st.anchor = at
-            st.caret = at
+            move_hit(st, hit, false)
         } else if mods.cmd && !mods.alt && clicks < 2 {
             // Command: another caret
-            let _ = add_caret(st, at, at)
+            if add_caret(st, at, at) { st.trailing = hit.trailing; st.anchor_trailing = hit.trailing }
         } else if clicks >= 2 {
             single(st)
             let (s, e) = unit_at(t, at, clicks)
             st.anchor = s
             st.caret = e
+            st.trailing = false
+            st.anchor_trailing = false
             st.unit_lo = s
             st.unit_hi = e
         } else {
             single(st)
-            if !mods.shift {
-                st.anchor = at
-            }
-            st.caret = at
+            move_hit(st, hit, mods.shift)
         }
         st.col = 0
         st.run = RUN_NONE
@@ -3312,7 +3303,8 @@ fn mouse(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, mx: f32, my: f32) 
             reveal(&g, t, st)
             return
         }
-        let at = offset_at_xy(&g, t, st, mx, my)
+        let hit = hit_at_xy(&g, t, st, mx, my)
+        let at = hit.at
         var anchor = st.anchor
         var caret = at
         if clicks >= 2 {
@@ -3329,7 +3321,9 @@ fn mouse(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, mx: f32, my: f32) 
                 caret = if me > pe { me } else { pe }
             }
         }
-        if anchor != st.anchor || caret != st.caret {
+        let trailing = clicks < 2 && hit.trailing
+        if anchor != st.anchor || caret != st.caret || st.trailing != trailing {
+            st.trailing = trailing
             st.anchor = anchor
             st.caret = caret
             st.col = 0
@@ -3367,7 +3361,9 @@ fn box_select(g: &Geo, t: &[u8], st: &mut State, mx: f32, my: f32) {
     var own_k = CARETS_MAX
     loop {
         if st.extras < CARETS_MAX {
-            st.extra[st.extras] = Sel { anchor: offset_in(g, t, &r, x_a), caret: offset_in(g, t, &r, x_m), col: 0 }
+            let a = hit_in(g, t, &r, x_a)
+            let c = hit_in(g, t, &r, x_m)
+            st.extra[st.extras] = Sel { anchor: a.at, caret: c.at, col: 0, trailing: c.trailing, anchor_trailing: a.trailing }
             if row == row_m {
                 own_k = st.extras
             }
@@ -3393,9 +3389,7 @@ fn box_select(g: &Geo, t: &[u8], st: &mut State, mx: f32, my: f32) {
         st.extra[k - 1] = st.extra[k]
     }
     st.extras -= 1
-    st.anchor = own.anchor
-    st.caret = own.caret
-    st.col = 0
+    restore_sel(st, own)
     st.run = RUN_NONE
     normalize(st)
 }
@@ -3449,6 +3443,7 @@ pub fn input(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, get: 
             }
         }
     }
+    if ui.inp.access_editor == id { access_input(ui, i, id, t, st) }
     let focused = ui.st.focus == id
     if focused {
         for k in 0..ui.inp.ops_len {
@@ -3477,6 +3472,7 @@ pub fn input(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, get: 
         }
     }
     pointer_events(ui, i, id, t, st)
+    access_document(ui, id, t, st)
     st.held = ui.st.focus == id
     if focused {
         // where an input method's candidate window goes: the caret's cell

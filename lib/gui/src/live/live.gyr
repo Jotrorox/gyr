@@ -1,0 +1,102 @@
+// Reload an asset after an os.watch notification. A directory can report
+// unrelated edits, so compare actual contents before replacing live state.
+use encoding.json
+use gui
+use gui.dock
+use gui.theme
+use os.file
+use str
+use str.utf8
+
+pub const MAX: usize = 8192
+pub struct Asset {
+    bytes: [u8; MAX],
+    n: usize,
+    pub loaded: bool,
+}
+pub const EMPTY: Asset = Asset { bytes: [0; MAX], n: 0, loaded: false }
+
+pub fn content(a: &Asset) -> &[u8] { &a.bytes[0..a.n] }
+
+// Some(true) means new data. Missing, unreadable and oversized files leave
+// both the previous bytes and the decoded value intact.
+pub fn read(a: &mut Asset, path: &[u8]) -> Option<bool> {
+    var f = match file.open(path) { Ok(f) => f, Err(_) => return None }
+    var next = EMPTY
+    var extra: [u8; 1] = [0]
+    let n = file.read_all(&mut f, &mut next.bytes).unwrap_or(MAX + 1)
+    let too_large = n >= MAX && file.read_all(&mut f, &mut extra).unwrap_or(1) != 0
+    let _ = file.close(f)
+    if n > MAX || too_large { return None }
+    next.n = n
+    next.loaded = true
+    if a.loaded && str.eq(content(a), content(&next)) { return Some(false) }
+    a = next
+    Some(true)
+}
+
+pub fn reload_text(a: &mut Asset, path: &[u8]) -> Option<bool> {
+    var next: Asset = a
+    match read(&mut next, path) { Some(true) => {}, other => return other }
+    if !utf8.valid(content(&next)) { return None }
+    a = next
+    Some(true)
+}
+
+pub fn reload_layout(a: &mut Asset, tree: &mut dock.Tree, path: &[u8]) -> Option<bool> {
+    var next: Asset = a
+    match read(&mut next, path) { Some(true) => {}, other => return other }
+    if !dock.restore(tree, content(&next)) { return None }
+    a = next
+    Some(true)
+}
+
+// Start from an unscaled built-in palette on every edit so removing a
+// property also removes its override. Colours are decimal 24-bit RGB.
+struct Patch {
+    light: Option<bool>,
+    accent: Option<u32>,
+    focus: Option<u32>,
+    background: Option<u32>,
+    text: Option<u32>,
+    control: Option<u32>,
+    radius: Option<f32>,
+    gap: Option<f32>,
+    padding: Option<f32>,
+    font_size: Option<f32>,
+    row_height: Option<f32>,
+}
+
+pub fn parse_theme(data: &[u8]) -> Option<theme.Theme> {
+    var nodes = [json.NODE; 64]
+    let p = match json.from_text<Patch>(data, &mut nodes) { Ok(p) => p, Err(_) => return None }
+    var t = if p.light.unwrap_or(false) { theme.BASE_LIGHT } else { theme.BASE }
+    t.accent_hex = p.accent.unwrap_or(t.accent_hex)
+    t.focus_hex = p.focus.unwrap_or(t.accent_hex)
+    t.bg_hex = p.background.unwrap_or(t.bg_hex)
+    t.text_hex = p.text.unwrap_or(t.text_hex)
+    t.control_hex = p.control.unwrap_or(t.control_hex)
+    if (t.accent_hex | t.focus_hex | t.bg_hex | t.text_hex | t.control_hex) > 0xFFFFFF { return None }
+    t.radius = p.radius.unwrap_or(t.radius)
+    t.gap = p.gap.unwrap_or(t.gap)
+    t.pad = p.padding.unwrap_or(t.pad)
+    t.font_size = p.font_size.unwrap_or(t.font_size)
+    t.row_h = p.row_height.unwrap_or(t.row_h)
+    if !(t.radius >= 0.0 && t.radius <= 128.0 && t.gap >= 0.0 && t.gap <= 128.0 && t.pad >= 0.0 && t.pad <= 128.0) { return None }
+    if !(t.font_size >= 6.0 && t.font_size <= 96.0 && t.row_h >= t.font_size && t.row_h <= 256.0) { return None }
+    Some(t)
+}
+
+pub fn reload_theme(a: &mut Asset, base: &mut theme.Theme, path: &[u8]) -> Option<bool> {
+    var next: Asset = a
+    match read(&mut next, path) { Some(true) => {}, other => return other }
+    base = match parse_theme(content(&next)) { Some(t) => t, None => return None }
+    a = next
+    Some(true)
+}
+
+pub fn apply(ui: &mut gui.Ui, base: &theme.Theme, scale: f32) {
+    ui.theme = theme.scaled(base, scale)
+    ui.theme_kind = gui.THEME_OWN
+    ui.theme_scale = scale
+}

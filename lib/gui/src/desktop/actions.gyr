@@ -1,0 +1,256 @@
+// One command definition for a menu, a context menu, a palette and the
+// keyboard. Make a Bindings per frame and add items wherever they appear.
+use gui
+use gui.layout
+use game.input as keys
+use gui.theme
+use str
+use win
+use win.Key
+
+pub struct Action {
+    pub label: &[u8],
+    pub hint: &[u8],
+    pub command: Command,
+    pub enabled: bool,
+}
+
+pub const ACTIONS_MAX: usize = 128
+pub const BINDINGS_MAX: usize = 256
+
+pub struct Bindings {
+    pairs: [(u32, u32); ..BINDINGS_MAX],
+    pub dropped: usize,
+}
+
+pub const BINDINGS: Bindings = Bindings { pairs: [], dropped: 0 }
+
+pub fn bind(b: &mut Bindings, widget: u32, action: u32) -> bool {
+    if widget == 0 || action == 0 || b.pairs.push((widget, action)).is_none() {
+        b.dropped += 1
+        return false
+    }
+    true
+}
+
+pub fn menu_items(ui: &mut gui.Ui, b: &mut Bindings, actions: &[Action]) {
+    for a in actions {
+        let id = gui.menu_item(ui, a.label, a.hint)
+        if a.enabled { let _ = bind(b, id, a.command.id) } else { gui.with_disabled(ui, true) }
+    }
+}
+
+pub fn activated(ui: &gui.Ui, b: &Bindings) -> Option<u32> {
+    for pair in b.pairs {
+        if gui.clicked(ui, pair.0) { return Some(pair.1) }
+    }
+    None
+}
+
+// Register global commands once per application after opening a window.
+// Native shortcuts accept single letters and digits. Other key bindings
+// still work through route(). Menu events are checked against the current
+// enabled state when accelerators consumes them.
+pub fn application_menu(title: &[u8], actions: &[Action]) {
+    let labels: &[u8] = "abcdefghijklmnopqrstuvwxyz0123456789"
+    for a in actions {
+        if a.command.scope != 0 || a.command.id == 0 || !a.enabled { continue }
+        let k = keys.key_bit(a.command.key) as usize
+        let key = if k < labels.len() { &labels[k..k + 1] } else { &labels[0..0] }
+        win.menu_add(title, a.label, key, a.command.mods, a.command.id)
+    }
+}
+
+fn menu_event(ui: &mut gui.Ui, actions: &[Action]) -> Option<u32> {
+    if ui.tree.has_modal { return None }
+    for i in 0..ui.inp.menu.len() {
+        let id = ui.inp.menu[i]
+        for a in actions {
+            if id == 0 || a.command.id != id || !a.enabled { continue }
+            if a.command.scope != 0 && a.command.scope != gui.focus(ui) { continue }
+            for j in i + 1..ui.inp.menu.len() { ui.inp.menu[j - 1] = ui.inp.menu[j] }
+            let _ = ui.inp.menu.pop()
+            return Some(id)
+        }
+    }
+    None
+}
+
+pub fn accelerators(ui: &mut gui.Ui, b: &mut Bindings, actions: &[Action]) -> Option<u32> {
+    if let Some(id) = menu_event(ui, actions) { return Some(id) }
+    var commands: [Command; ..ACTIONS_MAX] = []
+    for a in actions {
+        if a.enabled && a.command.id != 0 && commands.push(a.command).is_none() { b.dropped += 1 }
+    }
+    route(ui, &commands)
+}
+
+// Case-insensitive ASCII search. Non-ASCII UTF-8 bytes match exactly.
+pub fn matches(label: &[u8], query: &[u8]) -> bool {
+    if query.len() > label.len() { return false }
+    for k in 0..label.len() - query.len() + 1 {
+        if str.eq_ignore_case(&label[k..k + query.len()], query) { return true }
+    }
+    false
+}
+
+pub const ROWS_MAX: usize = 8
+
+pub struct Picker {
+    owner: u32,
+    field: u32,
+    initial: bool,
+    rows: [(u32, u32); ..ROWS_MAX],
+    selected: usize,
+    enter: bool,
+    prior: u32,
+    trigger: u32,
+    anchor: (f32, f32, f32, f32),
+    cancel: u32,
+}
+
+pub const PICKER: Picker = Picker {
+    owner: 0, field: 0, initial: false, rows: [], selected: 0,
+    enter: false, prior: 0, trigger: 0, cancel: 0, anchor: (0.0, 0.0, 0.0, 0.0),
+}
+
+// The owner id is stable across frames, unrelated to the selected label.
+pub fn show_picker(ui: &mut gui.Ui, p: &mut Picker, owner: u32) {
+    p.owner = owner
+    p.prior = gui.focus(ui)
+    p.initial = true
+    p.selected = 0
+    gui.open_popup(ui, owner)
+    ui.changed = true
+}
+
+fn dismiss(ui: &mut gui.Ui, p: &mut Picker) {
+    gui.close_popup(ui, p.owner)
+    gui.set_focus(ui, p.prior)
+    p.owner = 0
+    ui.changed = true
+}
+
+fn start(ui: &mut gui.Ui, p: &mut Picker, owner: u32, title: &[u8], popup: bool) -> bool {
+    p.rows.clear()
+    p.cancel = 0
+    p.enter = false
+    if p.owner != owner { return false }
+    if !gui.is_open(ui, owner) {
+        p.owner = 0
+        return false
+    }
+    if popup {
+        // Anchor to the trigger from the preceding layout.
+        let (x, y, _, h) = p.anchor
+        if !gui.popup_begin(ui, owner, x, y + h) { return false }
+    } else if !gui.modal_begin(ui, owner, title) { return false }
+    gui.push_id(ui, owner)
+    p.field = gui.text_input(ui, "Search")
+    gui.with_size(ui, layout.Size.Fixed((300.0 * ui.tree.scale).min((ui.tree.width - 4.0 * ui.theme.pad).max(ui.theme.row_h))), layout.Size.Fixed(ui.theme.row_h))
+    if p.initial {
+        gui.set_text(ui, p.field, "")
+        gui.set_focus(ui, p.field)
+        p.initial = false
+    }
+    if gui.focus(ui) == p.field && !ui.inp.preedit_on {
+        var nav = [
+            shortcut(1, Key.Up, win.NO_MODS), shortcut(2, Key.Down, win.NO_MODS),
+            shortcut(3, Key.Return, win.NO_MODS), shortcut(4, Key.Escape, win.NO_MODS),
+        ]
+        for k in 0..nav.len() { nav[k].scope = p.field; nav[k].repeat = k < 2 }
+        while let Some(action) = route(ui, &nav) {
+            if action == 1 && p.selected > 0 { p.selected -= 1 }
+            if action == 2 { p.selected += 1 }
+            if action == 3 { p.enter = true }
+            if action == 4 { dismiss(ui, p); break }
+        }
+    }
+    true
+}
+
+fn choice(ui: &mut gui.Ui, p: &mut Picker, ordinal: usize, first: usize, label: &[u8], value: u32) {
+    if ordinal < first || p.rows.len() == ROWS_MAX { return }
+    gui.push_id(ui, value)
+    let id = gui.button(ui, label)
+    gui.with_size(ui, layout.Size.Grow(1.0), layout.Size.Fixed(ui.theme.row_h))
+    if ordinal == p.selected { gui.with_border(ui, theme.accent(&ui.theme), ui.theme.border_w * 2.0) }
+    let _ = p.rows.push((id, value))
+    gui.pop_id(ui)
+}
+
+fn finish_picker(ui: &mut gui.Ui, p: &mut Picker, count: usize, popup: bool) {
+    if count == 0 {
+        gui.label(ui, "No matches")
+    } else if count > ROWS_MAX {
+        gui.labelf(ui, "{} of {}    ↑ ↓", p.selected + 1, count)
+    }
+    p.cancel = gui.button(ui, "Cancel")
+    gui.pop_id(ui)
+    if popup { gui.popup_end(ui) } else { gui.modal_end(ui) }
+}
+
+fn first_row(p: &mut Picker, count: usize) -> usize {
+    if p.selected >= count { p.selected = if count == 0 { 0 } else { count - 1 } }
+    if p.selected >= ROWS_MAX { p.selected + 1 - ROWS_MAX } else { 0 }
+}
+
+pub fn palette(ui: &mut gui.Ui, p: &mut Picker, owner: u32, actions: &[Action]) {
+    p.trigger = 0
+    if !start(ui, p, owner, "Commands", false) { return }
+    var count: usize = 0
+    for a in actions {
+        if a.enabled && matches(a.label, gui.text(ui, p.field)) { count += 1 }
+    }
+    let first = first_row(p, count)
+    var ordinal: usize = 0
+    for a in actions {
+        if !a.enabled || !matches(a.label, gui.text(ui, p.field)) { continue }
+        choice(ui, p, ordinal, first, a.label, a.command.id)
+        ordinal += 1
+    }
+    finish_picker(ui, p, count, false)
+}
+
+// A dropdown with a filtered list. The result is the original option index.
+pub fn searchable(ui: &mut gui.Ui, p: &mut Picker, owner: u32, label: &[u8], items: &[&[u8]]) {
+    gui.push_id(ui, owner)
+    p.trigger = gui.button(ui, label)
+    gui.pop_id(ui)
+    if !start(ui, p, owner, label, true) { return }
+    var count: usize = 0
+    for item in items { if matches(item, gui.text(ui, p.field)) { count += 1 } }
+    let first = first_row(p, count)
+    var ordinal: usize = 0
+    for i in 0..items.len() {
+        if !matches(items[i], gui.text(ui, p.field)) { continue }
+        choice(ui, p, ordinal, first, items[i], i as u32)
+        ordinal += 1
+    }
+    finish_picker(ui, p, count, true)
+}
+
+pub fn picked(ui: &mut gui.Ui, p: &mut Picker, owner: u32) -> Option<u32> {
+    if p.trigger != 0 && gui.clicked(ui, p.trigger) {
+        p.anchor = gui.rect(ui, p.trigger)
+        show_picker(ui, p, owner)
+        ui.changed = true
+        return None
+    }
+    if p.owner != owner { return None }
+    if p.cancel != 0 && gui.clicked(ui, p.cancel) { dismiss(ui, p); return None }
+    if gui.changed(ui, p.field) {
+        p.selected = 0
+        // Search and Enter can arrive in one batch. Never apply a stale row.
+        return None
+    }
+    let hot = p.selected.min(ROWS_MAX - 1)
+    for i in 0..p.rows.len() {
+        if gui.clicked(ui, p.rows[i].0) || (p.enter && i == hot) {
+            let value = p.rows[i].1
+            dismiss(ui, p)
+            return Some(value)
+        }
+    }
+    None
+}

@@ -1,0 +1,28 @@
+// Device diagnostics shared by command-line probes and windowed tests.
+// Escape line breaks so a driver-supplied name stays on a single line.
+use fmt
+use gpu.caps
+
+fn adapter_line(out: &mut [u8; >..], s: &[u8]) {
+    for ch in s {
+        if ch == 0 { break }
+        out.push(if ch < 32 || ch == 127 { b' ' } else { ch })
+    }
+    out.push(b'\n')
+}
+
+// Report what the actual open device selected. A separate compute probe
+// may select a different adapter than presentation to a window.
+pub fn adapter_report(c: &Capabilities, out: &mut [u8; >..]) {
+    let v = c.api_version
+    out.extend(if v != 0 { "Vulkan " } else { "GPU " })
+    let _ = fmt.push(out, "vendor {} device {} driver {} type {} api {}.{}.{} driver-id {}\n",
+        c.vendor_id, c.device_id, c.driver_version, caps.device_type(c),
+        (v >> 22) & 127, (v >> 12) & 1023, v & 4095, c.driver_id)
+    out.extend("GPU adapter ")
+    adapter_line(out, &c.name)
+    out.extend("GPU driver ")
+    adapter_line(out, &c.driver_name)
+    out.extend("GPU info ")
+    adapter_line(out, &c.driver_info)
+}

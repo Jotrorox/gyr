@@ -1,0 +1,25 @@
+use hal.host.Errno
+use os.sys
+use os.watch
+
+// Wait for one activation without polling. Each wait owns its watcher so a
+// losing select arm closes the registration. Arm before the second read to
+// cover a sender arriving between the first read and watch.add.
+pub async fn next(owner: &Instance, out: &mut [u8]) -> Result<usize, Errno> {
+    if let Some(n) = receive(owner, out)? { return Ok(n) }
+    var w = watch.open()?
+    let result = await wait_inbox(owner, &mut w, out)
+    let _ = watch.close(w)
+    result
+}
+
+async fn wait_inbox(owner: &Instance, w: &mut watch.Watcher, out: &mut [u8]) -> Result<usize, Errno> {
+    let id = watch.add(w, &owner.folder[0..owner.len])?
+    var name: [u8; 64] = [0; 64]
+    loop {
+        if let Some(n) = receive(owner, out)? { return Ok(n) }
+        await watch.wait(w)?
+        while let Some(e) = watch.next(w, &mut name)? { let _ = e }
+        if !watch.active(w, id) { return Err(Errno { code: sys.ENOENT }) }
+    }
+}

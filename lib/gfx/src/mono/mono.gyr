@@ -44,7 +44,8 @@ pub fn metrics(f: &Font, px: f32, tab: u32) -> Mono {
     Mono { px: px, cell: adv * k, line: line, ascent: (asc + lead / 2.0).round(), tab: if tab == 0 { 1 } else { tab } }
 }
 
-// A laid-out code point: face 0 (the primary) or 1 (the fallback), its
+// A laid-out code point: face 0 (the primary), 1 (the fallback) or
+// 2 and up (the fallback cascade), its
 // glyph, its first column and how many it takes. A tab's glyph is the
 // primary's space.
 pub struct Cell {
@@ -98,15 +99,7 @@ pub fn next(m: &Mono, a: &Font, b: &Font, s: &[u8], w: &mut Walk) -> Option<Cell
     }
     let cells: u32 = if wide(cp) { 2 } else { 1 }
     w.col += cells
-    var face: u32 = 0
-    var g = font.glyph(a, cp)
-    if g == 0 {
-        let h = font.glyph(b, cp)
-        if h != 0 {
-            face = 1
-            g = h
-        }
-    }
+    let (face, g) = font.face_glyph(a, b, cp)
     Some(Cell { cp: cp, face: face, glyph: g, col: col, cells: cells })
 }
 

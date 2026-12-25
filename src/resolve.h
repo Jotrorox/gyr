@@ -2,6 +2,7 @@
 #define GYR_RESOLVE_H
 
 #include "ast.h"
+#include "desktop.h"
 
 /* Modules and name resolution.
  *
@@ -135,6 +136,7 @@ struct module {
 #define TLS_MAX_CONNECTIONS 64
 #define TLS_DEFAULT_CONNECTIONS 2
 struct project_cfg {
+	struct desktop_app app;     /* [app] for executable resources and desktop bundles */
 	char device[32];             /* [target] device; "" when not given */
 	uint32_t clock;              /* [target] clock in Hz; 0 when not given */
 	uint32_t nclocks;            /* [target.PART] clock overrides */

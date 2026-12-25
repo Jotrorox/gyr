@@ -1,0 +1,60 @@
+// gyr: check --host windows-x86_64
+// Keep the smoke's expectations independent of the driver's mode selector.
+use gpu.vulkan.Presentation
+use gpu.vk
+
+pub fn name(mode: u32) -> &flash [u8] {
+    match mode {
+        vk.VK_PRESENT_MODE_IMMEDIATE_KHR => "IMMEDIATE",
+        vk.VK_PRESENT_MODE_MAILBOX_KHR => "MAILBOX",
+        vk.VK_PRESENT_MODE_FIFO_KHR => "FIFO",
+        _ => "unknown",
+    }
+}
+
+pub fn unsynced(s: &Presentation) -> u32 {
+    if s.mailbox { return vk.VK_PRESENT_MODE_MAILBOX_KHR }
+    if s.immediate { return vk.VK_PRESENT_MODE_IMMEDIATE_KHR }
+    vk.VK_PRESENT_MODE_FIFO_KHR
+}
+
+pub fn valid(on: &Presentation, off: &Presentation, again: &Presentation) -> bool {
+    on.fifo && off.fifo && again.fifo &&
+        on.presents > 0 && off.presents > 0 && again.presents > 0 &&
+        on.generation > 0 && on.generation < off.generation && off.generation < again.generation &&
+        on.mode == vk.VK_PRESENT_MODE_FIFO_KHR && off.mode == unsynced(off) &&
+        again.mode == vk.VK_PRESENT_MODE_FIFO_KHR
+}
+
+// Only the CPU device class has the software exception. Preserve the
+// existing high-refresh cutoff for all hardware and virtual adapters.
+pub fn timed(device_type: u32, on: u64) -> bool { device_type != 4 && on <= 240 }
+
+#[test]
+fn software_present_modes_require_actual_transitions() {
+    let a = Presentation { mode: 2, generation: 1, presents: 60, fifo: true, immediate: true, mailbox: true }
+    let b = Presentation { mode: 1, generation: 2, ..a }
+    let c = Presentation { generation: 3, ..a }
+    assert(valid(&a, &b, &c))
+    assert(!valid(&a, &Presentation { mode: 0, ..b }, &c))
+    assert(!valid(&a, &Presentation { mode: 2, ..b }, &c))
+    assert(!valid(&a, &Presentation { generation: 1, ..b }, &c))
+    assert(!valid(&a, &Presentation { presents: 0, ..b }, &c))
+    assert(!valid(&a, &b, &Presentation { mode: 1, ..c }))
+    assert(!valid(&a, &b, &Presentation { generation: 2, ..c }))
+    let immediate = Presentation { mode: 0, mailbox: false, ..b }
+    assert(valid(&a, &immediate, &c))
+    let fallback = Presentation { mode: 2, immediate: false, ..immediate }
+    assert(valid(&a, &fallback, &c))
+    assert(!valid(&a, &Presentation { fifo: false, ..fallback }, &c))
+}
+
+#[test]
+fn only_cpu_bypasses_the_existing_display_rate_assertions() {
+    assert(!timed(4, 96))
+    for kind in 0..4 {
+        assert(timed(kind as u32, 96))
+        assert(timed(kind as u32, 240))
+        assert(!timed(kind as u32, 241))
+    }
+}

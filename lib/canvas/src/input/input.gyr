@@ -153,7 +153,7 @@ pub fn feed(i: &mut Input, e: Event) {
         }
         // an input method's marked text: the keys' text is what was
         // committed, so a preedit is kept as an event of its own
-        Event.Preedit { .. } | Event.Menu(_) | Event.DropFile(_) => {}
+        Event.Access(_) | Event.Launch | Event.AppearanceChanged | Event.Preedit { .. } | Event.Menu(_) | Event.DropFile(_) => {}
     }
     let _ = win.push(&mut i.events, e)
 }

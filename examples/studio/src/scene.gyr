@@ -1,0 +1,144 @@
+// The document omits transient widget state, theme, selection and status.
+// Decode and validate the entire replacement before changing the live scene.
+use encoding.json
+use gui.Color
+use os.file
+use str
+use win
+
+const SCENE_MAX: usize = 16384
+
+struct Scene {
+    version: u32,
+    title: [u8; ..64],
+    notes: [u8; ..1024],
+    shape: u32,
+    fill: u32,
+    grid: bool,
+    count: f32,
+    size: f32,
+    x: f32,
+    y: f32,
+    rotation: f32,
+    tint: Color,
+    backlog: [u32; ..6],
+    done: [u32; ..6],
+}
+
+fn snapshot(st: &Studio) -> Scene {
+    var s = Scene {
+        version: 1, title: st.title_buf, notes: st.notes,
+        shape: st.shape_kind, fill: st.fill_mode, grid: st.show_grid,
+        count: st.count, size: st.size, x: st.offset_x, y: st.offset_y,
+        rotation: st.rotation, tint: st.tint, backlog: [], done: [],
+    }
+    for i in 0..st.backlog_len { let _ = s.backlog.push(st.backlog[i]) }
+    for i in 0..st.done_len { let _ = s.done.push(st.done[i]) }
+    s
+}
+
+fn valid_scene(s: &Scene) -> bool {
+    if s.version != 1 || s.shape > 2 || s.fill > 2 { return false }
+    if !(s.count >= 1.0 && s.count <= 24.0 && s.size >= 10.0 && s.size <= 90.0) { return false }
+    if !(s.x >= -200.0 && s.x <= 200.0 && s.y >= -200.0 && s.y <= 200.0 && s.rotation >= 0.0 && s.rotation <= 360.0) { return false }
+    for v in [s.tint.r, s.tint.g, s.tint.b, s.tint.a] {
+        if !(v >= 0.0 && v <= 1.0) { return false }
+    }
+    if s.backlog.len() + s.done.len() != CARDS as usize { return false }
+    var seen: [bool; 7] = [false; 7]
+    for i in 0..CARDS as usize {
+        let c = if i < s.backlog.len() { s.backlog[i] } else { s.done[i - s.backlog.len()] }
+        if c < 1 || c > CARDS || seen[c as usize] { return false }
+        seen[c as usize] = true
+    }
+    true
+}
+
+fn save_scene(st: &mut Studio, path: &[u8]) -> bool {
+    var buf: [u8; SCENE_MAX] = [0; SCENE_MAX]
+    let scene = snapshot(st)
+    let n = json.to_text(&scene, &mut buf).unwrap_or(0)
+    if n == 0 || !valid_scene(&scene) || file.write_atomic(path, &buf[0..n]).is_err() {
+        set_status_prefixed(st, "Cannot save scene to ", path)
+        return false
+    }
+    set_status_prefixed(st, "Saved ", path)
+    st.dirty_doc = false
+    true
+}
+
+fn read_scene(path: &[u8]) -> Option<Scene> {
+    var f = match file.open(path) { Ok(f) => f, Err(_) => return None }
+    var buf: [u8; SCENE_MAX + 1] = [0; SCENE_MAX + 1]
+    let n = file.read_all(&mut f, &mut buf).unwrap_or(0)
+    let _ = file.close(f)
+    if n == 0 || n > SCENE_MAX { return None }
+    var nodes: [json.Node; 96] = [json.NODE; 96]
+    let scene = match json.from_text<Scene>(&buf[0..n], &mut nodes) {
+        Ok(s) => s,
+        Err(_) => return None,
+    }
+    if valid_scene(&scene) { Some(scene) } else { None }
+}
+
+fn open_scene(st: &mut Studio, path: &[u8]) -> bool {
+    let s = match read_scene(path) {
+        Some(s) => s,
+        None => {
+            set_status_prefixed(st, "Cannot read scene from ", path)
+            return false
+        }
+    }
+    if !may_replace(st) { return false }
+    st.title_buf = s.title
+    st.notes = s.notes
+    st.shape_kind = s.shape
+    st.fill_mode = s.fill
+    st.show_grid = s.grid
+    st.count = s.count
+    st.size = s.size
+    st.offset_x = s.x
+    st.offset_y = s.y
+    st.rotation = s.rotation
+    st.tint = s.tint
+    st.backlog_len = s.backlog.len()
+    st.done_len = s.done.len()
+    for i, card in s.backlog { st.backlog[i] = card }
+    for i, card in s.done { st.done[i] = card }
+    st.dirty_doc = false
+    set_status_prefixed(st, "Opened ", path)
+    true
+}
+
+fn may_replace(st: &mut Studio) -> bool {
+    if !st.dirty_doc { return true }
+    match win.ask("Unsaved changes", "Save changes to the current scene?", "Save", "Discard") {
+        win.Answer.Primary => do_save_file(st),
+        win.Answer.Secondary => true,
+        _ => false,
+    }
+}
+
+// Exercise the same paths used by menu commands without opening a window.
+fn scene_checks(path: &[u8]) {
+    var s = empty_studio(false)
+    copy_into(&mut s.title_buf, "München 🍒")
+    for b in "line one\nline two" { let _ = s.notes.push(b) }
+    s.count = 13.0
+    s.offset_y = -32.25
+    s.fill_mode = 1
+    move_card(&mut s, 2, true)
+    assert(s.dirty_doc && save_scene(&mut s, path) && !s.dirty_doc)
+    var other = empty_studio(true)
+    assert(open_scene(&mut other, path))
+    assert(other.dark && str.eq(&s.title_buf, &other.title_buf) && str.eq(&s.notes, &other.notes))
+    assert(other.count == 13.0 && other.fill_mode == 1 && other.offset_y == -32.25)
+    assert(other.done_len == 3 && other.done[2] == 2)
+    var bad = snapshot(&other)
+    bad.done[0] = bad.backlog[0]
+    assert(!valid_scene(&bad))
+    other.dirty_doc = true
+    file.write_all(path, "{").unwrap()
+    assert(!open_scene(&mut other, path) && other.count == 13.0 && other.dirty_doc)
+    assert(!save_scene(&mut other, "") && other.dirty_doc)
+}

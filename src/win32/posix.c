@@ -357,6 +357,12 @@ static int file_id(const char *path, BY_HANDLE_FILE_INFORMATION *fi)
 	return ok ? 0 : -1;
 }
 
+int gyr_is_reparse_point(const char *path)
+{
+	DWORD flags = GetFileAttributesA(path);
+	return flags != INVALID_FILE_ATTRIBUTES && (flags & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
 int gyr_same_file(const char *a, const char *b)
 {
 	BY_HANDLE_FILE_INFORMATION x, y;

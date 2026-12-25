@@ -1,0 +1,308 @@
+// Canonical DBusMenu v3. Wire IDs stay stable as applications add rows:
+// zero is the root, then the reserved group range, then command rows.
+// In particular an application's full u32 command never becomes a D-Bus ID.
+use win.atspi as db
+use win.sdl
+use str
+
+const MENU_FIRST: i32 = MENU_GROUPS_MAX as i32 + 1
+const LABEL: u32 = 1
+const TYPE: u32 = 2
+const ENABLED: u32 = 4
+const VISIBLE: u32 = 8
+const CHILDREN: u32 = 16
+const SHORTCUT: u32 = 32
+const ALL_PROPERTIES: u32 = 63
+
+fn menu_known(id: i32) -> bool {
+    id >= 0 && (id <= APP_GROUPS.len() as i32 || (id >= MENU_FIRST && id - MENU_FIRST < APP_ROWS.len() as i32))
+}
+
+fn menu_attribute(name: &[u8]) -> u32 {
+    if str.eq(name, "label") { return LABEL }
+    if str.eq(name, "type") { return TYPE }
+    if str.eq(name, "enabled") { return ENABLED }
+    if str.eq(name, "visible") { return VISIBLE }
+    if str.eq(name, "children-display") { return CHILDREN }
+    if str.eq(name, "shortcut") { return SHORTCUT }
+    0
+}
+
+fn menu_filter(msg: usize, args: &mut db.Iter) -> u32 {
+    var names = db.child(args)
+    if !db.more(&names) { return ALL_PROPERTIES }
+    var mask: u32 = 0
+    while db.more(&names) { mask |= menu_attribute(db.bytes(&msg, db.take(&mut names, b's'))) }
+    mask
+}
+
+fn menu_text(out: &mut db.Iter, text: &[u8]) {
+    var v = db.begin(out, b'v', "s\0")
+    db.string(&mut v, text)
+    db.end(out, &mut v)
+}
+
+fn menu_label(out: &mut db.Iter, label: &[u8]) {
+    // A single underscore denotes a mnemonic on the wire. The public
+    // menu API takes literal strings.
+    var escaped: [u8; >..] = []
+    for c in label {
+        if c == b'_' { escaped.push(c) }
+        escaped.push(c)
+    }
+    menu_text(out, &escaped)
+}
+
+fn menu_shortcut(out: &mut db.Iter, row: &MenuEntry) {
+    var v = db.begin(out, b'v', "aas\0")
+    var choices = db.begin(&mut v, b'a', "as\0")
+    var keys = db.begin(&mut choices, b'a', "s\0")
+    if row.mods.cmd || row.mods.ctrl { db.string(&mut keys, "Control") }
+    if row.mods.alt { db.string(&mut keys, "Alt") }
+    if row.mods.shift || (row.key >= b'A' && row.key <= b'Z') { db.string(&mut keys, "Shift") }
+    let key = [str.upper(row.key)]
+    let name: &[u8] = match row.key {
+        b' ' => "space", b'-' => "minus", b'+' => "plus", b'=' => "equal",
+        b'/' => "slash", b'\\' => "backslash", b'[' => "bracketleft", b']' => "bracketright",
+        b',' => "comma", b'.' => "period", b';' => "semicolon", b'`' => "grave",
+        _ => "",
+    }
+    if name.len() == 0 { db.string(&mut keys, &key) } else { db.string(&mut keys, name) }
+    db.end(&mut choices, &mut keys)
+    db.end(&mut v, &mut choices)
+    db.end(out, &mut v)
+}
+
+fn menu_has(id: i32, attr: u32) -> bool {
+    if attr == 0 { return false }
+    if attr == SHORTCUT { return id >= MENU_FIRST && APP_ROWS[(id - MENU_FIRST) as usize].shortcut.len() > 0 }
+    if attr == CHILDREN { return id < MENU_FIRST }
+    if attr == LABEL { return id != 0 && (id < MENU_FIRST || !APP_ROWS[(id - MENU_FIRST) as usize].separator) }
+    true
+}
+
+fn menu_value(out: &mut db.Iter, id: i32, attr: u32) {
+    if attr == CHILDREN { menu_text(out, "submenu"); return }
+    if attr == TYPE {
+        let sep = id >= MENU_FIRST && APP_ROWS[(id - MENU_FIRST) as usize].separator
+        menu_text(out, if sep { "separator" } else { "standard" })
+    } else if attr == ENABLED || attr == VISIBLE {
+        var v = db.begin(out, b'v', "b\0")
+        db.boolean(&mut v, true)
+        db.end(out, &mut v)
+    } else if attr == SHORTCUT {
+        menu_shortcut(out, &APP_ROWS[(id - MENU_FIRST) as usize])
+    } else if id >= MENU_FIRST {
+        menu_label(out, &APP_ROWS[(id - MENU_FIRST) as usize].title)
+    } else {
+        menu_label(out, &APP_GROUPS[(id - 1) as usize])
+    }
+}
+
+fn menu_attributes(out: &mut db.Iter, id: i32, mask: u32) {
+    var dict = db.begin(out, b'a', "{sv}\0")
+    var names = str.split("label type enabled visible children-display shortcut", b' ')
+    while let Some(name) = str.next(&mut names) {
+        let attr = menu_attribute(name)
+        if mask & attr == 0 || !menu_has(id, attr) { continue }
+        var entry = db.begin(&mut dict, b'e', "")
+        db.string(&mut entry, name)
+        menu_value(&mut entry, id, attr)
+        db.end(&mut dict, &mut entry)
+    }
+    db.end(out, &mut dict)
+}
+
+fn menu_leaf(out: &mut db.Iter, id: i32, mask: u32) {
+    var leaf = db.begin(out, b'r', "")
+    db.int(&mut leaf, id)
+    menu_attributes(&mut leaf, id, mask)
+    var empty = db.begin(&mut leaf, b'a', "v\0")
+    db.end(&mut leaf, &mut empty)
+    db.end(out, &mut leaf)
+}
+
+fn menu_group_layout(out: &mut db.Iter, id: i32, mask: u32, rows: bool) {
+    if !rows { menu_leaf(out, id, mask); return }
+    var group = db.begin(out, b'r', "")
+    db.int(&mut group, id)
+    menu_attributes(&mut group, id, mask)
+    var children = db.begin(&mut group, b'a', "v\0")
+    for i in 0..APP_ROWS.len() {
+        if APP_ROWS[i].group != (id - 1) as usize { continue }
+        var node = db.begin(&mut children, b'v', "(ia{sv}av)\0")
+        menu_leaf(&mut node, MENU_FIRST + i as i32, mask)
+        db.end(&mut children, &mut node)
+    }
+    db.end(&mut group, &mut children)
+    db.end(out, &mut group)
+}
+
+fn menu_layout(out: &mut db.Iter, id: i32, depth: i32, mask: u32) {
+    db.uint(out, APP_ROWS.len() as u32)
+    if depth == 0 || id >= MENU_FIRST { menu_leaf(out, id, mask); return }
+    if id > 0 { menu_group_layout(out, id, mask, true); return }
+    var root = db.begin(out, b'r', "")
+    db.int(&mut root, 0)
+    menu_attributes(&mut root, 0, mask)
+    var groups = db.begin(&mut root, b'a', "v\0")
+    for i in 0..APP_GROUPS.len() {
+        var node = db.begin(&mut groups, b'v', "(ia{sv}av)\0")
+        menu_group_layout(&mut node, i as i32 + 1, mask, depth != 1)
+        db.end(&mut groups, &mut node)
+    }
+    db.end(&mut root, &mut groups)
+    db.end(out, &mut root)
+}
+
+fn menu_properties(out: &mut db.Iter, id: i32, mask: u32) {
+    if !menu_known(id) { return }
+    var item = db.begin(out, b'r', "")
+    db.int(&mut item, id)
+    menu_attributes(&mut item, id, mask)
+    db.end(out, &mut item)
+}
+
+fn menu_group_properties(msg: usize, args: &mut db.Iter, out: &mut db.Iter) {
+    var ids = db.child(args)
+    let mask = menu_filter(msg, args)
+    var list = db.begin(out, b'a', "(ia{sv})\0")
+    if db.more(&ids) {
+        while db.more(&ids) { menu_properties(&mut list, db.take(&mut ids, b'i') as i32, mask) }
+    } else {
+        for i in 0..APP_GROUPS.len() + 1 { menu_properties(&mut list, i as i32, mask) }
+        for i in 0..APP_ROWS.len() { menu_properties(&mut list, MENU_FIRST + i as i32, mask) }
+    }
+    db.end(out, &mut list)
+}
+
+fn menu_event(s: usize, id: i32, event: &[u8]) -> bool {
+    if !menu_known(id) { return false }
+    if !str.eq(event, "clicked") { return true }
+    if id < MENU_FIRST || !EXPORTS[s].ready { return false }
+    let row = &APP_ROWS[(id - MENU_FIRST) as usize]
+    if row.separator { return false }
+    push(&mut SLOTS[s].q, Event.Menu(row.command))
+    sdl.notify_waiters()
+    true
+}
+
+fn menu_group_events(s: usize, msg: usize, args: &mut db.Iter, out: &mut db.Iter, show: bool) {
+    var list = db.child(args)
+    if show {
+        var unchanged = db.begin(out, b'a', "i\0")
+        db.end(out, &mut unchanged)
+    }
+    var errors = db.begin(out, b'a', "i\0")
+    while db.more(&list) {
+        if show {
+            let id = db.take(&mut list, b'i') as i32
+            if !menu_known(id) { db.int(&mut errors, id) }
+        } else {
+            var item = db.child(&mut list)
+            let id = db.take(&mut item, b'i') as i32
+            if !menu_event(s, id, db.bytes(&msg, db.take(&mut item, b's'))) { db.int(&mut errors, id) }
+        }
+    }
+    db.end(out, &mut errors)
+}
+
+fn menu_property(name: &[u8], out: &mut db.Iter) -> bool {
+    if str.eq(name, "Version") {
+        var v = db.begin(out, b'v', "u\0")
+        db.uint(&mut v, 3)
+        db.end(out, &mut v)
+    } else if str.eq(name, "TextDirection") {
+        menu_text(out, "ltr")
+    } else if str.eq(name, "Status") {
+        menu_text(out, "normal")
+    } else if str.eq(name, "IconThemePath") {
+        var v = db.begin(out, b'v', "as\0")
+        var empty = db.begin(&mut v, b'a', "s\0")
+        db.end(&mut v, &mut empty)
+        db.end(out, &mut v)
+    } else { return false }
+    true
+}
+
+fn menu_request(msg: usize, out: &mut db.Iter) -> bool {
+    let path = db.bytes(&msg, db.dbus_message_get_path(msg))
+    let s = match menu_destination(path) { Some(i) => i, None => return false }
+    let iface = db.bytes(&msg, db.dbus_message_get_interface(msg))
+    let method = db.bytes(&msg, db.dbus_message_get_member(msg))
+    let sig = db.bytes(&msg, db.dbus_message_get_signature(msg))
+    var args = db.read(msg)
+    if str.eq(iface, "org.freedesktop.DBus.Introspectable") && str.eq(method, "Introspect") && sig.len() == 0 {
+        menu_introspect(out)
+        return true
+    }
+    if str.eq(iface, "org.freedesktop.DBus.Properties") {
+        if str.eq(method, "Get") && str.eq(sig, "ss") && str.eq(db.bytes(&msg, db.take(&mut args, b's')), MENU_IFACE) {
+            return menu_property(db.bytes(&msg, db.take(&mut args, b's')), out)
+        }
+        if !str.eq(method, "GetAll") || !str.eq(sig, "s") || !str.eq(db.bytes(&msg, db.take(&mut args, b's')), MENU_IFACE) { return false }
+        var all = db.begin(out, b'a', "{sv}\0")
+        var names = str.split("Version TextDirection Status IconThemePath", b' ')
+        while let Some(name) = str.next(&mut names) {
+            var entry = db.begin(&mut all, b'e', "")
+            db.string(&mut entry, name)
+            let _ = menu_property(name, &mut entry)
+            db.end(&mut all, &mut entry)
+        }
+        db.end(out, &mut all)
+        return true
+    }
+    if !str.eq(iface, MENU_IFACE) { return false }
+    if str.eq(method, "GetLayout") && str.eq(sig, "iias") {
+        let id = db.take(&mut args, b'i') as i32
+        let depth = db.take(&mut args, b'i') as i32
+        if !menu_known(id) || depth < -1 { return false }
+        menu_layout(out, id, depth, menu_filter(msg, &mut args))
+    } else if str.eq(method, "GetGroupProperties") && str.eq(sig, "aias") {
+        menu_group_properties(msg, &mut args, out)
+    } else if str.eq(method, "GetProperty") && str.eq(sig, "is") {
+        let id = db.take(&mut args, b'i') as i32
+        let attr = menu_attribute(db.bytes(&msg, db.take(&mut args, b's')))
+        if !menu_known(id) || !menu_has(id, attr) { return false }
+        menu_value(out, id, attr)
+    } else if str.eq(method, "AboutToShow") && str.eq(sig, "i") {
+        if !menu_known(db.take(&mut args, b'i') as i32) { return false }
+        db.boolean(out, false)
+    } else if str.eq(method, "AboutToShowGroup") && str.eq(sig, "ai") {
+        menu_group_events(s, msg, &mut args, out, true)
+    } else if str.eq(method, "Event") && str.eq(sig, "isvu") {
+        let id = db.take(&mut args, b'i') as i32
+        return menu_event(s, id, db.bytes(&msg, db.take(&mut args, b's')))
+    } else if str.eq(method, "EventGroup") && str.eq(sig, "a(isvu)") {
+        menu_group_events(s, msg, &mut args, out, false)
+    } else { return false }
+    true
+}
+
+fn menu_reply(msg: usize) {
+    let response = db.dbus_message_new_method_return(msg)
+    if response == 0 { return }
+    var out = db.append(response)
+    let ok = menu_request(msg, &mut out)
+    if db.dbus_message_get_no_reply(msg) != 0 {
+        db.dbus_message_unref(response)
+    } else if ok {
+        db.send(MENU_BUS, response)
+    } else {
+        db.dbus_message_unref(response)
+        db.send(MENU_BUS, db.dbus_message_new_error(msg, &"org.freedesktop.DBus.Error.InvalidArgs\0"[0], &"Unsupported menu request\0"[0]))
+    }
+}
+
+fn menu_introspect(out: &mut db.Iter) {
+    var xml: [u8; >..] = []
+    xml.extend("<node><interface name='org.freedesktop.DBus.Introspectable'><method name='Introspect'><arg type='s' direction='out'/></method></interface>")
+    xml.extend("<interface name='org.freedesktop.DBus.Properties'><method name='Get'><arg type='s'/><arg type='s'/><arg type='v' direction='out'/></method><method name='GetAll'><arg type='s'/><arg type='a{sv}' direction='out'/></method></interface>")
+    xml.extend("<interface name='com.canonical.dbusmenu'><property name='Version' type='u' access='read'/><property name='TextDirection' type='s' access='read'/><property name='Status' type='s' access='read'/><property name='IconThemePath' type='as' access='read'/>")
+    xml.extend("<method name='GetLayout'><arg type='i'/><arg type='i'/><arg type='as'/><arg direction='out' type='u'/><arg direction='out' type='(ia{sv}av)'/></method>")
+    xml.extend("<method name='GetGroupProperties'><arg type='ai'/><arg type='as'/><arg direction='out' type='a(ia{sv})'/></method><method name='GetProperty'><arg type='i'/><arg type='s'/><arg direction='out' type='v'/></method>")
+    xml.extend("<method name='AboutToShow'><arg type='i'/><arg direction='out' type='b'/></method><method name='AboutToShowGroup'><arg type='ai'/><arg direction='out' type='ai'/><arg direction='out' type='ai'/></method>")
+    xml.extend("<method name='Event'><arg type='i'/><arg type='s'/><arg type='v'/><arg type='u'/></method><method name='EventGroup'><arg type='a(isvu)'/><arg direction='out' type='ai'/></method>")
+    xml.extend("<signal name='LayoutUpdated'><arg type='u'/><arg type='i'/></signal><signal name='ItemsPropertiesUpdated'><arg type='a(ia{sv})'/><arg type='a(ias)'/></signal><signal name='ItemActivationRequested'><arg type='i'/><arg type='u'/></signal></interface></node>")
+    db.string(out, &xml)
+}

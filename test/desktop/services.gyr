@@ -1,0 +1,120 @@
+// gyr: check --host macos-aarch64
+// A second process hands binary activations to the primary. No windows,
+// external applications or real user data are needed.
+use hal.timer
+use os.clock
+use os.dir
+use os.env
+use os.file
+use os.instance
+use os.path
+use os.process
+use os.temp
+use str
+use win
+
+fn secondary(folder: &[u8]) {
+    match instance.acquire(folder).unwrap() {
+        Some(unexpected) => {
+            instance.close(unexpected).unwrap()
+            assert(false)
+        }
+        None => {}
+    }
+    clock.sleep(50.ms())
+    instance.send(folder, "hello\0world").unwrap()
+    instance.send(folder, "again").unwrap()
+}
+
+async fn primary(folder: &[u8]) {
+    let owner = instance.acquire(folder).unwrap().unwrap()
+    var buf: [u8; instance.MESSAGE_MAX] = [0; instance.MESSAGE_MAX]
+    assert(instance.receive(&owner, &mut buf).unwrap().is_none())
+    let idle: bool = select {
+        _ = instance.next(&owner, &mut buf) => false,
+        _ = timer.after(10.ms()) => true,
+    }
+    assert(idle)
+    var exe: [u8; >..] = []
+    let _ = path.exe_path(&mut exe).unwrap()
+    var c = process.command(&exe)
+    process.arg(&mut c, folder)
+    let child = process.start(&c).unwrap()
+    assert((await instance.next(&owner, &mut buf[0..2])).unwrap() == 11)
+    let status = process.wait(child).unwrap()
+    assert(process.success(&status))
+    assert(buf[0] == 0 && buf[1] == 0)
+    let n = instance.receive(&owner, &mut buf).unwrap().unwrap()
+    assert(str.eq(&buf[0..n], "hello\0world"))
+    instance.close(owner).unwrap()
+    let next = instance.acquire(folder).unwrap().unwrap()
+    let k = instance.receive(&next, &mut buf).unwrap().unwrap()
+    assert(str.eq(&buf[0..k], "again"))
+    assert(instance.receive(&next, &mut buf).unwrap().is_none())
+    var big: [u8; instance.MESSAGE_MAX + 1] = [0; instance.MESSAGE_MAX + 1]
+    assert(instance.send(folder, &big).is_err())
+    var inbox: [u8; >..] = []
+    path.join(&mut inbox, folder, ".gyr-inbox")
+    file.write_all(&inbox, "bad").unwrap()
+    assert(instance.receive(&next, &mut buf).is_err())
+    assert(instance.send(folder, "new").is_err())
+    instance.close(next).unwrap()
+}
+
+async fn main() {
+    if env.count() == 2 {
+        var folder: [u8; >..] = []
+        let _ = env.arg_to(1, &mut folder).unwrap()
+        secondary(&folder)
+        return
+    }
+    var base: [u8; >..] = []
+    temp.create_dir("gyr-instance-", &mut base).unwrap()
+    await primary(&base)
+    var saved: [u8; >..] = []
+    path.join(&mut saved, &base, "placement.json")
+    var bounds = win.placement(980, 600)
+    bounds.positioned = true
+    bounds.maximized = true
+    bounds.x = -881
+    assert(win.save_placement(&saved, &bounds))
+    let copy = win.load_placement(&saved).unwrap()
+    assert(copy.width == 980 && copy.height == 600 && copy.positioned && copy.x == -881 && copy.maximized)
+    file.write_all(&saved, "{").unwrap()
+    assert(win.load_placement(&saved).is_none())
+    bounds.width = 0
+    assert(win.save_placement(&saved, &bounds) && win.load_placement(&saved).is_none())
+    dir.remove_all(&base).unwrap()
+
+    // Per-process overrides test XDG fallback and the other hosts'
+    // default locations without depending on a configured account.
+    env.set("HOME", "/gyr-home").unwrap()
+    env.set("APPDATA", "C:/gyr-roam").unwrap()
+    env.set("LOCALAPPDATA", "C:/gyr-local").unwrap()
+    env.set("XDG_CONFIG_HOME", "relative").unwrap()
+    env.set("XDG_DATA_HOME", "/gyr-data").unwrap()
+    env.set("XDG_CACHE_HOME", "/gyr-cache").unwrap()
+    var config: [u8; >..] = []
+    assert(path.config_dir(&mut config, "../bad").is_none())
+    assert(path.config_dir(&mut config, "..").is_none())
+    assert(path.config_dir(&mut config, "").is_none() && config.len() == 0)
+    var data: [u8; >..] = []
+    var cache: [u8; >..] = []
+    let app = "org.gyr.Example"
+    assert(path.config_dir(&mut config, app).unwrap() == config.len())
+    assert(path.data_dir(&mut data, app).unwrap() == data.len())
+    assert(path.cache_dir(&mut cache, app).unwrap() == cache.len())
+    if str.starts_with(&config, "C:/") {
+        assert(str.eq(&config, "C:/gyr-roam/org.gyr.Example"))
+        assert(str.eq(&data, "C:/gyr-local/org.gyr.Example"))
+        assert(str.eq(&cache, "C:/gyr-local/org.gyr.Example/Cache"))
+    } else if str.starts_with(&config, "/gyr-home/Library/") {
+        assert(str.eq(&config, "/gyr-home/Library/Preferences/org.gyr.Example"))
+        assert(str.eq(&data, "/gyr-home/Library/Application Support/org.gyr.Example"))
+        assert(str.eq(&cache, "/gyr-home/Library/Caches/org.gyr.Example"))
+    } else {
+        assert(str.eq(&config, "/gyr-home/.config/org.gyr.Example"))
+        assert(str.eq(&data, "/gyr-data/org.gyr.Example"))
+        assert(str.eq(&cache, "/gyr-cache/org.gyr.Example"))
+    }
+}

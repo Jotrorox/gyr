@@ -2314,111 +2314,6 @@ static const char *host_image_kind(const struct host_manifest *hm, const struct 
  * directory, or -o), the listing with --asm, a line for the file. */
 static int prof_config(const struct opts *o, struct program *p);
 
-/* Host bundles contain only regular files in the project's assets/
- * tree. Never follow links, overwrite a directory or copy the output
- * back into itself. Keep recursion and path growth explicitly bounded. */
-#define BUNDLE_DEPTH_MAX 32
-#define BUNDLE_PATH_MAX 4096
-
-static int bundle_copy(const char *src, const char *dst, const char *output, unsigned depth)
-{
-	struct stat st;
-	if (depth > BUNDLE_DEPTH_MAX) {
-		error_plain("bundle: BUNDLE_DEPTH_MAX = %d exceeded at '%s'", BUNDLE_DEPTH_MAX, src);
-		return -1;
-	}
-	if (lstat(src, &st) != 0) {
-		if (!depth && errno == ENOENT)
-			return 0;
-		goto fail;
-	}
-	if (S_ISDIR(st.st_mode)) {
-		char *resolved = realpath(src, NULL);
-		if (!resolved)
-			goto fail;
-		int inside = !strcmp(resolved, output);
-		free(resolved);
-		if (inside) {
-			error_plain("bundle: output directory inside assets");
-			return -1;
-		}
-		if (mkdir(dst, 0755) != 0)
-			goto fail;
-		DIR *dir = opendir(src);
-		if (!dir)
-			goto fail;
-		int bad = 0;
-		while (!bad) {
-			errno = 0;
-			struct dirent *e = readdir(dir);
-			if (!e) {
-				if (errno) {
-					error_plain("bundle: cannot read '%s': %s", src, strerror(errno));
-					bad = -1;
-				}
-				break;
-			}
-			if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-				continue;
-			char in[BUNDLE_PATH_MAX], out[BUNDLE_PATH_MAX];
-			if (snprintf(in, sizeof in, "%s/%s", src, e->d_name) >= BUNDLE_PATH_MAX ||
-			    snprintf(out, sizeof out, "%s/%s", dst, e->d_name) >= BUNDLE_PATH_MAX) {
-				error_plain("bundle: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
-				bad = -1;
-				break;
-			}
-			bad = bundle_copy(in, out, output, depth + 1);
-		}
-		closedir(dir);
-		return bad;
-	}
-	if (!S_ISREG(st.st_mode) || !depth) {
-		error_plain("bundle: expected an assets directory containing only regular files and directories: '%s'", src);
-		return -1;
-	}
-	FILE *in = fopen(src, "rb");
-	if (!in)
-		goto fail;
-	FILE *out = fopen(dst, "wbx");
-	if (!out) {
-		fclose(in);
-		goto fail;
-	}
-	unsigned char buf[8192];
-	size_t n;
-	while ((n = fread(buf, 1, sizeof buf, in)) && fwrite(buf, 1, n, out) == n)
-		;
-	int bad = n != 0 || ferror(in);
-	fclose(in);
-	if (!fclose(out) && !bad)
-		return 0;
-fail:
-	error_plain("bundle: cannot copy '%s' to '%s': %s", src, dst, strerror(errno));
-	return -1;
-}
-
-static int bundle_assets(const struct opts *o, const char *dir)
-{
-	char src[BUNDLE_PATH_MAX], dst[BUNDLE_PATH_MAX];
-	if (snprintf(src, sizeof src, "%s/assets", o->project) >= BUNDLE_PATH_MAX ||
-	    snprintf(dst, sizeof dst, "%s/assets", dir) >= BUNDLE_PATH_MAX) {
-		error_plain("bundle: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
-		return -1;
-	}
-	if (mkdir(dir, 0755)) {
-		error_plain("bundle: cannot create new directory '%s': %s", dir, strerror(errno));
-		return -1;
-	}
-	char *output = realpath(dir, NULL);
-	if (!output) {
-		error_plain("bundle: cannot resolve '%s': %s", dir, strerror(errno));
-		return -1;
-	}
-	int rc = bundle_copy(src, dst, output, 0);
-	free(output);
-	return rc;
-}
-
 /* ---- the image cache (docs/toolchain.md, "Incremental compilation cache") ---- */
 
 /* The key of the executable build_host() writes at path. The front end has
@@ -2575,14 +2470,9 @@ static int build_host(const struct opts *o, struct program *p)
 	if (!o->output)   /* an executable has no suffix (Windows's: .exe) */
 		host_exe_suffix(p->host_mf, path);
 	char bundle[BUNDLE_PATH_MAX];
-	if (o->bundle) {
-		if (snprintf(bundle, sizeof bundle, "%s%s", o->output ? o->output : path,
-			     o->output ? "" : ".dist") >= BUNDLE_PATH_MAX) {
-			error_plain("bundle: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
-			return 1;
-		}
-		snprintf(path, sizeof path, "%s/game%s", bundle, p->host_mf->image == HOST_IMAGE_PE64 ? ".exe" : "");
-	}
+	const struct desktop_app *app = &p->cfg.app;
+	if (o->bundle && desktop_bundle_paths(app, p->host_mf, o->output, bundle, path, sizeof path) != 0)
+		return 1;
 	if (o->prof_image && prof_config(o, p) != 0)   /* docs/prof.md §1.1 */
 		return 1;
 	if (host_image(o, p, &hb, path, &kind) == 0) {
@@ -2595,16 +2485,18 @@ static int build_host(const struct opts *o, struct program *p)
 		}
 		if (!o->asm_ || o->output) {
 			if (o->bundle)
-				bad = bundle_assets(o, bundle) != 0;
+				bad = desktop_bundle(app, hm, o->project, bundle) != 0;
 			if (!bad)
 				bad = host_write(&hb, hm, path) != 0;
+			if (!bad && o->bundle && app->name[0] && hm->image == HOST_IMAGE_MACHO64)
+				bad = desktop_sign(bundle) != 0;
 			if (!bad)
 				printf("%s: %s %s, %zu bytes\n", o->printers && strrchr(path, '/') ? strrchr(path, '/') + 1 : path,
 				       hm->name, kind, hb.size);   /* gyr debug's: its name */
 			/* --debug: a Mach-O's DWARF in PATH.dSYM beside it; gyr debug's
 			 * printers (docs/debug.md §14.3, §14.4) */
 			if (!bad && o->debug && hm->image == HOST_IMAGE_MACHO64)
-				bad = host_dbg_dsym(hb.a64, hb.ir, path) != 0;
+				bad = host_dbg_dsym(hb.a64, hb.ir, path, o->bundle && app->name[0] ? bundle : NULL) != 0;
 			FILE *pf = !bad && o->printers ? fopen(o->printers, "w") : NULL;
 			if (pf) {
 				host_dbg_printers(pf, hb.a64, hb.ir, o->printers_lldb);
@@ -5998,8 +5890,8 @@ static int new_fail(void)
 
 int cmd_new(const struct opts *o)
 {
-	if (o->game_template && o->target) {
-		error_plain("new: game2d needs a desktop host");
+	if ((o->game_template || o->desktop_template) && o->target) {
+		error_plain("new: %s needs a desktop host", o->game_template ? "game2d" : "desktop");
 		return new_fail();
 	}
 	if (o->ninputs != 1) {
@@ -6114,6 +6006,43 @@ int cmd_new(const struct opts *o)
 		 target_line[0] ? "\n" : "", target_line);
 	const char *main_text = is_device ? "fn main() -> never {\n    loop {}\n}\n"
 					  : "use fmt\n\nfn main() {\n    fmt.println(\"hello, world\")\n}\n";
+	char desktop_main[1024];
+	if (o->desktop_template) {
+		char slug[sizeof name];
+		memcpy(slug, name, nl + 1);
+		for (size_t i = 0; i < nl; i++)
+			if (slug[i] == '_')
+				slug[i] = '-';
+		size_t len = strlen(text);
+		snprintf(text + len, sizeof text - len,
+			 "\n[app]\nname = \"%s\"\nidentifier = \"com.example.%s\"\nversion = \"1.0.0\"\n"
+			 "\n[deps]\ngui = { lib = \"gui\" }\n", name, slug);
+		snprintf(desktop_main, sizeof desktop_main,
+			 "use gui\n"
+			 "use gui.app\n"
+			 "\n"
+			 "struct Counter {\n"
+			 "    button: u32,\n"
+			 "    count: u32,\n"
+			 "}\n"
+			 "\n"
+			 "pub fn declare(m: &mut Counter, ui: &mut gui.Ui) {\n"
+			 "    gui.labelf(ui, \"Count {}\", m.count)\n"
+			 "    m.button = gui.button(ui, \"Add one\")\n"
+			 "}\n"
+			 "\n"
+			 "pub fn update(m: &mut Counter, ui: &gui.Ui) -> bool {\n"
+			 "    if !gui.clicked(ui, m.button) { return false }\n"
+			 "    m.count += 1\n"
+			 "    true\n"
+			 "}\n"
+			 "\n"
+			 "async fn main() -> u8 {\n"
+			 "    var m = Counter { button: 0, count: 0 }\n"
+			 "    await app.run(\"%s\", 360, 220, &mut m)\n"
+			 "}\n", name);
+		main_text = desktop_main;
+	}
 	if (o->game_template) {
 		size_t len = strlen(text);
 		snprintf(text + len, sizeof text - len, "\n[deps]\ngame = { lib = \"game\" }\n");

@@ -1,0 +1,43 @@
+// Tray actions share the window's command IDs with its application menu.
+// Entry numbers are internal so every u32, including zero, is a valid ID.
+pub const TRAY_ITEMS_MAX: usize = 64
+pub const TRAY_ICON_MAX: u32 = 256
+
+struct Tray {
+    icon: usize,
+    menu: usize,
+    ids: [u32; TRAY_ITEMS_MAX],
+    count: usize,
+}
+
+const NO_TRAY: Tray = Tray { icon: 0, menu: 0, ids: [0; TRAY_ITEMS_MAX], count: 0 }
+static var TRAYS: [Tray; 8] = [NO_TRAY; 8]
+
+// One icon per window. Hide the current icon before replacing it.
+pub fn tray_show(w: &Window, width: u32, height: u32, rgba: &[u8], tooltip: &[u8]) -> bool {
+    if width == 0 || height == 0 || width > TRAY_ICON_MAX || height > TRAY_ICON_MAX { return false }
+    if rgba.len() < (width * height * 4) as usize || !transfer_string(tooltip) { return false }
+    let i = w.slot as usize
+    if i >= WINDOWS_MAX || TRAYS[i].icon != 0 { return false }
+    tray_create(w, width, height, rgba, tooltip)
+}
+
+// An empty label adds a separator. Otherwise selection delivers Menu(id)
+// to this window even if a different window has focus.
+pub fn tray_add(w: &Window, label: &[u8], id: u32) -> bool {
+    let i = w.slot as usize
+    if i >= WINDOWS_MAX || TRAYS[i].icon == 0 || TRAYS[i].count >= TRAY_ITEMS_MAX || !transfer_string(label) { return false }
+    let entry = TRAYS[i].count
+    if !tray_entry(w, label, entry) { return false }
+    TRAYS[i].ids[entry] = id
+    TRAYS[i].count += 1
+    true
+}
+
+pub fn tray_hide(w: &Window) { tray_clear(w.slot as usize) }
+
+fn tray_clear(i: usize) {
+    if i >= WINDOWS_MAX || TRAYS[i].icon == 0 { return }
+    tray_remove(i)
+    TRAYS[i] = NO_TRAY
+}

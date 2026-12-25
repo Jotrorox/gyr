@@ -12,6 +12,7 @@
 // off. Nothing is read where text is drawn (its edges are antialiased) and
 // no clock is printed: the frame is the same on every machine.
 use fmt
+use os.env
 use gpu
 use hal.host
 use gfx
@@ -318,6 +319,14 @@ async fn selection_frame(r: &mut gfx.Renderer, target: &gpu.Texture, bytes: &mut
     fmt.println("gui.check selection_clear at {} {}: {} {} {} {}", q1.4, q1.5, q1.0, q1.1, q1.2, q1.3)
 }
 
+fn describe_adapter(dev: &gpu.Gpu) {
+    if env.has("GYR_GPU_VENDOR") {
+        var report: [u8; >..] = []
+        gpu.adapter_report(&gpu.capabilities(dev), &mut report)
+        fmt.eprint("{}", &report)
+    }
+}
+
 async fn main() -> u8 {
     var dev = match gpu.open_compute() {
         Ok(d) => d,
@@ -326,6 +335,7 @@ async fn main() -> u8 {
             host.end(2)
         }
     }
+    describe_adapter(&dev)
     let target = match gpu.texture(&dev, W, H, gpu.Format.U8x4) {
         Ok(t) => t,
         Err(_) => {
@@ -413,6 +423,8 @@ async fn main() -> u8 {
     gfx.end(&mut r)
     await gpu.submit(gfx.device(&mut r))
     gpu.read_texture(&target, gfx.device(&mut r), &mut bytes)
+
+    screenshot(&bytes)
 
     let panel = rect_of_kind(&ui, Kind.Panel, 0)
     let button = rect_of_kind(&ui, Kind.Button, 0)

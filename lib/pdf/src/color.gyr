@@ -1,3 +1,4 @@
+use gfx.colorfont.{Bitmap, EMPTY_BITMAP}
 use gfx.font as ttf
 use std.fmt
 use std.bytes

@@ -3,19 +3,88 @@
 use gui
 use gui.draw
 use gfx
+use gfx.sysfont
+use fmt
 use gfx.font.Font
 use gpu
 use win
 
+// Apply the system preferences on startup and after an AppearanceChanged
+// event. A fully custom theme keeps control of its own palette.
+pub fn sync_appearance(ui: &mut gui.Ui) {
+    ui.high_contrast = win.high_contrast()
+    if ui.theme_kind != gui.THEME_OWN {
+        gui.set_theme(ui, if win.is_dark_mode() { gui.THEME_DARK } else { gui.THEME_LIGHT })
+    }
+    gui.reduce_motion(ui, win.reduce_motion())
+}
+
 pub fn init(dev: &mut gpu.Gpu, w: &win.Window) -> Result<(gui.Ui, gui.Host, gfx.Renderer), gfx.Error> {
     let r = gfx.new(dev)?
-    Ok((gui.new(), gui.host(w), r))
+    var ui = gui.new()
+    sync_appearance(&mut ui)
+    Ok((ui, gui.host(w), r))
 }
 
 // Wait until a redraw is due and begin both the renderer and GUI frames.
 // Finish with draw.end or draw.end_editor.
 pub async fn begin(ui: &mut gui.Ui, h: &mut gui.Host, r: &mut gfx.Renderer, w: &mut win.Window, font: &Font) -> bool {
     if !await gui.wait(h, ui, w) { return false }
+    if ui.inp.appearance_changed { sync_appearance(ui) }
     draw.begin(ui, r, h, font)
     true
+}
+
+// A small, event-driven window. The model stays with the caller. Declare
+// the widgets, then read their answers in update. Return true from update
+// to draw changes the model made even if no widget marked itself dirty.
+pub trait Model {
+    fn declare(&mut self, ui: &mut gui.Ui)
+    fn update(&mut self, ui: &gui.Ui) -> bool
+}
+
+fn present<T: Model>(model: &mut T, ui: &mut gui.Ui, r: &mut gfx.Renderer) -> bool {
+    model.declare(ui)
+    draw.finish(ui, r)
+    model.update(ui) || gui.any_changed(ui)
+}
+
+pub async fn run<T: Model>(title: &[u8], width: u32, height: u32, model: &mut T) -> u8 {
+    var (w, dev) = match await gfx.open_window(title, width, height) {
+        Ok(pair) => pair,
+        Err(e) => {
+            fmt.eprint("{}: {}\n", title, gfx.describe(e))
+            return 2
+        }
+    }
+    var r = match gfx.new(&mut dev) {
+        Ok(parts) => parts,
+        Err(e) => {
+            fmt.eprint("{}: {}\n", title, gfx.describe(e))
+            gfx.close_window(dev, w)
+            return 3
+        }
+    }
+    var ui = gui.new()
+    sync_appearance(&mut ui)
+    var h = gui.host(&w)
+    var primary: [u8; >..] = []
+    var other: [u8; >..] = []
+    let face = sysfont.text(&mut primary)
+    var fallback = sysfont.fallback(&mut other)
+    let mapped_fonts = sysfont.open_fallbacks()
+    var script_data: [u8; >..] = []
+    let scripts = sysfont.faces(&mapped_fonts, &mut script_data)
+    fallback.cascade = Some(&scripts)
+    let faces = gui.Fonts { text: &face, text_fallback: Some(&fallback), mono: None, mono_fallback: Some(&fallback) }
+    while await gui.wait(&mut h, &mut ui, &mut w) {
+        if ui.inp.appearance_changed { sync_appearance(&mut ui) }
+        draw.begin_fonts(&mut ui, &mut r, &h, &faces)
+        if present(model, &mut ui, &mut r) { gui.redraw(&mut h) }
+        await gfx.device(&mut r).present()
+    }
+    gfx.close(r)
+    sysfont.close_fallbacks(mapped_fonts)
+    gfx.close_window(dev, w)
+    0
 }

@@ -1,0 +1,85 @@
+// Some applications publish or accept only Windows bitmaps. Offer a
+// bitmap beside the lossless registered PNG, and let Windows synthesize
+// CF_BITMAP from CF_DIB or CF_DIBV5 when reading other applications.
+use hal.host
+
+const CF_BITMAP: u32 = 2
+
+#[link("gdiplus")]
+extern "C" {
+    fn GdiplusStartup(token: &mut usize, input: &[u64; 3], output: usize) -> i32
+    fn GdiplusShutdown(token: usize)
+    fn GdipCreateBitmapFromStream(stream: usize, image: &mut usize) -> i32
+    fn GdipCreateHBITMAPFromBitmap(image: usize, bitmap: &mut usize, background: u32) -> i32
+    fn GdipCreateBitmapFromHBITMAP(bitmap: usize, palette: usize, image: &mut usize) -> i32
+    fn GdipSaveImageToStream(image: usize, stream: usize, encoder: &[u32; 4], params: usize) -> i32
+    fn GdipDisposeImage(image: usize) -> i32
+}
+
+#[link("ole32")]
+extern "C" {
+    fn CreateStreamOnHGlobal(mem: usize, delete_on_release: i32, stream: &mut usize) -> i32
+    fn GetHGlobalFromStream(stream: usize, mem: &mut usize) -> i32
+}
+
+// Call the native IStream and IDataObject vtables through Automation.
+// Gyr function values have a different ABI from COM method pointers.
+#[link("oleaut32")]
+#[link_name("DispCallFunc")]
+extern "C" {
+    fn transfer_disp_call(object: usize, offset: usize, callconv: u32, result_type: u16, count: u32, types: usize, args: usize, result: &mut [u64; 3]) -> i32
+}
+
+fn transfer_release(obj: usize) {
+    if obj == 0 { return }
+    var result: [u64; 3] = [0; 3]
+    let _ = transfer_disp_call(obj, 2 * 8, 4, 19, 0, 0, 0, &mut result) // IUnknown::Release
+}
+
+// GdiplusStartupInput v1, no debug callback, suppress external codecs.
+const CLIPBOARD_GDI: [u64; 3] = [1, 0, 0x0000_0001_0000_0000]
+
+fn clipboard_bitmap(mem: usize) -> usize {
+    var token: usize = 0
+    if GdiplusStartup(&mut token, &CLIPBOARD_GDI, 0) != 0 { return 0 }
+    var stream: usize = 0
+    var image: usize = 0
+    var bitmap: usize = 0
+    // Keep ownership of the PNG HGLOBAL for SetClipboardData.
+    if CreateStreamOnHGlobal(mem, 0, &mut stream) >= 0 {
+        if GdipCreateBitmapFromStream(stream, &mut image) == 0 {
+            let _ = GdipCreateHBITMAPFromBitmap(image, &mut bitmap, 0xFFFF_FFFF)
+            let _ = GdipDisposeImage(image)
+        }
+        transfer_release(stream)
+    }
+    GdiplusShutdown(token)
+    bitmap
+}
+
+fn bitmap_png(bitmap: usize, out: &mut [u8]) -> usize {
+    if bitmap == 0 { return 0 }
+    var token: usize = 0
+    if GdiplusStartup(&mut token, &CLIPBOARD_GDI, 0) != 0 { return 0 }
+    var stream: usize = 0
+    var image: usize = 0
+    var n: usize = 0
+    if GdipCreateBitmapFromHBITMAP(bitmap, 0, &mut image) == 0 {
+        if CreateStreamOnHGlobal(0, 1, &mut stream) >= 0 {
+            // CLSID of the system GDI+ PNG encoder.
+            let encoder: [u32; 4] = [0x557CF406, 0x11D31A04, 0x0000739A, 0x2EF31EF8]
+            var block: usize = 0
+            if GdipSaveImageToStream(image, stream, &encoder, 0) == 0 && GetHGlobalFromStream(stream, &mut block) >= 0 {
+                let ptr = GlobalLock(block)
+                if ptr != 0 {
+                    n = transfer_png(host.view(&block, ptr, GlobalSize(block)), out)
+                    let _ = GlobalUnlock(block)
+                }
+            }
+            transfer_release(stream)
+        }
+        let _ = GdipDisposeImage(image)
+    }
+    GdiplusShutdown(token)
+    n
+}

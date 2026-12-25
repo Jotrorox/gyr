@@ -1,0 +1,239 @@
+// The indexed editor uses one logical line per row and one selection.
+// Coordinates in the caller's State are always document-relative. The
+// text handed to layout and the ordinary key handlers is a local window.
+use gui
+use gui.input as gin
+use gui.layout
+use gui.state
+use gui.widgets
+use win
+use win.{Key, Mods}
+
+pub fn piece_editor(ui: &mut gui.Ui, opts: &Opts) -> u32 {
+    widgets.editor_box(ui, &Opts { wrap: false, folding: false, rows: opts.rows, gutter: opts.gutter, tab: opts.tab, font_size: opts.font_size, read_only: opts.read_only, auto_close: opts.auto_close })
+}
+
+fn piece_sync(g: &Geo, d: &PieceTable, st: &mut State) {
+    st.lines = piece_lines(d) as u32
+    st.counted = piece_len(d) as u32
+    let most = (st.lines as f32 * g.m.line - g.h).max(0.0)
+    st.scroll_y = st.scroll_y.max(0.0).min(most)
+    st.scroll_x = st.scroll_x.max(0.0)
+    st.top_line = ((st.scroll_y / g.m.line).floor() as u32).min(st.lines - 1)
+    st.top_row = st.top_line
+    st.top = piece_line_start(d, st.top_line as usize) as u32
+}
+
+// Extract only the visible rows into an empty scratch buffer. One byte
+// before the first row lets a selection stretch above the viewport
+// without drawing a false caret.
+pub fn piece_window(g: &Geo, d: &PieceTable, st: &State, text: &mut [u8; >..], view: &mut State) -> bool {
+    if text.len() != 0 { return false }
+    let line = st.top_line as usize
+    let top = piece_line_start(d, line)
+    let offset = if top == 0 { 0 } else { top - 1 }
+    let end = piece_line_start(d, line + view_lines(g.h, g.m.line) as usize + 2)
+    if !piece_read(d, offset, end, text) { return false }
+    view.extras = 0
+    view.nfolds = 0
+    restore_sel(view, current_sel(st))
+    view.caret = st.caret.max(offset) - offset
+    view.anchor = st.anchor.max(offset) - offset
+    view.top = (top - offset) as u32
+    view.top_line = st.top_line
+    view.top_row = st.top_line
+    view.lines = piece_lines(d) as u32
+    view.counted = text.len() as u32
+    view.scroll_x = st.scroll_x
+    view.scroll_y = st.scroll_y
+    true
+}
+
+pub fn piece_point(g: &Geo, d: &PieceTable, st: &State, at: usize) -> (f32, f32) {
+    let line = piece_line_of(d, at)
+    let start = piece_line_start(d, line)
+    let end = piece_line_start(d, line + 1)
+    var s: [u8; >..] = []
+    let _ = piece_read(d, start, end, &mut s)
+    let r = row_at(g, &s, 0)
+    let col = row_col(g, &s, &r, at.min(end) - start, at == st.caret && st.trailing)
+    (g.x + col as f32 * g.m.cell - st.scroll_x, g.y + line as f32 * g.m.line - st.scroll_y)
+}
+
+pub fn piece_reveal(g: &Geo, d: &PieceTable, st: &mut State) {
+    let (x, y) = piece_point(g, d, st, st.caret)
+    if x < g.x { st.scroll_x -= g.x - x } else if x + g.m.cell > g.x + g.w { st.scroll_x += x + g.m.cell - g.x - g.w }
+    if y < g.y { st.scroll_y -= g.y - y } else if y + g.m.line > g.y + g.h { st.scroll_y += y + g.m.line - g.y - g.h }
+    piece_sync(g, d, st)
+}
+
+fn piece_pointer(g: &Geo, d: &PieceTable, st: &mut State, x: f32, y: f32, press: bool, shift: bool, clicks: u8) {
+    let line = (((y - g.y + st.scroll_y).max(0.0) / g.m.line).floor() as usize).min(piece_lines(d) - 1)
+    let start = piece_line_start(d, line)
+    var s: [u8; >..] = []
+    let _ = piece_read(d, start, piece_line_start(d, line + 1), &mut s)
+    let r = row_at(g, &s, 0)
+    let hit = hit_in(g, &s, &r, x - g.x + st.scroll_x)
+    if clicks >= 2 {
+        let (a, b) = unit_at(&s, hit.at, clicks)
+        if press { st.unit_lo = a + start; st.unit_hi = b + start }
+        let before = a + start < st.unit_lo
+        st.anchor = if before { st.unit_hi } else { st.unit_lo }
+        move_to(st, if before { a + start } else { b + start }, true)
+    } else {
+        move_hit(st, Hit { at: hit.at + start, trailing: hit.trailing }, !press || shift)
+    }
+}
+
+fn piece_insert(d: &mut PieceTable, st: &mut State, s: &[u8]) -> bool {
+    let (lo, hi) = selection_of(st)
+    if !piece_replace(d, lo, hi, s) { return false }
+    move_hit(st, Hit { at: lo + s.len(), trailing: s.len() > 0 }, false)
+    true
+}
+
+// Pass the current line and its neighbours to the same movement, typing,
+// grapheme deletion, indentation and pairing code as the flat editor.
+// A page move takes a page. An operation on a block of lines also takes
+// that block. Shift movement leaves a distant anchor outside the window.
+fn piece_local(ui: &mut gui.Ui, i: usize, d: &mut PieceTable, st: &mut State, act: Act) -> bool {
+    let g = geo(ui, i, piece_lines(d) as u32)
+    let line = piece_line_of(d, st.caret)
+    var distance: usize = 1
+    var motion = false
+    var keep = false
+    if let Act.Press { key, mods } = act {
+        keep = mods.shift
+        match key {
+            Key.Up | Key.Down => { motion = !mods.alt || mods.shift }
+            Key.PageUp | Key.PageDown => { motion = true; distance = view_lines(g.h, g.m.line) as usize }
+            Key.Home | Key.End | Key.Left | Key.Right => { motion = true }
+            _ => {}
+        }
+    }
+    let other = if motion { line } else { piece_line_of(d, st.anchor) }
+    let first = line.min(other)
+    let offset = piece_line_start(d, first.max(distance) - distance)
+    let end = piece_line_start(d, line.max(other) + distance + 1)
+    var s: [u8; >..<] = []
+    if !piece_read(d, offset, end, &mut s) { return false }
+    var local = new_state()
+    restore_sel(&mut local, current_sel(st))
+    local.caret -= offset
+    local.anchor = st.anchor.max(offset).min(end) - offset
+    let changed = match act {
+        Act.Text { at, len } => committed_one(ui, i, &mut s, &mut local, at, len),
+        Act.Press { key, mods } => key_one(ui, i, &mut s, &mut local, key, mods),
+        _ => false,
+    }
+    if changed {
+        let lo = local.edit_lo
+        if !piece_replace(d, offset + lo, offset + local.edit_hi, &s[lo..lo + local.edit_ins]) { return false }
+    }
+    let anchor = st.anchor
+    local.caret += offset
+    local.anchor = if motion && keep { anchor } else { offset + local.anchor }
+    restore_sel(st, current_sel(&local))
+    changed
+}
+
+fn piece_key(ui: &mut gui.Ui, i: usize, d: &mut PieceTable, st: &mut State, key: Key, mods: Mods, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) -> bool {
+    let editable = ui.tree.nodes[i].flags & layout.READ_ONLY == 0
+    let (lo, hi) = selection_of(st)
+    if mods.cmd {
+        match key {
+            Key.A => { st.anchor = 0; move_to(st, piece_len(d), true); return false }
+            Key.Home => { move_to(st, 0, mods.shift); return false }
+            Key.End => { move_to(st, piece_len(d), mods.shift); return false }
+            Key.C | Key.X => {
+                if lo == hi { return false }
+                var bytes: [u8; >..] = []
+                if !piece_read(d, lo, hi, &mut bytes) { return false }
+                set(&bytes)
+                if let Key.X = key { return editable && piece_insert(d, st, "") }
+                return false
+            }
+            Key.V => {
+                if !editable { return false }
+                var clip: [u8; >..<] = []
+                let n = paste_at_end(&mut clip, get)
+                return n > 0 && piece_insert(d, st, &clip[0..n])
+            }
+            Key.Z | Key.Y => {
+                if !editable { return false }
+                let back = match key { Key.Z => !mods.shift, _ => false }
+                let pos = if back { piece_undo(d) } else { piece_redo(d) }
+                if let Some(at) = pos { move_to(st, at, false); return true }
+                return false
+            }
+            _ => {}
+        }
+    }
+    if lo != hi {
+        match key {
+            Key.Backspace | Key.Delete => return editable && piece_insert(d, st, ""),
+            Key.Left | Key.Right => {
+                if !mods.shift && !mods.cmd && !mods.alt && piece_line_of(d, lo) != piece_line_of(d, hi) {
+                    move_to(st, match key { Key.Left => lo, _ => hi }, false)
+                    return false
+                }
+            }
+            _ => {}
+        }
+    }
+    piece_local(ui, i, d, st, Act.Press { key: key, mods: mods })
+}
+
+pub fn piece_input_with(ui: &mut gui.Ui, id: u32, d: &mut PieceTable, st: &mut State, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() || ui.tree.nodes[i].flags & layout.DISABLED != 0 { return }
+    let flags = ui.tree.nodes[i].flags
+    st.caret = st.caret.min(piece_len(d))
+    st.anchor = st.anchor.min(piece_len(d))
+    var reveal = false
+    if ui.st.focus == id {
+        for k in 0..ui.inp.ops_len {
+            let changed = match ui.inp.ops[k] {
+                gin.Op.Key { key, mods, .. } => piece_key(ui, i, d, st, key, mods, get, set),
+                gin.Op.Text { at, len } => {
+                    if flags & layout.READ_ONLY != 0 { continue }
+                    if flags & (layout.AUTO_CLOSE | layout.CODE) == 0 {
+                        var buf: [u8; 256] = [0; 256]
+                        let n = (len as usize).min(buf.len())
+                        for j in 0..n { buf[j] = ui.inp.texts[at as usize + j] }
+                        let kept = clean(&mut buf, n)
+                        kept > 0 && piece_insert(d, st, &buf[0..kept])
+                    } else { piece_local(ui, i, d, st, Act.Text { at: at as usize, len: len as usize }) }
+                }
+            }
+            if changed { st.gen += 1; let e = state.slot(&mut ui.st, id); ui.st.entries[e].changed = true }
+            reveal = true
+            ui.changed = true
+        }
+    }
+    let g = geo(ui, i, piece_lines(d) as u32)
+    if inside(&ui.tree.nodes[i].clip, ui.inp.x, ui.inp.y) && !ui.inp.wheel_taken && (ui.inp.wheel_x != 0.0 || ui.inp.wheel_y != 0.0) {
+        st.scroll_x -= ui.inp.wheel_x
+        st.scroll_y -= ui.inp.wheel_y
+        ui.inp.wheel_taken = true
+        ui.changed = true
+    }
+    piece_sync(&g, d, st)
+    let press = ui.inp.pressed && ui.inp.pressed_id == id
+    if press || (ui.active == id && ui.inp.down) {
+        let x = if press { ui.inp.press_x } else { ui.inp.x }
+        let y = if press { ui.inp.press_y } else { ui.inp.y }
+        piece_pointer(&g, d, st, x, y, press, ui.inp.mods.shift, ui.inp.clicks)
+        reveal = true
+        ui.changed = true
+    }
+    if reveal { piece_reveal(&g, d, st) }
+    if ui.st.focus == id {
+        let (x, y) = piece_point(&g, d, st, st.caret)
+        ui.ime = [x, y, g.m.cell, g.m.line]
+    }
+}
+
+pub fn piece_input(ui: &mut gui.Ui, id: u32, d: &mut PieceTable, st: &mut State) {
+    piece_input_with(ui, id, d, st, win.clipboard_get, win.clipboard_set)
+}

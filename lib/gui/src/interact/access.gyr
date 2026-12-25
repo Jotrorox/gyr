@@ -1,0 +1,71 @@
+use gui
+use gui.layout.Kind
+use gui.state
+use win
+use win.AccessAction
+
+// Resolve against the current frame. A stale action must not hit whatever
+// now occupies a previous control's rectangle, or reach behind a modal.
+fn access_actions(ui: &mut gui.Ui) {
+    var items: [win.Accessible; >..] = []
+    gui.accessibility_snapshot(ui, &mut items)
+    for k in 0..ui.inp.access.len() {
+        let request = ui.inp.access[k]
+        if let AccessAction.Bytes(_) = request.action { continue }
+        for a in items {
+            if a.id != request.id || !a.enabled { continue }
+            let id = a.id
+            match request.action {
+                AccessAction.Focus => if a.focusable { state.set_focus(&mut ui.st, id) },
+                AccessAction.Press => {
+                    if !win.access_press(a.role) { break }
+                    if a.focusable { state.set_focus(&mut ui.st, id) }
+                    let e = state.slot(&mut ui.st, id)
+                    ui.st.entries[e].clicked = true
+                    if a.role == win.AccessRole.TreeItem { ui.st.entries[e].activated = true }
+                }
+                AccessAction.SetNumber(v) => {
+                    if a.role != win.AccessRole.Slider || !(v >= a.min && v <= a.max) { break }
+                    let e = state.slot(&mut ui.st, id)
+                    ui.st.entries[e].value = v
+                    ui.st.entries[e].changed = true
+                    ui.changed = true
+                }
+                AccessAction.Select { .. } | AccessAction.Replace { .. } => {
+                    let (start, end) = match request.action {
+                        AccessAction.Select { start, end } => (start, end),
+                        AccessAction.Replace { start, end, .. } => (start, end),
+                        _ => break,
+                    }
+                    if !win.access_text(a.role) || start > end { break }
+                    // Editors apply these in their own input pass over the
+                    // caller's bytes and undo log.
+                    state.set_focus(&mut ui.st, id)
+                    var editor = false
+                    for b in ui.tree.nodes {
+                        if b.id == id { editor = b.kind == Kind.Editor; break }
+                    }
+                    if editor { ui.inp.access_editor = id; break }
+                    let e = state.slot(&mut ui.st, id)
+                    let n = ui.st.entries[e].text_len
+                    let s = &ui.st.entries[e].text[0..n]
+                    if !win.access_boundary(s, start) || !win.access_boundary(s, end) { break }
+                    if let AccessAction.Replace { len, .. } = request.action {
+                        var buf: [u8; ..win.ACCESS_EDIT_MAX] = []
+                        if !a.editable || len > state.TEXT_MAX - (n - (end - start)) || !win.access_payload(&ui.inp.access, k, len, &mut buf) { break }
+                        state.undo_ensure(&mut ui.st, e)
+                        insert_bytes_ex(&mut ui.st.entries[e], start, end, &buf, a.role == win.AccessRole.TextArea)
+                        state.undo_push(&mut ui.st, e)
+                        ui.st.entries[e].changed = true
+                        ui.changed = true
+                    } else {
+                        ui.st.entries[e].anchor = start as u16
+                        ui.st.entries[e].caret = end as u16
+                    }
+                }
+                AccessAction.Bytes(_) => {}
+            }
+            break
+        }
+    }
+}

@@ -158,6 +158,9 @@ pub struct Ui {
     pub theme: Theme,
     pub theme_kind: u8,
     pub theme_scale: f32,
+    pub reduced_motion: bool,
+    pub high_contrast: bool,
+    rules: [Rule; ..RULES_MAX],
     pub frame: u32,           // frames begun, from 1
     pub hovered: u32,         // the widget under the mouse (0 for none)
     pub prev_hovered: u32,    // hovered widget from the previous frame (for tooltips)
@@ -202,6 +205,7 @@ pub struct Ui {
     // the inspector (gui.draw.inspector): box outlines, ids, sizes and caps
     // over the frame, and the key that turns it on and off
     pub inspect: bool,
+    trace: Trace,
     pub inspect_key: Option<Key>,
 }
 
@@ -212,6 +216,9 @@ pub const EMPTY: Ui = Ui {
     theme: theme.BASE,
     theme_kind: THEME_DARK,
     theme_scale: 1.0,
+    reduced_motion: false,
+    high_contrast: false,
+    rules: [],
     frame: 0,
     hovered: 0,
     prev_hovered: 0,
@@ -251,6 +258,7 @@ pub const EMPTY: Ui = Ui {
     reported: 0,
     answered: false,
     inspect: false,
+    trace: NO_TRACE,
     inspect_key: if build.DEBUG { Some(Key.F12) } else { None },
 }
 
@@ -284,7 +292,9 @@ pub fn with_theme(t: Theme) -> Ui {
 // rebuilding the theme at the current scale.
 pub fn set_theme(ui: &mut Ui, kind: u8) {
     ui.theme_kind = kind
-    if kind == THEME_DARK {
+    if ui.high_contrast && (kind == THEME_DARK || kind == THEME_LIGHT) {
+        ui.theme = theme.contrast(kind == THEME_LIGHT, ui.theme_scale)
+    } else if kind == THEME_DARK {
         ui.theme = theme.dark(ui.theme_scale)
     } else if kind == THEME_LIGHT {
         ui.theme = theme.light(ui.theme_scale)
@@ -353,12 +363,9 @@ pub fn frame_fonts_dt(ui: &mut Ui, fonts: &Fonts, width: f32, height: f32, scale
     ui.frame += 1
     ui.dt = if dt > 0.0 { dt } else { 0.0 }
     ui.time += ui.dt
-    if ui.theme_kind == THEME_DARK && scale != ui.theme_scale {
-        ui.theme = theme.dark(scale)
+    if ui.theme_kind != THEME_OWN && scale != ui.theme_scale {
         ui.theme_scale = scale
-    } else if ui.theme_kind == THEME_LIGHT && scale != ui.theme_scale {
-        ui.theme = theme.light(scale)
-        ui.theme_scale = scale
+        set_theme(ui, ui.theme_kind)
     }
     state.begin(&mut ui.st, ui.frame)
     layout.begin(&mut ui.tree, fonts.text, width, height, scale, ui.theme.font_size)
@@ -375,7 +382,10 @@ pub fn frame_fonts_dt(ui: &mut Ui, fonts: &Fonts, width: f32, height: f32, scale
 }
 
 // One event of std.win into the frame (any time before interact).
-pub fn feed(ui: &mut Ui, e: Event) { input.feed(&mut ui.inp, e) }
+pub fn feed(ui: &mut Ui, e: Event) {
+    if ui.trace.enabled { record_event(ui, e) }
+    input.feed(&mut ui.inp, e)
+}
 
 // lib/game's input for this frame into the frame (see the header).
 pub fn feed_game(ui: &mut Ui, g: &game_input.Input) { input.feed_game(&mut ui.inp, g) }
@@ -391,6 +401,7 @@ pub fn arrange(ui: &mut Ui) {
     if build.DEBUG {
         debug_report(ui)
     }
+    paint_rules(ui)
     layout.measure(&mut ui.tree)
     layout.arrange(&mut ui.tree, &mut ui.st)
     ui.laid_out = true
@@ -1002,7 +1013,7 @@ pub fn time(ui: &Ui) -> f32 { ui.time }
 //     let shown = gui.tween(&mut ui, 0x7001, if open { 1.0 } else { 0.0 }, 12.0)
 pub fn tween(ui: &mut Ui, id: u32, target: f32, rate: f32) -> f32 {
     let e = state.slot(&mut ui.st, id)
-    let v = anim.step(ui.st.entries[e].tween, target, rate, ui.dt)
+    let v = anim.step(ui.st.entries[e].tween, target, rate, motion_dt(ui))
     ui.st.entries[e].tween = v
     v
 }
@@ -1357,6 +1368,7 @@ pub fn inspected(ui: &Ui) -> usize {
     var best = n
     for i in 1..n {
         let b = &t.nodes[i]
+        if ui.trace.pin != 0 && b.id == ui.trace.pin { return i }
         let inside = x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h
         let shown = x >= b.clip[0] && y >= b.clip[1] && x < b.clip[2] && y < b.clip[3]
         // a later box is drawn over an earlier one of its layer
@@ -1422,6 +1434,7 @@ pub fn inspect_text(ui: &Ui, out: &mut [u8; >..]) -> usize {
         let _ = fmt.push(out, "unbalanced: {} left open, {} end(s) too many, {} end_of mismatch(es)\n", open, t.extra_ends, t.bad_ends)
         n += 1
     }
+    n += trace_text(ui, out)
     let i = inspected(ui)
     if i >= t.nodes.len() {
         return n
@@ -1999,6 +2012,8 @@ pub struct Host {
     pub dropped: u32,     // events past HOST_EVENTS_MAX between two frames (fed to the GUI all the same)
     first: bool,
     again: bool,
+    pub native_menu: bool, // Linux shell owns this window's application menu
+    menu_frame: u32,
     events: [Event; ..HOST_EVENTS_MAX],
     next: usize,
 }
@@ -2006,7 +2021,9 @@ pub struct Host {
 // The Host of window w: its size and scale now, a first frame owed.
 pub fn host(w: &Window) -> Host {
     let px = win.pixels(w)
-    host_of(px.width as f32, px.height as f32, win.scale(w))
+    var h = host_of(px.width as f32, px.height as f32, win.scale(w))
+    h.native_menu = native_menu(w)
+    h
 }
 
 // A Host of a frame `width` x `height` pixels at `scale` with no window:
@@ -2021,6 +2038,8 @@ pub fn host_of(width: f32, height: f32, scale: f32) -> Host {
         dropped: 0,
         first: true,
         again: false,
+        native_menu: false,
+        menu_frame: 0,
         events: [],
         next: 0,
     }
@@ -2030,6 +2049,17 @@ pub fn host_of(width: f32, height: f32, scale: f32) -> Host {
 // program does when something of its own changed what it shows (a file
 // loaded, a timer, a menu command).
 pub fn redraw(h: &mut Host) { h.again = true }
+
+// A close request stays pending even if the host event buffer filled up.
+// Apps with unsaved changes should drain the final batch even when wait
+// returns false, finish applying edits, then decide once per batch.
+pub fn resolve_close(h: &mut Host, approved: bool) -> bool {
+    if !h.quit { return false }
+    if approved { return true }
+    h.quit = false
+    redraw(h)
+    false
+}
 
 // The next event that came before this frame (each already fed to the
 // GUI), in the order it came; None when there are no more.
@@ -2110,9 +2140,8 @@ fn take_event(h: &mut Host, ui: &mut Ui, e: Event) -> bool {
     owes
 }
 
-// Expose visible semantic controls, in reading order. An active modal
-// hides the rest of the window. Label ranges borrow the tree's texts for
-// this frame; editable contents never leak into an accessibility label.
+// Visible controls in reading order. Transparent layout boxes pass on
+// their semantic parent. The active modal is the root of its own subtree.
 pub fn accessibility_snapshot(ui: &Ui, out: &mut [win.Accessible; >..]) {
     var first: usize = 0
     var end = boxes(ui)
@@ -2125,61 +2154,119 @@ pub fn accessibility_snapshot(ui: &Ui, out: &mut [win.Accessible; >..]) {
             }
         }
     }
+    var ancestors: [u32; layout.NODES_MAX] = [0; layout.NODES_MAX]
+    var branches: [u32; layout.DEPTH_MAX] = [0; layout.DEPTH_MAX]
+    var depth: usize = 0
+    var value_at = ui.tree.texts.len()
     for i in first..end {
         let b = &ui.tree.nodes[i]
+        var parent = if (b.parent as usize) < i { ancestors[b.parent as usize] } else { 0 }
+        ancestors[i] = parent
         let role = match b.kind {
             Kind.Label | Kind.TableCell => win.AccessRole.StaticText,
             Kind.TextInput => win.AccessRole.TextField,
             Kind.TextArea | Kind.Editor => win.AccessRole.TextArea,
             Kind.Checkbox | Kind.Toggle => win.AccessRole.Checkbox,
-            Kind.Button | Kind.Tab | Kind.TreeNode | Kind.TreeRow | Kind.TableHeader => win.AccessRole.Button,
+            Kind.Button | Kind.TreeNode | Kind.TableHeader => win.AccessRole.Button,
             Kind.Radio => win.AccessRole.Radio,
+            Kind.Tab => win.AccessRole.Tab,
             Kind.Progress => win.AccessRole.Progress,
             Kind.Slider | Kind.DragFloat => win.AccessRole.Slider,
             Kind.MenuItem | Kind.DropdownItem => win.AccessRole.MenuItem,
             Kind.Dropdown | Kind.Menu => win.AccessRole.Popup,
+            Kind.Panel | Kind.Overlay => win.AccessRole.Group,
+            Kind.Modal => win.AccessRole.Dialog,
+            Kind.MenuBar => win.AccessRole.MenuBar,
+            Kind.Scroll => win.AccessRole.Scroll,
+            Kind.Table => win.AccessRole.Table,
+            Kind.TableRow => win.AccessRole.Row,
+            Kind.TreeView => { depth = 0; win.AccessRole.Tree }
+            Kind.TreeRow => {
+                depth = depth.min(b.index as usize)
+                if depth > 0 { parent = branches[depth - 1] }
+                win.AccessRole.TreeItem
+            }
+            Kind.Box => {
+                if b.first == layout.NONE || ui.tree.nodes[b.first as usize].kind != Kind.Tab { continue }
+                win.AccessRole.TabGroup
+            }
             _ => continue,
         }
-        let x = b.x.max(b.clip[0])
-        let y = b.y.max(b.clip[1])
-        let w = (b.x + b.w).min(b.clip[2]) - x
-        let h = (b.y + b.h).min(b.clip[3]) - y
+        let x = b.x.max(b.clip[0]).max(0.0)
+        let y = b.y.max(b.clip[1]).max(0.0)
+        let w = (b.x + b.w).min(b.clip[2]).min(ui.tree.width) - x
+        let h = (b.y + b.h).min(b.clip[3]).min(ui.tree.height) - y
         if w <= 0.0 || h <= 0.0 || (role == win.AccessRole.StaticText && b.text_len == 0) { continue }
-        let on = if b.kind == Kind.Radio {
-            match state.get(&ui.st, b.owner) {
-                Some(e) => e.sel == b.index,
-                None => b.index == 0,
-            }
-        } else { checked(ui, b.id) }
-        // AXPress clicks the centre. Never let a covered control
-        // activate the item in front of it.
-        if ui.tree.overlays.len() > 0 {
-            match role {
-                win.AccessRole.Button | win.AccessRole.Checkbox | win.AccessRole.Radio | win.AccessRole.MenuItem | win.AccessRole.Popup => {
-                    if hit.hit(ui, x + w * 0.5, y + h * 0.5) != i { continue }
-                }
-                _ => {}
-            }
+        let enabled = b.flags & layout.DISABLED == 0
+        if enabled && ui.tree.overlays.len() > 0 && (win.access_press(role) || win.access_text(role) || role == win.AccessRole.Slider) {
+            if hit.hit(ui, x + w * 0.5, y + h * 0.5) != i { continue }
         }
+        if b.kind == Kind.TreeRow && b.flags & layout.BRANCH != 0 && depth < layout.DEPTH_MAX {
+            branches[depth] = b.id
+            depth += 1
+        }
+        ancestors[i] = b.id
+        let on = match b.kind {
+            Kind.Radio | Kind.Tab | Kind.DropdownItem => selected(ui, b.owner) == b.index,
+            Kind.MenuItem => b.flags & layout.CHECKED != 0,
+            Kind.TreeRow => tree_selected(ui, b.owner) == b.id,
+            _ => checked(ui, b.id),
+        }
+        var anchor: usize = 0
+        var caret: usize = 0
+        var len: usize = 0
+        var editable = win.access_text(role) && b.flags & layout.READ_ONLY == 0
+        if win.access_text(role) {
+            if let Some(e) = state.get(&ui.st, b.id) {
+                len = e.text_len
+                anchor = (e.anchor as usize).min(len)
+                caret = (e.caret as usize).min(len)
+                if b.kind == Kind.Editor && e.access_partial { editable = false }
+            } else if b.kind == Kind.Editor { editable = false }
+        }
+        let number = if b.kind == Kind.Progress { b.step } else { value(ui, b.id).max(b.lo).min(b.hi) }
         out.push(win.Accessible {
-            id: b.id, role: role, start: b.text_at as usize, len: b.text_len as usize,
-            frame: [x, y, w, h], enabled: b.flags & layout.DISABLED == 0,
+            id: b.id, parent: parent, role: role, start: b.text_at as usize, len: b.text_len as usize,
+            value_start: if len == 0 { 0 } else { value_at }, value_len: len, anchor: anchor, caret: caret, editable: editable,
+            number: number, min: b.lo, max: if b.kind == Kind.Progress { 1.0 } else { b.hi },
+            step: if b.kind == Kind.DragFloat { b.step } else { (b.hi - b.lo) * 0.02 },
+            frame: [x, y, w, h], enabled: enabled, focusable: b.flags & layout.FOCUS != 0,
             focused: b.id != 0 && b.id == ui.st.focus, checked: on,
+            expanded: if b.kind == Kind.TreeRow { tv.row_is_open(ui, b) } else { is_open(ui, b.id) },
         })
+        value_at += len
+    }
+}
+
+// Label offsets continue to index tree.texts. Values follow those labels,
+// so they are never read aloud as part of the name of a field.
+pub fn accessibility_text(ui: &Ui, items: &[win.Accessible], out: &mut [u8; >..]) {
+    out.extend(&ui.tree.texts)
+    for a in items {
+        if a.value_len > 0 { out.extend(text(ui, a.id)) }
     }
 }
 
 // The last frame's pointer shape and input method rectangle to the window,
 // and the events of the frame before it forgotten.
-fn host_begin(h: &mut Host, ui: &Ui, w: &Window) {
+fn host_begin(h: &mut Host, ui: &mut Ui, w: &Window) {
     if win.ACCESSIBILITY && ui.laid_out {
         var items: [win.Accessible; >..] = []
         accessibility_snapshot(ui, &mut items)
-        win.accessibility(w, &items, &ui.tree.texts)
+        var bytes: [u8; >..] = []
+        accessibility_text(ui, &items, &mut bytes)
+        win.accessibility(w, &items, &bytes)
     }
     win.set_cursor(w, ui.cursor)
     win.set_ime_rect(w, ui.ime[0], ui.ime[1], ui.ime[2], ui.ime[3])
     host_clear(h)
+    if h.menu_frame != ui.frame {
+        h.menu_frame = ui.frame
+        if let Some(e) = application_menu_event(ui) {
+            let _ = take_event(h, ui, e)
+            h.again = true
+        }
+    }
 }
 
 // Whether the next frame is owed without an event (and that owing taken):
@@ -2218,6 +2305,7 @@ pub async fn wait(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
     while let Some(e) = win.poll(w) {
         let _ = take_event(h, ui, e)
     }
+    h.native_menu = native_menu(w)
     !h.quit
 }
 
@@ -2233,5 +2321,6 @@ pub fn pump(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
             due = true
         }
     }
+    h.native_menu = native_menu(w)
     due && !h.quit
 }

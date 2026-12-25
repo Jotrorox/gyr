@@ -6,6 +6,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/test/timeout.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-wayland.XXXXXX") || exit 1
 export XDG_RUNTIME_DIR="$tmp" WAYLAND_DISPLAY=gyr-smoke SDL_VIDEO_DRIVER=wayland SDL_AUDIO_DRIVER=dummy
+# A headless compositor has no seat for GTK client-side decorations.
+export SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0
 weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" --idle-time=0 > "$tmp/log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null; reap "$pid" 5; rm -rf "$tmp"' EXIT
@@ -18,5 +20,8 @@ while [ ! -S "$tmp/$WAYLAND_DISPLAY" ]; do
     fi
     sleep 0.1
 done
-bounded 300 "$1" build "$root/test/desktop/linux" -o "$tmp/window" || exit 1
-bounded 120 "$tmp/window"
+bounded 300 "$1" build --host native "$root/test/desktop/linux" -o "$tmp/window" || exit 1
+bounded 120 "$tmp/window" || { cat "$tmp/log"; exit 1; }
+bounded 300 "$1" build --host native "$root/examples/workspace" -o "$tmp/workspace" || exit 1
+bounded 120 "$tmp/workspace" --smoke || { cat "$tmp/log"; exit 1; }
+bounded 120 "$tmp/workspace" --popout-smoke || { cat "$tmp/log"; exit 1; }

@@ -79,6 +79,7 @@ use encoding.json
 use fmt
 use hal.host
 use os.env
+use os.path
 use os.file
 use os.watch
 use win
@@ -132,6 +133,21 @@ fn title(w: &Window, app: &mut App) {
 }
 
 async fn main() -> u8 {
+    var requested: [u8; >..<] = []
+    let _ = env.arg_to(1, &mut requested)
+    let secondary = eq_bytes(&requested, "--indexed-child")
+    if secondary || eq_bytes(&requested, "--large") {
+        requested.clear()
+        if env.count() != 3 || env.arg_to(2, &mut requested).is_none() || requested.len() == 0 {
+            fmt.eprint("usage: code --large FILE\n")
+            host.end(1)
+        }
+        return await large_window(&requested, !secondary)
+    }
+    if (env.count() == 1 && indexed_resume(&mut requested)) ||
+        (env.count() == 2 && requested.len() > 0 && !eq_bytes(&requested, "--headless") && indexed_open(&requested)) {
+        return await large_document(&requested)
+    }
     var comments = syntax.comments()
     var parked_comments = syntax.comments()
     var docs = new_docs(&mut comments, &mut parked_comments)
@@ -157,6 +173,8 @@ async fn main() -> u8 {
     if let Some(n) = env.arg(1, &mut arg) {
         if eq_bytes(&arg[0..n], "--headless") {
             docs.headless = true
+            indexed_headless()
+            large_headless()
             code_interactions(&mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2)
             fmt.println("code interactions passed")
             return 0
@@ -169,14 +187,25 @@ async fn main() -> u8 {
     var fb: [u8; >..] = []
     var fm: [u8; >..] = []
     let a = sysfont.text(&mut fa)
-    let b = sysfont.fallback(&mut fb)
+    var b = sysfont.fallback(&mut fb)
+    let mapped_fonts = sysfont.open_fallbacks()
+    var script_data: [u8; >..] = []
+    let scripts = sysfont.faces(&mapped_fonts, &mut script_data)
+    b.cascade = Some(&scripts)
     var m = sysfont.mono(&mut fm)
     // Keep at least 1.35 em between baselines, including at other zoom levels.
     let line = (m.units_per_em as f32 * 1.35).round() as i32
     m.line_gap = m.line_gap.max(line - (m.ascent - m.descent))
     let fonts = gui.Fonts { text: &a, text_fallback: Some(&b), mono: Some(&m), mono_fallback: Some(&b) }
 
-    var (w, dev) = match await gfx.open_window("code", 1000, 720) {
+    var directory: [u8; ..1024] = []
+    if config.config_dir(&mut directory) {
+        commands.load(&mut app.bindings, &directory)
+    }
+    var placement_path: [u8; >..] = []
+    var bounds = win.placement(1000, 720)
+    if directory.len() > 0 { path.join(&mut placement_path, &directory, "window.json") }
+    var (w, dev) = match await gfx.open_window("code", bounds.width, bounds.height) {
         Ok(p) => p,
         Err(e) => {
             fmt.println("code: {}", gfx.describe(e))
@@ -184,6 +213,12 @@ async fn main() -> u8 {
         }
     }
     win.set_min_size(&w, 480, 320)
+    if placement_path.len() > 0 {
+        if let Some(saved) = win.load_placement(&placement_path) {
+            bounds = saved
+            win.restore_placement(&w, &mut bounds)
+        }
+    }
     var r = match gfx.new(&mut dev) {
         Ok(r) => r,
         Err(e) => {
@@ -204,16 +239,13 @@ async fn main() -> u8 {
     var h = gui.host(&w)
     let base_theme = theme_of(start_theme)
     var ui = gui.with_theme(theme.scaled(&base_theme, h.scale))
+    gui.reduce_motion(&mut ui, win.reduce_motion())
     ui.auto_hide_scrollbars = true
     ui.native_momentum = true
     ui.custom_drag = true
     ui.popup_shadow = 0.20
     app.theme_id = start_theme
     app.theme_applied_id = start_theme
-    var directory: [u8; ..1024] = []
-    if config.config_dir(&mut directory) {
-        commands.load(&mut app.bindings, &directory)
-    }
     commands.menus(&app.bindings)
     app.line_numbers = docs.prefs.line_numbers
     app.word_wrap = docs.prefs.word_wrap
@@ -231,9 +263,19 @@ async fn main() -> u8 {
     let recovery_lock = recovery.claim(&mut log, &directory)
     if log.path.len() == 0 { say(&mut app, "no recovery slot available") }
     var opened = recover(&mut log, &mut app, &mut docs, &mut tab_store, &mut text, &mut st, &mut st2)
+    // Postponed or unreadable recovery files remain locked and untouched.
+    // Use a different empty slot for this session's snapshots.
+    let fresh_lock = if log.path.len() == 0 { recovery.claim_empty(&mut log, &directory) } else { None }
     if env.count() > 1 {
         var argi: usize = 1
-        while let Some(n) = env.arg(argi, &mut arg) {
+        while argi < env.count() {
+            if env.arg_len(argi).unwrap_or(0) > arg.len() {
+                say(&mut app, "path too long")
+                argi += 1
+                continue
+            }
+            let n = env.arg(argi, &mut arg).unwrap_or(0)
+            if n == 0 { argi += 1; continue }
             let p = &arg[0..n]
             if argi == 1 && file.is_dir(p) {
                 let _ = open_folder(&mut app, &mut nodes, &mut names, p)
@@ -274,6 +316,11 @@ async fn main() -> u8 {
     sync_watches(&mut fw, &app, &docs, true)
 
     loop {
+        if INDEXED_FAILURE {
+            INDEXED_FAILURE = false
+            say(&mut app, "indexed window failed to open or closed unexpectedly")
+            gui.redraw(&mut h)
+        }
         if app.tools.running || app.tools.queued {
             let before = app.tools.output.len()
             let starting = app.tools.queued
@@ -330,18 +377,15 @@ async fn main() -> u8 {
             }
             continue
         }
-        if k == 0 {
-            break
-        }
+        // A terminal batch can contain edits before Close or Quit. Apply
+        // them before asking, even if the close event itself overflowed.
         while let Some(e) = gui.event(&mut h) {
-            let command = on_event(&w, &mut h, &mut ui, &mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2, e)
+            let command = on_event(&w, &mut ui, &mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2, e)
             if command != 0 {
                 run_command_id(&mut h, &mut ui, &mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2, command)
             }
         }
-        if h.quit {
-            break
-        }
+        win.capture_placement(&w, &mut bounds)
         if app.scan.active || app.scan.pending > 0 {
             advance_search(&mut app, &docs, &nodes, &names, &tab_store, &text)
             if app.scan.active || app.scan.pending > 0 { gui.redraw(&mut h) }
@@ -390,11 +434,18 @@ async fn main() -> u8 {
         }
         title(&w, &mut app)
         await gfx.device(&mut r).present()
+        if h.quit {
+            let approved = may_quit(&mut app, &mut docs, &mut tab_store, &mut text, &mut st, &mut st2)
+            if gui.resolve_close(&mut h, approved) { break }
+        }
     }
     sync_active_to_tab(&app, &mut docs, &st, &st2)
+    if placement_path.len() > 0 { let _ = win.save_placement(&placement_path, &bounds) }
     save_prefs_now(&app, &mut docs)
     save_session_now(&app, &docs, &st)
+    large_forget_session()
     if log.path.len() > 0 { let _ = recovery.publish(&mut log, "") }
+    recovery.release(fresh_lock)
     recovery.release(recovery_lock)
     workbench.shutdown(job)
     search.stop(&mut app.scan)
@@ -402,6 +453,7 @@ async fn main() -> u8 {
     lsp.stop(app.lsp)
     let _ = watch.close(fw)
     gfx.close(r)
+    sysfont.close_fallbacks(mapped_fonts)
     gfx.close_window(dev, w)
     0
 }

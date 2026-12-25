@@ -9,6 +9,11 @@ pub struct Capabilities {
     pub vendor_id: u32,
     pub device_id: u32,
     pub driver_version: u32,
+    pub device_type: u32,   // VkPhysicalDeviceType, 0 if unknown
+    pub api_version: u32,   // packed VkPhysicalDeviceProperties.apiVersion
+    pub driver_id: u32,     // VkDriverId on Vulkan 1.2 and newer
+    pub driver_name: [u8; 256],
+    pub driver_info: [u8; 256],
     pub memory_bytes: u64,
     pub max_buffer_bytes: u64,
     pub max_texture_2d: u32,
@@ -21,6 +26,7 @@ pub struct Capabilities {
 pub fn empty() -> Capabilities {
     Capabilities {
         name: [0; 256], vendor_id: 0, device_id: 0, driver_version: 0,
+        device_type: 0, api_version: 0, driver_id: 0, driver_name: [0; 256], driver_info: [0; 256],
         memory_bytes: 0, max_buffer_bytes: 0, max_texture_2d: 0,
         max_workgroup_invocations: 0, max_color_targets: 0,
         sample_counts: 0, timestamps: false,
@@ -42,4 +48,16 @@ pub fn single(c: &Capabilities) -> Adapters {
     var a = Adapters { names: [[0; 256]; 8], count: 1, selected: Some(0), truncated: false }
     a.names[0] = c.name
     a
+}
+
+// The class the selected device reports. An unfamiliar value never
+// counts as a physical graphics adapter.
+pub fn device_type(c: &Capabilities) -> &flash [u8] {
+    match c.device_type {
+        1 => "integrated",
+        2 => "discrete",
+        3 => "virtual",
+        4 => "cpu",
+        _ => "other",
+    }
 }

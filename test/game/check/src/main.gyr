@@ -12,6 +12,7 @@
 // are the same on both engines. A frame's clock is not printed: it is
 // the machine's.
 use fmt
+use os.env
 use game
 use game.{Blend, Button, Camera2D, Color, Event, Key}
 use game.input
@@ -84,6 +85,14 @@ fn px(t: &[u8], w: u32, x: u32, y: u32) -> (u32, u32, u32, u32) {
     (t[o] as u32, t[o + 1] as u32, t[o + 2] as u32, t[o + 3] as u32)
 }
 
+fn describe_adapter(dev: &gpu.Gpu) {
+    if env.has("GYR_GPU_VENDOR") {
+        var report: [u8; >..] = []
+        gpu.adapter_report(&gpu.capabilities(dev), &mut report)
+        fmt.eprint("{}", &report)
+    }
+}
+
 async fn main() -> u8 {
     var dev = match gpu.open_compute() {
         Ok(d) => d,
@@ -92,6 +101,7 @@ async fn main() -> u8 {
             host.end(2)
         }
     }
+    describe_adapter(&dev)
     let target = match gpu.texture(&dev, W, W, gpu.Format.U8x4) {
         Ok(t) => t,
         Err(_) => {

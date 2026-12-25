@@ -1,0 +1,32 @@
+// Per-user locations. These only construct a path, leaving directory
+// creation and permissions to the caller. A failed lookup appends nothing.
+use os.env
+
+struct AppDir {
+    variable: &[u8],
+    fallback: &[u8],
+    suffix: &[u8],
+}
+
+fn app_dir(out: &mut [u8; >..], app: &[u8], location: AppDir) -> Option<usize> {
+    if app.len() == 0 || app[app.len() - 1] == b'.' || app[app.len() - 1] == b' ' { return None }
+    for b in app {
+        if b < 32 || is_sep(b) || b == b':' || b == b'*' || b == b'?' || b == b'<' || b == b'>' || b == b'|' || b == 34 { return None }
+    }
+    var root: [u8; >..<] = []
+    if location.variable.len() > 0 { let _ = env.get_to(location.variable, &mut root) }
+    if !is_native_abs(&root) {
+        root.clear()
+        var home: [u8; >..] = []
+        if home_dir(&mut home).is_none() || !is_native_abs(&home) { return None }
+        join(&mut root, &home, location.fallback)
+    }
+    let start = out.len()
+    join(out, &root, app)
+    out.extend(location.suffix)
+    Some(out.len() - start)
+}
+
+pub fn config_dir(out: &mut [u8; >..], app: &[u8]) -> Option<usize> { app_dir(out, app, CONFIG) }
+pub fn data_dir(out: &mut [u8; >..], app: &[u8]) -> Option<usize> { app_dir(out, app, DATA) }
+pub fn cache_dir(out: &mut [u8; >..], app: &[u8]) -> Option<usize> { app_dir(out, app, CACHE) }

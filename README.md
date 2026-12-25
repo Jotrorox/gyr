@@ -46,6 +46,20 @@ build/gyr sim bench/blink.gyr --target attiny85 --until 2s
 build/gyr size std/drivers/ws2812/examples/two_cores.gyr --target rp2350
 ```
 
+## Desktop applications
+
+Create a windowed application for the current host and build its release bundle.
+
+```sh
+build/gyr new myapp --template desktop
+build/gyr run myapp
+build/gyr build --release --bundle myapp
+```
+
+See [desktop setup and testing](docs/desktop.md) for runtime requirements and
+[application packaging](docs/toolchain.md#desktop-applications) for icons,
+file associations, signing and distribution.
+
 ## Documentation
 
 - [Language concept](docs/concept.md) describes the language design, memory model, hardware model, concurrency, shaders, examples, and current project status.

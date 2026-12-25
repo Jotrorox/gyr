@@ -1,6 +1,6 @@
 # Gyr Code
 
-Build and open the editor on Apple silicon from the repository root. Skip the
+Build and open the editor on the current desktop host from the repository root. Skip the
 setup command if the build directory already exists.
 
 ```sh
@@ -13,6 +13,32 @@ GYR="$PWD/build/gyr" build/code examples/code examples/code/src/main.gyr
 The first argument can be a folder, followed by files to open. With no
 arguments Code restores the previous session. Set `GYR` to an absolute path
 or put `gyr` on your `PATH`. C-family files use clangd.
+
+## Documents and recovery
+
+Code saves the normal window bounds and maximized state in `window.json`
+alongside the session. File associations and dropped files open in tabs.
+On quit, choose **Save All**, **Discard** or **Cancel** for changed
+documents. The editor stays open if it cannot save every dirty tab.
+
+Unsaved tabs are periodically checkpointed to a per-process recovery
+file. After a crash, **Restore** opens the edits in memory and checks
+for external changes before saving. Only **Discard** deletes the
+previous snapshot at the prompt. Cancelling leaves it available for
+the next launch. Code reserves a separate slot for the new session
+when possible. A missing dialog provider also preserves recovery data.
+
+Files of 8 MiB or more open automatically in an indexed window.
+Use `build/code --large FILE` to force this view for a smaller file.
+Opening a large file from a workspace leaves your tabs in place.
+Each indexed window checkpoints its edits in the background. After a
+crash, reopen the original path to recover the draft and its undo and
+redo history, even if the file was deleted. Starting Code without a
+filename offers unsaved workspace tabs first, then an indexed draft
+when no workspace recovery is pending.
+
+See [desktop setup](../../docs/desktop.md) for platform dependencies and
+[large documents](../../docs/large-documents.md) for the indexed editor.
 
 ## Set up clangd
 
@@ -127,4 +153,4 @@ The configuration directory defaults to `$XDG_CONFIG_HOME/gyr-code` or
 
 Run `build/code --headless` for editor interactions or
 `sh test/gui/run.sh "$PWD/build/gyr" "$PWD"` for the integrated suite,
-including temporary language-server and compiler fixtures.
+including temporary language-server and compiler fixtures on macOS.

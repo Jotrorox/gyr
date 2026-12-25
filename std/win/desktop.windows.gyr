@@ -1,0 +1,133 @@
+use hal.host
+
+#[link("user32")]
+extern "C" {
+    fn IsZoomed(h: usize) -> i32
+    fn SystemParametersInfoW(action: u32, param: u32, value: &mut i32, flags: u32) -> i32
+    fn EnumDisplayMonitors(dc: usize, clip: usize, cb: fn(usize, usize, usize, usize) -> i32, data: &mut Enumeration) -> i32
+    fn LoadIconW(instance: usize, name: usize) -> usize
+}
+
+#[link("shcore")]
+extern "C" {
+    fn GetDpiForMonitor(m: usize, kind: u32, dx: &mut u32, dy: &mut u32) -> i32
+}
+
+#[link("shell32")]
+extern "C" {
+    fn Shell_NotifyIconW(action: u32, data: usize) -> i32
+}
+
+pub fn position(w: &Window) -> Option<(i32, i32)> {
+    var r = NO_RECT
+    if GetWindowRect(w.hwnd, &mut r) == 0 { None } else { Some((r.left, r.top)) }
+}
+
+pub fn set_position(w: &Window, x: i32, y: i32) -> bool {
+    SetWindowPos(w.hwnd, 0, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != 0
+}
+
+pub fn set_maximized(w: &Window, enabled: bool) {
+    let _ = ShowWindow(w.hwnd, if enabled { 3 } else { 9 })
+}
+
+pub fn is_maximized(w: &Window) -> bool { IsZoomed(w.hwnd) != 0 }
+
+pub fn reduce_motion() -> bool {
+    var enabled: i32 = 1
+    SystemParametersInfoW(0x1042, 0, &mut enabled, 0) != 0 && enabled == 0
+}
+
+// HIGHCONTRASTW on Win64: cbSize, dwFlags, a pointer to the scheme.
+#[link("user32")]
+#[link_name("SystemParametersInfoW")]
+extern "C" {
+    fn get_contrast(action: u32, param: u32, data: &mut [u64; 2], flags: u32) -> i32
+}
+
+pub fn high_contrast() -> bool {
+    var hc: [u64; 2] = [16, 0]
+    get_contrast(0x0042, 16, &mut hc, 0) != 0 && (hc[0] >> 32) & 1 != 0
+}
+
+struct Enumeration c {
+    ptr: usize,
+    len: usize,
+    n: usize,
+}
+
+#[c_callback]
+fn collect_display(id: usize, dc: usize, rect: usize, state: usize) -> i32 {
+    let _ = (dc, rect)
+    var base = state
+    let list = host.view_mut_as<Enumeration, usize>(&mut base, state, 1)
+    if list[0].n == list[0].len { return 0 }
+    var info = MonitorInfo { size: 40, monitor: NO_RECT, work: NO_RECT, flags: 0 }
+    if GetMonitorInfoW(id, &mut info) == 0 { return 1 }
+    var dx: u32 = 96
+    var dy: u32 = 96
+    if GetDpiForMonitor(id, 0, &mut dx, &mut dy) != 0 { dx = 96 }
+    let r = info.work
+    var p = list[0].ptr
+    let out = host.view_mut_as<Monitor, usize>(&mut p, list[0].ptr, list[0].len)
+    out[list[0].n] = Monitor { x: r.left, y: r.top, width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32, scale: dx as f32 / 96.0, primary: info.flags & 1 != 0 }
+    list[0].n += 1
+    1
+}
+
+pub fn monitors(out: &mut [Monitor]) -> usize {
+    if out.len() == 0 { return 0 }
+    var e = Enumeration { ptr: host.addr_of(&out[0]), len: out.len(), n: 0 }
+    let _ = EnumDisplayMonitors(0, 0, collect_display, &mut e)
+    e.n
+}
+
+fn shell_open(item: &[u8]) -> bool {
+    if item.len() == 0 || item.len() >= 32767 || !transfer_string(item) { return false }
+    var buf: [u16; 32768] = [0; 32768]
+    let _ = wide(item, &mut buf)
+    var verb: [u16; 8] = [0; 8]
+    let _ = wide("open", &mut verb)
+    ShellExecuteW(owner(), host.addr_of(&verb), host.addr_of(&buf), 0, 0, 1) > 32
+}
+
+pub fn open_url(url: &[u8]) -> bool { valid_url(url) && shell_open(url) }
+pub fn open_file(name: &[u8]) -> bool { shell_open(name) }
+
+static var NOTE_OWNER: usize = 0
+const NOTE_ID: u64 = 0x4779_0001
+
+fn notification_close(hwnd: usize) {
+    if NOTE_OWNER == 0 || NOTE_OWNER != hwnd { return }
+    var data: [u64; 122] = [0; 122]
+    data[0] = 976
+    data[1] = hwnd as u64
+    data[2] = NOTE_ID
+    let _ = Shell_NotifyIconW(2, host.addr_of(&data))
+    NOTE_OWNER = 0
+}
+
+// Win64 NOTIFYICONDATAW, NIF_ICON | NIF_INFO. Reuse an icon until
+// its owner closes, including when Explorer restarts between calls.
+pub fn notify(title: &[u8], message: &[u8]) -> bool {
+    let h = owner()
+    if h == 0 || !transfer_string(title) || !transfer_string(message) { return false }
+    if NOTE_OWNER != h { notification_close(NOTE_OWNER) }
+    var data: [u64; 122] = [0; 122]
+    data[0] = 976
+    data[1] = h as u64
+    data[2] = (0x12 << 32) | NOTE_ID
+    data[4] = LoadIconW(0, 32512) as u64
+    let p = host.addr_of(&data)
+    let u = host.view_mut_as<u16, [u64; 122]>(&mut data, p, 488)
+    let _ = wide(message, &mut u[152..408])
+    let _ = wide(title, &mut u[410..474])
+    u[474] = 1
+    let sent = (NOTE_OWNER == h && Shell_NotifyIconW(1, p) != 0) || Shell_NotifyIconW(0, p) != 0
+    if sent { NOTE_OWNER = h }
+    sent
+}
+
+fn signal_launch(w: &Window) { deliver(w.slot as usize, Event.Launch) }
+
+fn placement_density(w: &Window) -> f32 { scale(w) }

@@ -1,0 +1,5 @@
+// Load a trusted gfx.ui.gsh published by gyr check --emit-shaders.
+// Call between frames. The shader runtime preserves the current program
+// for unchanged, unreadable or incompatible files. The next batch binds
+// the atlas, buffers and sampler again.
+pub fn reload_ui(r: &mut Renderer, path: &[u8]) -> bool { r.sh.reload(path) }

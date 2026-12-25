@@ -192,6 +192,7 @@ struct opts {
 	int statics;         /* --statics: gyr run prints the statics' final bytes (docs/host.md §10) */
 	int release, bundle; /* host build: speed profile and asset directory */
 	int game_template;   /* new --template game2d */
+	int desktop_template; /* new --template desktop */
 	int watch;           /* --watch: re-run on file changes */
 	const char *check_regression; /* bench: allowed slowdown in percent */
 	int diff;            /* --diff: gyr bench against the last run (docs/tools.md §2.9) */

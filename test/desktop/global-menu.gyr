@@ -1,0 +1,64 @@
+// gyr: check --host linux-x86_64
+// The companion registration service runs on an isolated session bus.
+use fmt
+use hal.host
+use win
+use win.sdl
+
+fn shortcut() {
+    var count: i32 = 0
+    let list = sdl.SDL_GetWindows(&mut count)
+    assert(list != 0 && count == 1)
+    var e = sdl.Raw { words: [0; 16] }
+    e.words[0] = 768
+    e.words[2] = sdl.SDL_GetWindowID(host.mem_word(list)) as u64
+    sdl.SDL_free(list)
+    e.words[3] = 18 | (b'o' as u64) << 32
+    e.words[4] = 0x0001_0000_0040
+    assert(sdl.SDL_PushEvent(&mut e))
+}
+
+async fn main() {
+    var w = win.open("Gyr menu probe", 360, 240).unwrap()
+    var cmd = win.NO_MODS
+    cmd.cmd = true
+    win.menu_add("File", "Open", "o", cmd, 100)
+    win.menu_add_separator("File")
+    win.menu_add("File", "Open_Recent", "", win.NO_MODS, 101)
+    win.menu_add("View", "Quit", "", win.NO_MODS, 102)
+    var native = false
+    var claims: usize = 0
+    var keys: usize = 0
+    var clicks: usize = 0
+    loop {
+        let ev = await win.next(&mut w)
+        let now = win.menu_native(&w)
+        if now != native {
+            native = now
+            if native {
+                claims += 1
+                fmt.println("native {}", claims)
+                if claims == 1 { shortcut() }
+            } else {
+                fmt.println("fallback")
+            }
+        }
+        if let win.Event.KeyDown { key: win.Key.O, .. } = ev { assert(false) }
+        if let win.Event.Menu(id) = ev {
+            assert(native)
+            if id == 100 {
+                keys += 1
+                fmt.println("shortcut {}", keys)
+            } else if id == 101 {
+                clicks += 1
+                fmt.println("click {}", clicks)
+                win.menu_add("View", "New", "", win.NO_MODS, 103)
+            } else {
+                assert(id == 102 && keys == 1 && clicks == 1 && claims == 2)
+                break
+            }
+        }
+    }
+    win.close(w)
+    fmt.println("closed")
+}

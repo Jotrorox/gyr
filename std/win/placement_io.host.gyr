@@ -1,0 +1,53 @@
+use os.file
+use os.sys
+use encoding.json
+
+// Read while the window is still alive. Ignore transient zero sizes
+// and the Windows sentinel position for a minimized window.
+pub fn capture_placement(w: &Window, p: &mut Placement) {
+    p.maximized = is_maximized(w)
+    if p.maximized { return }
+    let sz = pixels(w)
+    if sz.width == 0 || sz.height == 0 { return }
+    if let Some((x, y)) = position(w) {
+        if x == -32000 && y == -32000 { return }
+        p.positioned = true
+        p.x = x
+        p.y = y
+    } else {
+        p.positioned = false
+    }
+    let density = placement_density(w).max(0.01)
+    p.width = (sz.width as f32 / density).round() as u32
+    p.height = (sz.height as f32 / density).round() as u32
+}
+
+pub fn restore_placement(w: &Window, p: &mut Placement) {
+    var screens: [Monitor; 32] = [EMPTY_MONITOR; 32]
+    let n = monitors(&mut screens)
+    fit_placement(p, &screens[0..n], sys.PATH_LIST_SEP == 59)
+    if is_maximized(w) { set_maximized(w, false) }
+    if p.positioned && n > 0 { let _ = set_position(w, p.x, p.y) }
+    set_size(w, p.width, p.height)
+    if p.maximized { set_maximized(w, true) }
+}
+
+pub fn save_placement(path: &[u8], p: &Placement) -> bool {
+    var data: [u8; 512] = [0; 512]
+    let n = json.to_text(p, &mut data).unwrap_or(0)
+    n > 0 && file.write_atomic(path, &data[0..n]).is_ok()
+}
+
+pub fn load_placement(path: &[u8]) -> Option<Placement> {
+    var f = match file.open(path) { Ok(f) => f, Err(_) => return None }
+    var data: [u8; 513] = [0; 513]
+    let n = file.read_all(&mut f, &mut data).unwrap_or(0)
+    let _ = file.close(f)
+    if n == 0 || n > 512 { return None }
+    var nodes: [json.Node; 24] = [json.NODE; 24]
+    let p = match json.from_text<Placement>(&data[0..n], &mut nodes) {
+        Ok(p) => p,
+        Err(_) => return None,
+    }
+    if p.width == 0 || p.width > 65535 || p.height == 0 || p.height > 65535 { None } else { Some(p) }
+}

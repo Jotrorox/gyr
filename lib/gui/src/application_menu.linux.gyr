@@ -1,0 +1,46 @@
+// An SDL window's application menu uses the same layout, overlay,
+// keyboard navigation and accessibility nodes as other gui.menu bars.
+use gui.layout
+use win
+
+fn native_menu(w: &win.Window) -> bool { win.menu_native(w) }
+
+pub fn application_menu(ui: &mut Ui, native: bool = false) {
+    if native || win.menu_groups() == 0 { return }
+    let bar = menu_bar_begin(ui)
+    if bar != 0 {
+        for group in 0..win.menu_groups() {
+            let title = win.menu_group(group)
+            if !menu_begin(ui, bar, &title) { continue }
+            for index in 0..win.menu_entries() {
+                let row = win.menu_entry(index).unwrap()
+                if row.group != group { continue }
+                if row.separator {
+                    menu_separator(ui)
+                } else if menu_item(ui, &row.title, &row.shortcut) != 0 {
+                    // Zero keeps context menus and custom rows independent.
+                    ui.tree.nodes[ui.tree.last_node as usize].index = (index + 1) as u32
+                }
+            }
+            menu_end(ui)
+        }
+    }
+    menu_bar_end(ui)
+}
+
+// For custom loops. A gui.Host does this once on the next wait/pump.
+pub fn application_menu_event(ui: &Ui) -> Option<win.Event> {
+    if !ui.answered || win.menu_groups() == 0 { return None }
+    for ov in ui.tree.overlays {
+        let start = ov as usize
+        for i in start + 1..ui.tree.nodes[start].end as usize {
+            let b = &ui.tree.nodes[i]
+            if b.kind == layout.Kind.MenuItem && b.index > 0 && clicked(ui, b.id) {
+                if let Some(row) = win.menu_entry((b.index - 1) as usize) {
+                    return Some(win.Event.Menu(row.command))
+                }
+            }
+        }
+    }
+    None
+}

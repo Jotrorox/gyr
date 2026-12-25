@@ -174,6 +174,8 @@ int gyr_exe_path(char *buf, size_t cap);
  * when not or when either cannot be opened: the UCRT's stat gives every
  * file st_ino 0. */
 int gyr_same_file(const char *a, const char *b);
+/* True for file links and directory junctions. UCRT stat follows both. */
+int gyr_is_reparse_point(const char *path);
 /* getcwd with forward slashes, as realpath gives, so a path can be compared
  * with or made relative to it. */
 char *gyr_getcwd(char *buf, size_t size);

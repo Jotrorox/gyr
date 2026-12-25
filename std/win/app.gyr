@@ -100,6 +100,22 @@ pub fn set_size(w: &Window, width: u32, height: u32) {
 
 pub fn is_dark_mode() -> bool { false }
 
+pub fn ask(title: &[u8], message: &[u8], primary: &[u8], secondary: &[u8]) -> Answer {
+    let _ = (title, message, primary, secondary)
+    Answer.Unavailable
+}
+
+pub fn reduce_motion() -> bool { false }
+pub fn high_contrast() -> bool { false }
+pub fn open_url(url: &[u8]) -> bool { let _ = url; false }
+pub fn open_file(name: &[u8]) -> bool { let _ = name; false }
+pub fn notify(title: &[u8], message: &[u8]) -> bool { let _ = (title, message); false }
+pub fn monitors(out: &mut [Monitor]) -> usize { let _ = out; 0 }
+pub fn position(w: &Window) -> Option<(i32, i32)> { let _ = w; None }
+pub fn set_position(w: &Window, x: i32, y: i32) -> bool { let _ = (w, x, y); false }
+pub fn is_maximized(w: &Window) -> bool { let _ = w; false }
+pub fn set_maximized(w: &Window, enabled: bool) { let _ = (w, enabled) }
+
 pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
     let _ = (title, message, ok_label, cancel_label)
     false

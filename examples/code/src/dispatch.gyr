@@ -67,6 +67,10 @@ fn run_pending_action(
         sync_active_to_tab(app, docs, st, st2)
         let existing = tabs.find_path(&docs.tabs, &path[0..path.len()]).is_some()
         let preview = act == ACT_PREVIEW && !existing
+        if preview && !docs.headless && indexed_open(&path) {
+            indexed_dispatch(app, docs, &path)
+            return
+        }
         if preview && file.is_file(&path[0..path.len()]) {
             let keep = if app.split_view { app.other_tab } else { tabs.MAX }
             if let Some(i) = tabs.preview_slot(&docs.tabs, keep) {

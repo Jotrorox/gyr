@@ -1,0 +1,11 @@
+fn tray_create(w: &Window, width: u32, height: u32, rgba: &[u8], tooltip: &[u8]) -> bool {
+    let _ = (w, width, height, rgba, tooltip)
+    false
+}
+
+fn tray_entry(w: &Window, label: &[u8], entry: usize) -> bool {
+    let _ = (w, label, entry)
+    false
+}
+
+fn tray_remove(i: usize) { let _ = i }

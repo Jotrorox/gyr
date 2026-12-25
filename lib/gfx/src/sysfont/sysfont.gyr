@@ -1,112 +1,26 @@
-// gfx.sysfont: the system's fonts, found where each system keeps them and
-// parsed, with gfx.testfont's faces when none of them is there. What every
-// program that draws text begins with, in one call a face:
-//
-//     var mb: [u8; >..] = []
-//     let mono = sysfont.mono(&mut mb)        // never fails
-//
-// Each takes the buffer the font's bytes are read into, which the program
-// keeps for as long as it draws with the font (a Font reads its bytes in
-// place). The faces, first found first:
-//
-//   mono      Menlo, SF Mono (macOS); DejaVu Sans Mono, Liberation Mono,
-//             Noto Sans Mono (Linux); Consolas (Windows); else testfont's
-//             TrueType face
-//   text      SF Pro, Helvetica (macOS); DejaVu Sans, Liberation Sans,
-//             Noto Sans (Linux); Segoe UI (Windows); else Menlo or
-//             testfont's TrueType face
-//   fallback  Hiragino Sans, Arial Unicode (macOS); Noto Sans CJK, Droid
-//             Sans Fallback (Linux); Microsoft YaHei (Windows): the CJK and
-//             symbols a text face lacks (gfx.text_fb, gui.Fonts); else
-//             testfont's CFF face
-use os.file
+// System fonts by role or Unicode coverage. Keep the byte buffer
+// unchanged while a returned face or its cached glyphs are in use.
 use gfx.font
 use gfx.font.Font
 use gfx.testfont
 
-// Where the font at `path` begins in out when it reads (appended to what
-// out holds) and its face `index` parses; None otherwise. A file that
-// reads but does not parse leaves its bytes behind it (a grow-only array
-// does not shrink), which only a font that is not one costs.
-fn found(path: &[u8], index: u32, out: &mut [u8; >..]) -> Option<usize> {
-    if !file.exists(path) {
-        return None
-    }
-    let at = out.len()
-    if file.read_to(path, out).is_err() || font.parse(&out[at..out.len()], index).is_err() {
-        return None
-    }
-    Some(at)
-}
-
-// The first of the paths whose face `index` is found, then testfont's
-// face `builtin` (0 TrueType, 1 CFF): where its bytes begin in out and
-// the face.
-fn first(paths: &[&[u8]], index: u32, out: &mut [u8; >..], builtin: u32) -> (usize, u32) {
-    for path in paths {
-        if let Some(at) = found(path, index, out) {
-            return (at, index)
-        }
+fn first(request: Request, out: &mut [u8; >..], builtin: u32) -> Font {
+    if let Some(found) = discover(request) {
+        if let Some(f) = load(&found, out) { return f }
     }
     let at = out.len()
     testfont.ttc(out)
-    (at, builtin)
+    font.parse(&out[at..out.len()], builtin).unwrap()
 }
 
-const MONO: [&[u8]; 9] = [
-    "/System/Library/Fonts/Menlo.ttc",
-    "/System/Library/Fonts/SFNSMono.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-    "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
-    "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
-    "C:/Windows/Fonts/consola.ttf",
-]
+// A monospace face for editors and terminals.
+pub fn mono(out: &mut [u8; >..]) -> Font { first(Request.Mono, out, 0) }
 
-const TEXT: [&[u8]; 11] = [
-    "/System/Library/Fonts/SFNS.ttf",
-    "/System/Library/Fonts/Helvetica.ttc",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-    "C:/Windows/Fonts/segoeui.ttf",
-    "/System/Library/Fonts/Menlo.ttc",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-]
+// The proportional system face for labels and paragraphs.
+pub fn text(out: &mut [u8; >..]) -> Font { first(Request.Text, out, 0) }
 
-const FALLBACK: [&[u8]; 6] = [
-    "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-    "C:/Windows/Fonts/msyh.ttc",
-]
-
-// A monospace face: what an editor, a terminal or a game's HUD lays out in
-// cells (gfx.mono).
-pub fn mono(out: &mut [u8; >..]) -> Font {
-    let (at, index) = first(&MONO, 0, out, 0)
-    font.parse(&out[at..out.len()], index).unwrap()
-}
-
-// A proportional face for labels and paragraphs: a GUI's text.
-pub fn text(out: &mut [u8; >..]) -> Font {
-    let (at, index) = first(&TEXT, 0, out, 0)
-    font.parse(&out[at..out.len()], index).unwrap()
-}
-
-// A face with the CJK and symbols a text face lacks: the fallback beside
-// it (gfx.text_fb, gfx.layout's _fb twins, gui.Fonts).
-pub fn fallback(out: &mut [u8; >..]) -> Font {
-    let (at, index) = first(&FALLBACK, 0, out, 1)
-    font.parse(&out[at..out.len()], index).unwrap()
-}
+// A CJK fallback for the two-face layout and drawing APIs.
+pub fn fallback(out: &mut [u8; >..]) -> Font { first(Request.Character(0x4E2D), out, 1) }
 
 // Whether the face in out is gfx.testfont's (no system font was found):
 // what a program may say once, so that the blocky glyphs are explained.

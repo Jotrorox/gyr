@@ -1,0 +1,114 @@
+use hal.host
+
+#[link("user32")]
+extern "C" {
+    fn RegisterClipboardFormatW(name: usize) -> u32
+}
+
+const FILE_DROP: u32 = 15 // CF_HDROP
+
+fn png_format() -> u32 {
+    let name: [u16; 4] = [80, 78, 71, 0]
+    RegisterClipboardFormatW(host.addr_of(&name))
+}
+
+// Open with a real owner. EmptyClipboard on a NULL owner can leave
+// SetClipboardData without permission to publish the prepared block.
+fn clipboard_publish(format: u32, mem: usize, bitmap: usize) -> bool {
+    let window = owner()
+    if window != 0 && format != 0 {
+        for _ in 0..10 {
+            if OpenClipboard(window) != 0 {
+                let ok = EmptyClipboard() != 0 && SetClipboardData(format, mem) != 0
+                if ok && bitmap != 0 && SetClipboardData(CF_BITMAP, bitmap) == 0 { let _ = DeleteObject(bitmap) }
+                let _ = CloseClipboard()
+                if ok { return true }
+                break
+            }
+            Sleep(2)
+        }
+    }
+    let _ = GlobalFree(mem)
+    if bitmap != 0 { let _ = DeleteObject(bitmap) }
+    false
+}
+
+pub fn clipboard_set_image(png: &[u8]) -> bool {
+    if png.len() == 0 || clipboard_png_size(png) != png.len() { return false }
+    let mem = GlobalAlloc(GMEM_MOVEABLE, png.len())
+    if mem == 0 { return false }
+    var ptr = GlobalLock(mem)
+    if ptr == 0 { let _ = GlobalFree(mem); return false }
+    let start = ptr
+    let _ = transfer_copy(png, host.view_mut(&mut ptr, start, png.len()))
+    let _ = GlobalUnlock(mem)
+    clipboard_publish(png_format(), mem, clipboard_bitmap(mem))
+}
+
+pub fn clipboard_get_image(out: &mut [u8]) -> usize {
+    let format = png_format()
+    if !open_clipboard() { return 0 }
+    let block = if format != 0 { GetClipboardData(format) } else { 0 }
+    var n: usize = 0
+    if block != 0 {
+        let ptr = GlobalLock(block)
+        if ptr != 0 {
+            n = transfer_png(host.view(&block, ptr, GlobalSize(block)), out)
+            let _ = GlobalUnlock(block)
+        }
+    }
+    if n == 0 { n = bitmap_png(GetClipboardData(CF_BITMAP), out) }
+    let _ = CloseClipboard()
+    n
+}
+
+// DROPFILES followed by a double-NUL-terminated UTF-16 path list.
+// Zero-initialize the block, including spare space for multibyte names.
+fn file_drop_block(paths: &[&[u8]]) -> usize {
+    if !transfer_paths(paths, true) { return 0 }
+    var units: usize = 11
+    for p in paths { units += p.len() + 1 }
+    let mem = GlobalAlloc(GMEM_MOVEABLE | 0x40, units * 2)
+    if mem == 0 { return 0 }
+    var ptr = GlobalLock(mem)
+    if ptr == 0 { let _ = GlobalFree(mem); return 0 }
+    let start = ptr
+    let words = host.view_mut_as<u16, usize>(&mut ptr, start, units)
+    words[0] = 20
+    words[8] = 1
+    var i: usize = 10
+    for path in paths {
+        let n = wide(path, &mut words[i..units])
+        for j in i..i + n {
+            if words[j] == 47 { words[j] = 92 }
+        }
+        i += n + 1
+    }
+    let _ = GlobalUnlock(mem)
+    mem
+}
+
+pub fn clipboard_set_files(paths: &[&[u8]]) -> bool {
+    let mem = file_drop_block(paths)
+    mem != 0 && clipboard_publish(FILE_DROP, mem, 0)
+}
+
+pub fn clipboard_get_file(index: usize, out: &mut [u8]) -> usize {
+    if index >= 0xFFFF_FFFF || !open_clipboard() { return 0 }
+    let drop = GetClipboardData(FILE_DROP)
+    var n: usize = 0
+    if drop != 0 {
+        let len = DragQueryFileW(drop, index as u32, 0, 0)
+        if len > 0 && len <= TRANSFER_PATH_MAX as u32 {
+            var words: [u16; TRANSFER_PATH_MAX + 1] = [0; TRANSFER_PATH_MAX + 1]
+            let used = DragQueryFileW(drop, index as u32, host.addr_of(&words), len + 1)
+            if used == len {
+                var path: [u8; TRANSFER_PATH_MAX * 3] = [0; TRANSFER_PATH_MAX * 3]
+                let size = utf8_of_utf16(&words[0..used as usize], &mut path, false)
+                if size <= TRANSFER_PATH_MAX { n = transfer_copy(&path[0..size], out) }
+            }
+        }
+    }
+    let _ = CloseClipboard()
+    n
+}

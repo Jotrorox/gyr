@@ -1,0 +1,124 @@
+// A history cursor pins a logical prefix, never a pointer into growing
+// storage. Further typing, undo and redo leave that prefix intact. A new
+// branch discards redo records, so an unfinished export must then restart.
+use bytes
+use str.utf8
+
+pub struct PieceHistory {
+    branch: u64,
+    count: usize,
+    applied: usize,
+    part: usize,
+    offset: usize,
+    record: usize,
+}
+
+pub fn piece_history(d: &PieceTable) -> PieceHistory {
+    PieceHistory { branch: d.branch, count: d.log.len(), applied: d.pos, part: 0, offset: 0, record: 0 }
+}
+
+// Original bytes, then just the insertions on this branch, followed by
+// (offset, removed, inserted) triples and (original size, count, position).
+// Offsets are document-relative at each edit. Never persist tree pointers,
+// cached line counts or text from a discarded redo branch.
+// Supply at least 12 bytes. Returns (bytes written, finished) or None if invalidated.
+pub fn piece_history_read(d: &PieceTable, c: &mut PieceHistory, out: &mut [u8]) -> Option<(usize, bool)> {
+    if out.len() < 12 || c.branch != d.branch || c.count > d.log.len() ||
+        c.count > 0xFFFF_FFFF || d.original > 0xFFFF_FFFF { return None }
+    var n: usize = 0
+    // Also bound the number of empty insertions visited for large cut logs.
+    var steps: usize = 0
+    while c.part <= c.count && n < out.len() {
+        let p = if c.part == 0 { Piece { size: d.original, ..NO_PIECE } } else { d.log[c.part - 1].inserted }
+        if c.offset > p.size { return None }
+        let take = (p.size - c.offset).min(out.len() - n)
+        let at = p.start + c.offset
+        for i in 0..take { out[n + i] = d.source[at + i] }
+        n += take
+        c.offset += take
+        if c.offset == p.size { c.part += 1; c.offset = 0 }
+        steps += 1
+        if steps == 4096 { return Some((n, false)) }
+    }
+    while c.record <= c.count && out.len() - n >= 12 {
+        var a = d.original
+        var b = c.count
+        var size = c.applied
+        if c.record < c.count {
+            let e = d.log[c.record]
+            a = e.at
+            b = e.removed
+            size = e.inserted.size
+            if a > 0xFFFF_FFFF || b > 0xFFFF_FFFF || size > 0xFFFF_FFFF { return None }
+        }
+        bytes.set_u32le(out, n, a as u32)
+        bytes.set_u32le(out, n + 4, b as u32)
+        bytes.set_u32le(out, n + 8, size as u32)
+        n += 12
+        c.record += 1
+    }
+    Some((n, c.record > c.count))
+}
+
+pub fn piece_boundary(d: &PieceTable, at: usize) -> bool {
+    if at >= piece_len(d) { return at == piece_len(d) }
+    let (i, k) = locate_byte(d, at)
+    d.source[d.nodes[i].piece.start + k] & 0xC0 != 0x80
+}
+
+// Replay into a scratch table. Check every edit including the redo tail
+// before exposing any of it to the caller's live document.
+pub fn piece_replay(d: &mut PieceTable, data: &[u8]) -> bool {
+    if data.len() < 12 { return false }
+    let end = data.len() - 12
+    let original = bytes.get_u32le(data, end) as usize
+    let count = bytes.get_u32le(data, end + 4) as usize
+    let applied = bytes.get_u32le(data, end + 8) as usize
+    if applied > count || original > end || count > (end - original) / 12 { return false }
+    let records = end - count * 12
+    if !utf8.valid(&data[0..original]) || !piece_load(d, &data[0..original]) { return false }
+    var start = original
+    for i in 0..count {
+        let p = records + i * 12
+        let at = bytes.get_u32le(data, p) as usize
+        let cut = bytes.get_u32le(data, p + 4) as usize
+        let add = bytes.get_u32le(data, p + 8) as usize
+        if add > records - start || at > piece_len(d) || cut > piece_len(d) - at { return false }
+        let text = &data[start..start + add]
+        if !utf8.valid(text) || !piece_boundary(d, at) || !piece_boundary(d, at + cut) ||
+            !piece_replace(d, at, at + cut, text) { return false }
+        start += add
+    }
+    if start != records { return false }
+    while d.pos > applied {
+        if piece_undo(d).is_none() { return false }
+    }
+    true
+}
+
+// Commit the validated table only once all its columns fit. Growing arrays
+// are owned by their declaring scope and cannot be moved between tables.
+pub fn piece_assign(dst: &mut PieceTable, src: &PieceTable) -> bool {
+    if !dst.source.try_reserve(src.source.len().max(dst.source.len()) - dst.source.len()) ||
+        !dst.lf.try_reserve(src.lf.len().max(dst.lf.len()) - dst.lf.len()) ||
+        !dst.nodes.try_reserve(src.nodes.len().max(dst.nodes.len()) - dst.nodes.len()) ||
+        !dst.saved.try_reserve(src.saved.len().max(dst.saved.len()) - dst.saved.len()) ||
+        !dst.log.try_reserve(src.log.len().max(dst.log.len()) - dst.log.len()) { return false }
+    dst.source.clear()
+    dst.source.extend(&src.source)
+    dst.lf.clear()
+    dst.lf.extend(&src.lf)
+    dst.nodes.clear()
+    for item in &src.nodes { dst.nodes.push(item) }
+    dst.saved.clear()
+    for item in &src.saved { dst.saved.push(item) }
+    dst.log.clear()
+    for item in &src.log { dst.log.push(item) }
+    dst.root = src.root
+    dst.free = src.free
+    dst.count = src.count
+    dst.pos = src.pos
+    dst.original = src.original
+    dst.branch +%= 1
+    true
+}

@@ -1,5 +1,5 @@
 // COLR v1 paint graphs are evaluated into isolated premultiplied RGBA
-// layers. PDF stores the colour and soft mask separately. Keep the
+// layers, exported as straight RGBA for the glyph atlas and PDF. Keep the
 // rasterizer's y-up coordinates until reading pixels, which run top-down.
 use gfx.font as ttf
 use gfx.xform as xf
@@ -260,8 +260,11 @@ fn paint_merge(c: &mut Canvas, dst: usize, src: usize, mode: u8) {
 
 fn paint_byte(v: f32) -> u8 { (math.saturate(v) * 255.0 + 0.5) as u8 }
 
-fn paint_v1(face: &Face, gid: u32, art: &mut [u8; >..], foreground: [u8; 3]) -> Result<Option<Bitmap>, Error> {
-    let d = font_table(face.data, 0x434F4C52)
+fn valid(v: f32) -> bool { v >= -32767.0 && v <= 32767.0 }
+
+// Rasterise at the display resolution, or fill PAINT_SIDE for PDF (ppem 0).
+pub fn paint_v1(face: &ttf.Font, gid: u32, art: &mut [u8; >..], foreground: [u8; 3], ppem: usize) -> Result<Option<Bitmap>, Error> {
+    let d = ttf.table(face, 0x434F4C52)
     if d.len() < 2 || bytes.get_u16be(d, 0) != 1 { return Ok(None) }
     if d.len() < 34 { return Err(Error.InvalidFont) }
     let root = paint_base(d, gid)?
@@ -269,7 +272,7 @@ fn paint_v1(face: &Face, gid: u32, art: &mut [u8; >..], foreground: [u8; 3]) -> 
     let map = bytes.get_u32be(d, 26) as usize
     let store = bytes.get_u32be(d, 30) as usize
     if map >= d.len() || store >= d.len() { return Err(Error.InvalidFont) }
-    let t = PaintTables { foreground: foreground, f: &face.parsed, d: d, palette: font_table(face.data, 0x4350414C),
+    let t = PaintTables { foreground: foreground, f: face, d: d, palette: ttf.table(face, 0x4350414C),
         store: &d[store..if store == 0 { 0 } else { d.len() }],
         mapping: &d[map..if map == 0 { 0 } else { d.len() }] }
     // A zero-size traversal verifies boundedness and accumulates the
@@ -288,7 +291,8 @@ fn paint_v1(face: &Face, gid: u32, art: &mut [u8; >..], foreground: [u8; 3]) -> 
     let w = bounds[2] - bounds[0]
     let h = bounds[3] - bounds[1]
     if w <= 0.0 || h <= 0.0 { return Err(Error.InvalidFont) }
-    let scale = PAINT_SIDE as f32 / w.max(h)
+    let scale = if ppem == 0 { PAINT_SIDE as f32 / w.max(h) } else { ppem as f32 / face.units_per_em as f32 }
+    if ppem != 0 && scale * w.max(h) > PAINT_SIDE as f32 { return Err(Error.TooLarge) }
     let nx = (w * scale).ceil().max(1.0).min(PAINT_SIDE as f32) as usize
     let ny = (h * scale).ceil().max(1.0).min(PAINT_SIDE as f32) as usize
     let m = xf.then(&xf.scale(nx as f32 / w, ny as f32 / h), &xf.translate(-bounds[0], -bounds[1]))
@@ -305,6 +309,6 @@ fn paint_v1(face: &Face, gid: u32, art: &mut [u8; >..], foreground: [u8; 3]) -> 
         art.push(paint_srgb(p.b * k))
         art.push(paint_byte(p.a))
     }
-    let em = face.parsed.units_per_em as f32
+    let em = face.units_per_em as f32
     Ok(Some(Bitmap { width: nx, height: ny, x: bounds[0] / em, y: bounds[1] / em, w: w / em, h: h / em }))
 }

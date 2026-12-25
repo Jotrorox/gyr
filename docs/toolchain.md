@@ -79,6 +79,7 @@ my-sensor = { path = "../my-sensor" }
 | Section | Purpose | Common keys |
 |---|---|---|
 | `[project]` | Application metadata (`requires`: what a test project's suite needs of the part, in `[package]`'s grammar; `gyr test` skips the suite on a part without it) | `name`, `gyr`, `requires` |
+| `[app]` | [Desktop application packaging](#desktop-applications) and Windows GUI resources | `name`, `identifier`, `version`, `icon`, `extensions`, `schemes` |
 | `[package]` | Library or driver metadata | `name`, `version`, `tier`, `requires`, `features` |
 | `[target]` | Default device or host target (`host = "native"`: the machine gyr runs on; a `[project]` without `device` or `host` is native too; `device = "none"`, like a `[package]`, names no part, the ATtiny85 where a simulator needs one) | `device`, `host`, `clock`, `opt` (`size`, `speed`, `debug`), `link` (`static`, `dynamic`), `wake` (`io_uring`, `epoll`, `kqueue`), `arch` |
 | `[target.<name>]` | Per-target overrides | `clock`, `opt` |
@@ -174,8 +175,9 @@ for multi-file modules are included in their module totals. See the
 |---|---|
 | `gyr new NAME [--host HOST \| --target PART]` | Creates the directory `NAME` (or fills an existing one, such as `.`) with `gyr.toml` and `src/main.gyr`, and prints the files it created. Without a target, the project is a hello world for the machine gyr runs on: its `[target]` is `host = "native"`, so `gyr build`, `gyr run` and `gyr test` all pick the native host, and the same `gyr.toml` works on another machine. `--host` or `--target` writes a `[target]` section, validated against the installed manifests; a device project gets `fn main() -> never { loop {} }`. The project name is the directory name: letters, digits, `-` and `_`, starting with a letter. It refuses, changing nothing, if `gyr.toml` or `src/main.gyr` already exists. |
 | `gyr build [FILE] [--target PART \| --host HOST] [-o OUT]` | Compiles to an Intel HEX, UF2, ESP32 `.bin`, raw `.bin`, ELF64, Mach-O 64, or PE32+ executable. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host (as for `gyr run`), so `gyr build hello.gyr` on Windows writes `hello.exe`; a file that uses a part's HAL (`use hal.gpio`, anything under `hal.` but `hal.host`) and names no part is an error instead. Prints a one-line flash, RAM, and stack bar. Writes DWARF debug info beside the image unless `--strip` is passed. |
+| `gyr new NAME --template desktop` | Creates a [GUI application](#desktop-applications) with a window, an event-driven counter and packaging metadata. Accepts an optional host. |
 | `gyr new NAME --template game2d` | Creates a desktop [2D game](game.md) with a window, a fixed timestep and keyboard movement. Accepts an optional host. |
-| `gyr build --release --bundle [PROJECT] [-o DIR]` | Selects speed optimizations and copies a desktop game and its assets into a new release directory. Both options can be used independently. If a function exceeds the range analysis budget, Gyr keeps its runtime checks. Use `-v` to see which functions exceeded the budget. See [desktop releases](game.md#desktop-releases). |
+| `gyr build --release --bundle [PROJECT] [-o DIR]` | Selects speed optimizations and packages a [desktop application](#desktop-applications) or game and its assets in a new directory. Both options can be used independently. If a function exceeds the range analysis budget, Gyr keeps its runtime checks. Use `-v` to see which functions exceeded the budget. See [desktop releases](game.md#desktop-releases). |
 | `gyr build --asm FILE` | Prints the generated disassembly listing instead of writing an image. |
 | `gyr build --lib FILE -o LIB` | Builds a C-ABI static library (`.a`), shared library (`.so`, `.dylib`, `.dll`), and generated C header for `pub extern "C"` functions. |
 | `gyr check [FILE] [--target PART \| --host HOST]` | [Checks the program](#what-gyr-check-covers) without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--pins`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
@@ -403,6 +405,98 @@ bound is the minimum. More runs give the test more power.
 | `gyr link FILE` | Inspects `.a` archives and `.o` ELF objects (`--dump`), or links C object files at fixed addresses for Thumb or RV32. |
 | `gyr ir [--after STAGE] [--verify] [-v] FILE` | Prints the intermediate representation after a named pass (`lower`, `reach`, `mono`, `mconst`, `checks`, `checkfree`, `flatten`, `async`, `inline`, `vectorize`, `speed`) and runs the IR verifier. |
 | `gyr lex FILE`, `gyr parse [--ast] FILE` | Prints the token stream or parsed syntax tree. |
+
+## Desktop applications
+
+The desktop starter uses the bundled `gui` library. Its counter is a small
+`gui.app.Model` with one method that declares controls and one that reads
+their events. The window follows the system appearance. The default host is
+`native`. See [desktop prerequisites](desktop.md) for graphics drivers and
+the Linux SDL runtime.
+
+```sh
+gyr new Counter --template desktop
+cd Counter
+gyr run
+gyr build --release --bundle
+```
+
+Edit the generated `[app]` section to choose the display name and a unique
+application ID. These values also select the GUI subsystem for ordinary
+Windows builds. File handlers and icons are optional.
+
+```toml
+[app]
+name = "Field Notes"
+identifier = "org.example.fieldnotes"
+version = "1.2.3"
+icon = "assets/icon.png"
+extensions = ["fieldnotes", "notes"]
+schemes = ["fieldnotes"]
+```
+
+- `name` takes up to 128 UTF-8 bytes. Choose a filename valid on the build
+  machine. `identifier` takes up to 128 ASCII bytes and at least two
+  dot-separated components. Start each with a letter and use letters,
+  digits and hyphens.
+- `version` defaults to `1.0.0`. Use one to three decimal components from
+  0 through 65535.
+- `icon` names a square 8-bit RGBA PNG of 16, 32, 64, 128 or 256 pixels,
+  at most 1 MiB. A 256-pixel image works across all targets. The compiler
+  checks PNG framing and dimensions, embeds the original compressed bytes
+  and records the input in `gyr.lock` like a compile-time file read.
+- `extensions` and `schemes` take up to 16 strings of 32 bytes each.
+  Write extensions in lowercase without a leading dot. URL schemes begin
+  with a lowercase ASCII letter. Registering a handler advertises your
+  application's ability to open those files or URLs. Use `win.launch_args`
+  once to enqueue command-line activations. macOS also sends activations
+  through the native delegate. Read each path or URL with `win.next_launch`
+  and implement the opening action in your application.
+
+`--bundle` creates a new directory. Pass `-o DIR` to choose its exact path,
+including the `.app` suffix for Finder. Builds refuse existing directories.
+The optional `assets/` tree follows [the game bundle copying rules](game.md#desktop-releases).
+Use `os.path.asset` to resolve a bundled file relative to the installed executable.
+Projects without `[app]` keep their existing game layout. Shared libraries and
+graphics drivers remain system prerequisites.
+
+| Target | Contents and launch |
+|---|---|
+| macOS | `NAME.app` holds `Contents/MacOS/NAME`, an Info.plist with document and URL declarations, and `Contents/Resources/` with the icon and assets. On macOS, `codesign` signs the bundle ad hoc. Cross-builds sign the Mach-O only. `--debug` writes a sibling `.app.dSYM`. |
+| Windows | `NAME.dist/ID.exe` uses the Windows GUI subsystem and embeds version and optional icon resources. With extensions or schemes, run the generated `register.ps1` from the final installation directory to add per-user Open With entries and claim previously unregistered schemes. |
+| Linux | Run `NAME.dist/AppRun` directly or use `sh install.sh` inside the bundle for a per-user install. The installer places the executable and assets in `$XDG_DATA_HOME/ID` (default `~/.local/share/ID`) and links the executable from `~/.local/bin`. It installs the desktop entry with an absolute launch path, plus the optional icon and MIME metadata. |
+
+### Release archives
+
+The installed `gyr-desktop-release` command and [tools/desktop-release.sh](../tools/desktop-release.sh)
+build one target into a fresh output directory. They package macOS and
+Windows apps as ZIP files and Linux apps as compressed tar archives.
+ZIP packaging uses `ditto` for macOS apps built on a Mac and `zip` or
+`bsdtar` elsewhere. For a source checkout, run these commands from the
+repository root with a desktop project in `Counter`.
+
+```sh
+GYR=build/gyr tools/desktop-release.sh Counter linux-x86_64 out-linux
+GYR=build/gyr tools/desktop-release.sh Counter windows-x86_64 out-win
+GYR=build/gyr tools/desktop-release.sh Counter macos-aarch64 out-mac
+```
+
+On macOS, pass `-s` with a Developer ID signing identity for a timestamped
+distribution signature with hardened runtime. To submit the signed ZIP to
+Apple and staple the ticket to the app before archiving, also pass `-n`
+with a configured notarytool keychain profile. Only this option submits
+the archive for notarization.
+
+```sh
+gyr-desktop-release -s "Developer ID Application: Example (TEAMID)" -n "my-profile" Counter macos-aarch64 release
+```
+
+The output directory keeps Apple's submission ID in `submission.json` and
+the decision in `notarization.json`. If the connection drops after upload,
+use `xcrun notarytool info ID --keychain-profile my-profile` to check the
+existing submission. Only an accepted app with a valid ticket, signature
+and Gatekeeper assessment after extraction gets the final ZIP filename.
+Verify that archive with `shasum -a 256 -c SHA256SUMS` in the output directory.
 
 ## Shipping a macOS program as an application bundle
 

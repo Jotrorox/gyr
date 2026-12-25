@@ -1,0 +1,63 @@
+use gui.live
+use gui.dock
+use gui.layout
+use gui.theme
+use os.file
+use os.temp
+use str
+
+#[test]
+fn live_resources_replace_only_when_valid_and_changed() {
+    var path: [u8; >..] = []
+    let f = temp.create_file("gyr-live-", &mut path).unwrap()
+    assert(file.close(f).is_ok())
+    var asset = live.EMPTY
+    var style = theme.BASE
+    assert(file.write_atomic(&path, "{\"padding\":12}").is_ok())
+    assert(live.reload_theme(&mut asset, &mut style, &path).unwrap())
+    assert(style.pad == 12.0)
+    assert(file.write_atomic(&path, "{").is_ok())
+    assert(live.reload_theme(&mut asset, &mut style, &path).is_none())
+    assert(str.eq(live.content(&asset), "{\"padding\":12}") && style.pad == 12.0)
+    assert(file.write_atomic(&path, "{\"padding\":12}").is_ok())
+    assert(!live.reload_theme(&mut asset, &mut style, &path).unwrap())
+    assert(file.write_atomic(&path, "Guide").is_ok())
+    assert(live.reload_text(&mut asset, &path).unwrap())
+    let invalid: [u8; 1] = [255]
+    assert(file.write_atomic(&path, &invalid).is_ok())
+    assert(live.reload_text(&mut asset, &path).is_none())
+    assert(str.eq(live.content(&asset), "Guide"))
+    let large: [u8; 8193] = [33; 8193]
+    assert(file.write_atomic(&path, &large[0..live.MAX]).is_ok())
+    assert(live.read(&mut asset, &path).unwrap())
+    assert(file.write_atomic(&path, &large).is_ok())
+    assert(live.read(&mut asset, &path).is_none())
+    assert(file.remove(&path).is_ok())
+    assert(live.read(&mut asset, &path).is_none())
+    assert(live.content(&asset).len() == live.MAX)
+}
+
+#[test]
+fn saved_dock_tree_survives_partial_saves_and_repeated_events() {
+    var path: [u8; >..] = []
+    let f = temp.create_file("gyr-layout-", &mut path).unwrap()
+    assert(file.close(f).is_ok())
+    var t = dock.ROOT
+    assert(dock.add(&mut t.tabs, 1, 0) && dock.add(&mut t.tabs, 2, 0))
+    let original = t
+    assert(dock.split_panel(&mut t, 2, layout.Dir.Row, 0.6))
+    assert(!dock.split_panel(&mut t, 2, layout.Dir.Col, 0.5))
+    assert(dock.save(&t, &path))
+    var dest = original
+    var asset = live.EMPTY
+    assert(dock.load(&mut dest, &path))
+    assert(dock.selected(&dest.tabs, 1) == 2)
+    assert(live.reload_layout(&mut asset, &mut dest, &path).unwrap())
+    assert(dock.relocate(&mut dest.tabs, 2, 0, 0))
+    assert(!live.reload_layout(&mut asset, &mut dest, &path).unwrap())
+    assert(dock.selected(&dest.tabs, 0) == 2)
+    assert(file.write_atomic(&path, "{\"version\":").is_ok())
+    assert(live.reload_layout(&mut asset, &mut dest, &path).is_none())
+    assert(!dock.load(&mut dest, &path) && dock.selected(&dest.tabs, 0) == 2)
+    assert(file.remove(&path).is_ok())
+}

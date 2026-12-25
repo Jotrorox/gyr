@@ -107,8 +107,9 @@ fn recover(log: &mut recovery.Log, app: &mut App, docs: &mut Docs, store: &mut [
         log.path.clear()
         return false
     }
-    if !win.confirm("Recover unsaved changes?", "Code closed unexpectedly. Restore the unsaved tabs from that session?", "Restore", "Discard") {
-        let _ = recovery.publish(log, "")
+    let choice = win.ask("Recover unsaved changes?", "Code closed unexpectedly. Restore the unsaved tabs from that session?", "Restore", "Discard")
+    if !recovery.resolve(log, choice) {
+        if log.path.len() == 0 { say(app, "recovery snapshot kept for next launch") }
         return false
     }
     for i, t in entries {

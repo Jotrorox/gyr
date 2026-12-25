@@ -1,0 +1,135 @@
+use gfx
+use gui
+use gui.app
+use gui.desktop
+use gui.dock
+use gui.draw
+use gui.live
+use os.path
+use os.file
+use os.watch
+use win
+
+fn set_path(out: &mut [u8; ..512], dir: &[u8], name: &[u8]) {
+    var full: [u8; >..] = []
+    path.join(&mut full, dir, name)
+    for c in full { let _ = out.push(c) }
+}
+
+fn configure(m: &mut Model, fw: &mut watch.Watcher, dir: &[u8]) -> bool {
+    if dir.len() == 0 || dir.len() > 480 || !file.is_dir(dir) || watch.add(fw, dir).is_err() { return false }
+    set_path(&mut m.layout_path, dir, "layout.json")
+    set_path(&mut m.theme_path, dir, "theme.json")
+    set_path(&mut m.guide_path, dir, "guide.md")
+    set_path(&mut m.shader_path, dir, "gfx.ui.gsh")
+    true
+}
+
+// Observe the directory for newly created files and the files themselves
+// for in-place saves. Re-add rearms a watch after an editor replaces a file.
+fn reload(m: &mut Model, ui: &mut gui.Ui, fw: &mut watch.Watcher) {
+    var failed = false
+    if !m.separate && file.exists(&m.layout_path) {
+        let _ = watch.add(fw, &m.layout_path)
+        if live.reload_layout(&mut m.layout_file, &mut m.tree, &m.layout_path).is_none() { failed = true }
+    }
+    if file.exists(&m.theme_path) {
+        let _ = watch.add(fw, &m.theme_path)
+        if live.reload_theme(&mut m.theme_file, &mut m.base, &m.theme_path).is_none() { failed = true }
+    }
+    if file.exists(&m.guide_path) {
+        let _ = watch.add(fw, &m.guide_path)
+        if live.reload_text(&mut m.guide_file, &m.guide_path).is_none() { failed = true }
+    }
+    if file.exists(&m.shader_path) { let _ = watch.add(fw, &m.shader_path) }
+    if failed {
+        let _ = desktop.notify(ui, &mut m.notice, "Invalid workspace file. Kept its previous contents.", gui.Tone.Warning, 0.0)
+    }
+}
+
+fn on_disk(m: &mut Model, ui: &mut gui.Ui, fw: &mut watch.Watcher) -> bool {
+    var name: [u8; 512] = [0; 512]
+    var changed = false
+    loop {
+        match watch.next(fw, &mut name) {
+            Ok(Some(_)) => { changed = true }
+            Ok(None) => break,
+            Err(_) => return false,
+        }
+    }
+    if changed { reload(m, ui, fw) }
+    true
+}
+
+fn start(m: &Model, ui: &mut gui.Ui, h: &gui.Host, r: &mut gfx.Renderer, fonts: &gui.Fonts) {
+    if ui.inp.appearance_changed { app.sync_appearance(ui) }
+    if m.theme_file.loaded { live.apply(ui, &m.base, h.scale) }
+    draw.begin_fonts(ui, r, h, fonts)
+}
+
+// The Guide owns its own native window, device and renderer while detached.
+// Both windows share the model. The same panel comes back on close, a
+// Dock button press, or a tab drop over a destination in the main window.
+async fn pop_out(m: &mut Model, ui: &mut gui.Ui, h: &mut gui.Host, r: &mut gfx.Renderer, w: &mut win.Window, fonts: &gui.Fonts, fw: &mut watch.Watcher, smoke: bool) -> bool {
+    let home = match dock.group(&m.tree.tabs, 3) { Some(p) => p, None => return false }
+    var (other, dev) = match await gfx.open_window("Workspace · Guide", 470, 380) {
+        Ok(pair) => pair,
+        Err(_) => return false,
+    }
+    var render = match gfx.new(&mut dev) {
+        Ok(parts) => parts,
+        Err(_) => { gfx.close_window(dev, other); return false }
+    }
+    var view = gui.new()
+    app.sync_appearance(&mut view)
+    var host = gui.host(&other)
+    if m.shader_path.len() > 0 { let _ = gfx.reload_ui(&mut render, &m.shader_path) }
+    var detached = dock.EMPTY
+    m.separate = dock.transfer(&mut m.tree.tabs, &mut detached, 3, 0)
+    gui.redraw(h)
+    var ok = m.separate
+    while m.separate {
+        let due: u8 = select {
+            main = gui.wait(h, ui, w) => if main { 1 } else { 0 },
+            guide = gui.wait(&mut host, &mut view, &mut other) => if guide { 2 } else { 0 },
+            ready = watch.wait(fw) => if ready.is_ok() { 3 } else { 4 },
+        }
+        if due == 0 { break }
+        if due == 4 { ok = false; break }
+        if due == 3 {
+            if !on_disk(m, ui, fw) { ok = false; break }
+            let _ = gfx.reload_ui(r, &m.shader_path)
+            let _ = gfx.reload_ui(&mut render, &m.shader_path)
+            gui.redraw(h)
+            gui.redraw(&mut host)
+        } else if due == 1 {
+            start(m, ui, h, r, fonts)
+            declare(m, ui)
+            await draw.end(ui, r)
+            after(m, ui, h)
+        } else {
+            if let Some(drop) = dock.release(&mut view, ui, w) {
+                if dock.accept(&mut detached, &mut m.tree.tabs, drop) { break }
+            }
+            start(m, &mut view, &host, &mut render, fonts)
+            dock.begin(&mut detached)
+            let _ = dock.pane(&mut view, &mut detached, 0, &TITLES)
+            let back = gui.button(&mut view, "Dock in workspace")
+            guide(&mut view, m)
+            gui.end(&mut view)
+            await draw.end(&mut view, &mut render)
+            if smoke { assert(render.dropped == 0 && gui.dropped(&view) == 0); break }
+            if gui.clicked(&view, back) { break }
+        }
+    }
+    if dock.group(&detached, 3).is_some() {
+        let target = if dock.has_pane(&m.tree, home) { home } else { 0 }
+        let _ = dock.transfer(&mut detached, &mut m.tree.tabs, 3, target)
+    }
+    m.separate = false
+    if m.layout_path.len() > 0 { reload(m, ui, fw) }
+    gui.redraw(h)
+    gfx.close(render)
+    gfx.close_window(dev, other)
+    ok
+}

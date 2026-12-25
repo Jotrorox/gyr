@@ -68,6 +68,24 @@ pub enum Error {
     System,         // the window system refused (no window server, no class)
 }
 
+// Only Secondary means that the user chose the second action in ask.
+// Escape, closing the dialog, or a backend failure never selects it.
+pub enum Answer { Primary, Secondary, Cancelled, Unavailable }
+
+// Usable desktop coordinates, in the same units as position/set_position.
+// Scale is the UI content scale. Desktop coordinates are points on
+// macOS, physical pixels on Windows and SDL window units on Linux.
+pub struct Monitor {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub primary: bool,
+}
+
+pub const EMPTY_MONITOR: Monitor = Monitor { x: 0, y: 0, width: 0, height: 0, scale: 1.0, primary: false }
+
 pub enum Button { Left, Right, Middle, Other(u8) }
 
 // The shape the pointer takes over a window's content: what a widget under
@@ -193,6 +211,9 @@ pub enum Event {
     Scroll { dx: f32, dy: f32, precise: bool },         // precise (a trackpad): pixels; else lines
     ScaleChanged(f32),                                  // the backing scale (a move to another display)
     Menu(u32),                                          // custom menu bar item activated (its id)
+    Access(AccessRequest),                              // a native accessibility action addressed to a widget id
+    Launch,                                            // one or more files/URLs available through next_launch
+    AppearanceChanged,                                 // re-read is_dark_mode() and reduce_motion()
     DropFile(u16),                                      // a file was dropped on the window (read path with win.drop_path)
 }
 
@@ -346,17 +367,70 @@ pub fn push_preedit(q: &mut Queue, text: &[u8], cursor: usize) -> u32 {
     1
 }
 
-// A semantic child of a single custom-drawn view. The label is a slice
-// of the frame's text bytes. Coordinates are clipped content pixels.
-pub enum AccessRole { Button, Checkbox, StaticText, Radio, TextField, TextArea, Slider, MenuItem, Progress, Popup }
+// A semantic child of a custom-drawn view. Parents precede children,
+// with zero denoting the window. Label and value ranges share one UTF-8
+// buffer. Anchor and caret are byte offsets relative to the value.
+pub enum AccessRole {
+    Button, Checkbox, StaticText, Radio, TextField, TextArea, Slider,
+    MenuItem, Progress, Popup, Group, Dialog, Scroll, Table, Row,
+    Tree, TreeItem, MenuBar, Tab, TabGroup,
+}
 
 pub struct Accessible {
     pub id: u32,
+    pub parent: u32,
     pub role: AccessRole,
     pub start: usize,
     pub len: usize,
+    pub value_start: usize,
+    pub value_len: usize,
+    pub anchor: usize,
+    pub caret: usize,
+    pub editable: bool,
+    pub number: f32,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
     pub frame: [f32; 4],
     pub enabled: bool,
+    pub focusable: bool,
     pub focused: bool,
     pub checked: bool,
+    pub expanded: bool,
+}
+
+pub enum AccessAction {
+    Focus, Press, SetNumber(f32),
+    Select { start: usize, end: usize },
+    Replace { start: usize, end: usize, len: usize },
+    Bytes([u8; ..32]),
+}
+
+pub struct AccessRequest {
+    pub id: u32,
+    pub action: AccessAction,
+}
+
+// Accept one extension, never a filter expression or a second property.
+fn valid_extension(ext: &[u8]) -> bool {
+    if ext.len() > 255 || (ext.len() > 0 && (ext[0] == b'.' || ext[ext.len() - 1] == b'.')) { return false }
+    for b in ext {
+        if !(b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'-' || b == b'_' || b == b'.') { return false }
+    }
+    true
+}
+
+fn valid_url(url: &[u8]) -> bool {
+    if !utf8.valid(url) { return false }
+    var colon = false
+    for i, b in url {
+        if b <= 32 || b == 127 { return false }
+        if colon { continue }
+        if b == b':' && i > 0 {
+            colon = true
+        } else if !(b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || i > 0 && (b >= b'0' && b <= b'9' || b == b'-' || b == b'+' || b == b'.')) {
+            return false
+        }
+    }
+    colon
 }

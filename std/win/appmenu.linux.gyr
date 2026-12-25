@@ -1,0 +1,87 @@
+// The D-Bus exporter, gui.draw and custom renderers all use this ordered
+// list. Registration is independent of window creation. Accelerators
+// remain usable even when no shell menu is available.
+use str
+
+pub const MENU_GROUPS_MAX: usize = 32
+pub const MENU_ENTRIES_MAX: usize = 512
+
+pub struct MenuEntry {
+    pub group: usize,
+    pub title: [u8; ..192],
+    pub shortcut: [u8; ..32],
+    pub separator: bool,
+    pub command: u32,
+    key: u8,
+    mods: Mods,
+}
+
+static var APP_GROUPS: [[u8; ..64]; ..MENU_GROUPS_MAX] = []
+static var APP_ROWS: [MenuEntry; ..MENU_ENTRIES_MAX] = []
+static var APP_DROPPED: u32 = 0
+
+pub fn menu_groups() -> usize { APP_GROUPS.len() }
+pub fn menu_entries() -> usize { APP_ROWS.len() }
+pub fn dropped_menu_entries() -> u32 { APP_DROPPED }
+
+pub fn menu_group(index: usize) -> [u8; ..64] {
+    if index < APP_GROUPS.len() { APP_GROUPS[index] } else { [] }
+}
+
+pub fn menu_entry(index: usize) -> Option<MenuEntry> {
+    if index < APP_ROWS.len() { Some(APP_ROWS[index]) } else { None }
+}
+
+fn app_group(title: &[u8]) -> Option<usize> {
+    for i in 0..APP_GROUPS.len() {
+        if str.eq(&APP_GROUPS[i], title) { return Some(i) }
+    }
+    if title.len() == 0 || title.len() > 64 || !transfer_string(title) { return None }
+    var name: [u8; ..64] = []
+    for c in title { let _ = name.push(c) }
+    let i = APP_GROUPS.len()
+    if APP_GROUPS.push(name).is_some() { Some(i) } else { None }
+}
+
+fn record_menu(group: &[u8], title: &[u8], key: &[u8], mods: Mods, id: u32, separator: bool) {
+    if APP_ROWS.len() >= MENU_ENTRIES_MAX || title.len() > 192 || (!separator && title.len() == 0) || !transfer_string(title) {
+        APP_DROPPED +%= 1
+        return
+    }
+    let index = match app_group(group) {
+        Some(i) => i,
+        None => {
+            APP_DROPPED +%= 1
+            return
+        }
+    }
+    var row = MenuEntry { group: index, title: [], shortcut: [], separator: separator, command: id, key: if key.len() == 1 { key[0] } else { 0 }, mods: mods }
+    for c in title { let _ = row.title.push(c) }
+    if row.key >= 32 && row.key < 127 && (mods.ctrl || mods.cmd || mods.alt) {
+        let shift = mods.shift || (row.key >= b'A' && row.key <= b'Z')
+        let slot = menu_index(row.key, mods.cmd || mods.ctrl, mods.alt, shift)
+        if MENU_KEYS[slot].is_none() {
+            MENU_KEYS[slot] = Some(id)
+            menu_key_label(&mut row, shift)
+        }
+    }
+    let _ = APP_ROWS.push(row)
+}
+
+fn menu_key_label(row: &mut MenuEntry, shift: bool) {
+    let mods = row.mods
+    if mods.ctrl || mods.cmd {
+        for c in "Ctrl+" { let _ = row.shortcut.push(c) }
+    }
+    if mods.alt {
+        for c in "Alt+" { let _ = row.shortcut.push(c) }
+    }
+    if shift {
+        for c in "Shift+" { let _ = row.shortcut.push(c) }
+    }
+    if row.key == b' ' {
+        for c in "Space" { let _ = row.shortcut.push(c) }
+    } else {
+        let _ = row.shortcut.push(str.upper(row.key))
+    }
+}

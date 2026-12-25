@@ -1,0 +1,4 @@
+const CONFIG: AppDir = AppDir { variable: "", fallback: "Library/Preferences", suffix: "" }
+const DATA: AppDir = AppDir { variable: "", fallback: "Library/Application Support", suffix: "" }
+const CACHE: AppDir = AppDir { variable: "", fallback: "Library/Caches", suffix: "" }
+pub fn is_native_abs(p: &[u8]) -> bool { p.len() > 0 && p[0] == b'/' }

@@ -1,11 +1,13 @@
 // gyr: check
-// Drag tabs between the two panes. Cmd/Ctrl-R resets the inspector.
+// Drag tabs, split panes or move the Guide into another window.
+// Pass --live DIR to watch theme.json, layout.json, guide.md and gfx.ui.gsh.
 use gui
 use gui.app
 use gui.draw
 use gui.dock
 use gui.desktop
 use gui.layout
+use gui.live
 use gui.rich
 use gui.theme
 use win
@@ -18,6 +20,8 @@ use gui.test
 use hal.host
 use fmt
 use os.env
+use os.watch
+use time
 use str
 
 struct Object {
@@ -29,13 +33,32 @@ struct Object {
 const DEFAULT: Object = Object { name: [], visible: true, radius: 12.0 }
 
 struct Model {
-    ws: dock.Workspace,
+    tree: dock.Tree,
+    commands: desktop.Bindings,
+    palette: desktop.Picker,
+    chooser: desktop.Picker,
+    notice: desktop.Notice,
+    calendar: desktop.Calendar,
+    due: time.Date,
+    colour: theme.Color,
+    size: Option<desktop.Numeric>,
+    layout_path: [u8; ..512],
+    theme_path: [u8; ..512],
+    guide_path: [u8; ..512],
+    shader_path: [u8; ..512],
+    layout_file: live.Asset,
+    theme_file: live.Asset,
+    guide_file: live.Asset,
+    base: theme.Theme,
+    popout: bool,
+    separate: bool,
+    show_calendar: bool,
     objects: [Object; 4],
     query: [u8; ..64],
     selected: usize,
     table: u32,
     reset: u32,
-    shortcut: bool,
+    shortcut: Option<u32>,
 }
 
 fn reset(m: &mut Model) {
@@ -46,18 +69,55 @@ fn reset(m: &mut Model) {
 
 fn name(o: &Object) -> &[u8] { &o.name[0..o.name.len()] }
 
+const PALETTE: u32 = 200
+const OBJECTS: u32 = 201
+const CONTEXT: u32 = 202
+const COMMANDS: u32 = 203
+const TITLES: [&[u8]; 5] = ["Objects", "Properties", "Guide", "Schedule", "Colour"]
+
+fn guide(ui: &mut gui.Ui, m: &Model) {
+    let scroll = gui.scroll(ui, &layout.col(ui.theme.gap).grow())
+    if m.guide_file.loaded {
+        rich.markdown(ui, live.content(&m.guide_file))
+    } else {
+        rich.markdown(ui, "# Workspace\nDrag **tabs** between panes, or drag the divider to resize.\n- Open Commands with Cmd/Ctrl-P.\n- Reset the object with Cmd/Ctrl-R.\n- Use Workspace to float or split the Guide.\n- Move the Guide into another window and drag it back.\n> Click a column header to sort.")
+    }
+    gui.end_of(ui, scroll)
+}
+
 fn declare(m: &mut Model, ui: &mut gui.Ui) {
+    let cmd = win.Mods { cmd: true, ..win.NO_MODS }
+    let actions = [
+        desktop.Action { label: "Reset object", hint: "Cmd+R", command: desktop.shortcut(1, Key.R, cmd), enabled: true },
+        desktop.Action { label: "Float Guide", hint: "Cmd+G", command: desktop.shortcut(2, Key.G, cmd), enabled: !m.separate },
+        desktop.Action { label: "Split Guide below", hint: "Cmd+J", command: desktop.shortcut(3, Key.J, cmd), enabled: !m.separate },
+        desktop.Action { label: "Reset layout", hint: "Cmd+L", command: desktop.shortcut(4, Key.L, cmd), enabled: !m.separate },
+        desktop.Action { label: "Toggle inspector and event log", hint: "Cmd+I", command: desktop.shortcut(5, Key.I, cmd), enabled: true },
+        desktop.Action { label: "Save layout", hint: "Cmd+S", command: desktop.shortcut(6, Key.S, cmd), enabled: m.layout_path.len() > 0 && !m.separate },
+        desktop.Action { label: "Guide in new window", hint: "Cmd+N", command: desktop.shortcut(7, Key.N, cmd), enabled: !m.separate },
+    ]
+    m.commands = desktop.BINDINGS
+    let bar = gui.menu_bar_begin(ui)
+    if gui.menu_begin(ui, bar, "Workspace") {
+        desktop.menu_items(ui, &mut m.commands, &actions)
+        gui.menu_end(ui)
+    }
+    let _ = desktop.bind(&mut m.commands, gui.button(ui, "Commands"), COMMANDS)
+    gui.menu_bar_end(ui)
     let page = gui.pane(ui)
-    let split = gui.split(ui, &layout.row(0.0).grow())
-    let titles: [&[u8]; 3] = ["Objects", "Properties", "Guide"]
-    dock.begin(&mut m.ws)
+    desktop.notice(ui, &mut m.notice)
+    var panes = dock.walk(&mut m.tree)
+    m.size = None
+    m.show_calendar = false
     m.reset = 0
     m.table = 0
-    for i in 0..2 {
-        let tab = dock.pane(ui, &mut m.ws, i, &titles)
+    while let Some((_, tab)) = dock.next_pane(ui, &mut m.tree, &mut panes, &TITLES) {
         gui.push_id(ui, tab)
         match tab {
             1 => {
+                let choices = m.objects
+                let names: [&[u8]; 4] = [name(&choices[0]), name(&choices[1]), name(&choices[2]), name(&choices[3])]
+                desktop.searchable(ui, &mut m.chooser, OBJECTS, "Select object", &names)
                 let _ = gui.text_input_bind(ui, "Filter objects", &mut m.query)
                 let head: [&[u8]; 2] = ["Name", "Layer"]
                 let cells: [&[u8]; 8] = [name(&m.objects[0]), "Artwork", name(&m.objects[1]), "Artwork", name(&m.objects[2]), "Labels", name(&m.objects[3]), "Labels"]
@@ -69,32 +129,83 @@ fn declare(m: &mut Model, ui: &mut gui.Ui) {
                 gui.push_id(ui, m.selected as u32)
                 let panel = desktop.inspector(ui, "Selected object")
                 let _ = desktop.string(ui, "Name", &mut m.objects[m.selected].name)
-                let _ = desktop.number(ui, "Radius", &mut m.objects[m.selected].radius, 0.0, 100.0, 0.5)
+                m.size = Some(desktop.numeric(ui, "Radius", m.objects[m.selected].radius, 0.0, 100.0, 0.5))
                 let _ = desktop.flag(ui, "Visible", &mut m.objects[m.selected].visible)
                 gui.end_of(ui, panel)
                 m.reset = gui.button(ui, "Reset")
-                var button = desktop.style(&ui.theme)
-                button.fill = theme.accent(&ui.theme)
-                button.text = theme.bg(&ui.theme)
-                desktop.apply(ui, &button)
+                let _ = desktop.bind(&mut m.commands, m.reset, 1)
+                let _ = gui.set_appearance(ui, layout.Kind.Button, m.reset, gui.Appearance {
+                    fill: Some(gui.Tone.Accent), text: Some(gui.Tone.Surface), ..gui.DEFAULT_APPEARANCE,
+                })
                 gui.pop_id(ui)
             }
-            3 => rich.markdown(ui, "# Workspace\nDrag **tabs** between panes.\n- Drag the divider to resize.\n- Use `Cmd/Ctrl-R` to reset.\n> Click a column header to sort."),
+            3 => guide(ui, m),
+            4 => {
+                m.show_calendar = true
+                gui.labelf(ui, "Review date  {} {} {}", m.due.day, time.month_name(m.due.month), m.due.year)
+                desktop.date_picker(ui, &mut m.calendar, m.due)
+            }
+            5 => { let _ = desktop.rgba(ui, "Fill", &mut m.colour) }
             _ => gui.label(ui, "Drop a tab here"),
         }
         gui.pop_id(ui)
         gui.end(ui)
     }
-    gui.end_of(ui, split)
     gui.end_of(ui, page)
-    let cmd = desktop.shortcut(1, Key.R, win.Mods { cmd: true, ..win.NO_MODS })
-    m.shortcut = desktop.route(ui, &[cmd]).is_some()
+    if gui.context_menu_begin(ui, CONTEXT, 0) {
+        desktop.menu_items(ui, &mut m.commands, &actions)
+        gui.context_menu_end(ui)
+    }
+    desktop.palette(ui, &mut m.palette, PALETTE, &actions)
+    m.shortcut = desktop.accelerators(ui, &mut m.commands, &actions)
+    if m.shortcut.is_none() { m.shortcut = desktop.route(ui, &[desktop.shortcut(COMMANDS, Key.P, cmd)]) }
+}
+
+fn action(m: &mut Model, ui: &mut gui.Ui, id: u32) {
+    match id {
+        1 => reset(m),
+        2 => {
+            if !dock.detach(&mut m.tree, 3, 80.0, 80.0, 400.0, 340.0) {
+                let _ = desktop.notify(ui, &mut m.notice, "Dock the Guide first or free a pane.", gui.Tone.Warning, 0.0)
+            }
+        }
+        3 => {
+            if !dock.split_panel(&mut m.tree, 3, layout.Dir.Col, 0.6) {
+                let _ = desktop.notify(ui, &mut m.notice, "Put the Guide beside another tab before splitting.", gui.Tone.Warning, 0.0)
+            }
+        }
+        4 => { m.tree = initial_layout() }
+        5 => {
+            let on = !gui.inspecting(ui)
+            gui.set_trace(ui, on)
+            gui.set_inspect(ui, on)
+        }
+        6 => {
+            if dock.save(&m.tree, &m.layout_path) {
+                let _ = live.read(&mut m.layout_file, &m.layout_path)
+                let _ = desktop.notify(ui, &mut m.notice, "Layout saved", gui.Tone.Success, 0.0)
+            } else {
+                let _ = desktop.notify(ui, &mut m.notice, "Could not save layout.json", gui.Tone.Danger, 0.0)
+            }
+        }
+        7 => { m.popout = true }
+        COMMANDS => desktop.show_picker(ui, &mut m.palette, PALETTE),
+        _ => {}
+    }
 }
 
 fn after(m: &mut Model, ui: &mut gui.Ui, h: &mut gui.Host) {
-    if dock.finish(&mut m.ws, ui) { gui.redraw(h) }
-    if m.shortcut || (m.reset != 0 && gui.clicked(ui, m.reset)) {
-        reset(m)
+    if dock.update(&mut m.tree, ui) { gui.redraw(h) }
+    desktop.notice_update(ui, &mut m.notice)
+    if let Some(size) = m.size {
+        if desktop.numeric_update(ui, &size, &mut m.objects[m.selected].radius) { gui.redraw(h) }
+    }
+    if m.show_calendar && desktop.date_update(ui, &mut m.calendar, &mut m.due) { gui.redraw(h) }
+    var command = desktop.picked(ui, &mut m.palette, PALETTE)
+    if command.is_none() { command = desktop.activated(ui, &m.commands) }
+    if command.is_none() { command = m.shortcut }
+    if let Some(id) = command {
+        action(m, ui, id)
         gui.redraw(h)
     }
     if m.table != 0 {
@@ -104,18 +215,41 @@ fn after(m: &mut Model, ui: &mut gui.Ui, h: &mut gui.Host) {
             gui.redraw(h)
         }
     }
+    if m.table != 0 {
+        if let Some(index) = desktop.picked(ui, &mut m.chooser, OBJECTS) {
+            m.selected = index as usize
+            gui.redraw(h)
+        }
+    }
+}
+
+fn initial_layout() -> dock.Tree {
+    var tree = dock.ROOT
+    let _ = dock.split(&mut tree, 0, 1, layout.Dir.Row, 0.5)
+    let _ = dock.add(&mut tree.tabs, 1, 0)
+    let _ = dock.add(&mut tree.tabs, 2, 1)
+    let _ = dock.add(&mut tree.tabs, 3, 0)
+    let _ = dock.add(&mut tree.tabs, 4, 1)
+    let _ = dock.add(&mut tree.tabs, 5, 1)
+    tree
 }
 
 fn model() -> Model {
-    var m = Model { ws: dock.EMPTY, objects: [DEFAULT; 4], query: [], selected: 0, table: 0, reset: 0, shortcut: false }
+    let date = time.Date { year: 2026, month: 12, day: 1 }
+    var m = Model {
+        tree: initial_layout(), objects: [DEFAULT; 4], query: [], selected: 0,
+        table: 0, reset: 0, shortcut: None, size: None, commands: desktop.BINDINGS,
+        palette: desktop.PICKER, chooser: desktop.PICKER, notice: desktop.SILENT,
+        due: date, calendar: desktop.calendar(date), colour: theme.rgb(0x61AFEF),
+        layout_path: [], theme_path: [], guide_path: [], shader_path: [], base: theme.BASE,
+        layout_file: live.EMPTY, theme_file: live.EMPTY, guide_file: live.EMPTY,
+        popout: false, separate: false, show_calendar: false,
+    }
     for i in 0..4 {
         m.selected = i
         reset(&mut m)
     }
     m.selected = 0
-    let _ = dock.add(&mut m.ws, 1, 0)
-    let _ = dock.add(&mut m.ws, 2, 1)
-    let _ = dock.add(&mut m.ws, 3, 0)
     m
 }
 
@@ -130,10 +264,10 @@ fn smoke_step(m: &mut Model, ui: &mut gui.Ui, h: &mut gui.Host) -> bool {
     assert(m.selected == 2 && str.eq(name(&m.objects[m.selected]), "Title"))
     if ui.frame == 1 {
         let _ = m.query.push(b'T')
-        assert(dock.relocate(&mut m.ws, 3, 1, 2))
+        assert(dock.relocate(&mut m.tree.tabs, 3, 1, 2))
     } else if ui.frame == 2 {
-        assert(m.reset == 0 && dock.selected(&m.ws, 1) == 3)
-        assert(dock.relocate(&mut m.ws, 2, 1, 3))
+        assert(m.reset == 0 && dock.selected(&m.tree.tabs, 1) == 3)
+        assert(dock.relocate(&mut m.tree.tabs, 2, 1, 3))
     } else {
         assert(m.reset != 0 && m.table != 0)
         return true
@@ -157,6 +291,30 @@ fn workspace_interactions() {
         test.answer(&mut ui)
         assert(smoke_step(&mut m, &mut ui, &mut h) == (k == 2))
     }
+    // Exercise the same handlers as the real menu and native shortcuts.
+    m.tree = initial_layout()
+    for k in 0..5 {
+        gui.frame(&mut ui, &f, 950.0, 640.0, 1.0)
+        if k == 2 { gui.feed(&mut ui, win.Event.Menu(4)) }
+        if k == 3 { gui.feed(&mut ui, win.Event.KeyDown { key: Key.G, mods: test.cmd(), repeat: false }) }
+        declare(&mut m, &mut ui)
+        gui.arrange(&mut ui)
+        match k as usize {
+            0 => assert(test.step(&mut ui, test.Step.Click("Commands"))),
+            1 => assert(test.step(&mut ui, test.Step.Click("Split Guide below"))),
+            4 => assert(test.step(&mut ui, test.Step.Click("Dock"))),
+            _ => test.answer(&mut ui),
+        }
+        after(&mut m, &mut ui, &mut h)
+        assert(gui.dropped(&ui) == 0 && m.commands.dropped == 0 && layout.unclosed(&ui.tree) == 0)
+        match k as usize {
+            0 => assert(gui.is_open(&ui, PALETTE)),
+            1 => assert(dock.fraction(&m.tree, 2).is_some()),
+            2 => assert(!dock.has_pane(&m.tree, 2)),
+            3 => assert(dock.group(&m.tree.tabs, 3).unwrap() == 2),
+            _ => assert(dock.group(&m.tree.tabs, 3).unwrap() == 0),
+        }
+    }
 }
 
 async fn main() -> u8 {
@@ -168,9 +326,15 @@ async fn main() -> u8 {
         return 0
     }
     let smoke = str.eq(&arg[0..n], "--smoke")
+    let window_test = str.eq(&arg[0..n], "--popout-smoke")
+    let live_test = str.eq(&arg[0..n], "--live-smoke")
+    let watching = live_test || str.eq(&arg[0..n], "--live")
     var m = model()
     var bytes: [u8; >..] = []
     let face = sysfont.text(&mut bytes)
+    var alternate: [u8; >..] = []
+    let fallback = sysfont.fallback(&mut alternate)
+    let fonts = gui.Fonts { text: &face, text_fallback: Some(&fallback), mono: None, mono_fallback: Some(&fallback) }
     var (w, dev) = match await gfx.open_window("Workspace", 950, 640) {
         Ok(pair) => pair,
         Err(e) => {
@@ -178,7 +342,7 @@ async fn main() -> u8 {
             host.end(2)
         }
     }
-    var (ui, h, r) = match app.init(&mut dev, &w) {
+    var r = match gfx.new(&mut dev) {
         Ok(s) => s,
         Err(e) => {
             fmt.println("workspace: {}", gfx.describe(e))
@@ -186,9 +350,61 @@ async fn main() -> u8 {
             host.end(3)
         }
     }
-    while await app.begin(&mut ui, &mut h, &mut r, &mut w, &face) {
+    var ui = gui.new()
+    app.sync_appearance(&mut ui)
+    var h = gui.host(&w)
+    var fw = match watch.open() {
+        Ok(fw) => fw,
+        Err(_) => {
+            fmt.eprint("workspace: cannot start file watcher\n")
+            gfx.close(r)
+            gfx.close_window(dev, w)
+            return 4
+        }
+    }
+    gui.set_inspector_key(&mut ui, Some(Key.F12))
+    var status: u8 = 0
+    if watching {
+        var dir: [u8; 481] = [0; 481]
+        let len = env.arg(2, &mut dir).unwrap_or(0)
+        if !configure(&mut m, &mut fw, &dir[0..len]) {
+            fmt.eprint("workspace: --live expects an existing directory (up to 480 bytes)\n")
+            status = 4
+        } else {
+            reload(&mut m, &mut ui, &mut fw)
+            let replaced = gfx.reload_ui(&mut r, &m.shader_path)
+            if live_test {
+                assert(m.theme_file.loaded && m.guide_file.loaded && m.base.gap == 5.0)
+                assert(replaced && !gfx.reload_ui(&mut r, &m.shader_path))
+            }
+        }
+    }
+    while status == 0 {
+        if watching {
+            let due: u8 = select {
+                ready = gui.wait(&mut h, &mut ui, &mut w) => if ready { 1 } else { 0 },
+                ready = watch.wait(&fw) => if ready.is_ok() { 2 } else { 3 },
+            }
+            if due == 0 { break }
+            if due == 3 { status = 4; break }
+            if due == 2 {
+                if !on_disk(&mut m, &mut ui, &mut fw) { status = 4; break }
+                let _ = gfx.reload_ui(&mut r, &m.shader_path)
+                gui.redraw(&mut h)
+                continue
+            }
+        } else if !await gui.wait(&mut h, &mut ui, &mut w) { break }
+        start(&m, &mut ui, &h, &mut r, &fonts)
         declare(&mut m, &mut ui)
         await draw.end(&mut ui, &mut r)
+        if live_test {
+            assert(r.dropped == 0 && gui.dropped(&ui) == 0)
+            if ui.frame == 1 { fmt.println("workspace live ready") }
+            if m.base.gap == 9.0 && str.eq(live.content(&m.guide_file), "Revised") {
+                fmt.println("workspace live passed")
+                break
+            }
+        }
         if smoke {
             assert(r.dropped == 0)
             if smoke_step(&mut m, &mut ui, &mut h) {
@@ -197,10 +413,21 @@ async fn main() -> u8 {
             }
         } else {
             after(&mut m, &mut ui, &mut h)
+            if m.popout || window_test {
+                m.popout = false
+                let ok = await pop_out(&mut m, &mut ui, &mut h, &mut r, &mut w, &fonts, &mut fw, window_test)
+                if window_test {
+                    assert(ok && dock.group(&m.tree.tabs, 3).is_some())
+                    fmt.println("workspace popout passed")
+                    break
+                }
+                if !ok { let _ = desktop.notify(&mut ui, &mut m.notice, "Could not open Guide window", gui.Tone.Danger, 0.0) }
+            }
         }
     }
+    let _ = watch.close(fw)
     if smoke { assert(ui.frame == 3) }
     gfx.close(r)
     gfx.close_window(dev, w)
-    0
+    status
 }

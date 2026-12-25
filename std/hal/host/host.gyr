@@ -205,11 +205,11 @@ pub struct Timespec c {
 #[intrinsic] pub fn wake_ring() -> bool
 
 // Whether the executor waits in the window system's loop (AppKit's run
-// loop, os.runloop; Windows's message queue, os.msgloop) instead of the
-// kernel's wake source alone: a macOS or Windows program that uses
+// loop, Windows's message queue or Linux's SDL event pump) instead
+// of the kernel's wake source alone: a desktop program that uses
 // std.win. A constant, as wake_ring is: `if app_loop() { … }` lowers only
 // the branch the program takes, so a program with no window imports
-// nothing of AppKit or user32.
+// nothing of AppKit, user32 or SDL.
 #[intrinsic] pub fn app_loop() -> bool
 
 // Whether `gyr prof --gpu` built the program (docs/gpu.md §7): a constant,

@@ -1,0 +1,211 @@
+// The compositor requires the serial of the implicit pointer grab.
+// Observe the press on our own wl_pointer, leaving SDL's listeners and
+// data device in place. All proxies use SDL's display and default queue.
+use hal.host
+use os.sys
+
+extern "C" {
+    fn dlsym(handle: usize, name: usize) -> usize
+    fn wl_display_roundtrip(display: usize) -> i32
+    fn wl_display_flush(display: usize) -> i32
+    fn wl_proxy_destroy(proxy: usize)
+    fn wl_proxy_add_dispatcher(proxy: usize, cb: fn(usize, usize, u32, usize, usize) -> i32, implementation: usize, data: usize) -> i32
+    fn wl_proxy_marshal_array_flags(proxy: usize, op: u32, interface_ptr: usize, version: u32, flags: u32, args: &[usize; 4]) -> usize
+    fn sigtimedwait(mask: &[u64; 16], info: usize, timeout: &[i64; 2]) -> i32
+}
+
+static var DISPLAY: usize = 0
+static var USERS: usize = 0
+static var SEAT: usize = 0
+static var MANAGER: usize = 0
+static var POINTER: usize = 0
+static var FOCUS: usize = 0
+static var SERIAL: u32 = 0
+static var DEVICE: usize = 0
+static var OFFER: usize = 0
+static var ORIGIN: usize = 0
+static var PAYLOAD: [u8; MAX_BYTES] = [0; MAX_BYTES]
+static var SIZE: usize = 0
+
+// wl_argument is a union of a pointer and a 32-bit value. The latter's
+// high four bytes are unspecified on both of the Linux LP64 hosts.
+fn word(args: usize, i: usize) -> u32 { host.mem_u32(args + 8 * i) }
+fn pointer(args: usize, i: usize) -> usize { host.mem_word(args + 8 * i) }
+
+fn wl_create(proxy: usize, op: u32, name: &[u8], version: u32, args: &[usize; 4]) -> usize {
+    let iface = dlsym(0, host.addr(name))
+    if iface == 0 { return 0 }
+    wl_proxy_marshal_array_flags(proxy, op, iface, version, 0, args)
+}
+
+fn wl_release(proxy: usize, op: u32) {
+    if proxy != 0 { let _ = wl_proxy_marshal_array_flags(proxy, op, 0, 0, 1, &[0; 4]) }
+}
+
+fn wl_finish() {
+    wl_release(OFFER, 1) // wl_data_source.destroy
+    wl_release(DEVICE, 2) // wl_data_device.release
+    OFFER = 0
+    DEVICE = 0
+    ORIGIN = 0
+    SIZE = 0
+}
+
+fn wl_reset() {
+    wl_finish()
+    wl_release(POINTER, 1)
+    wl_release(SEAT, 3)
+    if MANAGER != 0 { wl_proxy_destroy(MANAGER) }
+    SEAT = 0
+    MANAGER = 0
+    POINTER = 0
+    FOCUS = 0
+    SERIAL = 0
+    DISPLAY = 0
+}
+
+#[c_callback]
+fn wl_detach(surface: usize, display: usize) {
+    if DISPLAY != display || USERS == 0 { return }
+    if ORIGIN == surface { wl_finish() }
+    if FOCUS == surface { FOCUS = 0; SERIAL = 0 }
+    USERS -= 1
+    if USERS == 0 { wl_reset() }
+}
+
+#[c_callback]
+fn wl_pointer_event(context: usize, obj: usize, op: u32, message: usize, args: usize) -> i32 {
+    let _ = (context, obj, message)
+    if op == 0 { FOCUS = pointer(args, 1) } // enter
+    if op == 1 { FOCUS = 0; SERIAL = 0 } // leave
+    if op == 3 && word(args, 2) == 0x110 { // BTN_LEFT
+        SERIAL = if word(args, 3) == 1 { word(args, 0) } else { 0 }
+    }
+    0
+}
+
+#[c_callback]
+fn wl_seat_event(context: usize, obj: usize, op: u32, message: usize, args: usize) -> i32 {
+    let _ = (context, message)
+    if op != 0 { return 0 }
+    if word(args, 0) & 1 == 0 {
+        wl_release(POINTER, 1)
+        POINTER = 0
+        FOCUS = 0
+        SERIAL = 0
+    } else if POINTER == 0 {
+        POINTER = wl_create(obj, 0, "wl_pointer_interface\0", 5, &[0; 4])
+        if POINTER != 0 { let _ = wl_proxy_add_dispatcher(POINTER, wl_pointer_event, POINTER, 0) }
+    }
+    0
+}
+
+fn wl_named(p: usize, name: &[u8]) -> bool {
+    if p == 0 { return false }
+    for i in 0..name.len() {
+        if host.mem_u8(p + i) != name[i] { return false }
+    }
+    host.mem_u8(p + name.len()) == 0
+}
+
+#[c_callback]
+fn wl_global(context: usize, obj: usize, op: u32, message: usize, args: usize) -> i32 {
+    let _ = (context, message)
+    if op != 0 { return 0 }
+    let id = word(args, 0) as usize
+    let name = pointer(args, 1)
+    let version = word(args, 2)
+    if SEAT == 0 && version >= 5 && wl_named(name, "wl_seat") {
+        SEAT = wl_create(obj, 0, "wl_seat_interface\0", 5, &[id, name, 5, 0])
+        if SEAT != 0 { let _ = wl_proxy_add_dispatcher(SEAT, wl_seat_event, SEAT, 0) }
+    }
+    if MANAGER == 0 && version >= 3 && wl_named(name, "wl_data_device_manager") {
+        MANAGER = wl_create(obj, 0, "wl_data_device_manager_interface\0", 3, &[id, name, 3, 0])
+    }
+    0
+}
+
+fn wl_attach(display: usize) -> bool {
+    if USERS != 0 {
+        if DISPLAY != display { return false }
+        USERS += 1
+        return true
+    }
+    let registry = wl_create(display, 1, "wl_registry_interface\0", 1, &[0; 4])
+    if registry == 0 { return false }
+    DISPLAY = display
+    let ready = wl_proxy_add_dispatcher(registry, wl_global, registry, 0) == 0 &&
+        wl_display_roundtrip(display) >= 0 && SEAT != 0 && MANAGER != 0 &&
+        wl_display_roundtrip(display) >= 0 && POINTER != 0
+    wl_proxy_destroy(registry)
+    if !ready { wl_reset(); return false }
+    USERS = 1
+    true
+}
+
+// A destination may close its pipe early or never consume it. Keep a
+// bounded deadline, consume the resulting SIGPIPE on this thread only,
+// then restore the caller's signal mask.
+fn wl_send(raw: i32, mime: usize) {
+    let fd = host.fd_from_raw(raw)
+    if wl_named(mime, "text/uri-list") && sys.set_nonblocking(&fd).is_ok() {
+        let sigpipe: u64 = 1 << 12
+        let old = sys.block_signals(sigpipe)
+        let limit = SDL_GetTicks() + 500
+        var n: usize = 0
+        while n < SIZE && SDL_GetTicks() < limit {
+            match sys.write(&fd, &PAYLOAD[n..SIZE]) {
+                Ok(k) => if k == 0 { break } else { n += k },
+                Err(e) => {
+                    if e.code == 11 { SDL_Delay(1); continue }
+                    if e.code == 4 { continue }
+                    if e.code == 32 && old & sigpipe == 0 {
+                        var mask: [u64; 16] = [0; 16]
+                        mask[0] = sigpipe
+                        let _ = sigtimedwait(&mask, 0, &[0, 0])
+                    }
+                    break
+                }
+            }
+        }
+        if old & sigpipe == 0 { sys.unblock_signals(sigpipe) }
+    }
+    let _ = sys.close(fd)
+}
+
+#[c_callback]
+fn wl_source_event(context: usize, obj: usize, op: u32, message: usize, args: usize) -> i32 {
+    let _ = (context, message)
+    if op == 1 { wl_send(word(args, 1) as i32, pointer(args, 0)) }
+    if (op == 2 || op == 4) && obj == OFFER { wl_finish() } // cancelled or dnd_finished
+    0
+}
+
+#[c_callback]
+fn wl_device_event(context: usize, obj: usize, op: u32, message: usize, args: usize) -> i32 {
+    let _ = (context, obj, message)
+    // The device is a source only. SDL has its own recipient for incoming
+    // data offers, so discard duplicates on enter or selection.
+    if op == 1 { wl_release(pointer(args, 4), 2) }
+    if op == 5 { wl_release(pointer(args, 0), 2) }
+    0
+}
+
+fn wl_start(surface: usize, uris: &[u8]) -> bool {
+    if surface == 0 || surface != FOCUS || SERIAL == 0 || OFFER != 0 || MANAGER == 0 { return false }
+    OFFER = wl_create(MANAGER, 0, "wl_data_source_interface\0", 3, &[0; 4])
+    DEVICE = wl_create(MANAGER, 1, "wl_data_device_interface\0", 3, &[0, SEAT, 0, 0])
+    if OFFER == 0 || DEVICE == 0 || wl_proxy_add_dispatcher(OFFER, wl_source_event, OFFER, 0) != 0 || wl_proxy_add_dispatcher(DEVICE, wl_device_event, DEVICE, 0) != 0 {
+        wl_finish()
+        return false
+    }
+    ORIGIN = surface
+    SIZE = uris.len()
+    for i in 0..SIZE { PAYLOAD[i] = uris[i] }
+    let _ = wl_proxy_marshal_array_flags(OFFER, 0, 0, 3, 0, &[host.addr("text/uri-list\0"), 0, 0, 0])
+    let _ = wl_proxy_marshal_array_flags(OFFER, 2, 0, 3, 0, &[1, 0, 0, 0]) // copy only
+    let _ = wl_proxy_marshal_array_flags(DEVICE, 0, 0, 3, 0, &[OFFER, surface, 0, SERIAL as usize])
+    SERIAL = 0
+    let _ = wl_display_flush(DISPLAY)
+    true
+}

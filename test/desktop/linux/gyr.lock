@@ -6,5 +6,17 @@ name = "audio"
 path = "../../../lib/audio"
 
 [[dep]]
+name = "game"
+path = "../game"
+
+[[dep]]
 name = "gfx"
 path = "../../../lib/gfx"
+
+[[dep]]
+name = "gui"
+path = "../../../lib/gui"
+
+[[dep]]
+name = "img"
+path = "../img"

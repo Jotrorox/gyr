@@ -1,0 +1,106 @@
+use hal.host
+
+#[link("user32")]
+extern "C" {
+    fn TrackPopupMenu(menu: usize, flags: u32, x: i32, y: i32, reserved: i32, hwnd: usize, rect: usize) -> u32
+    fn DestroyMenu(menu: usize) -> i32
+    fn PostMessageW(hwnd: usize, m: u32, w: usize, l: isize) -> i32
+    fn RegisterWindowMessageW(name: usize) -> u32
+}
+
+const WM_TRAY: u32 = 0x8000 + 73
+const TRAY_ID: usize = 0x4779_0002 // distinct from desktop notifications
+static var TASKBAR_CREATED: u32 = 0
+static var TRAY_DATA: [[u64; 122]; 8] = [[0; 122]; 8]
+
+fn tray_make_icon(width: u32, height: u32, rgba: &[u8]) -> usize {
+    for i in 0..(width * height) as usize {
+        let a = rgba[4 * i + 3] as u32
+        for c in 0..3 {
+            ICON_BGRA[4 * i + c] = ((rgba[4 * i + 2 - c] as u32 * a + 127) / 255) as u8
+        }
+        ICON_BGRA[4 * i + 3] = a as u8
+    }
+    let color = CreateBitmap(width as i32, height as i32, 1, 32, host.addr_of(&ICON_BGRA))
+    let mask = CreateBitmap(width as i32, height as i32, 1, 1, host.addr_of(&ICON_MASK))
+    var icon: usize = 0
+    if color != 0 && mask != 0 {
+        let info = IconInfo { is_icon: 1, hot_x: 0, hot_y: 0, mask: mask, color: color }
+        icon = CreateIconIndirect(&info)
+    }
+    if color != 0 { let _ = DeleteObject(color) }
+    if mask != 0 { let _ = DeleteObject(mask) }
+    icon
+}
+
+fn tray_create(w: &Window, width: u32, height: u32, rgba: &[u8], tooltip: &[u8]) -> bool {
+    let i = w.slot as usize
+    let icon = tray_make_icon(width, height, rgba)
+    if icon == 0 { return false }
+    let menu = CreatePopupMenu()
+    if menu == 0 { let _ = DestroyIcon(icon); return false }
+    if TASKBAR_CREATED == 0 {
+        var name: [u16; 32] = [0; 32]
+        let _ = wide("TaskbarCreated", &mut name)
+        TASKBAR_CREATED = RegisterWindowMessageW(host.addr_of(&name))
+    }
+    // Win64 NOTIFYICONDATAW. Keep the default notification protocol
+    // (wParam = uID, lParam = mouse message), and request icon, tip, messages.
+    TRAY_DATA[i] = [0; 122]
+    TRAY_DATA[i][0] = 976
+    TRAY_DATA[i][1] = w.hwnd as u64
+    TRAY_DATA[i][2] = (7 << 32) | TRAY_ID as u64
+    TRAY_DATA[i][3] = WM_TRAY as u64
+    TRAY_DATA[i][4] = icon as u64
+    let p = host.addr_of(&TRAY_DATA[i])
+    let tip = host.view_mut_as<u16, [u64; 122]>(&mut TRAY_DATA[i], p + 40, 128)
+    let _ = wide(tooltip, tip)
+    if Shell_NotifyIconW(0, p) == 0 {
+        let _ = DestroyMenu(menu)
+        let _ = DestroyIcon(icon)
+        return false
+    }
+    TRAYS[i].icon = icon
+    TRAYS[i].menu = menu
+    true
+}
+
+fn tray_entry(w: &Window, label: &[u8], entry: usize) -> bool {
+    let menu = TRAYS[w.slot as usize].menu
+    if label.len() == 0 { return AppendMenuW(menu, MF_SEPARATOR, 0, 0) != 0 }
+    var title: [u16; 512] = [0; 512]
+    if label.len() >= title.len() { return false }
+    let _ = wide(label, &mut title)
+    AppendMenuW(menu, MF_STRING, entry + 1, host.addr_of(&title)) != 0
+}
+
+fn tray_message(i: usize, m: u32, w: usize, l: isize) -> bool {
+    if TRAYS[i].icon == 0 { return false }
+    if m == TASKBAR_CREATED && m != 0 {
+        let _ = Shell_NotifyIconW(0, host.addr_of(&TRAY_DATA[i]))
+        return true
+    }
+    if m != WM_TRAY || w != TRAY_ID { return false }
+    if l == WM_LBUTTONUP as isize || l == WM_RBUTTONUP as isize {
+        var point: [i32; 2] = [0; 2]
+        let hwnd = SLOTS[i].hwnd
+        if GetCursorPos(&mut point) != 0 {
+            let _ = SetForegroundWindow(hwnd)
+            // TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON. Do not send
+            // WM_COMMAND, whose ids belong to the application menu.
+            let choice = TrackPopupMenu(TRAYS[i].menu, 0x182, point[0], point[1], 0, hwnd, 0) as usize
+            let _ = PostMessageW(hwnd, 0, 0, 0)
+            if choice > 0 && choice <= TRAYS[i].count {
+                deliver(i, Event.Menu(TRAYS[i].ids[choice - 1]))
+            }
+        }
+    }
+    true
+}
+
+fn tray_remove(i: usize) {
+    let _ = Shell_NotifyIconW(2, host.addr_of(&TRAY_DATA[i]))
+    let _ = DestroyMenu(TRAYS[i].menu)
+    let _ = DestroyIcon(TRAYS[i].icon)
+    TRAY_DATA[i] = [0; 122]
+}

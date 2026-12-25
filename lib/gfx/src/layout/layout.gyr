@@ -41,6 +41,7 @@ pub struct Line {
 // gfx.text's pen ends at. Bytes that are not UTF-8 count as U+FFFD.
 pub fn measure_text(f: &Font, size: f32, s: &[u8]) -> f32 {
     let k = font.scale(f, size)
+    if f.positioning || font.has_axes(f) { return shape.width(f, f, size, s, shape.Dir.Auto) }
     let subst = font.substitutes_ascii(f)
     var pen: f32 = 0.0
     var prev: u32 = 0xFFFF_FFFF
@@ -63,21 +64,8 @@ pub fn measure_text(f: &Font, size: f32, s: &[u8]) -> f32 {
     pen
 }
 
-// The face (0 the primary font `a`, 1 the fallback `b`) and the glyph a
-// code point is drawn from: `a`'s glyph when its cmap has the code point,
-// else `b`'s, else `a`'s .notdef.
-pub fn face_glyph(a: &Font, b: &Font, cp: u32) -> (u32, u32) {
-    let g = font.glyph(a, cp)
-    if g != 0 {
-        return (0, g)
-    }
-    let h = font.glyph(b, cp)
-    if h != 0 {
-        (1, h)
-    } else {
-        (0, 0)
-    }
-}
+// Face zero is primary, one fallback, and two onward its cascade.
+pub fn face_glyph(a: &Font, b: &Font, cp: u32) -> (u32, u32) { font.face_glyph(a, b, cp) }
 
 // measure_text with a fallback font: a code point `a`'s cmap lacks is
 // measured with `b`'s glyph (and `b`'s kerning, between two of `b`'s
@@ -86,6 +74,7 @@ pub fn face_glyph(a: &Font, b: &Font, cp: u32) -> (u32, u32) {
 pub fn measure_text_fb(a: &Font, b: &Font, size: f32, s: &[u8]) -> f32 {
     let ka = font.scale(a, size)
     let kb = font.scale(b, size)
+    if a.positioning || font.has_axes(a) { return shape.width(a, b, size, s, shape.Dir.Auto) }
     let subst = font.substitutes_ascii(a)
     var pen: f32 = 0.0
     var prev: u32 = 0xFFFF_FFFF
@@ -100,15 +89,12 @@ pub fn measure_text_fb(a: &Font, b: &Font, size: f32, s: &[u8]) -> f32 {
         let (cp, n) = mono.decode(s, at)
         at += n
         let (face, g) = face_glyph(a, b, cp)
+        let f = font.face_at(a, b, face as usize)
+        let k = if face == 0 { ka } else if face == 1 { kb } else { font.scale(f, size) }
         if prev != 0xFFFF_FFFF && face == prev_face {
-            // kerning is a face's own: none between two different faces
-            if face == 0 {
-                pen += font.kern(a, prev, g) as f32 * ka
-            } else {
-                pen += font.kern(b, prev, g) as f32 * kb
-            }
+            pen += font.kern(f, prev, g) as f32 * k
         }
-        pen += if face == 0 { font.advance(a, g) as f32 * ka } else { font.advance(b, g) as f32 * kb }
+        pen += font.advance(f, g) as f32 * k
         prev = g
         prev_face = face
     }
@@ -134,20 +120,18 @@ const PEN_START: Pen = Pen { x: 0.0, prev: 0xFFFF_FFFF, face: 0 }
 // The pen moved over s[lo..hi] exactly as measure_text_fb moves it over
 // a run that goes on from where the pen stands: the same steps in the same
 // order, so a run measured in pieces is as wide as measured whole.
-fn pen_over(a: &Font, b: &Font, ka: f32, kb: f32, s: &[u8], lo: usize, hi: usize, p: &mut Pen) {
+fn pen_over(a: &Font, b: &Font, size: f32, ka: f32, kb: f32, s: &[u8], lo: usize, hi: usize, p: &mut Pen) {
     var at = lo
     while at < hi {
         let (cp, n) = mono.decode(s, at)
         at += n
         let (face, g) = face_glyph(a, b, cp)
+        let f = font.face_at(a, b, face as usize)
+        let k = if face == 0 { ka } else if face == 1 { kb } else { font.scale(f, size) }
         if p.prev != 0xFFFF_FFFF && face == p.face {
-            if face == 0 {
-                p.x += font.kern(a, p.prev, g) as f32 * ka
-            } else {
-                p.x += font.kern(b, p.prev, g) as f32 * kb
-            }
+            p.x += font.kern(f, p.prev, g) as f32 * k
         }
-        p.x += if face == 0 { font.advance(a, g) as f32 * ka } else { font.advance(b, g) as f32 * kb }
+        p.x += font.advance(f, g) as f32 * k
         p.prev = g
         p.face = face
     }
@@ -202,7 +186,7 @@ fn wrap_with(a: &Font, b: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line;
                 if shaped {
                     cand.x = shape.width(a, b, size, &s[start..word_end], dir)
                 } else {
-                    pen_over(a, b, ka, kb, s, end, word_end, &mut cand)
+                    pen_over(a, b, size, ka, kb, s, end, word_end, &mut cand)
                 }
                 if end > start && cand.x > max {
                     break

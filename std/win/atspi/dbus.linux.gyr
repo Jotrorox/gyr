@@ -1,0 +1,191 @@
+// libdbus-1 owns the connection, message and wire format. Keep this
+// boundary in its own module so pure queue users can still link statically.
+use hal.host
+use str.utf8
+use os.env
+
+// Opaque, pointer-aligned storage for a DBusMessageIter (72 bytes on
+// LP64). Libdbus exposes the struct size to allow stack allocation.
+pub struct Iter c { words: [usize; 16] }
+pub const EMPTY: Iter = Iter { words: [0; 16] }
+
+extern "C" {
+    fn dbus_bus_get_private(kind: i32, error: usize) -> usize
+    fn dbus_connection_open_private(address: usize, error: usize) -> usize
+    fn dbus_bus_register(bus: usize, error: usize) -> i32
+    fn dbus_bus_get_unique_name(bus: usize) -> usize
+    fn dbus_connection_set_exit_on_disconnect(bus: usize, on: i32)
+    fn dbus_connection_send_with_reply_and_block(bus: usize, message: usize, timeout: i32, error: usize) -> usize
+    fn dbus_connection_send(bus: usize, message: usize, serial: usize) -> i32
+    fn dbus_connection_flush(bus: usize)
+    fn dbus_connection_close(bus: usize)
+    fn dbus_connection_unref(bus: usize)
+    pub fn dbus_connection_read_write(bus: usize, ms: i32) -> i32
+    pub fn dbus_connection_pop_message(bus: usize) -> usize
+    fn dbus_message_new_method_call(name: &u8, path: &u8, iface: &u8, method: &u8) -> usize
+    pub fn dbus_message_new_method_return(msg: usize) -> usize
+    pub fn dbus_message_new_signal(path: usize, iface: &u8, name: &u8) -> usize
+    pub fn dbus_message_new_error(msg: usize, name: &u8, reason: &u8) -> usize
+    pub fn dbus_message_get_type(msg: usize) -> i32
+    pub fn dbus_message_get_path(msg: usize) -> usize
+    pub fn dbus_message_get_interface(msg: usize) -> usize
+    pub fn dbus_message_get_member(msg: usize) -> usize
+    pub fn dbus_message_get_signature(msg: usize) -> usize
+    pub fn dbus_message_unref(msg: usize)
+    fn dbus_message_iter_init(msg: usize, it: &mut Iter) -> i32
+    fn dbus_message_iter_init_append(msg: usize, it: &mut Iter)
+    fn dbus_message_iter_get_arg_type(it: &Iter) -> i32
+    fn dbus_message_iter_get_basic(it: &Iter, ptr: usize)
+    fn dbus_message_iter_next(it: &mut Iter) -> i32
+    fn dbus_message_iter_recurse(it: &Iter, sub: &mut Iter)
+    fn dbus_message_iter_append_basic(it: &mut Iter, type_id: i32, ptr: usize) -> i32
+    fn dbus_message_iter_open_container(it: &mut Iter, type_id: i32, signature: usize, sub: &mut Iter) -> i32
+    fn dbus_message_iter_close_container(it: &mut Iter, sub: &mut Iter) -> i32
+}
+
+pub fn bytes(owner: &usize, ptr: usize) -> &mapped [u8] {
+    var n: usize = 0
+    if ptr != 0 { while host.mem_u8(ptr + n) != 0 { n += 1 } }
+    host.view(owner, ptr, n)
+}
+
+pub fn append(msg: usize) -> Iter {
+    var it = EMPTY
+    dbus_message_iter_init_append(msg, &mut it)
+    it
+}
+
+pub fn read(msg: usize) -> Iter {
+    var it = EMPTY
+    let _ = dbus_message_iter_init(msg, &mut it)
+    it
+}
+
+pub fn take(it: &mut Iter, kind: u8) -> usize {
+    if dbus_message_iter_get_arg_type(it) != kind as i32 { return 0 }
+    var v: usize = 0
+    dbus_message_iter_get_basic(it, host.addr_of(&v))
+    let _ = dbus_message_iter_next(it)
+    v
+}
+
+pub fn get_variant(it: &Iter) -> Iter {
+    var sub = EMPTY
+    if dbus_message_iter_get_arg_type(it) == 118 { dbus_message_iter_recurse(it, &mut sub) }
+    sub
+}
+
+pub fn real(it: &Iter) -> Option<f64> {
+    if dbus_message_iter_get_arg_type(it) != 100 { return None }
+    var v: f64 = 0.0
+    dbus_message_iter_get_basic(it, host.addr_of(&v))
+    Some(v)
+}
+
+pub fn begin(it: &mut Iter, kind: u8, sig: &[u8]) -> Iter {
+    var sub = EMPTY
+    let _ = dbus_message_iter_open_container(it, kind as i32, if sig.len() == 0 { 0 } else { host.addr(sig) }, &mut sub)
+    sub
+}
+
+pub fn end(it: &mut Iter, sub: &mut Iter) {
+    let _ = dbus_message_iter_close_container(it, sub)
+}
+
+fn basic(it: &mut Iter, kind: u8, value: usize) {
+    let _ = dbus_message_iter_append_basic(it, kind as i32, host.addr_of(&value))
+}
+
+pub fn uint(it: &mut Iter, value: u32) { basic(it, b'u', value as usize) }
+pub fn int(it: &mut Iter, value: i32) { basic(it, b'i', value as usize) }
+pub fn boolean(it: &mut Iter, value: bool) { basic(it, b'b', if value { 1 } else { 0 }) }
+pub fn number(it: &mut Iter, value: f32) {
+    let v = value as f64
+    let _ = dbus_message_iter_append_basic(it, 100, host.addr_of(&v))
+}
+
+pub fn string(it: &mut Iter, value: &[u8]) {
+    var z: [u8; >..] = []
+    z.extend(&value[0..utf8.valid_up_to(value)])
+    z.push(0)
+    basic(it, b's', host.addr(&z))
+}
+
+pub fn reference(it: &mut Iter, bus: usize, path: &[u8]) {
+    var pair = begin(it, b'r', "")
+    if bus == 0 { string(&mut pair, "") } else { basic(&mut pair, b's', dbus_bus_get_unique_name(bus)) }
+    basic(&mut pair, b'o', host.addr(path))
+    end(it, &mut pair)
+}
+
+pub fn send(bus: usize, message: usize) {
+    if message == 0 { return }
+    let _ = dbus_connection_send(bus, message, 0)
+    dbus_message_unref(message)
+}
+
+pub fn close(bus: usize) {
+    dbus_connection_close(bus)
+    dbus_connection_unref(bus)
+}
+
+fn query(bus: usize, msg: usize) -> usize {
+    if msg == 0 { return 0 }
+    let response = dbus_connection_send_with_reply_and_block(bus, msg, 500, 0)
+    dbus_message_unref(msg)
+    response
+}
+
+fn enabled(session: usize) -> bool {
+    let msg = dbus_message_new_method_call(&"org.a11y.Bus\0"[0], &"/org/a11y/bus\0"[0], &"org.freedesktop.DBus.Properties\0"[0], &"Get\0"[0])
+    if msg == 0 { return false }
+    var args = append(msg)
+    string(&mut args, "org.a11y.Status")
+    string(&mut args, "IsEnabled")
+    let response = query(session, msg)
+    if response == 0 { return false }
+    let it = read(response)
+    var v = get_variant(&it)
+    let ok = take(&mut v, b'b') != 0
+    dbus_message_unref(response)
+    ok
+}
+
+fn address(buf: &mut [u8; >..]) {
+    if env.get_to("AT_SPI_BUS_ADDRESS", buf).is_some() { return }
+    var flag: [u8; 1] = [0]
+    if env.get("DBUS_SESSION_BUS_ADDRESS", &mut flag).is_none() { return }
+    let session = dbus_bus_get_private(0, 0)
+    if session == 0 { return }
+    dbus_connection_set_exit_on_disconnect(session, 0)
+    if enabled(session) {
+        let msg = dbus_message_new_method_call(&"org.a11y.Bus\0"[0], &"/org/a11y/bus\0"[0], &"org.a11y.Bus\0"[0], &"GetAddress\0"[0])
+        let response = query(session, msg)
+        if response != 0 {
+            var it = read(response)
+            buf.extend(bytes(&response, take(&mut it, b's')))
+            dbus_message_unref(response)
+        }
+    }
+    close(session)
+}
+
+pub fn connect() -> (usize, u32) {
+    var addr: [u8; >..] = []
+    address(&mut addr)
+    if addr.len() == 0 { return (0, 0) }
+    addr.push(0)
+    let bus = dbus_connection_open_private(host.addr(&addr), 0)
+    if bus == 0 { return (0, 0) }
+    dbus_connection_set_exit_on_disconnect(bus, 0)
+    if dbus_bus_register(bus, 0) == 0 { close(bus); return (0, 0) }
+    let msg = dbus_message_new_method_call(&"org.a11y.atspi.Registry\0"[0], &"/org/a11y/atspi/accessible/root\0"[0], &"org.a11y.atspi.Socket\0"[0], &"Embed\0"[0])
+    if msg == 0 { close(bus); return (0, 0) }
+    var it = append(msg)
+    reference(&mut it, bus, "/org/a11y/atspi/accessible/root\0")
+    // The registry can call Properties.Set(Id) during Embed. Do not
+    // block here waiting for the result of that handshake.
+    let embed = dispatch(bus, msg)
+    dbus_connection_flush(bus)
+    (bus, embed)
+}

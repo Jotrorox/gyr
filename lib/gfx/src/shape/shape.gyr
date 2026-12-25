@@ -1,6 +1,6 @@
 // gfx.shape: a line of text made into the glyphs that show it, in the
 // order they are drawn. What gfx.text draws and gfx.layout measures when a
-// line is not plain ASCII (or when the face's GSUB may change ASCII):
+// line needs substitutions, positioning or non-ASCII layout:
 //
 //   bidi       each character's level by the Unicode Bidirectional
 //              Algorithm (bidi.gyr), the runs
@@ -12,7 +12,7 @@
 //              a face with no Arabic lookups of its own shows the joining
 //              forms (and lam with alef) from Arabic Presentation Forms-B
 //              when its cmap has them
-//   the pen    each glyph's advance and its face's kerning, left to right
+//   the pen    kerning, GPOS pair and mark adjustments and cursive anchors
 //
 //     var run: [shape.Glyph; >..] = []
 //     let w = shape.line(&font, &fallback, 16.0, text, shape.Dir.Auto, &mut run)
@@ -25,6 +25,8 @@
 use gfx.font
 use gfx.font.Font
 use gfx.mono
+use gfx.grapheme
+use std.collections.vec
 
 // The direction a line is laid out in: from its first strong character
 // (Auto, left to right when it has none), or as given.
@@ -35,6 +37,8 @@ pub struct Glyph {
     pub face: u8,       // index in the ordered font list
     pub id: u32,        // the glyph, in that face
     pub x: f32,         // its pen x, pixels from the line's left edge
+    pub dx: f32,        // placement relative to the pen (carets stay at x)
+    pub dy: f32,        // baseline offset, positive down
     pub adv: f32,       // its advance, pixels
     pub start: u32,     // the bytes of the text it shows: text[start..end]
     pub end: u32,
@@ -60,6 +64,7 @@ struct Item {
 // lookup of a's may change. What gfx.text and gfx.layout check before
 // they shape.
 pub fn plain(a: &Font, s: &[u8]) -> bool {
+    if a.positioning || font.has_axes(a) { return false }
     if !font.substitutes_ascii(a) {
         for c in s {
             if c >= 0x80 {
@@ -137,12 +142,29 @@ fn pick(faces: &[&Font], cp: u32, selector: u32) -> (u8, u32) {
 // are drawn left to right, appended to out; the line's width. The text is
 // one line: a line break in it is a separator at the paragraph's level.
 pub fn line(a: &Font, b: &Font, size: f32, s: &[u8], dir: Dir, out: &mut [Glyph; >..]) -> f32 {
-    let faces: [&Font; 2] = [a, b]
-    line_fonts(&faces, size, s, dir, out).unwrap()
+    var faces: [&Font; ..FACES_MAX] = []
+    let _ = faces.push(a)
+    // Keep specialised script faces ahead of the broad last resort.
+    // The two-face APIs always report b as index 1 and its cascade
+    // starting at 2, regardless of how many extra faces are installed.
+    if let Some(extra) = b.cascade {
+        for i in 0..extra.len().min(FACES_MAX - 2) { let _ = faces.push(&extra[i]) }
+    }
+    let _ = faces.push(b)
+    let start = out.len()
+    let width = line_fonts(&faces, size, s, dir, out).unwrap()
+    if faces.len() > 2 {
+        let last = (faces.len() - 1) as u8
+        for i in start..out.len() {
+            let face = out[i].face
+            if face != 0 { out[i].face = if face == last { 1 } else { face + 1 } }
+        }
+    }
+    width
 }
 
-// First face with the code point wins, keeping joiners and internal
-// RTL spaces with their run. Missing glyphs use face zero's .notdef.
+// Select a face for a grapheme, preserving joiners and internal RTL
+// spaces with their run. Missing glyphs use face zero's .notdef.
 // The face index in Glyph has eight bits.
 pub const FACES_MAX: usize = 256
 pub fn line_fonts(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut [Glyph; >..]) -> Option<f32> {
@@ -156,6 +178,99 @@ pub fn line_fonts(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut [Gly
 // and absent glyphs all keep the usual fallback order.
 pub fn line_preferred(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut [Glyph; >..], preferred: &[u16]) -> Option<f32> {
     if faces.len() == 0 || faces.len() > FACES_MAX { return None }
+    // An invalid optional positioning table must not hide otherwise
+    // usable text. PDF embedding can opt into the strict error instead.
+    match line_checked(faces, size, s, dir, out, preferred) {
+        Ok(width) => Some(width),
+        Err(_) => {
+            var run: [Glyph; >..<] = []
+            let width = substitutions(faces, size, s, dir, &mut run, preferred)
+            let adjusted = remove_controls(s, &mut run, width)
+            for g in run { out.push(g) }
+            Some(adjusted)
+        }
+    }
+}
+
+pub enum Error { InvalidFont, UnsupportedFont, TooLarge, OutOfMemory }
+
+// On error nothing is appended. Positions and byte offsets are relative
+// to this line even when out already contains glyphs from another line.
+pub fn line_checked(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut [Glyph; >..], preferred: &[u16]) -> Result<f32, Error> {
+    if faces.len() == 0 || faces.len() > FACES_MAX { return Err(Error.InvalidFont) }
+    var run: [Glyph; >..<] = []
+    var width = substitutions(faces, size, s, dir, &mut run, preferred)
+    var aat = false
+    var adjust = false
+    for face in faces {
+        aat = aat || face.morx.len() > 0
+        adjust = adjust || face.positioning || font.has_axes(face)
+    }
+    if aat { width = emoji_ligatures(faces, size, s, &mut run, width)? }
+    width = remove_controls(s, &mut run, width)
+    if adjust { width = position(faces, size, s, &mut run, width)? }
+    if !out.try_reserve(run.len()) { return Err(Error.OutOfMemory) }
+    for g in run { out.push(g) }
+    Ok(width)
+}
+
+// Keep joiners until both OpenType and AAT ligatures have seen them.
+// An unmatched joiner must never advance by the missing glyph's width.
+fn remove_controls(s: &[u8], run: &mut [Glyph; >..<], width: f32) -> f32 {
+    var used: usize = 0
+    var skipped: f32 = 0.0
+    for i in 0..run.len() {
+        let g = run[i]
+        let (cp, _) = mono.decode(s, g.start as usize)
+        if cp >= 0x200B && cp <= 0x200D || cp >= 0x2060 && cp <= 0x206F || cp == 0xFEFF {
+            skipped += g.adv
+        } else {
+            run[used] = g
+            run[used].x -= skipped
+            used += 1
+        }
+    }
+    vec.truncate(run, used)
+    width - skipped
+}
+
+// A whole grapheme in one face keeps combining marks on their base
+// and lets GSUB match emoji, keycaps and Indic conjuncts. Respect an
+// explicit text/emoji selector. An incomplete face never wins over a
+// complete one, and if none covers the cluster, fall back per scalar.
+fn cluster_face(faces: &[&Font], cluster: &[Item]) -> usize {
+    var emoji = false
+    var text = false
+    for it in cluster {
+        let cp = it.cp
+        if it.selector == 0xFE0E { text = true }
+        if it.selector == 0xFE0F || cp == 0x20E3 || cp >= 0x1F1E6 && cp <= 0x1FAFF { emoji = true }
+    }
+    if !text && !emoji && cluster.len() == 1 && cluster[0].selector == 0 { return FACES_MAX }
+    var best = FACES_MAX
+    var score: u32 = 0
+    for i in 0..faces.len() {
+        let f = faces[i]
+        var rank: u32 = 1
+        if text && !f.color || !text && emoji && f.color { rank += 2 }
+        for it in cluster {
+            if it.selector != 0 && font.glyph_variant(f, it.cp, it.selector) != 0 {
+                rank += 1
+            } else if font.glyph(f, it.cp) == 0 {
+                rank = 0
+                break
+            }
+        }
+        if rank > score {
+            score = rank
+            best = i
+        }
+        if rank > 0 && !emoji && !text && cluster[0].selector == 0 { break }
+    }
+    best
+}
+
+fn substitutions(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut [Glyph; >..], preferred: &[u16]) -> f32 {
     var items: [Item; >..] = []
     var cls: [u8; >..<] = []
     var at: usize = 0
@@ -176,7 +291,7 @@ pub fn line_preferred(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut 
     }
     var count = items.len()
     if count == 0 {
-        return Some(0.0)
+        return 0.0
     }
     // levels
     let base = level_of(dir, &cls[0..count])
@@ -204,6 +319,8 @@ pub fn line_preferred(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut 
         join_forms(&orig[0..count], &mut cls)
         if alaph { syriac_forms(&items, &orig, &mut cls) }
     }
+    var end_cluster: usize = 0
+    var whole = FACES_MAX
     // the glyphs: a right-to-left character's mirror, in the face that has it
     for k in 0..count {
         let lv = levels[k]
@@ -215,7 +332,14 @@ pub fn line_preferred(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut 
         // joiners with the preceding face so a fallback emoji font's
         // ligature can see the entire sequence.
         let start = items[k].start as usize
-        let want = if start < preferred.len() { preferred[start] as usize } else { FACES_MAX }
+        if faces.len() > 1 && k == end_cluster {
+            // The previous cluster ended here. Bound the lookbehind
+            // for pairs of regional indicators to the current cluster.
+            let limit = start + grapheme.next(&s[start..s.len()], 0)
+            while end_cluster < count && (items[end_cluster].start as usize) < limit { end_cluster += 1 }
+            whole = cluster_face(faces, &items[k..end_cluster])
+        }
+        let want = if start < preferred.len() && (preferred[start] as usize) < faces.len() { preferred[start] as usize } else { whole }
         let selector = items[k].selector
         let glyph = if want < faces.len() { selected(faces[want], cp, selector) } else { 0 }
         let (face, g) = if glyph != 0 {
@@ -293,12 +417,12 @@ pub fn line_preferred(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut 
             pen += font.kern(f, prev, g) as f32 * k
         }
         let adv = font.advance(f, g) as f32 * k
-        out.push(Glyph { face: it.face, id: g, x: pen, adv: adv, start: it.start, end: it.end, rtl: it.level % 2 == 1 })
+        out.push(Glyph { face: it.face, id: g, x: pen, dx: 0.0, dy: 0.0, adv: adv, start: it.start, end: it.end, rtl: it.level % 2 == 1 })
         pen += adv
         prev = g
         prev_face = it.face
     }
-    Some(pen)
+    pen
 }
 
 // Alaph has a special medial form after a joining letter and two

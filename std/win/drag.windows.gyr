@@ -1,0 +1,60 @@
+use hal.host
+
+#[link("ole32")]
+extern "C" {
+    fn OleInitialize(reserved: usize) -> i32
+    fn OleUninitialize()
+}
+
+#[link("shell32")]
+extern "C" {
+    fn SHCreateDataObject(parent: usize, count: u32, items: usize, inner: usize, iid: usize, data: &mut usize) -> i32
+    fn SHDoDragDrop(hwnd: usize, data: usize, source: usize, allowed: u32, effect: &mut u32) -> i32
+}
+
+fn drag_set_drop(data: usize, block: usize) -> bool {
+    // FORMATETC { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL }
+    // and STGMEDIUM { TYMED_HGLOBAL, block, NULL } on Win64.
+    let format: [u64; 4] = [FILE_DROP as u64, 0, 0xFFFF_FFFF_0000_0001, 1]
+    let medium: [u64; 3] = [1, block as u64, 0]
+    let fmt: [u64; 3] = [21, host.addr_of(&format) as u64, 0]
+    let stg: [u64; 3] = [21, host.addr_of(&medium) as u64, 0]
+    let take: [u64; 3] = [3, 1, 0]
+    let types: [u16; 3] = [21, 21, 3] // VT_UI8, VT_UI8, VT_I4
+    let args: [usize; 3] = [host.addr_of(&fmt), host.addr_of(&stg), host.addr_of(&take)]
+    var result: [u64; 3] = [0; 3]
+    // IDataObject::SetData is slot 7, after IUnknown and four methods.
+    transfer_disp_call(data, 7 * 8, 4, 3, 3, host.addr_of(&types), host.addr_of(&args), &mut result) == 0 && result[1] & 0x8000_0000 == 0
+}
+
+pub fn drag_enable(w: &Window) -> bool { w.hwnd != 0 }
+
+pub fn drag_files(w: &Window, paths: &[&[u8]]) -> bool {
+    let i = w.slot as usize
+    if SLOTS[i].buttons & 1 == 0 || GetKeyState(1) >= 0 { return false }
+    let block = file_drop_block(paths)
+    if block == 0 { return false }
+    if OleInitialize(0) < 0 { let _ = GlobalFree(block); return false }
+    let iid: [u32; 4] = [0x10E, 0, 0xC0, 0x4600_0000] // IID_IDataObject
+    var data: usize = 0
+    var started = false
+    if SHCreateDataObject(0, 0, 0, 0, host.addr_of(&iid), &mut data) >= 0 && data != 0 && drag_set_drop(data, block) {
+        let _ = ReleaseCapture()
+        var effect: u32 = 0
+        // Let the shell provide IDropSource and a drag image. The modal
+        // loop returns DRAGDROP_S_DROP or DRAGDROP_S_CANCEL on success.
+        started = SHDoDragDrop(w.hwnd, data, 0, 1, &mut effect) >= 0
+        if SLOTS[i].buttons & 1 != 0 {
+            SLOTS[i].buttons &= ~1
+            var point: [i32; 2] = [0; 2]
+            let _ = GetCursorPos(&mut point)
+            let _ = MapWindowPoints(0, w.hwnd, host.addr_of(&point), 1)
+            deliver(i, Event.MouseUp { button: Button.Left, x: point[0] as f32, y: point[1] as f32, clicks: SLOTS[i].clicks, mods: mods_now() })
+        }
+    } else {
+        let _ = GlobalFree(block)
+    }
+    transfer_release(data)
+    OleUninitialize()
+    started
+}

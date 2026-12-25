@@ -208,6 +208,29 @@ fn focus_is_text_or_editor(ui: &gui.Ui) -> bool {
     false
 }
 
+// Use the same click path as the mouse for keyboard activation. A
+// stale focus id cannot activate a disabled, clipped or covered control.
+fn press_focused(ui: &mut gui.Ui) -> bool {
+    if ui.st.focus == 0 { return false }
+    for i in 0..ui.tree.nodes.len() {
+        let b = &ui.tree.nodes[i]
+        if b.id != ui.st.focus || b.flags & (layout.FOCUS | layout.DISABLED) != layout.FOCUS { continue }
+        match b.kind {
+            Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.Radio | Kind.Tab | Kind.Dropdown => {}
+            _ => return false,
+        }
+        let x = b.x.max(b.clip[0]).max(0.0)
+        let y = b.y.max(b.clip[1]).max(0.0)
+        let right = (b.x + b.w).min(b.clip[2]).min(ui.tree.width)
+        let bottom = (b.y + b.h).min(b.clip[3]).min(ui.tree.height)
+        if right <= x || bottom <= y || hit(ui, (x + right) * 0.5, (y + bottom) * 0.5) != i { return false }
+        let e = state.slot(&mut ui.st, b.id)
+        ui.st.entries[e].clicked = true
+        return true
+    }
+    false
+}
+
 // Tab and Shift-Tab: the next (or the one before) box that takes the
 // focus, in the order the boxes were declared, wrapping round; a box with
 // no size (one the layout gave nothing to) is passed over. With nothing
@@ -1253,7 +1276,7 @@ fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: 
             let is_branch = flags & layout.BRANCH != 0
             let explicit = flags & layout.EXPLICIT_OPEN != 0
             let double_click = pressed_on == id && ui.inp.clicks >= 2
-            if double_click {
+            if double_click || (ui.st.entries[e].clicked && ui.st.entries[e].activated) {
                 if owner != 0 {
                     let te = state.slot(&mut ui.st, owner)
                     ui.st.entries[te].sel = id
@@ -1949,7 +1972,12 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
     if !key_consumed {
         for k in 0..ui.inp.ops_len {
             match ui.inp.ops[k] {
-                Op.Key { key, mods, .. } => {
+                Op.Key { key, mods, repeat } => {
+                    if let Key.Return | Key.Space = key {
+                        if !repeat && !mods.cmd && !mods.ctrl && !mods.alt && !mods.shift && press_focused(ui) {
+                            key_consumed = true
+                        }
+                    }
                     if let Key.Tab = key {
                         // an editor indents with Tab; Escape gives its focus up
                         if !focus_is_editor(ui) {
@@ -2032,7 +2060,7 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
                         ui.st.entries[e].value -= delta
                         // the speed of the gesture: what the area coasts
                         // with once the wheel stops (interact_post)
-                        if ui.inp.precise_scroll && ui.native_momentum {
+                        if ui.reduced_motion || (ui.inp.precise_scroll && ui.native_momentum) {
                             ui.st.entries[e].vel = 0.0
                         } else if ui.dt > 0.0 {
                             ui.st.entries[e].vel = -delta / ui.dt
@@ -2056,6 +2084,7 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
         }
     }
 
+    if ui.inp.access.len() != 0 { access_actions(ui) }
     for i in 0..n {
         update_widget_plain(ui, i, mx, my, pressed_on)
     }
@@ -2148,7 +2177,7 @@ fn interact_post(ui: &mut gui.Ui) {
     // wheel is not a gesture, so an area coasts only after the wheel has fed
     // it COAST_MIN frames in a row.
     var moving = false
-    if ui.dt > 0.0 {
+    if !ui.reduced_motion && ui.dt > 0.0 {
         for i in 0..n {
             let horizontal = match ui.tree.nodes[i].dir {
                 Dir.Row => true,
@@ -2206,6 +2235,7 @@ fn interact_post(ui: &mut gui.Ui) {
         }
     }
 
+    let motion = gui.motion_dt(ui)
     // What a widget is drawn with: its hover, press, on and open states eased
     // toward what they are (gui.anim), so that a colour or a knob travels
     // instead of switching. A frame of no time lands at once.
@@ -2218,10 +2248,10 @@ fn interact_post(ui: &mut gui.Ui) {
         let want_press: f32 = if e.active { 1.0 } else { 0.0 }
         let want_on: f32 = if e.b { 1.0 } else { 0.0 }
         let want_open: f32 = if e.open { 1.0 } else { 0.0 }
-        e.hover_a = anim.step(e.hover_a, want_hover, anim.HOVER_RATE, ui.dt)
-        e.press_a = anim.step(e.press_a, want_press, anim.PRESS_RATE, ui.dt)
-        e.on_a = anim.step(e.on_a, want_on, anim.ON_RATE, ui.dt)
-        e.open_a = anim.step(e.open_a, want_open, anim.OPEN_RATE, ui.dt)
+        e.hover_a = anim.step(e.hover_a, want_hover, anim.HOVER_RATE, motion)
+        e.press_a = anim.step(e.press_a, want_press, anim.PRESS_RATE, motion)
+        e.on_a = anim.step(e.on_a, want_on, anim.ON_RATE, motion)
+        e.open_a = anim.step(e.open_a, want_open, anim.OPEN_RATE, motion)
         if e.hover_a != want_hover || e.press_a != want_press || e.on_a != want_on || e.open_a != want_open {
             moving = true
         }
@@ -2235,9 +2265,9 @@ fn interact_post(ui: &mut gui.Ui) {
     // the inspector's key (gui.set_inspector_key) turns it on and off
     if let Some(k) = ui.inspect_key {
         for j in 0..ui.inp.ops_len {
-            if let Op.Key { key, repeat, .. } = ui.inp.ops[j] {
+            if let Op.Key { key, repeat, mods } = ui.inp.ops[j] {
                 if key == k && !repeat {
-                    ui.inspect = !ui.inspect
+                    if mods.shift && ui.inspect { gui.toggle_pin(ui) } else { ui.inspect = !ui.inspect }
                     ui.changed = true
                 }
             }

@@ -59,6 +59,8 @@ pub const VK_STRUCTURE_TYPE_MEMORY_BARRIER: u32 = 46
 pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: u32 = 1000001000
 pub const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: u32 = 1000001001
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: u32 = 1000059000
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2: u32 = 1000059001
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES: u32 = 1000196000
 pub const VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR: u32 = 1
 pub const VK_QUEUE_GRAPHICS_BIT: u32 = 1
 pub const VK_QUEUE_COMPUTE_BIT: u32 = 2
@@ -396,6 +398,21 @@ pub struct VkPhysicalDeviceProperties c {
     pub pipelineCacheUUID: [u8; 16],
     pub limits: VkPhysicalDeviceLimits,
     pub sparseProperties: VkPhysicalDeviceSparseProperties,
+}
+
+pub struct VkPhysicalDeviceProperties2 c {
+    pub sType: u32,
+    pub pNext: usize,
+    pub properties: VkPhysicalDeviceProperties,
+}
+
+pub struct VkPhysicalDeviceDriverProperties c {
+    pub sType: u32,
+    pub pNext: usize,
+    pub driverID: u32,
+    pub driverName: [u8; 256],
+    pub driverInfo: [u8; 256],
+    pub conformanceVersion: [u8; 4],
 }
 
 pub struct VkExtent2D c {
@@ -1169,6 +1186,7 @@ extern "C" {
     pub fn vkEnumeratePhysicalDevices(instance: u64, pPhysicalDeviceCount: &mut u32, pPhysicalDevices: usize) -> i32
     pub fn vkGetPhysicalDeviceImageFormatProperties(physicalDevice: u64, format: u32, imageType: u32, tiling: u32, usage: u32, flags: u32, pImageFormatProperties: usize) -> i32
     pub fn vkGetPhysicalDeviceProperties(physicalDevice: u64, pProperties: usize)
+    pub fn vkGetPhysicalDeviceProperties2(physicalDevice: u64, pProperties: usize)
     pub fn vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice: u64, pQueueFamilyPropertyCount: &mut u32, pQueueFamilyProperties: usize)
     pub fn vkGetPhysicalDeviceMemoryProperties(physicalDevice: u64, pMemoryProperties: usize)
     pub fn vkGetPhysicalDeviceFeatures(physicalDevice: u64, pFeatures: usize)

@@ -164,7 +164,8 @@ struct pe_export {
 /* A section after the image's own (the DWARF of --debug, docs/windows.md
  * §3.5): mapped, discardable, read-only initialized data, named in the COFF
  * string table when the name is longer than 8 bytes ("/4"), as MinGW's
- * linker names .debug_info. */
+ * linker names .debug_info. The desktop .rsrc section is retained and
+ * registered in the PE resource directory. */
 #define PE_MAX_EXTRA 16u
 
 struct pe_extra_sect {

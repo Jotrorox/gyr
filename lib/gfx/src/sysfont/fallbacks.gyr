@@ -1,0 +1,59 @@
+// Memory-map the large bitmap strikes. The optional mapping remains
+// owned by Fallbacks until close_fallbacks consumes it. Keep a view
+// rooted at the owner, so no font can outlive that mapping.
+use gfx.font
+use gfx.font.Font
+use os.mmap
+use hal.host
+
+pub affine struct Fallbacks {
+    emoji: Option<mmap.Mmap>,
+    addr: usize,
+    len: usize,
+    index: u32,
+}
+
+pub const EXTRA_MAX: usize = 5
+
+pub fn open_fallbacks() -> Fallbacks {
+    if let Some(found) = discover(Request.ColorEmoji) {
+        if let Some(m) = map_file(&found.path) {
+            let n = mmap.len(&m)
+            if n > 0 {
+                let ptr = host.addr(mmap.bytes(&m))
+                return Fallbacks { emoji: Some(m), addr: ptr, len: n, index: found.index }
+            }
+            let _ = mmap.unmap(m)
+        }
+    }
+    Fallbacks { emoji: None, addr: 0, len: 0, index: 0 }
+}
+
+pub fn faces(set: &Fallbacks, data: &mut [u8; >..]) -> [Font; ..EXTRA_MAX] {
+    var out: [Font; ..EXTRA_MAX] = []
+    if set.len != 0 {
+        if let Ok(f) = font.mapped_face(host.view(set, set.addr, set.len), set.index, data) {
+            let _ = out.push(f)
+        }
+    }
+    let samples: [u32; 4] = [0x628, 0x5D0, 0x915, 0xE01]
+    for cp in samples {
+        var covered = false
+        for i in 0..out.len() {
+            if font.glyph(&out[i], cp) != 0 { covered = true; break }
+        }
+        if covered { continue }
+        if let Some(found) = discover(Request.Character(cp)) {
+            if let Some(f) = load(&found, data) { let _ = out.push(f) }
+        }
+    }
+    out
+}
+
+pub fn close_fallbacks(set: Fallbacks) {
+    let Fallbacks { emoji, addr: _addr, len: _len, index: _index } = set
+    match emoji {
+        Some(m) => { let _ = mmap.unmap(m) }
+        None => {}
+    }
+}

@@ -39,6 +39,7 @@ use gfx.testfont
 use gui
 use gui.{Color, Size, Style, layout, state, theme}
 use gui.draw
+use gui.editor as edit
 use win
 use win.Event
 
@@ -63,7 +64,14 @@ const P_SUBMIT: usize = 5
 
 // The cases: the studio's tab each shows, and whether the state table is
 // full of other widgets' entries before it starts.
-const CASES: usize = 7
+const DOCUMENT: usize = 6
+const LONG_LINES: usize = 7
+const SYNTAX: usize = 8
+const ANNOTATIONS: usize = 9
+const SELECTIONS: usize = 10
+const PIECES: usize = 11
+const BIDI: usize = 12
+const CASES: usize = 13
 
 // The table's rows, as the studio makes them.
 const PEOPLE: usize = 200
@@ -435,7 +443,13 @@ fn case_name(c: usize) -> &flash [u8] {
         3 => "list",
         4 => "table",
         5 => "dense",
-        _ => "document",
+        DOCUMENT => "document",
+        LONG_LINES => "long-lines",
+        SYNTAX => "syntax",
+        ANNOTATIONS => "annotations",
+        SELECTIONS => "selections",
+        PIECES => "pieces",
+        _ => "bidi",
     }
 }
 
@@ -448,8 +462,71 @@ fn case_tab(c: usize) -> u32 {
     }
 }
 
+// A small source lexer for measuring the visible-line painter by itself.
+fn highlight(s: &[u8], kinds: &mut [u8]) {
+    var i: usize = 0
+    while i < kinds.len() {
+        let c = s[i]
+        if c == b'/' && i + 1 < kinds.len() && s[i + 1] == b'/' {
+            for j in i..kinds.len() { kinds[j] = 4 }
+            return
+        }
+        if c == b'"' {
+            kinds[i] = 3
+            i += 1
+            while i < kinds.len() {
+                kinds[i] = 3
+                i += 1
+                if s[i - 1] == b'"' { break }
+            }
+        } else if c >= b'a' && c <= b'z' {
+            let start = i
+            while i < kinds.len() && (s[i] >= b'a' && s[i] <= b'z' || s[i] == b'_') { i += 1 }
+            let word = &s[start..i]
+            if str.eq(word, "let") || str.eq(word, "if") || str.eq(word, "else") {
+                for j in start..i { kinds[j] = 1 }
+            }
+        } else {
+            if c >= b'0' && c <= b'9' { kinds[i] = 2 }
+            i += 1
+        }
+    }
+}
+
+fn annotate(line: u32, s: &[u8], kinds: &mut [u8], suffix: &mut [u8; ..512]) {
+    var pos: usize = 0
+    while let Some(at) = edit.find_in_line(s, "camera", pos, true) {
+        for j in at..at + 6 { kinds[j] = 5 }
+        pos = at + 6
+    }
+    var buf: [u8; 64] = [0; 64]
+    let n = fmt.write(&mut buf, "   [line {}] 2 references, 1 warning", line + 1).unwrap_or(0)
+    for i in 0..n { let _ = suffix.push(buf[i]) }
+}
+
+fn make_document(c: usize, doc: &mut [u8; >..<]) {
+    if c == LONG_LINES {
+        for _ in 0..256 {
+            for _ in 0..1024 { doc.extend("0123456789abcdef") }
+            doc.push(b'\n')
+        }
+    } else if c == SELECTIONS {
+        for _ in 0..10000 {
+            for _ in 0..16 { doc.extend("abcde  ") }
+            doc.push(b'\n')
+        }
+    } else if c == BIDI {
+        for _ in 0..10000 { doc.extend("let label = \"abc אבג 42 (عربي) xyz\" // שלום 123 مرحبا\n") }
+    } else if c == SYNTAX || c == ANNOTATIONS {
+        for _ in 0..100000 { doc.extend("let pos = if camera.ready() { camera.to_world(x + 42, y) } else { fallback(\"view\") } // move\n") }
+    } else if c == DOCUMENT || c == PIECES {
+        let n: usize = if c == PIECES { 1000000 } else { 100000 }
+        for _ in 0..n { doc.extend("let position = camera.to_world(x, y)\n") }
+    }
+}
+
 // One case: WARM frames, then `frames` timed ones; its report printed.
-async fn run_case(r: &mut gfx.Renderer, f: &Font, c: usize, frames: usize, order: &[u32; >..<], names: &[u8], ages: &[f32], roles: &[u8]) {
+async fn run_case(r: &mut gfx.Renderer, f: &Font, bidi_face: &Font, c: usize, frames: usize, order: &[u32; >..<], names: &[u8], ages: &[f32], roles: &[u8]) {
     var ui = gui.new()
     var st = studio()
     if c == 1 {
@@ -458,14 +535,24 @@ async fn run_case(r: &mut gfx.Renderer, f: &Font, c: usize, frames: usize, order
             let _ = state.slot(&mut ui.st, 0x7E00_0000 | k as u32)
         }
     }
-    // Build the 100k-line source once. Measure scrolling, layout and painting.
+    // Build and index input outside the timed phases.
     var doc: [u8; >..<] = []
-    if c == 6 {
-        for _ in 0..100000 {
-            for b in "let position = camera.to_world(x, y)\n" { doc.push(b) }
-        }
-    }
+    make_document(c, &mut doc)
+    var pieces = edit.piece_table()
+    if c == PIECES { assert(edit.piece_load(&mut pieces, &doc)) }
     var editor = gui.editor_state_of(&doc)
+    let palette = [theme.rgb(0xE06C75), theme.rgb(0xD19A66), theme.rgb(0x98C379), theme.rgb(0x7F848E), theme.rgb(0x61AFEF)]
+    if c == SELECTIONS {
+        editor.anchor = 0
+        editor.caret = 5
+        for j in 1..edit.CARETS_MAX + 1 {
+            let a = (j / 16) * 113 + j % 16 * 7
+            editor.extra[j - 1] = edit.Sel { anchor: a, caret: a + 5, ..edit.EMPTY_SEL }
+        }
+        editor.extras = edit.CARETS_MAX
+    }
+    var faces = gui.fonts(f)
+    if c == BIDI { faces.mono_fallback = Some(bidi_face) }
     let tab = case_tab(c)
     var quads: usize = 0
     var owed: usize = 0
@@ -476,8 +563,9 @@ async fn run_case(r: &mut gfx.Renderer, f: &Font, c: usize, frames: usize, order
             owed += 1
         }
         gui.feed(&mut ui, mv)
+        if c == PIECES { gui.feed(&mut ui, Event.Text([b'x'])) }
         let t0 = clock.monotonic_ns()
-        gui.frame_dt(&mut ui, f, W, H, SCALE, 1.0 / 60.0)
+        gui.frame_fonts_dt(&mut ui, &faces, W, H, SCALE, 1.0 / 60.0)
         var ed: u32 = 0
         if c == 5 {
             let grid = gui.grid(&mut ui, 30, 1.0)
@@ -487,9 +575,17 @@ async fn run_case(r: &mut gfx.Renderer, f: &Font, c: usize, frames: usize, order
                 gui.pop_id(&mut ui)
             }
             gui.end_of(&mut ui, grid)
-        } else if c == 6 {
-            editor.scroll_y = (k as f32) * 32.0
+        } else if c == PIECES {
+            let line = (k * 7919) % 1000000
+            editor.caret = edit.piece_line_start(&pieces, line) + 4
+            editor.anchor = editor.caret
+            ed = edit.piece_editor(&mut ui, &gui.editor_opts())
+            gui.set_focus(&mut ui, ed)
+        } else if c >= DOCUMENT {
+            editor.scroll_y = if c == SELECTIONS { (k % 20) as f32 * 32.0 } else if c == LONG_LINES { (k % 160) as f32 * 32.0 } else { k as f32 * 32.0 }
+            if c == LONG_LINES { editor.scroll_x = 64000.0 + ((k * 173) % 120000) as f32 }
             ed = gui.editor(&mut ui, &mut doc, &mut editor, &gui.editor_opts())
+            if c == SELECTIONS { gui.set_focus(&mut ui, ed) }
         } else {
             declare(&mut ui, &mut st, tab, order, names, ages, roles)
         }
@@ -497,19 +593,28 @@ async fn run_case(r: &mut gfx.Renderer, f: &Font, c: usize, frames: usize, order
         gui.arrange(&mut ui)
         let t2 = clock.monotonic_ns()
         gui.interact_begin_with(&mut ui, no_clip_get, no_clip_set)
-        if ed != 0 { gui.editor_input_with(&mut ui, ed, &mut doc, &mut editor, no_clip_get, no_clip_set) }
+        if c == PIECES { edit.piece_input_with(&mut ui, ed, &mut pieces, &mut editor, no_clip_get, no_clip_set) } else if ed != 0 { gui.editor_input_with(&mut ui, ed, &mut doc, &mut editor, no_clip_get, no_clip_set) }
         gui.interact_end(&mut ui)
         let t3 = clock.monotonic_ns()
         gfx.begin(r)
         gfx.target_size(r, W, H)
         let t4 = clock.monotonic_ns()
         draw.render_main(&ui, r)
-        if ed != 0 { draw.editor(&ui, r, ed, &doc, &editor) }
+        if c == PIECES {
+            draw.piece_editor(&ui, r, ed, &pieces, &editor)
+        } else if c == SYNTAX {
+            draw.editor_painted(&ui, r, ed, &doc, &editor, highlight, &palette)
+        } else if c == ANNOTATIONS {
+            draw.editor_annotated(&ui, r, ed, &doc, &editor, highlight, &palette, "camera", true, annotate)
+        } else if c == BIDI {
+            draw.editor_painted_find(&ui, r, ed, &doc, &editor, highlight, &palette, "abc א", true)
+        } else if ed != 0 { draw.editor(&ui, r, ed, &doc, &editor) }
         draw.render_overlays(&ui, r)
         let t5 = clock.monotonic_ns()
         gfx.end(r)
         let t6 = clock.monotonic_ns()
         if c >= 5 { assert(gui.dropped(&ui) == 0 && r.dropped == 0) }
+        if c == PIECES { assert(edit.piece_len(&pieces) == doc.len() + k + 1) }
         quads = gfx.quads(r)
         await gpu.submit(gfx.device(r))
         let t7 = clock.monotonic_ns()
@@ -564,7 +669,7 @@ async fn main() -> u8 {
             }
         }
         if only == CASES {
-            fmt.println("gui_bench: no case {} (scene, scene-full, text, list, table, dense, document)", &buf[0..n])
+            fmt.println("gui_bench: no case {} (scene, scene-full, text, list, table, dense, document, long-lines, syntax, annotations, selections, pieces, bidi)", &buf[0..n])
             host.end(2)
         }
     }
@@ -593,6 +698,9 @@ async fn main() -> u8 {
     var tb: [u8; >..] = []
     testfont.ttc(&mut tb)
     let f = font.parse(&tb, 0).unwrap()
+    var rtl: [u8; >..] = []
+    testfont.shaping(&mut rtl, true)
+    let bidi_face = font.parse(&rtl, 0).unwrap()
 
     var names: [u8; PEOPLE * NAME_W] = [0; PEOPLE * NAME_W]
     var ages: [f32; PEOPLE] = [0.0; PEOPLE]
@@ -603,7 +711,8 @@ async fn main() -> u8 {
 
     for c in 0..CASES {
         if only == CASES || only == c {
-            await run_case(&mut r, &f, c, frames, &order, &names, &ages, &roles)
+            if c == BIDI { await check_bidi(&mut r, &target, &bidi_face) }
+            await run_case(&mut r, &f, &bidi_face, c, frames, &order, &names, &ages, &roles)
         }
     }
     gfx.close(r)

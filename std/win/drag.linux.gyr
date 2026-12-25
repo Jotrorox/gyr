@@ -1,0 +1,23 @@
+use win.drag
+use win.sdl
+use hal.host
+
+// SDL receives drops, but SDL 3.2 has no drag source. Wayland requires
+// observing the compositor's button serial before starting the drag.
+pub fn drag_enable(w: &Window) -> bool { drag.enable(w.ptr) }
+
+pub fn drag_files(w: &Window, paths: &[&[u8]]) -> bool {
+    var x: f32 = 0.0
+    var y: f32 = 0.0
+    if sdl.SDL_GetMouseState(&mut x, &mut y) & 1 == 0 { return false }
+    var empty: [u8; 1] = [0]
+    let n = file_uris(paths, &mut empty)
+    if n == 0 || n > drag.MAX_BYTES { return false }
+    var ptr = sdl.SDL_malloc(n)
+    if ptr == 0 { return false }
+    let p = ptr
+    let _ = file_uris(paths, host.view_mut(&mut ptr, p, n))
+    let ok = drag.start(w.ptr, host.view(&ptr, p, n))
+    sdl.SDL_free(p)
+    ok
+}

@@ -117,8 +117,11 @@ pub affine struct Device {
     sample_counts: u32,
     ts_ok: bool,
     surface: u64,
-    vsync: bool,       // the swapchain presents in step with the display (FIFO)
+    vsync: bool,       // requested sync, distinct from the installed mode
     swapchain: u64,
+    swap_mode: u32,
+    swap_generation: u64,
+    swap_presents: u64,
     can_copy_window: bool,
     format: u32,
     width: u32,
@@ -594,6 +597,9 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         surface: surface,
         vsync: surface_sync(surface),
         swapchain: 0,
+        swap_mode: 0,
+        swap_generation: 0,
+        swap_presents: 0,
         can_copy_window: false,
         format: 0,
         width: 0,
@@ -947,6 +953,36 @@ fn surface_sync(surface: u64) -> bool {
     true
 }
 
+// A snapshot of the installed swapchain and the modes the surface
+// advertises. Each successful replacement starts a fresh present count.
+pub struct Presentation {
+    pub mode: u32,
+    pub generation: u64,
+    pub presents: u64,
+    pub fifo: bool,
+    pub immediate: bool,
+    pub mailbox: bool,
+}
+
+pub fn presentation(d: &Device) -> Option<Presentation> {
+    if d.swapchain == 0 || d.recreate { return None }
+    var n: u32 = 16
+    var modes: [u32; 16] = [0; 16]
+    let status = vk.vkGetPhysicalDeviceSurfacePresentModesKHR(d.phys, d.surface, &mut n, host.addr_of(&modes))
+    if status != vk.VK_SUCCESS || n == 0 || n > 16 { return None }
+    var s = Presentation {
+        mode: d.swap_mode, generation: d.swap_generation, presents: d.swap_presents,
+        fifo: false, immediate: false, mailbox: false,
+    }
+    for k in 0..n {
+        let mode = modes[k as usize]
+        if mode == vk.VK_PRESENT_MODE_FIFO_KHR { s.fifo = true }
+        if mode == vk.VK_PRESENT_MODE_IMMEDIATE_KHR { s.immediate = true }
+        if mode == vk.VK_PRESENT_MODE_MAILBOX_KHR { s.mailbox = true }
+    }
+    Some(s)
+}
+
 // The present mode of the device's vsync: FIFO; with none, MAILBOX (the
 // newest frame replaces a waiting one: no tearing) where the surface has
 // it, else IMMEDIATE, else FIFO all the same.
@@ -1062,6 +1098,9 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
     // old readback before publishing new dimensions, after the idle wait.
     if d.width != w || d.height != h { drop_capture(d) }
     d.swapchain = sc
+    d.swap_mode = info.presentMode
+    d.swap_generation +%= 1
+    d.swap_presents = 0
     d.recreate = false
     d.width = w
     d.height = h
@@ -2453,6 +2492,24 @@ pub fn capabilities(d: &Device) -> Capabilities {
     c.vendor_id = props.vendorID
     c.device_id = props.deviceID
     c.driver_version = props.driverVersion
+    c.device_type = props.deviceType
+    c.api_version = props.apiVersion
+    // VkPhysicalDeviceDriverProperties entered core in Vulkan 1.2.
+    // Older drivers keep the basic properties and an unknown driver id.
+    if props.apiVersion >= vk.VK_API_VERSION_1_2 {
+        var driver = vk.VkPhysicalDeviceDriverProperties {
+            sType: vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+            pNext: 0, driverID: 0, driverName: [0; 256], driverInfo: [0; 256],
+            conformanceVersion: [0; 4],
+        }
+        var ext: vk.VkPhysicalDeviceProperties2 = undefined
+        ext.sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2
+        ext.pNext = host.addr_of(&driver)
+        vk.vkGetPhysicalDeviceProperties2(d.phys, host.addr_of(&ext))
+        c.driver_id = driver.driverID
+        c.driver_name = driver.driverName
+        c.driver_info = driver.driverInfo
+    }
     c.max_buffer_bytes = props.limits.maxStorageBufferRange as u64
     c.max_texture_2d = props.limits.maxImageDimension2D
     c.max_workgroup_invocations = props.limits.maxComputeWorkGroupInvocations
@@ -2760,6 +2817,7 @@ pub fn present_begin(d: &mut Device) {
             pResults: 0,
         }
         let r = vk.vkQueuePresentKHR(d.queue, &pinfo)
+        if r == vk.VK_SUCCESS { d.swap_presents +%= 1 }
         d.acquired = false
         if r == vk.VK_ERROR_OUT_OF_DATE_KHR || r == vk.VK_SUBOPTIMAL_KHR {
             d.recreate = true

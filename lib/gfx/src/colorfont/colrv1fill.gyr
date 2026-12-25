@@ -6,13 +6,13 @@ const PAINT_STOPS_MAX: usize = 256
 struct PaintStop { pos: f32, color: PaintPixel }
 
 // CPAL uses unassociated sRGB bytes. Interpolate and composite in
-// premultiplied linear-light RGB and convert back only at PDF export.
+// premultiplied linear-light RGB and convert back only at export.
 fn paint_linear(v: u8) -> f32 {
     let c = v as f32 / 255.0
     if c <= 0.04045 { c / 12.92 } else { math.pow((c + 0.055) / 1.055, 2.4) }
 }
 
-fn paint_srgb(v: f32) -> u8 {
+pub fn paint_srgb(v: f32) -> u8 {
     if v <= 0.0031308 { paint_byte(12.92 * v) } else { paint_byte(1.055 * math.pow(v, 1.0 / 2.4) - 0.055) }
 }
 

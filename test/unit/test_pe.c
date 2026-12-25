@@ -14,6 +14,7 @@
 
 #include "arena.h"
 #include "check.h"
+#include "desktop.h"
 #include "pe.h"
 
 #include <stdint.h>
@@ -528,6 +529,70 @@ static void test_debug_sections_and_symbols(void)
 	arena_free(&a);
 }
 
+/* Follow directory links in the file, including the RVA back to the data.
+ * The application may have an icon or only version metadata. */
+static void test_desktop_resources(void)
+{
+	arena a = {0};
+	char err[256] = {0};
+	static const uint8_t text[] = {0xc3}, icon[] = {1, 2, 3, 4, 5};
+	static const uint8_t name[] = {'A', 0, ' ', 0, 0x3e, 0xd8, 0xe9, 0xdd, 0, 0};
+	struct desktop_app app = {.name = "A \xf0\x9f\xa7\xa9", .id = "app.example", .version = "1.2.3"};
+	CHECK(desktop_validate(&app) == 0);
+	for (int has_icon = 0; has_icon <= 1; has_icon++) {
+		if (has_icon) {
+			app.png = icon;
+			app.png_len = sizeof icon;
+			app.pixels = 256;
+		}
+		struct pe_extra_sect rsrc = {.name = ".rsrc"};
+		struct pe_input in = {.kind = PE_EXE, .subsystem = PE_SUBSYSTEM_GUI, .text = text,
+				      .text_size = sizeof text, .extra = &rsrc, .nextra = 1};
+		struct pe_layout lay;
+		CHECK(pe_layout(&in, &lay, err, sizeof err) == 0);
+		uint32_t rva = lay.extra_rva[0];
+		desktop_win_resources(&a, &app, rva, &rsrc);
+		struct pe_buf buf;
+		CHECK(pe_write(&a, &in, &buf, &lay, err, sizeof err) == 0);
+		struct pe_parsed pe;
+		CHECK(pe_parse(buf.bytes, buf.size, &pe, err, sizeof err) == 0);
+		CHECK(pe.subsystem == PE_SUBSYSTEM_GUI);
+		CHECK(pe.dir_rva[PE_DIR_RESOURCE] == rva && pe.dir_size[PE_DIR_RESOURCE] == rsrc.size);
+		CHECK(!(pe.sections[1].characteristics & PE_SCN_MEM_DISCARDABLE));
+		const uint8_t *base = buf.bytes + lay.extra_raw_off[0];
+		unsigned types = has_icon ? 3u : 1u;
+		CHECK(rd16(base + 14) == types);
+		for (unsigned i = 0; i < types; i++) {
+			uint32_t type = rd32(base + 16 + 8 * i);
+			CHECK(type == (i == types - 1 ? 16u : i ? 14u : 3u));
+			uint32_t off = rd32(base + 20 + 8 * i);
+			for (unsigned level = 0; level < 2; level++) {
+				CHECK(off & 0x80000000u);
+				const uint8_t *dir = base + (off & 0x7fffffffu);
+				CHECK(rd16(dir + 14) == 1 && rd32(dir + 16) == (level ? 0x409u : 1u));
+				off = rd32(dir + 20);
+			}
+			uint32_t payload = rd32(base + off) - rva, len = rd32(base + off + 4);
+			CHECK(payload % 4 == 0 && payload + len <= rsrc.size);
+			const uint8_t *data = base + payload;
+			if (type == 3) {
+				CHECK(len == sizeof icon && !memcmp(data, icon, sizeof icon));
+			} else if (type == 14) {
+				CHECK(len == 20 && rd16(data + 6) == 0); /* 0 encodes 256 px */
+				CHECK(rd32(data + 14) == sizeof icon && rd16(data + 18) == 1);
+			} else {
+				CHECK(rd16(data) == len && rd32(data + 40) == 0xfeef04bdu);
+				CHECK(rd32(data + 48) == 0x00010002u && rd32(data + 52) == 0x00030000u);
+				unsigned matches = 0;
+				for (size_t j = 0; j + sizeof name <= len; j += 2)
+					matches += !memcmp(data + j, name, sizeof name);
+				CHECK(matches == 2); /* FileDescription, ProductName */
+			}
+		}
+	}
+	arena_free(&a);
+}
+
 /* ---- Test 4: Corrupt & truncated PE rejection ------------------------------ */
 
 static void test_corrupt_rejection(void)
@@ -745,6 +810,7 @@ int main(int argc, char **argv)
 	test_dll_exports_unwind_reloc();
 	test_multi_dll_and_bss();
 	test_debug_sections_and_symbols();
+	test_desktop_resources();
 	test_corrupt_rejection();
 	test_invalid_inputs();
 	return CHECK_DONE();

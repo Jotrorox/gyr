@@ -1,0 +1,295 @@
+// The visual order of a row. A byte boundary can have two positions at
+// a direction change. "trailing" selects the preceding logical cluster's
+// end, otherwise the following cluster's start. Offsets in Visual are
+// relative to the row. The document always stays in logical UTF-8 order.
+use gfx.grapheme
+use gfx.mono
+use gfx.mono.Mono
+use gfx.shape
+
+pub struct Hit { pub at: usize, pub trailing: bool }
+
+pub struct Cluster {
+    pub start: usize,
+    pub end: usize,
+    pub left: u32,
+    pub right: u32,
+    pub level: u8,
+}
+
+pub struct Visual {
+    pub clusters: [Cluster; >..], // logical order
+    pub order: [u32; >..],        // visual to logical
+    pub base: u8,
+    pub width: u32,
+    pub simple: bool,            // one cell per byte
+}
+
+pub fn visual() -> Visual { Visual { clusters: [], order: [], base: 0, width: 0, simple: true } }
+
+// A frame can reuse paragraph levels across all its wrapped rows. The
+// cursor into the decoded scalars moves forward with the visual rows.
+pub struct Paragraph {
+    levels: [u8; >..<],
+    base: u8,
+    simple: bool,
+    start: usize,
+    at: usize,
+    scalar: usize,
+    valid: bool,
+}
+
+pub fn paragraph() -> Paragraph {
+    Paragraph { levels: [], base: 0, simple: true, start: 0, at: 0, scalar: 0, valid: false }
+}
+
+// Ordinary ASCII needs neither a map nor a second pass for its width.
+fn resolve_paragraph(p: &mut Paragraph, t: &[u8], r: &Row) {
+    p.levels.clear()
+    p.base = 0
+    p.simple = true
+    p.start = r.ls
+    p.at = r.ls
+    p.scalar = 0
+    p.valid = true
+    var i = r.ls
+    while i < r.le {
+        let c = t[i]
+        if c < 128 {
+            if c == 9 { p.simple = false }
+            i += 1
+        } else {
+            p.simple = false
+            let (cp, n) = mono.decode(t, i)
+            let cls = shape.class(cp)
+            if cls == shape.R || cls == shape.AL || cls == shape.AN || cls == shape.NSM || shape.bidi_control(cp) {
+                p.base = shape.resolve_text(&t[r.ls..r.le], &mut p.levels)
+                break
+            }
+            i += n
+        }
+    }
+}
+
+pub fn layout_row(v: &mut Visual, m: &Mono, t: &[u8], r: &Row) {
+    var p = paragraph()
+    layout_next(&mut p, v, m, t, r)
+}
+
+// The paragraph, including text outside a wrapped row, determines the
+// embedding levels. L1 and L2 then apply to just the row being displayed.
+// Pass a fresh Visual for each row and a fresh Paragraph for each frame.
+pub fn layout_next(p: &mut Paragraph, v: &mut Visual, m: &Mono, t: &[u8], r: &Row) {
+    if !p.valid || p.start != r.ls || p.at > r.s { resolve_paragraph(p, t, r) }
+    v.simple = p.simple
+    v.base = p.base
+    let s = &t[r.s..r.e]
+    if p.levels.len() == 0 {
+        v.width = if v.simple { s.len() as u32 } else { cols_before(m, s, s.len()) }
+        return
+    }
+    while p.at < r.s {
+        let (_, n) = mono.decode(t, p.at)
+        p.at += n
+        p.scalar += 1
+    }
+    p.at = r.e
+    var orig: [u8; >..] = []
+    var lv: [u8; >..] = []
+    var i: usize = 0
+    while i < s.len() {
+        let start = i
+        let end = grapheme.next(s, i)
+        let (cp, _) = mono.decode(s, i)
+        orig.push(shape.class(cp))
+        lv.push(p.levels[p.scalar])
+        let left = v.width
+        while i < end {
+            let (c, n) = mono.decode(s, i)
+            v.width += cells_of(m, c, v.width)
+            i += n
+            p.scalar += 1
+        }
+        v.clusters.push(Cluster { start: start, end: end, left: left, right: v.width, level: 0 })
+    }
+    shape.reset_whitespace(&orig, v.base, &mut lv)
+    shape.reorder(&lv, &mut v.order)
+    var x: u32 = 0
+    for j in 0..v.order.len() {
+        let k = v.order[j] as usize
+        let c = &mut v.clusters[k]
+        let w = c.right - c.left
+        c.left = x
+        x += w
+        c.right = x
+        c.level = lv[k]
+    }
+}
+
+// First cluster containing or following at. A glyph can cover several.
+pub fn cluster_at(v: &Visual, at: usize) -> usize {
+    var a: usize = 0
+    var b = v.clusters.len()
+    while a < b {
+        let mid = a + (b - a) / 2
+        if at < v.clusters[mid].end { b = mid } else { a = mid + 1 }
+    }
+    a
+}
+
+pub fn visual_col(v: &Visual, m: &Mono, s: &[u8], at: usize, trailing: bool) -> u32 {
+    if v.simple { return at.min(s.len()) as u32 }
+    if v.order.len() == 0 { return cols_before(m, s, at) }
+    let k = cluster_at(v, at)
+    if k == v.clusters.len() || (trailing && k > 0) {
+        let c = v.clusters[k - 1]
+        return if c.level % 2 == 1 { c.left } else { c.right }
+    }
+    let c = v.clusters[k]
+    if c.level % 2 == 1 { c.right } else { c.left }
+}
+
+fn edge(c: &Cluster, right: bool) -> Hit {
+    let trailing = right != (c.level % 2 == 1)
+    Hit { at: if trailing { c.end } else { c.start }, trailing: trailing }
+}
+
+// A line endpoint has no second position. Prefer it at a shared edge,
+// otherwise take the lower embedding level. A pointer just to either
+// side can still address both positions independently.
+fn boundary(v: &Visual, index: usize) -> Hit {
+    if index == 0 { return edge(&v.clusters[v.order[0] as usize], false) }
+    let prev = &v.clusters[v.order[index - 1] as usize]
+    if index < v.order.len() {
+        let next = &v.clusters[v.order[index] as usize]
+        let end = v.clusters[v.clusters.len() - 1].end
+        let a = edge(prev, true)
+        let b = edge(next, false)
+        if a.at == 0 || a.at == end { return a }
+        if b.at == 0 || b.at == end || next.level < prev.level { return b }
+    }
+    edge(prev, true)
+}
+
+pub fn visual_hit(v: &Visual, m: &Mono, s: &[u8], x: f32) -> Hit {
+    if v.order.len() == 0 { return Hit { at: logical_hit(m, s, x), trailing: false } }
+    for j in 0..v.order.len() {
+        let c = &v.clusters[v.order[j] as usize]
+        let left = c.left as f32 * m.cell
+        let right = c.right as f32 * m.cell
+        if x <= left + 0.001 { return boundary(v, j) }
+        if x < right - 0.001 { return edge(c, x >= (left + right) * 0.5) }
+    }
+    boundary(v, v.order.len())
+}
+
+fn row_col(g: &Geo, t: &[u8], r: &Row, at: usize, trailing: bool) -> u32 {
+    var v = visual()
+    layout_row(&mut v, &g.m, t, r)
+    visual_col(&v, &g.m, &t[r.s..r.e], at.max(r.s) - r.s, trailing)
+}
+
+fn hit_in(g: &Geo, t: &[u8], r: &Row, x: f32) -> Hit {
+    var v = visual()
+    layout_row(&mut v, &g.m, t, r)
+    var h = visual_hit(&v, &g.m, &t[r.s..r.e], x)
+    h.at += r.s
+    if h.at == r.e && r.e < r.le && r.e > r.s {
+        h.at = prev_char(t, r.e)
+        h.trailing = false
+    }
+    h
+}
+
+pub fn offset_at(m: &Mono, line: &[u8], x: f32) -> usize {
+    var v = visual()
+    layout_row(&mut v, m, line, &Row { s: 0, ls: 0, e: line.len(), le: line.len() })
+    visual_hit(&v, m, line, x).at
+}
+
+fn hit_at_xy(g: &Geo, t: &[u8], st: &State, px: f32, py: f32) -> Hit {
+    let y = py - g.y + st.scroll_y
+    let want = if y <= 0.0 { 0 } else { (y / g.m.line).floor() as u32 }
+    let (_, r) = row_numbered(g, t, st, want)
+    hit_in(g, t, &r, px - g.x + st.scroll_x)
+}
+
+// Left and Right walk the visual edges. A word motion crosses separators
+// and then the adjacent word in that same order. No intermediate byte of
+// an extended grapheme is a stop.
+fn horizontal(g: &Geo, t: &[u8], st: &State, right: bool, jump: bool, word: bool, collapse: bool) -> Hit {
+    let at = st.caret
+    let (_, r) = row_of(g, t, st, at)
+    let s = &t[r.s..r.e]
+    var v = visual()
+    layout_row(&mut v, &g.m, t, &r)
+    if v.order.len() == 0 {
+        let to = if jump { if right { r.le } else { r.ls } } else if word { if right { word_right(t, at) } else { word_left(t, at) } } else if collapse { if right { sel_hi(st) } else { sel_lo(st) } } else if right { next_char(t, at) } else { prev_char(t, at) }
+        return Hit { at: to, trailing: false }
+    }
+    let pos = visual_col(&v, &g.m, s, at - r.s, st.trailing)
+    if collapse {
+        let other_right = if st.anchor < r.s { false } else if st.anchor > r.e { true } else { visual_col(&v, &g.m, s, st.anchor - r.s, st.anchor_trailing) > pos }
+        if right == other_right { return Hit { at: st.anchor, trailing: st.anchor_trailing } }
+        return Hit { at: at, trailing: st.trailing }
+    }
+    let n = v.order.len()
+    var j: usize = 0
+    while j < n && v.clusters[v.order[j] as usize].right <= pos { j += 1 }
+    if jump {
+        j = if right { n } else { 0 }
+    } else if (right && j == n) || (!right && j == 0) {
+        let next = right != (v.base == 1)
+        // Enter the adjacent line at its logical start/end, including
+        // when the next paragraph changes direction. A horizontal step
+        // into a folded line opens that fold in reveal().
+        if next && r.e < t.len() {
+            return Hit { at: if r.e < r.le { r.e } else { next_char(t, r.e) }, trailing: false }
+        }
+        if !next && r.s > 0 { return Hit { at: prev_char(t, r.s), trailing: r.s == r.ls } }
+        return Hit { at: at, trailing: st.trailing }
+    } else {
+        var seen_word = false
+        while (right && j < n) || (!right && j > 0) {
+            let index = if right { j } else { j - 1 }
+            let c = &v.clusters[v.order[index] as usize]
+            let letter = is_word_byte(s[c.start])
+            if seen_word && !letter { break }
+            seen_word = letter
+            j = if right { j + 1 } else { j - 1 }
+            if !word && c.left < c.right { break }
+        }
+    }
+    var h = boundary(&v, j)
+    h.at += r.s
+    if h.at == r.e && r.e < r.le && (jump || h.at == at) { h.at = prev_char(t, r.e); h.trailing = false }
+    h
+}
+
+// A logical selection may cover disjoint intervals on screen. Coalesce
+// neighbours in either direction. A match never scans the whole row.
+pub fn visual_spans(v: &Visual, m: &Mono, s: &[u8], lo: usize, hi: usize, emit: fn(u32, u32)) {
+    if lo >= hi { return }
+    if v.order.len() == 0 {
+        let a = visual_col(v, m, s, lo, false)
+        let b = visual_col(v, m, s, hi, false)
+        if b > a { emit(a, b) }
+        return
+    }
+    var i = cluster_at(v, lo)
+    var a: u32 = 0
+    var b: u32 = 0
+    while i < v.clusters.len() && v.clusters[i].start < hi {
+        let c = v.clusters[i]
+        if b > a && (c.left == b || c.right == a) {
+            a = a.min(c.left)
+            b = b.max(c.right)
+        } else {
+            if b > a { emit(a, b) }
+            a = c.left
+            b = c.right
+        }
+        i += 1
+    }
+    if b > a { emit(a, b) }
+}

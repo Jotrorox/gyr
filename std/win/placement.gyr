@@ -1,0 +1,45 @@
+// The normal window size is in the units of set_size. Keep it when the
+// window is maximized. Coordinates may be absent on e.g. Wayland.
+pub struct Placement {
+    pub x: i32,
+    pub y: i32,
+    pub positioned: bool,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+pub fn placement(width: u32, height: u32) -> Placement {
+    Placement { x: 0, y: 0, positioned: false, width: width, height: height, maximized: false }
+}
+
+// Move a lost window to the primary work area. Keep secondary monitors
+// with negative desktop coordinates and leave room for the title bar.
+// Use physical coordinates on Windows, logical coordinates elsewhere.
+pub fn fit_placement(p: &mut Placement, screens: &[Monitor], physical: bool) {
+    if screens.len() == 0 { return }
+    var selected: usize = 0
+    for i in 0..screens.len() {
+        let m = &screens[i]
+        if m.primary { selected = i }
+        let dx = p.x as i64 - m.x as i64
+        let dy = p.y as i64 - m.y as i64
+        if p.positioned && dx >= 0 && dy >= 0 && dx < m.width as i64 && dy < m.height as i64 {
+            selected = i
+            break
+        }
+    }
+    let m = &screens[selected]
+    let factor = if physical { m.scale.max(0.25) } else { 1.0 }
+    let w = (m.width as f32 / factor) as u32
+    let h = (m.height as f32 / factor) as u32
+    if w < 64 || h < 64 { return }
+    p.width = p.width.min(w - 16)
+    p.height = p.height.min(h - 48)
+    if p.positioned {
+        let max_x = m.x as i64 + m.width as i64 - ((p.width + 16) as f32 * factor) as u32 as i64
+        let max_y = m.y as i64 + m.height as i64 - ((p.height + 48) as f32 * factor) as u32 as i64
+        p.x = (p.x as i64).min(max_x).max(m.x as i64) as i32
+        p.y = (p.y as i64).min(max_y).max(m.y as i64) as i32
+    }
+}

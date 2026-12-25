@@ -4,9 +4,10 @@
 # what each widget keeps between frames (hover, pressed, focus, a scroll
 # offset, a text caret) is a small fixed table keyed by the widget's id.
 #
-#   gui.app      window loop and renderer initialization
-#   gui.desktop  reusable styles, commands, inspector controls and data grids
-#   gui.dock     tabbed panes and cross-window drop handling
+#   gui.app      model loop, system appearance and renderer initialization
+#   gui.desktop  shared actions, palettes, pickers, inspector controls and data grids
+#   gui.dock     persistent split trees, floating tabs and cross-window drops
+#   gui.live     checked theme, layout and asset reload after a file event
 #   gui.rich     styled spans and a Markdown display subset
 #   gui.layout   the boxes of a frame (Size, Dir, Style, Box, Tree) and
 #                pass 1: the rects they resolve to (bounds, rows that wrap,
@@ -27,7 +28,7 @@
 #   gui.draw     pass 2: hit-testing against the frame's input, and the
 #                lib/gfx calls that draw it; a frame's begin and end, and
 #                the inspector
-#   gui.test     a frame's widgets driven from a test by their labels
+#   gui.test     labels, scripted interactions and RGBA image comparisons
 #   gui          Ui: the frame around them, and what a program asks of it
 #
 # A program uses it as a dependency (with lib/gfx for its fonts):

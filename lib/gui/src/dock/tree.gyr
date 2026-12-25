@@ -1,0 +1,351 @@
+// A split replaces one existing leaf with itself and a new leaf. Replaying
+// these edits constructs any binary split tree without addresses or cycles.
+// Persist pane numbers and panel ids. Widget ids last only for one frame.
+use gui
+use gui.layout
+use gui.theme
+use encoding.json
+use os.file
+
+struct Cut {
+    pane: usize,
+    other: usize,
+    axis: layout.Dir,
+    share: f32,
+}
+
+struct Floating {
+    pane: usize,
+    home: usize,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+struct Geometry {
+    cuts: [Cut; ..PANES_MAX],
+    floating: [Floating; ..PANES_MAX],
+}
+
+pub struct Tree {
+    pub tabs: Workspace,
+    geometry: Geometry,
+    dividers: [u32; PANES_MAX],
+    mover: [u32; PANES_MAX],
+    resize: [u32; PANES_MAX],
+    dock: [u32; PANES_MAX],
+    dragging: u32,
+    last_x: f32,
+    last_y: f32,
+}
+
+pub const ROOT: Tree = Tree {
+    tabs: EMPTY, geometry: Geometry { cuts: [], floating: [] },
+    dividers: [0; PANES_MAX], mover: [0; PANES_MAX], resize: [0; PANES_MAX],
+    dock: [0; PANES_MAX], dragging: 0, last_x: 0.0, last_y: 0.0,
+}
+
+fn tiled(t: &Tree, p: usize) -> bool {
+    if p == 0 { return true }
+    for c in t.geometry.cuts { if c.other == p { return true } }
+    false
+}
+
+pub fn has_pane(t: &Tree, p: usize) -> bool {
+    for f in t.geometry.floating { if f.pane == p { return true } }
+    tiled(t, p)
+}
+
+pub fn split(t: &mut Tree, p: usize, other: usize, axis: layout.Dir, share: f32) -> bool {
+    if other >= PANES_MAX || !tiled(t, p) || has_pane(t, other) || !(share >= 0.0 && share <= 1.0) { return false }
+    let _ = t.geometry.cuts.push(Cut { pane: p, other: other, axis: axis, share: share })
+    true
+}
+
+// Split a pane and put one of its tabs in the new pane. Require at
+// least two tabs so repeated invocations do not leave empty panes.
+pub fn split_panel(t: &mut Tree, id: u32, axis: layout.Dir, share: f32) -> bool {
+    let home = match group(&t.tabs, id) { Some(p) => p, None => return false }
+    var n: usize = 0
+    for i in 0..t.tabs.order.len() { if t.tabs.group[i] == home { n += 1 } }
+    if n < 2 { return false }
+    for p in 1..PANES_MAX {
+        if has_pane(t, p) { continue }
+        return split(t, home, p, axis, share) && relocate(&mut t.tabs, id, p, 0)
+    }
+    false
+}
+
+pub fn fraction(t: &Tree, other: usize) -> Option<f32> {
+    for c in t.geometry.cuts { if c.other == other { return Some(c.share) } }
+    None
+}
+
+pub fn group(ws: &Workspace, id: u32) -> Option<usize> {
+    let k = index(ws, id)
+    if k < ws.order.len() { Some(ws.group[k]) } else { None }
+}
+
+pub fn select_panel(ws: &mut Workspace, id: u32) -> bool {
+    if let Some(p) = group(ws, id) {
+        ws.active[p] = id
+        return true
+    }
+    false
+}
+
+// Move one tab to another window. Both workspaces use the same panel id
+// namespace. If the destination cannot take the tab, neither side changes.
+pub fn transfer(src: &mut Workspace, dst: &mut Workspace, id: u32, p: usize) -> bool {
+    let k = index(src, id)
+    if k == src.order.len() || !add(dst, id, p) { return false }
+    dst.active[p] = id
+    let old = src.group[k]
+    for j in k + 1..src.order.len() {
+        src.order[j - 1] = src.order[j]
+        src.group[j - 1] = src.group[j]
+        src.handles[j - 1] = src.handles[j]
+    }
+    let _ = src.order.pop()
+    if src.active[old] == id {
+        src.active[old] = 0
+        for j in 0..src.order.len() {
+            if src.group[j] == old { src.active[old] = src.order[j]; break }
+        }
+    }
+    true
+}
+
+// Complete a release from one native window over a pane or tab in
+// another. Validate the source handle too, since drag payloads are shared
+// by other controls in the same window.
+pub fn accept(src: &mut Workspace, dst: &mut Workspace, drop: Transfer) -> bool {
+    let k = index(src, drop.payload)
+    if k == src.order.len() || drop.source == 0 || drop.target == 0 || src.handles[k] != drop.source { return false }
+    for i in 0..dst.order.len() {
+        if dst.handles[i] != drop.target { continue }
+        let p = dst.group[i]
+        let before = dst.order[i]
+        return transfer(src, dst, drop.payload, p) && relocate(dst, drop.payload, p, before)
+    }
+    for i in 0..PANES_MAX {
+        if dst.targets[i] == drop.target { return transfer(src, dst, drop.payload, i) }
+    }
+    false
+}
+
+fn float_valid(t: &Tree, f: &Floating) -> bool {
+    f.pane < PANES_MAX && !has_pane(t, f.pane) && tiled(t, f.home) &&
+        f.x >= 0.0 && f.x <= 65536.0 && f.y >= 0.0 && f.y <= 65536.0 &&
+        f.width >= 160.0 && f.width <= 65536.0 && f.height >= 100.0 && f.height <= 65536.0
+}
+
+// Coordinates in logical points. The overlay stays within the current
+// viewport, even if a saved workspace used a larger monitor.
+pub fn detach(t: &mut Tree, id: u32, x: f32, y: f32, width: f32, height: f32) -> bool {
+    let home = match group(&t.tabs, id) { Some(p) => p, None => return false }
+    for p in 1..PANES_MAX {
+        if has_pane(t, p) { continue }
+        let f = Floating { pane: p, home: home, x: x, y: y, width: width, height: height }
+        if !float_valid(t, &f) || !relocate(&mut t.tabs, id, p, 0) { return false }
+        let _ = t.geometry.floating.push(f)
+        return true
+    }
+    false
+}
+
+pub fn redock(t: &mut Tree, p: usize) -> bool {
+    for i in 0..t.geometry.floating.len() {
+        let f = t.geometry.floating[i]
+        if f.pane != p { continue }
+        let active = t.tabs.active[p]
+        while t.tabs.active[p] != 0 {
+            let id = t.tabs.active[p]
+            let _ = relocate(&mut t.tabs, id, f.home, 0)
+        }
+        let _ = select_panel(&mut t.tabs, active)
+        for k in i + 1..t.geometry.floating.len() { t.geometry.floating[k - 1] = t.geometry.floating[k] }
+        let _ = t.geometry.floating.pop()
+        return true
+    }
+    false
+}
+
+struct Task {
+    pane: usize,  // PANES_MAX closes a split
+    start: usize,
+}
+
+pub struct Walk {
+    stack: [Task; ..16], // one sibling and one close per cut, plus root
+    floating: usize,
+    close_float: bool,
+}
+
+pub fn walk(t: &mut Tree) -> Walk {
+    begin(&mut t.tabs)
+    t.dividers = [0; PANES_MAX]
+    t.mover = [0; PANES_MAX]
+    t.resize = [0; PANES_MAX]
+    t.dock = [0; PANES_MAX]
+    var w = Walk { stack: [], floating: 0, close_float: false }
+    let _ = w.stack.push(Task { pane: 0, start: 0 })
+    w
+}
+
+// Iterate to exhaustion. Close each returned pane with gui.end. Enclosing
+// splits and floating frames are closed on the next call.
+pub fn next_pane(ui: &mut gui.Ui, t: &mut Tree, w: &mut Walk, titles: &[&[u8]]) -> Option<(usize, u32)> {
+    while w.stack.len() > 0 {
+        let job = w.stack[w.stack.len() - 1]
+        let _ = w.stack.pop()
+        if job.pane == PANES_MAX { gui.end(ui); continue }
+        var k = job.start
+        while k < t.geometry.cuts.len() && t.geometry.cuts[k].pane != job.pane { k += 1 }
+        if k == t.geometry.cuts.len() {
+            return Some((job.pane, pane(ui, &mut t.tabs, job.pane, titles)))
+        }
+        let c = t.geometry.cuts[k]
+        var s = layout.col(0.0).grow()
+        s.dir = c.axis
+        let divider = gui.split(ui, &s)
+        if divider != 0 { gui.set_value(ui, divider, c.share) }
+        t.dividers[k] = divider
+        let _ = w.stack.push(Task { pane: PANES_MAX, start: 0 })
+        let _ = w.stack.push(Task { pane: c.other, start: k + 1 })
+        let _ = w.stack.push(Task { pane: c.pane, start: k + 1 })
+    }
+    if w.close_float { gui.end(ui); gui.pop_id(ui); w.close_float = false }
+    while w.floating < t.geometry.floating.len() {
+        let f = t.geometry.floating[w.floating]
+        w.floating += 1
+        let s = ui.tree.scale
+        gui.push_id(ui, f.pane as u32)
+        var style = layout.col(ui.theme.gap).padded(ui.theme.pad).filled(theme.bg(&ui.theme)).rounded(ui.theme.radius).clipped()
+        style = style.fixed_w((f.width * s).min(ui.tree.width)).fixed_h((f.height * s).min(ui.tree.height))
+        style.border = theme.focus(&ui.theme)
+        style.border_w = ui.theme.border_w
+        let root = layout.open_overlay(&mut ui.tree, layout.Kind.Panel, &style, "", f.x * s, f.y * s, 1)
+        if root == layout.NONE { gui.pop_id(ui); continue }
+        ui.tree.nodes[root as usize].flags = layout.HIT
+        w.close_float = true
+        let row = gui.row(ui, ui.theme.gap)
+        t.mover[f.pane] = gui.button(ui, "Move")
+        t.dock[f.pane] = gui.button(ui, "Dock")
+        t.resize[f.pane] = gui.button(ui, "Size")
+        gui.end_of(ui, row)
+        return Some((f.pane, pane(ui, &mut t.tabs, f.pane, titles)))
+    }
+    None
+}
+
+pub fn update(t: &mut Tree, ui: &gui.Ui) -> bool {
+    var changed = finish(&mut t.tabs, ui)
+    for k in 0..t.geometry.cuts.len() {
+        let id = t.dividers[k]
+        if id != 0 && gui.changed(ui, id) {
+            t.geometry.cuts[k].share = gui.value(ui, id).max(0.05).min(0.95)
+            changed = true
+        }
+    }
+    // A whole drag can arrive between two frames. Use the actual press
+    // and release coordinates, independently of any later mouse move.
+    let handle = if ui.let_go != 0 { ui.let_go } else { ui.active }
+    let x = if ui.let_go != 0 { ui.inp.release_x } else { ui.inp.x }
+    let y = if ui.let_go != 0 { ui.inp.release_y } else { ui.inp.y }
+    if handle != t.dragging { t.last_x = ui.inp.press_x; t.last_y = ui.inp.press_y }
+    let scale = ui.tree.scale.max(0.01)
+    let dx = (x - t.last_x) / scale
+    let dy = (y - t.last_y) / scale
+    t.dragging = ui.active
+    t.last_x = x
+    t.last_y = y
+    for k in 0..t.geometry.floating.len() {
+        let p = t.geometry.floating[k].pane
+        if gui.clicked(ui, t.dock[p]) || selected(&t.tabs, p) == 0 { return redock(t, p) }
+        if handle == 0 || (dx == 0.0 && dy == 0.0) { continue }
+        let f = &mut t.geometry.floating[k]
+        if handle == t.mover[p] {
+            f.x = (f.x + dx).max(0.0).min((ui.tree.width / scale - f.width).max(0.0))
+            f.y = (f.y + dy).max(0.0).min((ui.tree.height / scale - f.height).max(0.0))
+            changed = true
+        } else if handle == t.resize[p] {
+            f.width = (f.width + dx).min(ui.tree.width / scale).max(160.0)
+            f.height = (f.height + dy).min(ui.tree.height / scale).max(100.0)
+            changed = true
+        }
+    }
+    changed
+}
+
+// Versioned JSON is intentionally independent of the retained widget table.
+struct Panel {
+    id: u32,
+    pane: usize,
+    active: bool,
+}
+
+struct Saved {
+    version: u32,
+    geometry: Geometry,
+    panels: [Panel; ..PANELS_MAX],
+}
+
+pub const SAVE_MAX: usize = 8192
+
+pub fn encode(t: &Tree, bytes: &mut [u8]) -> Option<usize> {
+    var data = Saved { version: 1, geometry: t.geometry, panels: [] }
+    for k in 0..t.tabs.order.len() {
+        let p = t.tabs.group[k]
+        let id = t.tabs.order[k]
+        if !has_pane(t, p) { return None }
+        let _ = data.panels.push(Panel { id: id, pane: p, active: t.tabs.active[p] == id })
+    }
+    match json.to_text(&data, bytes) { Ok(n) => Some(n), Err(_) => None }
+}
+
+// All current panels must occur exactly once. An invalid layout or one
+// from a different application leaves the live tree untouched.
+pub fn restore(t: &mut Tree, bytes: &[u8]) -> bool {
+    var nodes: [json.Node; 512] = [json.NODE; 512]
+    let data = match json.from_text<Saved>(bytes, &mut nodes) { Ok(saved) => saved, Err(_) => return false }
+    if data.version != 1 || data.panels.len() != t.tabs.order.len() { return false }
+    var tmp = ROOT
+    for c in data.geometry.cuts {
+        if !split(&mut tmp, c.pane, c.other, c.axis, c.share) { return false }
+    }
+    for f in data.geometry.floating {
+        if !float_valid(&tmp, &f) { return false }
+        let _ = tmp.geometry.floating.push(f)
+    }
+    var active = [false; PANES_MAX]
+    for tab in data.panels {
+        if !has_pane(&tmp, tab.pane) || group(&t.tabs, tab.id).is_none() || !add(&mut tmp.tabs, tab.id, tab.pane) { return false }
+        if tab.active {
+            if active[tab.pane] { return false }
+            active[tab.pane] = true
+            tmp.tabs.active[tab.pane] = tab.id
+        }
+    }
+    for p in 0..PANES_MAX {
+        if (tmp.tabs.active[p] != 0) != active[p] { return false }
+    }
+    t.tabs = tmp.tabs
+    t.geometry = tmp.geometry
+    true
+}
+
+pub fn save(t: &Tree, path: &[u8]) -> bool {
+    var bytes: [u8; SAVE_MAX] = [0; SAVE_MAX]
+    let n = match encode(t, &mut bytes) { Some(n) => n, None => return false }
+    file.write_atomic(path, &bytes[0..n]).is_ok()
+}
+
+pub fn load(t: &mut Tree, path: &[u8]) -> bool {
+    var f = match file.open(path) { Ok(fd) => fd, Err(_) => return false }
+    var bytes: [u8; 8193] = [0; 8193]
+    let n = file.read_all(&mut f, &mut bytes).unwrap_or(bytes.len())
+    let _ = file.close(f)
+    n <= SAVE_MAX && restore(t, &bytes[0..n])
+}

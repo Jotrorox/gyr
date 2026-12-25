@@ -1,0 +1,101 @@
+use gpu.objc
+use gpu.objc.{msg, msg1, msg2, sel, class}
+use hal.host
+
+// The board is an argument so private NSPasteboards work too.
+fn paste_png(pb: usize, png: &[u8]) -> bool {
+    if png.len() == 0 || clipboard_png_size(png) != png.len() { return false }
+    let data = msg2(class("NSData\0"), sel("dataWithBytes:length:\0"), host.addr(png), png.len())
+    if data == 0 { return false }
+    let t = objc.nsstring("public.png\0")
+    let _ = msg(pb, sel("clearContents\0"))
+    let ok = msg2(pb, sel("setData:forType:\0"), data, t) & 255 != 0
+    objc.release(t)
+    ok
+}
+
+fn read_png(pb: usize, out: &mut [u8]) -> usize {
+    let t = objc.nsstring("public.png\0")
+    var data = msg1(pb, sel("dataForType:\0"), t)
+    objc.release(t)
+    if data == 0 {
+        // AppKit applications commonly put just a TIFF on the board.
+        let tif = objc.nsstring("public.tiff\0")
+        let source = msg1(pb, sel("dataForType:\0"), tif)
+        objc.release(tif)
+        if source == 0 { return 0 }
+        let rep = msg1(class("NSBitmapImageRep\0"), sel("imageRepWithData:\0"), source)
+        data = msg2(rep, sel("representationUsingType:properties:\0"), 4, msg(class("NSDictionary\0"), sel("dictionary\0")))
+    }
+    let p = msg(data, sel("bytes\0"))
+    if p == 0 { return 0 }
+    transfer_png(host.view(&data, p, msg(data, sel("length\0"))), out)
+}
+
+fn transfer_url(path: &[u8]) -> usize {
+    let name = make_nsstring(path)
+    let url = msg1(class("NSURL\0"), sel("fileURLWithPath:\0"), name)
+    objc.release(name)
+    url
+}
+
+fn paste_files(pb: usize, paths: &[&[u8]]) -> bool {
+    if !transfer_paths(paths, false) { return false }
+    let urls = msg(class("NSMutableArray\0"), sel("array\0"))
+    for path in paths {
+        let url = transfer_url(path)
+        if url == 0 { return false }
+        let _ = msg1(urls, sel("addObject:\0"), url)
+    }
+    let _ = msg(pb, sel("clearContents\0"))
+    objc.yes(objc.msg1_bool(pb, sel("writeObjects:\0"), urls))
+}
+
+fn read_file_url(pb: usize, index: usize, out: &mut [u8]) -> usize {
+    let classes = msg1(class("NSArray\0"), sel("arrayWithObject:\0"), class("NSURL\0"))
+    let urls = msg2(pb, sel("readObjectsForClasses:options:\0"), classes, 0)
+    var k: usize = 0
+    for i in 0..msg(urls, sel("count\0")) {
+        let url = msg1(urls, sel("objectAtIndex:\0"), i)
+        if !objc.yes(objc.msg_bool(url, sel("isFileURL\0"))) { continue }
+        if k == index {
+            let path = msg(url, sel("path\0"))
+            let n = msg1(path, sel("lengthOfBytesUsingEncoding:\0"), UTF8)
+            let p = msg(path, sel("UTF8String\0"))
+            if p == 0 || n > TRANSFER_PATH_MAX { return 0 }
+            let name = host.view(&path, p, n)
+            if !transfer_string(name) { return 0 }
+            return transfer_copy(name, out)
+        }
+        k += 1
+    }
+    0
+}
+
+pub fn clipboard_set_image(png: &[u8]) -> bool {
+    let pool = objc.pool()
+    let ok = paste_png(msg(class("NSPasteboard\0"), sel("generalPasteboard\0")), png)
+    objc.drain(pool)
+    ok
+}
+
+pub fn clipboard_get_image(out: &mut [u8]) -> usize {
+    let pool = objc.pool()
+    let n = read_png(msg(class("NSPasteboard\0"), sel("generalPasteboard\0")), out)
+    objc.drain(pool)
+    n
+}
+
+pub fn clipboard_set_files(paths: &[&[u8]]) -> bool {
+    let pool = objc.pool()
+    let ok = paste_files(msg(class("NSPasteboard\0"), sel("generalPasteboard\0")), paths)
+    objc.drain(pool)
+    ok
+}
+
+pub fn clipboard_get_file(index: usize, out: &mut [u8]) -> usize {
+    let pool = objc.pool()
+    let n = read_file_url(msg(class("NSPasteboard\0"), sel("generalPasteboard\0")), index, out)
+    objc.drain(pool)
+    n
+}

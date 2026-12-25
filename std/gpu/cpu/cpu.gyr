@@ -305,6 +305,7 @@ pub fn capabilities(d: &Device) -> Capabilities {
     let _ = d
     var c = gpu_caps.empty()
     c.sample_counts = 1
+    c.device_type = 4
     let name = "CPU lanes"
     for i in 0..name.len() { c.name[i] = name[i] }
     c

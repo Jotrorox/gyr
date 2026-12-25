@@ -504,3 +504,19 @@ fn a_host_keeps_one_move_for_a_wander_that_owed_no_frame() {
     }
     assert(n == 2 && last_x == bx)
 }
+
+#[test]
+fn close_is_cancellable_even_after_host_queue_overflow() {
+    var ui = gui.new()
+    var h = gui.host_of(320.0, 200.0, 1.0)
+    assert(gui.frame_owed(&mut h, &ui))
+    assert(!gui.resolve_close(&mut h, true))
+    for _ in 0..gui.HOST_EVENTS_MAX { gui.host_feed(&mut h, &mut ui, Event.Menu(1)) }
+    gui.host_feed(&mut h, &mut ui, Event.Close)
+    assert(h.dropped == 1 && h.quit)
+    assert(!gui.resolve_close(&mut h, false))
+    assert(!h.quit && gui.frame_owed(&mut h, &ui))
+    gui.host_clear(&mut h)
+    gui.host_feed(&mut h, &mut ui, Event.Quit)
+    assert(gui.resolve_close(&mut h, true))
+}

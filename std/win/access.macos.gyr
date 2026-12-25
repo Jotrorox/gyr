@@ -2,11 +2,14 @@
 // AppKit retains the published children. A per-window dictionary retains
 // their identities across redraws and is replaced when controls disappear.
 use gpu.objc
-use gpu.objc.{msg, msg1, msg2, sel, class, CGRect, CGPoint, CGSize}
+use str
+use gpu.objc.{msg, msg1, msg2, sel, class, CGRect, CGPoint, CGSize, NSRange, Super}
 
 pub const ACCESSIBILITY: bool = true
 static var AX_ELEMENTS: [usize; 8] = [0; 8]
-static var AX_FOCUS: [u32; 8] = [0; 8]
+static var AX_CHILDREN: [[usize; ACCESS_MAX]; 8] = [[0; ACCESS_MAX]; 8]
+static var FIELD_CLASS: usize = 0
+static var RANGE_CLASS: usize = 0
 static var PRESS_CLASS: usize = 0
 
 extern "C" {
@@ -25,97 +28,303 @@ fn ax_role(role: AccessRole) -> &flash [u8] {
         AccessRole.MenuItem => "AXMenuItem",
         AccessRole.Progress => "AXProgressIndicator",
         AccessRole.Popup => "AXPopUpButton",
+        AccessRole.Group | AccessRole.Dialog => "AXGroup",
+        AccessRole.Scroll => "AXScrollArea",
+        AccessRole.Table => "AXTable",
+        AccessRole.Row | AccessRole.TreeItem => "AXRow",
+        AccessRole.Tree => "AXOutline",
+        AccessRole.MenuBar => "AXMenuBar",
+        AccessRole.Tab => "AXRadioButton",
+        AccessRole.TabGroup => "AXTabGroup",
     }
 }
 
-// Press the centre of the current, clipped box via the same two events
-// as a mouse click. Refuse an element no longer in the live view.
-#[c_callback]
-fn gyr_ax_press(this: usize, op: usize) -> bool {
-    let _ = op
-    let view = msg(this, sel("accessibilityParent\0"))
-    let i = match view_slot(view) { Some(i) => i, None => return false }
-    if !objc.yes(msg(this, sel("isAccessibilityEnabled\0")) as u32) || pending(&SLOTS[i].q) > QUEUE_MAX - 2 { return false }
-    let children = msg(view, sel("accessibilityChildren\0"))
-    if !objc.yes(objc.msg1_bool(children, sel("containsObject:\0"), this)) { return false }
-    let r = objc.msg_rect(this, sel("accessibilityFrameInParentSpace\0"))
-    let x = ((r.origin.x + r.size.width * 0.5) * SLOTS[i].scale) as f32
-    let y = ((SLOTS[i].ph - r.origin.y - r.size.height * 0.5) * SLOTS[i].scale) as f32
-    deliver(i, Event.MouseDown { button: Button.Left, x: x, y: y, clicks: 1, mods: NO_MODS })
-    deliver(i, Event.MouseUp { button: Button.Left, x: x, y: y, clicks: 1, mods: NO_MODS })
-    true
+#[link_name("class_addMethod")]
+extern "C" {
+    fn ax_add_range_setter(c: usize, op: usize, callback: fn(usize, usize, NSRange), types: &u8) -> u32
+    fn ax_add_substring(c: usize, op: usize, callback: fn(usize, usize, NSRange) -> usize, types: &u8) -> u32
 }
 
-fn ax_clear(i: usize) {
-    objc.release(AX_ELEMENTS[i])
-    AX_ELEMENTS[i] = 0
-    AX_FOCUS[i] = 0
+// Only objects in the live snapshot can act. In particular a retained
+// object from a dismissed modal cannot control the next dialog.
+fn ax_find(this: usize) -> Option<(usize, usize)> {
+    for s in 0..WINDOWS_MAX {
+        for k in 0..TREES[s].items.len() {
+            if AX_CHILDREN[s][k] == this { return Some((s, k)) }
+        }
+    }
+    None
+}
+
+#[c_callback]
+fn gyr_ax_press(this: usize, op: usize) -> bool {
+    if let Some((s, k)) = ax_find(this) {
+        return access_post(s, &TREES[s].items[k], AccessAction.Press)
+    }
+    false
+}
+
+#[c_callback]
+fn gyr_ax_step(this: usize, op: usize) -> bool {
+    if let Some((s, k)) = ax_find(this) {
+        let a = &TREES[s].items[k]
+        let delta = if op == sel("accessibilityPerformIncrement\0") { a.step } else { -a.step }
+        return access_post(s, a, AccessAction.SetNumber((a.number + delta).max(a.min).min(a.max)))
+    }
+    false
+}
+
+#[c_callback]
+fn gyr_ax_focus(this: usize, op: usize, on: usize) {
+    if on & 255 == 0 { return }
+    if let Some((s, k)) = ax_find(this) {
+        let _ = access_post(s, &TREES[s].items[k], AccessAction.Focus)
+    }
+}
+
+fn ax_string(bytes: &[u8]) -> usize {
+    msg(make_nsstring(bytes), sel("autorelease\0"))
+}
+
+#[c_callback]
+fn gyr_ax_value(this: usize, op: usize) -> usize {
+    if let Some((s, k)) = ax_find(this) {
+        let a = &TREES[s].items[k]
+        let v = access_value(&TREES[s], a)
+        if op == sel("accessibilityNumberOfCharacters\0") { return access_units(v, true) }
+        if op == sel("accessibilitySelectedText\0") { return ax_string(&v[a.anchor.min(a.caret)..a.anchor.max(a.caret)]) }
+        return ax_string(v)
+    }
+    0
+}
+
+#[c_callback]
+fn gyr_ax_range(this: usize, op: usize) -> NSRange {
+    if let Some((s, k)) = ax_find(this) {
+        let a = &TREES[s].items[k]
+        let v = access_value(&TREES[s], a)
+        if op == sel("accessibilityVisibleCharacterRange\0") {
+            return NSRange { location: 0, length: access_units(v, true) as u64 }
+        }
+        let lo = a.anchor.min(a.caret)
+        let hi = a.anchor.max(a.caret)
+        return NSRange { location: access_units(&v[0..lo], true) as u64, length: access_units(&v[lo..hi], true) as u64 }
+    }
+    NSRange { location: NOT_FOUND, length: 0 }
+}
+
+fn ax_bytes(v: &[u8], r: NSRange) -> Option<(usize, usize)> {
+    if r.location > v.len() as u64 || r.length > v.len() as u64 { return None }
+    let lo = match access_byte(v, r.location as usize, true) { Some(i) => i, None => return None }
+    let hi = match access_byte(v, (r.location + r.length) as usize, true) { Some(i) => i, None => return None }
+    Some((lo, hi))
+}
+
+#[c_callback]
+fn gyr_ax_substring(this: usize, op: usize, r: NSRange) -> usize {
+    if let Some((s, k)) = ax_find(this) {
+        let v = access_value(&TREES[s], &TREES[s].items[k])
+        if let Some((lo, hi)) = ax_bytes(v, r) { return ax_string(&v[lo..hi]) }
+    }
+    0
+}
+
+#[c_callback]
+fn gyr_ax_select(this: usize, op: usize, r: NSRange) {
+    if let Some((s, k)) = ax_find(this) {
+        let a = &TREES[s].items[k]
+        if let Some((lo, hi)) = ax_bytes(access_value(&TREES[s], a), r) {
+            let _ = access_post(s, a, AccessAction.Select { start: lo, end: hi })
+        }
+    }
+}
+
+#[c_callback]
+fn gyr_ax_set(this: usize, op: usize, value: usize) {
+    if let Some((s, k)) = ax_find(this) {
+        let a = &TREES[s].items[k]
+        if a.role == AccessRole.Slider {
+            if objc.yes(objc.msg1_bool(value, sel("isKindOfClass:\0"), class("NSNumber\0"))) {
+                let _ = access_post(s, a, AccessAction.SetNumber(objc.msg_f64(value, sel("doubleValue\0")) as f32))
+            }
+            return
+        }
+        if !a.editable || !objc.yes(objc.msg1_bool(value, sel("isKindOfClass:\0"), class("NSString\0"))) { return }
+        var buf: [u8; ACCESS_EDIT_MAX] = [0; ACCESS_EDIT_MAX]
+        let n = msg1(value, sel("lengthOfBytesUsingEncoding:\0"), UTF8)
+        if n > buf.len() || copy_nsstring(value, &mut buf) != n { return }
+        let whole = op == sel("setAccessibilityValue:\0")
+        let lo = if whole { 0 } else { a.anchor.min(a.caret) }
+        let hi = if whole { a.value_len } else { a.anchor.max(a.caret) }
+        let _ = access_write(s, a, lo, hi, &buf[0..n])
+    }
+}
+
+// AppKit asks about individual setters to decide whether to advertise
+// a writable AX attribute. A read-only field still permits selection.
+#[c_callback]
+fn gyr_ax_allowed(this: usize, op: usize, selector: usize) -> bool {
+    if selector == sel("setAccessibilityValue:\0") || selector == sel("setAccessibilitySelectedText:\0") ||
+        selector == sel("setAccessibilitySelectedTextRange:\0") || selector == sel("setAccessibilityFocused:\0") {
+        let (s, k) = match ax_find(this) { Some(pair) => pair, None => return false }
+        let a = &TREES[s].items[k]
+        if !a.enabled { return false }
+        if selector == sel("setAccessibilityFocused:\0") { return a.focusable }
+        if selector == sel("setAccessibilitySelectedTextRange:\0") { return access_text(a.role) }
+        return a.editable || (a.role == AccessRole.Slider && selector == sel("setAccessibilityValue:\0"))
+    }
+    let sup = Super { receiver: this, superclass: class("NSAccessibilityElement\0") }
+    objc.yes(objc.msg_super1(&sup, op, selector) as u32)
+}
+
+fn ax_classes() {
+    if PRESS_CLASS != 0 { return }
+    let base = class("NSAccessibilityElement\0")
+    let p = objc.objc_allocateClassPair(base, &"GyrControlElement\0"[0], 0)
+    if p != 0 {
+        let _ = objc.add_method_bool(p, sel("accessibilityPerformPress\0"), gyr_ax_press, &"B@:\0"[0])
+        let _ = objc.add_method1(p, sel("setAccessibilityFocused:\0"), gyr_ax_focus, &"v@:B\0"[0])
+        let _ = objc.add_method1_bool(p, sel("isAccessibilitySelectorAllowed:\0"), gyr_ax_allowed, &"B@::\0"[0])
+        objc.objc_registerClassPair(p)
+    }
+    PRESS_CLASS = class("GyrControlElement\0")
+    let c = objc.objc_allocateClassPair(base, &"GyrTextElement\0"[0], 0)
+    if c != 0 {
+        let _ = objc.add_method1(c, sel("setAccessibilityFocused:\0"), gyr_ax_focus, &"v@:B\0"[0])
+        let _ = objc.add_method_id(c, sel("accessibilityValue\0"), gyr_ax_value, &"@@:\0"[0])
+        let _ = objc.add_method_id(c, sel("accessibilitySelectedText\0"), gyr_ax_value, &"@@:\0"[0])
+        let _ = objc.add_method_id(c, sel("accessibilityNumberOfCharacters\0"), gyr_ax_value, &"q@:\0"[0])
+        let _ = objc.add_method_range(c, sel("accessibilitySelectedTextRange\0"), gyr_ax_range, &"{_NSRange=QQ}@:\0"[0])
+        let _ = objc.add_method_range(c, sel("accessibilityVisibleCharacterRange\0"), gyr_ax_range, &"{_NSRange=QQ}@:\0"[0])
+        let _ = ax_add_substring(c, sel("accessibilityStringForRange:\0"), gyr_ax_substring, &"@@:{_NSRange=QQ}\0"[0])
+        let _ = ax_add_range_setter(c, sel("setAccessibilitySelectedTextRange:\0"), gyr_ax_select, &"v@:{_NSRange=QQ}\0"[0])
+        let _ = objc.add_method1(c, sel("setAccessibilityValue:\0"), gyr_ax_set, &"v@:@\0"[0])
+        let _ = objc.add_method1(c, sel("setAccessibilitySelectedText:\0"), gyr_ax_set, &"v@:@\0"[0])
+        let _ = objc.add_method1_bool(c, sel("isAccessibilitySelectorAllowed:\0"), gyr_ax_allowed, &"B@::\0"[0])
+        objc.objc_registerClassPair(c)
+    }
+    FIELD_CLASS = class("GyrTextElement\0")
+    let r = objc.objc_allocateClassPair(base, &"GyrSliderElement\0"[0], 0)
+    if r != 0 {
+        let _ = objc.add_method_bool(r, sel("accessibilityPerformIncrement\0"), gyr_ax_step, &"B@:\0"[0])
+        let _ = objc.add_method_bool(r, sel("accessibilityPerformDecrement\0"), gyr_ax_step, &"B@:\0"[0])
+        let _ = objc.add_method1(r, sel("setAccessibilityValue:\0"), gyr_ax_set, &"v@:@\0"[0])
+        let _ = objc.add_method1(r, sel("setAccessibilityFocused:\0"), gyr_ax_focus, &"v@:B\0"[0])
+        let _ = objc.add_method1_bool(r, sel("isAccessibilitySelectorAllowed:\0"), gyr_ax_allowed, &"B@::\0"[0])
+        objc.objc_registerClassPair(r)
+    }
+    RANGE_CLASS = class("GyrSliderElement\0")
+}
+
+fn ax_clear(s: usize) {
+    TREES[s].items.clear()
+    TREES[s].bytes.clear()
+    TREES[s].focus = 0
+    objc.release(AX_ELEMENTS[s])
+    AX_ELEMENTS[s] = 0
+}
+
+fn ax_number(v: f32) -> usize { objc.msg_set_f64(class("NSNumber\0"), sel("numberWithDouble:\0"), v as f64) }
+
+// The canvas is the first responder. Return its active control when
+// VoiceOver asks AppKit to resolve the current keyboard focus.
+#[c_callback]
+fn gyr_ax_focused_child(this: usize, op: usize) -> usize {
+    if let Some(s) = view_slot(this) {
+        let k = access_index(s, TREES[s].focus)
+        if k != ACCESS_MAX && AX_CHILDREN[s][k] != 0 { return AX_CHILDREN[s][k] }
+    }
+    let sup = super_of(this)
+    objc.msg_super(&sup, op)
 }
 
 pub fn accessibility(w: &Window, items: &[Accessible], text: &[u8]) {
-    let i = w.slot as usize
+    let s = w.slot as usize
     let pool = objc.pool()
-    if PRESS_CLASS == 0 {
-        let c = objc.objc_allocateClassPair(class("NSAccessibilityElement\0"), &"GyrControlElement\0"[0], 0)
-        if c != 0 {
-            let _ = objc.add_method_bool(c, sel("accessibilityPerformPress\0"), gyr_ax_press, &"B@:\0"[0])
-            objc.objc_registerClassPair(c)
+    ax_classes()
+    let last = TREES[s].focus
+    let old = access_index(s, last)
+    var changed = false
+    var anchor: usize = 0
+    var caret: usize = 0
+    if old < ACCESS_MAX {
+        anchor = TREES[s].items[old].anchor
+        caret = TREES[s].items[old].caret
+        let prev = &TREES[s].items[old]
+        for a in items {
+            if a.id != last || a.value_start > text.len() || a.value_len > text.len() - a.value_start { continue }
+            changed = a.checked != prev.checked || a.number != prev.number ||
+                !str.eq(access_value(&TREES[s], prev), &text[a.value_start..a.value_start + a.value_len])
+            break
         }
-        PRESS_CLASS = class("GyrControlElement\0")
     }
+    access_store(s, items, text)
     let list = objc.new("NSMutableArray\0")
     let next = objc.new("NSMutableDictionary\0")
-    let scale = SLOTS[i].scale
-    var focus: u32 = 0
-    var focused: usize = 0
-    for a in items {
-        if a.start > text.len() || a.len > text.len() - a.start { continue }
-        let key = msg1(class("NSNumber\0"), sel("numberWithUnsignedLongLong:\0"), (a.id as usize) * 16 + (a.role as usize))
-        var child = msg1(AX_ELEMENTS[i], sel("objectForKey:\0"), key)
+    let scale = SLOTS[s].scale
+    let base = class("NSAccessibilityElement\0")
+    for k in 0..TREES[s].items.len() {
+        let a = &TREES[s].items[k]
+        let key = msg1(class("NSNumber\0"), sel("numberWithUnsignedLongLong:\0"), (a.id as usize) * 256 + (a.role as usize))
+        var child = msg1(AX_ELEMENTS[s], sel("objectForKey:\0"), key)
         if child == 0 {
-            let press = match a.role {
-                AccessRole.Button | AccessRole.Checkbox | AccessRole.Radio | AccessRole.MenuItem | AccessRole.Popup => true,
-                _ => false,
-            }
-            let cls = if press { PRESS_CLASS } else { class("NSAccessibilityElement\0") }
+            let cls = if access_press(a.role) { PRESS_CLASS } else if access_text(a.role) { FIELD_CLASS } else if a.role == AccessRole.Slider { RANGE_CLASS } else { base }
             child = msg(msg(cls, sel("alloc\0")), sel("init\0"))
-            if child == 0 { continue }
-            let role = make_nsstring(ax_role(a.role))
-            let _ = msg1(child, sel("setAccessibilityRole:\0"), role)
-            objc.release(role)
-            let _ = msg1(child, sel("setAccessibilityParent:\0"), w.view)
+            let _ = msg1(child, sel("setAccessibilityRole:\0"), ax_string(ax_role(a.role)))
             let _ = msg1(child, sel("setAccessibilityElement:\0"), 1)
             let _ = msg(child, sel("autorelease\0"))
         }
-        let label = make_nsstring(&text[a.start..a.start + a.len])
+        AX_CHILDREN[s][k] = child
+        let sup = Super { receiver: child, superclass: base }
+        let label = ax_string(access_name(&TREES[s], a))
         let _ = msg1(child, sel("setAccessibilityLabel:\0"), label)
+        let _ = msg1(child, sel("setAccessibilityChildren:\0"), 0)
         if a.role == AccessRole.StaticText { let _ = msg1(child, sel("setAccessibilityValue:\0"), label) }
-        objc.release(label)
-        if a.role == AccessRole.Checkbox || a.role == AccessRole.Radio {
-            let value = msg1(class("NSNumber\0"), sel("numberWithBool:\0"), if a.checked { 1 } else { 0 })
-            let _ = msg1(child, sel("setAccessibilityValue:\0"), value)
+        if a.role == AccessRole.Checkbox || a.role == AccessRole.Radio || a.role == AccessRole.Tab {
+            let _ = msg1(child, sel("setAccessibilityValue:\0"), ax_number(if a.checked { 1.0 } else { 0.0 }))
         }
-        let r = CGRect {
-            origin: CGPoint { x: a.frame[0] as f64 / scale, y: SLOTS[i].ph - (a.frame[1] + a.frame[3]) as f64 / scale },
-            size: CGSize { width: a.frame[2] as f64 / scale, height: a.frame[3] as f64 / scale },
+        if a.role == AccessRole.TreeItem {
+            let _ = msg1(child, sel("setAccessibilitySelected:\0"), if a.checked { 1 } else { 0 })
+            let _ = msg1(child, sel("setAccessibilityExpanded:\0"), if a.expanded { 1 } else { 0 })
         }
+        if a.role == AccessRole.Progress || a.role == AccessRole.Slider {
+            let _ = msg1(child, sel("setAccessibilityMinValue:\0"), ax_number(a.min))
+            let _ = msg1(child, sel("setAccessibilityMaxValue:\0"), ax_number(a.max))
+            let _ = objc.msg_super1(&sup, sel("setAccessibilityValue:\0"), ax_number(a.number))
+        }
+        var x = a.frame[0] as f64 / scale
+        var y = SLOTS[s].ph - (a.frame[1] + a.frame[3]) as f64 / scale
+        let p = access_index(s, a.parent)
+        if p < k {
+            let parent = &TREES[s].items[p]
+            x -= parent.frame[0] as f64 / scale
+            y -= SLOTS[s].ph - (parent.frame[1] + parent.frame[3]) as f64 / scale
+            let _ = msg1(child, sel("setAccessibilityParent:\0"), AX_CHILDREN[s][p])
+            let _ = msg1(AX_CHILDREN[s][p], sel("accessibilityAddChildElement:\0"), child)
+        } else {
+            let _ = msg1(child, sel("setAccessibilityParent:\0"), w.view)
+            let _ = msg1(list, sel("addObject:\0"), child)
+        }
+        let r = CGRect { origin: CGPoint { x: x, y: y }, size: CGSize { width: a.frame[2] as f64 / scale, height: a.frame[3] as f64 / scale } }
         let _ = objc.msg_with_rect(child, sel("setAccessibilityFrameInParentSpace:\0"), r)
         let _ = msg1(child, sel("setAccessibilityEnabled:\0"), if a.enabled { 1 } else { 0 })
-        let _ = msg1(child, sel("setAccessibilityFocused:\0"), if a.focused { 1 } else { 0 })
-        if a.focused { focus = a.id; focused = child }
-        let _ = msg1(list, sel("addObject:\0"), child)
+        let _ = objc.msg_super1(&sup, sel("setAccessibilityFocused:\0"), if a.focused { 1 } else { 0 })
         let _ = msg2(next, sel("setObject:forKey:\0"), child, key)
     }
     let _ = msg1(w.view, sel("setAccessibilityElement:\0"), 0)
     let _ = msg1(w.view, sel("setAccessibilityChildren:\0"), list)
-    if focus != 0 && AX_FOCUS[i] != focus {
-        let name = make_nsstring("AXFocusedUIElementChanged")
-        NSAccessibilityPostNotification(focused, name)
-        objc.release(name)
+    let f = access_index(s, TREES[s].focus)
+    if f < ACCESS_MAX {
+        let a = &TREES[s].items[f]
+        if changed && last == a.id { NSAccessibilityPostNotification(AX_CHILDREN[s][f], ax_string("AXValueChanged")) }
+        if last != a.id {
+            NSAccessibilityPostNotification(AX_CHILDREN[s][f], ax_string("AXFocusedUIElementChanged"))
+        } else if access_text(a.role) && (anchor != a.anchor || caret != a.caret) {
+            NSAccessibilityPostNotification(AX_CHILDREN[s][f], ax_string("AXSelectedTextChanged"))
+        }
     }
-    ax_clear(i)
-    AX_FOCUS[i] = focus
-    AX_ELEMENTS[i] = next
+    objc.release(AX_ELEMENTS[s])
+    AX_ELEMENTS[s] = next
     objc.release(list)
     objc.drain(pool)
 }

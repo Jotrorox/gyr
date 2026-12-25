@@ -2,7 +2,6 @@
 // ligatures in AAT morx instead of GSUB. Only replace a complete
 // grapheme when the default horizontal lookups yield a single glyph.
 use gfx.font as ttf
-use gfx.shape
 use gfx.grapheme
 use std.collections.vec
 
@@ -94,7 +93,7 @@ fn aat_ligatures(d: &[u8], ids: &mut [usize]) -> Result<(), Error> {
     Err(Error.InvalidFont)
 }
 
-fn aat_cluster(d: &[u8], glyphs: &[shape.Glyph]) -> Result<usize, Error> {
+fn aat_cluster(d: &[u8], glyphs: &[Glyph]) -> Result<usize, Error> {
     var ids: [usize; ..AAT_MAX] = []
     for g in glyphs { let _ = ids.push(g.id as usize) }
     let chains = gp32(d, 4)? as usize
@@ -134,19 +133,7 @@ fn aat_cluster(d: &[u8], glyphs: &[shape.Glyph]) -> Result<usize, Error> {
     Ok(result)
 }
 
-fn emoji_ligatures(font: Font, em: f32, s: &[u8], run: &mut [shape.Glyph; >..<], width: f32) -> Result<f32, Error> {
-    let active = match font {
-        Font.Embedded(f) => f.morx.len() != 0,
-        Font.Fallback(fs) => {
-            var found = false
-            for f in fs {
-                if f.morx.len() != 0 { found = true; break }
-            }
-            found
-        }
-        _ => false,
-    }
-    if !active { return Ok(width) }
+fn emoji_ligatures(faces: &[&ttf.Font], em: f32, s: &[u8], run: &mut [Glyph; >..<], width: f32) -> Result<f32, Error> {
     var i: usize = 0
     var used: usize = 0
     var shift: f32 = 0.0
@@ -154,11 +141,7 @@ fn emoji_ligatures(font: Font, em: f32, s: &[u8], run: &mut [shape.Glyph; >..<],
     while i < run.len() {
         var g = run[i]
         g.x += shift
-        let f = match font {
-            Font.Embedded(f) => f,
-            Font.Fallback(fs) => &fs[g.face as usize],
-            _ => return Err(Error.InvalidFont),
-        }
+        let f = faces[g.face as usize]
         i += 1
         if f.morx.len() > 0 && !g.rtl && g.start as usize >= cluster_end && i < run.len() && run[i].face == g.face {
             let end = grapheme.next(s, g.start as usize)
@@ -168,10 +151,10 @@ fn emoji_ligatures(font: Font, em: f32, s: &[u8], run: &mut [shape.Glyph; >..<],
             while j < run.len() && run[j].face == g.face && run[j].start == run[j - 1].end && (run[j].start as usize) < end { j += 1 }
             if j > i && j - first <= AAT_MAX && run[j - 1].end as usize == end {
                 let gid = aat_cluster(f.morx, &run[first..j])?
-                if gid > 0 && gid < f.parsed.num_glyphs as usize {
+                if gid > 0 && gid < f.num_glyphs as usize {
                     g.id = gid as u32
                     g.end = end as u32
-                    g.adv = ttf.advance(&f.parsed, g.id) as f32 * ttf.scale(&f.parsed, em)
+                    g.adv = ttf.advance(f, g.id) as f32 * ttf.scale(f, em)
                     shift += g.adv - (run[j - 1].x + run[j - 1].adv - run[first].x)
                     i = j
                 }

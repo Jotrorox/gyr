@@ -1,0 +1,83 @@
+// The OS may call back after the declaration pass has returned. Queue
+// requests by id. Do not retain references into a GUI or a native string.
+use str.utf8
+
+pub const ACCESS_EDIT_MAX: usize = 1024
+
+pub fn access_text(role: AccessRole) -> bool {
+    role == AccessRole.TextField || role == AccessRole.TextArea
+}
+
+pub fn access_press(role: AccessRole) -> bool {
+    match role {
+        AccessRole.Button | AccessRole.Checkbox | AccessRole.Radio | AccessRole.MenuItem | AccessRole.Popup | AccessRole.Tab | AccessRole.TreeItem => true,
+        _ => false,
+    }
+}
+
+// Convert a UTF-16 (AppKit) or Unicode scalar (AT-SPI) index to a
+// byte offset. Reject positions inside a surrogate pair or past the end.
+pub fn access_byte(text: &[u8], index: usize, utf16: bool) -> Option<usize> {
+    var at: usize = 0
+    var units: usize = 0
+    while units < index && at < text.len() {
+        let (cp, n) = match utf8.decode(&text[at..text.len()]) { Some(v) => v, None => return None }
+        at += n
+        units += if utf16 && cp >= 0x10000 { 2 } else { 1 }
+    }
+    if units == index { Some(at) } else { None }
+}
+
+pub fn access_units(text: &[u8], utf16: bool) -> usize {
+    var units: usize = 0
+    for b in text {
+        if b & 0xC0 != 0x80 { units += if utf16 && b >= 0xF0 { 2 } else { 1 } }
+    }
+    units
+}
+
+pub fn access_boundary(text: &[u8], at: usize) -> bool {
+    at == text.len() || (at < text.len() && text[at] & 0xC0 != 0x80)
+}
+
+// A write is one header followed by exactly len payload bytes. Reserve
+// space for every event before publishing any part of the edit.
+pub fn access_replace(q: &mut Queue, a: &Accessible, text: &[u8], start: usize, end: usize, replacement: &[u8]) -> bool {
+    if !a.enabled || !a.editable || !access_text(a.role) || text.len() != a.value_len || start > end ||
+        !access_boundary(text, start) || !access_boundary(text, end) ||
+        replacement.len() > ACCESS_EDIT_MAX || !utf8.valid(replacement) { return false }
+    if text.len() - (end - start) > ACCESS_EDIT_MAX - replacement.len() { return false }
+    if a.role == AccessRole.TextField {
+        for c in replacement { if c < 32 || c == 127 { return false } }
+    }
+    if pending(q) + 1 + (replacement.len() + TEXT_MAX - 1) / TEXT_MAX > QUEUE_MAX { return false }
+    push(q, Event.Access(AccessRequest { id: a.id, action: AccessAction.Replace { start: start, end: end, len: replacement.len() } }))
+    var at: usize = 0
+    while at < replacement.len() {
+        var chunk: [u8; ..32] = []
+        for b in replacement[at..(at + TEXT_MAX).min(replacement.len())] { let _ = chunk.push(b) }
+        at += chunk.len()
+        push(q, Event.Access(AccessRequest { id: a.id, action: AccessAction.Bytes(chunk) }))
+    }
+    true
+}
+
+// An incomplete write (including a frame input overflow) is ignored.
+// Validate the current text again, as the widget may have been edited.
+pub fn access_payload(requests: &[AccessRequest], index: usize, len: usize, out: &mut [u8; ..ACCESS_EDIT_MAX]) -> bool {
+    out.clear()
+    if len > ACCESS_EDIT_MAX || index >= requests.len() { return false }
+    var i = index + 1
+    while out.len() < len {
+        if i >= requests.len() || requests[i].id != requests[index].id { return false }
+        match requests[i].action {
+            AccessAction.Bytes(chunk) => {
+                if chunk.len() > len - out.len() { return false }
+                for b in chunk { let _ = out.push(b) }
+            }
+            _ => return false,
+        }
+        i += 1
+    }
+    utf8.valid(out)
+}

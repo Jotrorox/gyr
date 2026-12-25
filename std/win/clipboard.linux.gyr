@@ -1,0 +1,75 @@
+use hal.host
+use win.sdl
+
+const URI_MIME: &[u8] = "text/uri-list\0"
+const PNG_MIME: &[u8] = "image/png\0"
+
+// SDL asks for the data later, on demand. Allocate the length and bytes
+// together and let SDL's cleanup callback release each separate offer.
+#[c_callback]
+fn provide_clipboard(data: usize, mime: usize, size: usize) -> usize {
+    if mime == 0 || size == 0 { return 0 }
+    var owner = size
+    let n = host.view_mut_as<usize, usize>(&mut owner, size, 1)
+    n[0] = host.mem_word(data)
+    data + 8
+}
+
+#[c_callback]
+fn release_clipboard(data: usize) { sdl.SDL_free(data) }
+
+fn clipboard_buffer(n: usize) -> usize {
+    let data = sdl.SDL_malloc(n + 8)
+    if data != 0 {
+        var owner = data
+        let size = host.view_mut_as<usize, usize>(&mut owner, data, 1)
+        size[0] = n
+    }
+    data
+}
+
+fn offer_clipboard(data: usize, mime: &[u8]) -> bool {
+    let t = host.addr(mime)
+    // With video initialized and valid arguments, ownership transfers
+    // before SDL calls the platform, including when that call fails.
+    sdl.SDL_SetClipboardData(provide_clipboard, release_clipboard, data, &t, 1)
+}
+
+pub fn clipboard_set_image(png: &[u8]) -> bool {
+    if COUNT == 0 || png.len() == 0 || clipboard_png_size(png) != png.len() { return false }
+    var data = clipboard_buffer(png.len())
+    if data == 0 { return false }
+    let p = data + 8
+    let _ = transfer_copy(png, host.view_mut(&mut data, p, png.len()))
+    offer_clipboard(data, PNG_MIME)
+}
+
+pub fn clipboard_set_files(paths: &[&[u8]]) -> bool {
+    if COUNT == 0 { return false }
+    var empty: [u8; 1] = [0]
+    let n = file_uris(paths, &mut empty)
+    if n == 0 { return false }
+    var data = clipboard_buffer(n)
+    if data == 0 { return false }
+    let p = data + 8
+    let _ = file_uris(paths, host.view_mut(&mut data, p, n))
+    offer_clipboard(data, URI_MIME)
+}
+
+pub fn clipboard_get_image(out: &mut [u8]) -> usize {
+    var n: usize = 0
+    let p = sdl.SDL_GetClipboardData(host.addr(PNG_MIME), &mut n)
+    if p == 0 { return 0 }
+    let size = transfer_png(host.view(&p, p, n), out)
+    sdl.SDL_free(p)
+    size
+}
+
+pub fn clipboard_get_file(index: usize, out: &mut [u8]) -> usize {
+    var n: usize = 0
+    let p = sdl.SDL_GetClipboardData(host.addr(URI_MIME), &mut n)
+    if p == 0 { return 0 }
+    let size = file_from_uris(host.view(&p, p, n), index, out)
+    sdl.SDL_free(p)
+    size
+}

@@ -1133,7 +1133,7 @@ static int mkdirs(const char *path)
 
 #define MH_DSYM 0xAu
 
-int host_dbg_dsym(const struct a64_image *img, const struct ir_program *ir, const char *path)
+int host_dbg_dsym(const struct a64_image *img, const struct ir_program *ir, const char *path, const char *bundle)
 {
 	const uint8_t *x = img->bytes;
 	if (!x || img->size < 32 || rd32(x) != MACHO_MAGIC_64) {
@@ -1238,7 +1238,7 @@ int host_dbg_dsym(const struct a64_image *img, const struct ir_program *ir, cons
 
 	const char *base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
 	char dir[4300], out[4600];
-	snprintf(dir, sizeof dir, "%s.dSYM/Contents/Resources/DWARF", path);
+	snprintf(dir, sizeof dir, "%s.dSYM/Contents/Resources/DWARF", bundle ? bundle : path);
 	snprintf(out, sizeof out, "%s/%s", dir, base);
 	FILE *f = NULL;
 	int rc = mkdirs(dir) == 0 && (f = fopen(out, "wb")) != NULL &&

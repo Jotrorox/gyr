@@ -1,5 +1,7 @@
 use gui
 use gui.test
+use gui.layout
+use str
 use win
 use gfx.font
 use gfx.testfont
@@ -47,4 +49,230 @@ fn popup_blocks_press_on_covered_button() {
         if item.id == front { found = true }
     }
     assert(found)
+}
+
+fn access(ui: &mut gui.Ui, id: u32, action: win.AccessAction) {
+    gui.feed(ui, win.Event.Access(win.AccessRequest { id: id, action: action }))
+}
+
+#[test]
+fn accessibility_nested_roles_and_identity() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 600.0, 500.0, 1.0)
+    let panel = gui.panel(&mut ui, "Settings")
+    let col = gui.col(&mut ui, 0.0)
+    let name = gui.text_input(&mut ui, "Name")
+    gui.set_text(&mut ui, name, "A😀Z")
+    let level = gui.slider(&mut ui, "Gain", 10.0, 30.0)
+    gui.set_value(&mut ui, level, 16.0)
+    gui.progress(&mut ui, 0.75, "Saving")
+    gui.end_of(&mut ui, col)
+    gui.end_of(&mut ui, panel)
+    let tree = gui.tree_begin(&mut ui, &layout.col(0.0).grow())
+    let branch = gui.tree_item(&mut ui, tree, 0, true, true, "Source")
+    let leaf = gui.tree_leaf(&mut ui, tree, 1, "main")
+    let other = gui.tree_leaf(&mut ui, tree, 0, "Other")
+    gui.tree_end(&mut ui)
+    gui.arrange(&mut ui)
+    var items: [win.Accessible; >..] = []
+    var data: [u8; >..] = []
+    gui.accessibility_snapshot(&ui, &mut items)
+    gui.accessibility_text(&ui, &items, &mut data)
+    assert(items.len() == 8)
+    assert(items[0].role == win.AccessRole.Group && items[0].id == panel && items[0].parent == 0)
+    let field = items[1]
+    assert(field.parent == panel && field.id == name && field.editable)
+    assert(str.eq(&data[field.start..field.start + field.len], "Name"))
+    assert(str.eq(&data[field.value_start..field.value_start + field.value_len], "A😀Z"))
+    assert(field.caret == 6 && field.anchor == 6)
+    assert(items[2].id == level && items[2].number == 16.0 && items[2].min == 10.0 && items[2].max == 30.0)
+    assert(items[3].role == win.AccessRole.Progress && items[3].number == 0.75)
+    assert(items[4].role == win.AccessRole.Tree && items[4].id == tree)
+    assert(items[5].id == branch && items[5].parent == tree && items[5].expanded)
+    assert(items[6].id == leaf && items[6].parent == branch)
+    assert(items[7].id == other && items[7].parent == tree)
+    access(&mut ui, branch, win.AccessAction.Press)
+    gui.interact(&mut ui)
+    assert(gui.tree_selected(&ui, tree) == branch && gui.tree_toggled(&ui, branch))
+}
+
+#[test]
+fn accessibility_actions_follow_current_modal_and_disabled_state() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 600.0, 500.0, 1.0)
+    let toggle = gui.checkbox(&mut ui, "Auto")
+    let disable = gui.button(&mut ui, "Disabled")
+    gui.with_disabled(&mut ui, true)
+    let level = gui.slider(&mut ui, "Gain", 0.0, 20.0)
+    gui.arrange(&mut ui)
+    access(&mut ui, toggle, win.AccessAction.Press)
+    access(&mut ui, disable, win.AccessAction.Press)
+    access(&mut ui, level, win.AccessAction.SetNumber(11.0))
+    access(&mut ui, level, win.AccessAction.SetNumber(21.0))
+    gui.interact(&mut ui)
+    assert(gui.checked(&ui, toggle) && gui.changed(&ui, toggle))
+    assert(!gui.clicked(&ui, disable) && gui.value(&ui, level) == 11.0)
+    access(&mut ui, toggle, win.AccessAction.Press)
+    gui.open_popup(&mut ui, 89)
+    gui.frame(&mut ui, &f, 600.0, 500.0, 1.0)
+    assert(gui.checkbox(&mut ui, "Auto") == toggle)
+    assert(gui.modal_begin(&mut ui, 89, "Dialog"))
+    let ok = gui.button(&mut ui, "OK")
+    gui.modal_end(&mut ui)
+    gui.arrange(&mut ui)
+    access(&mut ui, ok, win.AccessAction.Press)
+    gui.interact(&mut ui)
+    assert(gui.checked(&ui, toggle) && !gui.clicked(&ui, toggle))
+    assert(gui.clicked(&ui, ok))
+}
+
+#[test]
+fn accessibility_unicode_selection_and_atomic_edits() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 600.0, 300.0, 1.0)
+    let field = gui.text_input(&mut ui, "Text")
+    let initial = "A😀Z"
+    gui.set_text(&mut ui, field, initial)
+    gui.arrange(&mut ui)
+    assert(win.access_units(initial, true) == 4 && win.access_units(initial, false) == 3)
+    assert(win.access_byte(initial, 2, true).is_none() && win.access_byte(initial, 3, true).unwrap() == 5)
+    assert(win.access_byte(initial, 2, false).unwrap() == 5 && win.access_byte(initial, 4, false).is_none())
+    access(&mut ui, field, win.AccessAction.Select { start: 1, end: 5 })
+    gui.interact(&mut ui)
+    var items: [win.Accessible; >..] = []
+    gui.accessibility_snapshot(&ui, &mut items)
+    let a = items[0]
+    assert(a.anchor == 1 && a.caret == 5 && a.focused)
+    var q = win.queue()
+    let full: [u8; win.ACCESS_EDIT_MAX] = [b'x'; win.ACCESS_EDIT_MAX]
+    assert(!win.access_replace(&mut q, &a, initial, 1, 5, &full))
+    assert(!win.access_replace(&mut q, &a, initial, 2, 5, "invalid"))
+    assert(!win.access_replace(&mut q, &a, initial, 1, 5, "one\ntwo"))
+    let changed = "1234567890123456789012345678901😀!"
+    assert(win.access_replace(&mut q, &a, initial, 1, 5, changed))
+    assert(win.pending(&q) == 3)
+    while let Some(e) = win.pop(&mut q) { gui.feed(&mut ui, e) }
+    gui.interact(&mut ui)
+    assert(str.eq(gui.text(&ui, field), "A1234567890123456789012345678901😀!Z"))
+    assert(gui.changed(&ui, field))
+    access(&mut ui, field, win.AccessAction.Replace { start: 0, end: 3, len: 1 })
+    gui.interact(&mut ui)
+    assert(str.eq(gui.text(&ui, field), "A1234567890123456789012345678901😀!Z"))
+    for _ in 0..win.QUEUE_MAX - 1 { win.push(&mut q, win.Event.Close) }
+    assert(!win.access_replace(&mut q, &a, initial, 1, 5, "x"))
+    assert(win.pending(&q) == win.QUEUE_MAX - 1 && q.dropped == 0)
+}
+
+#[test]
+fn accessibility_editor_uses_document_undo_and_rejects_partial_overwrite() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var doc: [u8; >..<] = []
+    doc.extend("one\ntwo")
+    var st = gui.editor_state_of(&doc)
+    gui.frame(&mut ui, &f, 600.0, 300.0, 1.0)
+    let id = gui.editor(&mut ui, &mut doc, &mut st, &gui.editor_opts())
+    gui.arrange(&mut ui)
+    gui.interact_begin(&mut ui)
+    gui.editor_input(&mut ui, id, &mut doc, &mut st)
+    gui.interact_end(&mut ui)
+    var items: [win.Accessible; >..] = []
+    gui.accessibility_snapshot(&ui, &mut items)
+    assert(items[0].editable && items[0].value_len == 7)
+    var q = win.queue()
+    assert(win.access_replace(&mut q, &items[0], &doc, 4, 7, "three"))
+    while let Some(e) = win.pop(&mut q) { gui.feed(&mut ui, e) }
+    gui.interact_begin(&mut ui)
+    gui.editor_input(&mut ui, id, &mut doc, &mut st)
+    gui.interact_end(&mut ui)
+    assert(str.eq(&doc, "one\nthree") && gui.changed(&ui, id))
+    gui.feed(&mut ui, win.Event.KeyDown { key: win.Key.Z, mods: win.Mods { cmd: true, ..win.NO_MODS }, repeat: false })
+    gui.interact_begin(&mut ui)
+    gui.editor_input(&mut ui, id, &mut doc, &mut st)
+    gui.interact_end(&mut ui)
+    assert(str.eq(&doc, "one\ntwo"))
+    for _ in 0..1024 { doc.push(b'x') }
+    gui.editor_reset(&mut st, &doc)
+    gui.interact_begin(&mut ui)
+    gui.editor_input(&mut ui, id, &mut doc, &mut st)
+    gui.interact_end(&mut ui)
+    var partial: [win.Accessible; >..] = []
+    gui.accessibility_snapshot(&ui, &mut partial)
+    assert(!partial[0].editable && partial[0].value_len == win.ACCESS_EDIT_MAX)
+    assert(!win.access_replace(&mut q, &partial[0], &doc, 0, partial[0].value_len, ""))
+}
+
+#[test]
+fn accessibility_revalidates_editor_when_a_modal_opens() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var doc: [u8; >..<] = []
+    doc.extend("source")
+    var st = gui.editor_state_of(&doc)
+    gui.frame(&mut ui, &f, 600.0, 300.0, 1.0)
+    let id = gui.editor(&mut ui, &mut doc, &mut st, &gui.editor_opts())
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, id)
+    gui.interact_begin(&mut ui)
+    gui.editor_input(&mut ui, id, &mut doc, &mut st)
+    gui.interact_end(&mut ui)
+    var items: [win.Accessible; >..] = []
+    gui.accessibility_snapshot(&ui, &mut items)
+    var q = win.queue()
+    assert(win.access_replace(&mut q, &items[0], &doc, 0, doc.len(), "stale"))
+    while let Some(e) = win.pop(&mut q) { gui.feed(&mut ui, e) }
+    gui.open_popup(&mut ui, 31)
+    gui.frame(&mut ui, &f, 600.0, 300.0, 1.0)
+    assert(gui.editor(&mut ui, &mut doc, &mut st, &gui.editor_opts()) == id)
+    assert(gui.modal_begin(&mut ui, 31, "Confirm"))
+    let _ = gui.button(&mut ui, "OK")
+    gui.modal_end(&mut ui)
+    gui.arrange(&mut ui)
+    gui.interact_begin(&mut ui)
+    gui.editor_input(&mut ui, id, &mut doc, &mut st)
+    gui.interact_end(&mut ui)
+    assert(str.eq(&doc, "source"))
+}
+
+#[test]
+fn keyboard_press_updates_the_announced_state_and_respects_focus() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 600.0, 300.0, 1.0)
+    let dark = gui.checkbox(&mut ui, "Dark")
+    let add = gui.button(&mut ui, "Add")
+    let disabled = gui.button(&mut ui, "Inactive")
+    gui.with_disabled(&mut ui, true)
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, dark)
+    test.key(&mut ui, win.Key.Space)
+    var items: [win.Accessible; >..] = []
+    gui.accessibility_snapshot(&ui, &mut items)
+    assert(items[0].checked && items[0].focused && gui.clicked(&ui, dark))
+    test.key_with(&mut ui, win.Key.Space, test.cmd())
+    assert(gui.checked(&ui, dark) && !gui.clicked(&ui, dark))
+    gui.feed(&mut ui, win.Event.KeyDown { key: win.Key.Space, mods: win.NO_MODS, repeat: true })
+    gui.interact(&mut ui)
+    assert(gui.checked(&ui, dark) && !gui.clicked(&ui, dark))
+    test.key(&mut ui, win.Key.Tab)
+    test.key(&mut ui, win.Key.Return)
+    assert(gui.clicked(&ui, add))
+    gui.set_focus(&mut ui, disabled)
+    test.key(&mut ui, win.Key.Space)
+    assert(!gui.clicked(&ui, disabled))
 }

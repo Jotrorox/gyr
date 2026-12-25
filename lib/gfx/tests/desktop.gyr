@@ -1,0 +1,195 @@
+// Desktop text regression cases. Build all fonts locally, including
+// the private font directory, to avoid depending on installed families.
+use gfx.colorfont
+use gfx.font
+use gfx.layout
+use gfx.mono
+use gfx.shape
+use gfx.sysfont
+use gfx.testfont
+use os.dir
+use os.file
+use os.mmap
+use os.temp
+use std.bytes
+use std.str
+
+#[test]
+fn private_directory_uses_coverage_and_collection_index() {
+    var root: [u8; >..] = []
+    temp.create_dir("gfx-fonts-", &mut root).unwrap()
+    var path: [u8; >..<] = []
+    path.extend(&root)
+    path.extend("/bad.ttf")
+    file.write_all(&path, "broken").unwrap()
+    // A usable cmap alone is insufficient. A system UI font can
+    // carry proprietary outlines that Gyr cannot render.
+    var unsupported: [u8; >..] = []
+    testfont.ttf(&mut unsupported)
+    let glyf = str.find_str(&unsupported, "glyf").unwrap()
+    bytes.set_u32be(&mut unsupported, glyf, 0x6876676C)
+    path.clear()
+    path.extend(&root)
+    path.extend("/hidden.ttf")
+    file.write_all(&path, &unsupported).unwrap()
+    assert(sysfont.discover_in(&root, sysfont.Request.Character(65)).is_none())
+    // Two fonts cover 中. The second also covers 你. Its broader
+    // coverage must win even though its filename sorts later.
+    for name in ["/minimal.ttf", "/wider.ttf"] {
+        var han: [u8; >..] = []
+        testfont.shaping(&mut han, true)
+        group(&mut han, 11, 0x4E2D)
+        group(&mut han, 12, if str.eq(name, "/wider.ttf") { 0x4F60 } else { 0x4E2E })
+        path.clear()
+        path.extend(&root)
+        path.extend(name)
+        file.write_all(&path, &han).unwrap()
+    }
+    let chinese = sysfont.discover_in(&root, sysfont.Request.Character(0x4E2D)).unwrap()
+    assert(str.eq(&chinese.path, &path))
+    var ttc: [u8; >..] = []
+    testfont.ttc(&mut ttc)
+    for name in ["/z.ttc", "/a.TTC"] {
+        path.clear()
+        path.extend(&root)
+        path.extend(name)
+        file.write_all(&path, &ttc).unwrap()
+    }
+    let choice = sysfont.discover_in(&root, sysfont.Request.Character(0x3007)).unwrap()
+    assert(str.eq(&choice.path, &path) && choice.index == 1)
+    assert(sysfont.discover_in(&root, sysfont.Request.ColorEmoji).is_none())
+    var storage: [u8; >..] = []
+    let f = sysfont.load(&choice, &mut storage).unwrap()
+    assert(font.glyph(&f, 0x3007) == 4 && storage.len() == ttc.len())
+    let handle = file.open(&path).unwrap()
+    let map = mmap.map(&handle).unwrap()
+    file.close(handle).unwrap()
+    var copy: [u8; >..] = []
+    let second = font.mapped_face(mmap.bytes(&map), 1, &mut copy).unwrap()
+    assert(font.glyph(&second, 0x3007) == 4 && copy.len() < ttc.len())
+    var o = font.outline_new()
+    font.outline(&second, 4, &mut o).unwrap()
+    assert(o.verbs.len() > 0)
+    mmap.unmap(map).unwrap()
+    dir.remove_all(&root).unwrap()
+    assert(sysfont.load(&choice, &mut storage).is_none())
+}
+
+#[test]
+fn fallback_graphemes_preserve_marks_and_presentation() {
+    var raw: [u8; >..] = []
+    testfont.shaping(&mut raw, true)
+    group(&mut raw, 12, 0x1F600)
+    let primary = font.parse(&raw, 0).unwrap()
+    var extra: [u8; >..] = []
+    testfont.shaping(&mut extra, true)
+    group(&mut extra, 8, 0x301)
+    group(&mut extra, 11, 0x20E3)
+    group(&mut extra, 12, 0x1F600)
+    var emoji = font.parse(&extra, 0).unwrap()
+    emoji.color = true
+    let cascade = [emoji]
+    var fallback = primary
+    fallback.cascade = Some(&cascade)
+
+    var run: [shape.Glyph; >..] = []
+    let text = "AA\u{301}1\u{20E3}😀😀\u{FE0E}A\u{FE0F}"
+    let _ = shape.line(&primary, &fallback, 10.0, text, shape.Dir.Ltr, &mut run)
+    assert(run.len() == 8)
+    assert(run[0].face == 0 && run[1].face == 2 && run[2].face == 2)
+    assert(run[3].face == 2 && run[4].face == 2)
+    assert(run[5].face == 2 && run[6].face == 0 && run[7].face == 2)
+    assert(run[7].end as usize == text.len())
+    assert(layout.face_glyph(&primary, &fallback, 0x1F600) == (2, 16))
+    let grid = mono.metrics(&primary, 10.0, 4)
+    var walk = mono.walk()
+    let cell = mono.next(&grid, &primary, &fallback, "😀", &mut walk).unwrap()
+    assert(cell.face == 2 && cell.cells == 2)
+    assert(layout.face_glyph(&primary, &emoji, 0x1F600) == (1, 16))
+}
+
+#[test]
+fn script_fonts_precede_the_broad_fallback() {
+    var raw: [u8; >..] = []
+    testfont.ttf(&mut raw)
+    let primary = font.parse(&raw, 0).unwrap()
+    var other: [u8; >..] = []
+    testfont.shaping(&mut other, true)
+    var fallback = font.parse(&other, 0).unwrap()
+    var another: [u8; >..] = []
+    testfont.shaping(&mut another, true)
+    group(&mut another, 8, 0x301)
+    let scripts = [font.parse(&another, 0).unwrap()]
+    fallback.cascade = Some(&scripts)
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&primary, &fallback, 10.0, "ب", shape.Dir.Auto, &mut run)
+    let _ = shape.line(&primary, &fallback, 10.0, "א", shape.Dir.Auto, &mut run)
+    assert(run.len() == 2 && run[0].face == 2 && run[1].face == 1)
+    assert(layout.face_glyph(&primary, &fallback, 0x628) == (2, 12))
+    assert(layout.face_glyph(&primary, &fallback, 0x5D0) == (1, 10))
+}
+
+#[test]
+fn unmatched_joiners_draw_no_missing_glyph() {
+    var raw: [u8; >..] = []
+    testfont.ttf(&mut raw)
+    let f = font.parse(&raw, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let w = shape.line(&f, &f, 10.0, "A\u{200D}H\u{200C}", shape.Dir.Ltr, &mut run)
+    assert(w == 12.0 && run.len() == 2 && run[1].x == 6.0)
+}
+
+#[test]
+fn gpos_mark_placement_keeps_pen_and_caret_separate() {
+    var raw: [u8; >..] = []
+    testfont.ttf(&mut raw)
+    let r = str.find_str(&raw, "OS/2").unwrap()
+    let at = raw.len()
+    // latn/mark. Anchor acute on A at (300,700) minus (100,50).
+    words16(&mut raw, &[
+        1, 0, 10, 30, 44, 1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, 1, 0,
+        1, 0x6D61, 0x726B, 8, 0, 1, 0, 1, 4, 4, 0, 1, 8,
+        1, 12, 18, 1, 24, 36, 1, 1, 6, 1, 1, 5,
+        1, 0, 6, 1, 100, 50, 1, 4, 1, 300, 700,
+    ])
+    bytes.set_u32be(&mut raw, r, 0x47504F53)
+    bytes.set_u32be(&mut raw, r + 8, at as u32)
+    bytes.set_u32be(&mut raw, r + 12, (raw.len() - at) as u32)
+    let f = font.parse(&raw, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let s = "A´H"
+    let width = shape.line(&f, &f, 10.0, s, shape.Dir.Auto, &mut run)
+    assert(width == 12.0 && layout.measure_text(&f, 10.0, s) == width)
+    assert(run.len() == 3 && run[1].adv == 0.0 && run[1].x == 6.0)
+    assert(run[1].dx == -4.0 && run[1].dy == -6.5)
+    assert(shape.caret_x(&run, s, 1) == 6.0 && run[2].x == 6.0)
+    // PDF reports invalid positioning. Screen text still has the
+    // unpositioned glyphs, and appending a line preserves earlier ones.
+    bytes.set_u16be(&mut raw, at + 54, 65535)
+    let bad = font.parse(&raw, 0).unwrap()
+    let none: [u16; ..1] = []
+    assert(shape.line_checked(&[&bad], 10.0, s, shape.Dir.Auto, &mut run, &none).is_err())
+    assert(run.len() == 3)
+    assert(shape.line(&bad, &bad, 10.0, s, shape.Dir.Auto, &mut run) == 18.0)
+    assert(run.len() == 6 && run[4].dx == 0.0)
+}
+
+#[test]
+fn screen_colr_graph_preserves_palette_and_opacity() {
+    var raw: [u8; >..] = []
+    testfont.ttf(&mut raw)
+    let r = str.find_str(&raw, "kern").unwrap()
+    let at = raw.len()
+    // COLR v1. A paints H in the caller's foreground at half opacity.
+    words16(&mut raw, &[1, 0, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 5, 0, 10, 0x0A00, 6, 2])
+    raw.extend(b"\x02\xFF\xFF\x20\0")
+    bytes.set_u32be(&mut raw, r, 0x434F4C52)
+    bytes.set_u32be(&mut raw, r + 8, at as u32)
+    bytes.set_u32be(&mut raw, r + 12, (raw.len() - at) as u32)
+    let f = font.parse(&raw, 0).unwrap()
+    assert(f.color && !f.bitmap)
+    var rgba: [u8; >..] = []
+    let bm = colorfont.paint_v1(&f, 5, &mut rgba, [0, 192, 255], 20).unwrap().unwrap()
+    assert(bm.width == 8 && bm.height == 14 && rgba.len() == 8 * 14 * 4)
+    assert(rgba[0] == 0 && rgba[1] == 192 && rgba[2] == 255 && rgba[3] == 128)
+}

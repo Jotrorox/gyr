@@ -1053,7 +1053,10 @@ static void toml_cfg_str_list(struct toml *t, const char *table, const char *key
 		uint32_t a = t->i;
 		if (toml_string(t, elem, sizeof elem) != 0)
 			return;
-		if (*count >= max) {
+		if (memchr(t->s + a, 0, t->i - a)) {
+			error_at(tspan(t, a, t->i), "NUL in [%s] %s entry", table, key);
+			t->errors++;
+		} else if (*count >= max) {
 			error_at(tspan(t, a, t->i), "[%s] %s has more than %u entries",
 				 table, key, max);
 			t->errors++;
@@ -1068,6 +1071,10 @@ static void toml_cfg_str_list(struct toml *t, const char *table, const char *key
 		skip_ws(t, 1);
 		if (t->i < t->len && t->s[t->i] == ',')
 			t->i++;
+		else if (t->i < t->len && t->s[t->i] == '"') {
+			error_at(tspan(t, t->i, t->i + 1), "missing comma in [%s] %s", table, key);
+			t->errors++;
+		}
 	}
 }
 
@@ -1976,6 +1983,60 @@ static void toml_security_key(struct toml *t, struct ct_project *pr)
 	toml_eol(t, "security");
 }
 
+static void toml_app_key(struct toml *t, struct desktop_app *app, unsigned *seen)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "app") != 0)
+		return;
+	struct {
+		const char *key;
+		char *value;
+		size_t cap;
+		uint32_t *count;
+	} fields[] = {
+		{"name", app->name, sizeof app->name, NULL},
+		{"identifier", app->id, sizeof app->id, NULL},
+		{"version", app->version, sizeof app->version, NULL},
+		{"icon", app->icon, sizeof app->icon, NULL},
+		{"extensions", app->extensions[0], sizeof app->extensions[0], &app->nextensions},
+		{"schemes", app->schemes[0], sizeof app->schemes[0], &app->nschemes},
+	};
+	for (unsigned i = 0; i < sizeof fields / sizeof *fields; i++) {
+		if (strcmp(key, fields[i].key))
+			continue;
+		if (*seen & (1u << i)) {
+			error_at(tspan(t, ka, kb), "duplicate [app] key '%s'", key);
+			t->errors++;
+			skip_line(t);
+			return;
+		}
+		*seen |= 1u << i;
+		if (fields[i].count) {
+			toml_cfg_str_list(t, "app", key, fields[i].value, fields[i].cap,
+					  APP_ASSOC_MAX, fields[i].count);
+			return;
+		}
+		/* Read one extra byte so even a truncated TOML string fails the limit check. */
+		char v[APP_ICON_PATH_MAX + 2];
+		uint32_t start = t->i;
+		if (toml_str_value(t, v, sizeof v, "app", key, "a string") != 0)
+			return;
+		size_t n = strlen(v);
+		if (!n || n >= fields[i].cap || memchr(t->s + start, 0, t->i - start)) {
+			error_at(tspan(t, start, t->i), "[app] %s needs 1 to %zu bytes", key, fields[i].cap - 1);
+			t->errors++;
+		} else {
+			memcpy(fields[i].value, v, n + 1);
+		}
+		toml_eol(t, "app");
+		return;
+	}
+	error_at(tspan(t, ka, kb), "unknown key '%s' in [app]", key);
+	t->errors++;
+	skip_line(t);
+}
+
 static int toml_load(struct ct_project *pr, const char *path)
 {
 	int file = diag_load_file(path);
@@ -1983,6 +2044,8 @@ static int toml_load(struct ct_project *pr, const char *path)
 		return -1;
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
+	int in_app = 0;
+	unsigned app_seen = 0;
 	int in_comptime = 0, in_build = 0, in_target = 0, in_flash = 0, in_memory = 0, in_std = 0;
 	int in_security = 0, in_run = 0, in_threads = 0, in_cpu = 0, in_bench = 0, in_shader = 0;
 	uint32_t in_core = 0;
@@ -2000,6 +2063,17 @@ static int toml_load(struct ct_project *pr, const char *path)
 				b--;
 			while (a < b && (t.s[a] == ' ' || t.s[a] == '\t'))
 				a++;
+			in_app = b - a == 3 && !strncmp(t.s + a, "app", 3);
+			if (in_app) {
+				if (pr->cfg.app.table.end || t.i == t.len || t.s[t.i] != ']') {
+					error_at(tspan(&t, a, b), "duplicate or incomplete [app] table");
+					t.errors++;
+				} else {
+					t.i++;
+					toml_eol(&t, "app");
+				}
+				pr->cfg.app.table = tspan(&t, a, b);
+			}
 			in_comptime = b - a == 8 && !strncmp(t.s + a, "comptime", 8);
 			in_build = b - a == 5 && !strncmp(t.s + a, "build", 5);
 			in_target = b - a == 6 && !strncmp(t.s + a, "target", 6);
@@ -2038,6 +2112,10 @@ static int toml_load(struct ct_project *pr, const char *path)
 				t.errors++;
 			}
 			skip_line(&t);
+			continue;
+		}
+		if (in_app) {
+			toml_app_key(&t, &pr->cfg.app, &app_seen);
 			continue;
 		}
 		if (in_build) {
@@ -2122,6 +2200,8 @@ static int toml_load(struct ct_project *pr, const char *path)
 			skip_line(&t);
 		}
 	}
+	if (!t.errors && pr->cfg.app.table.end)
+		return desktop_validate(&pr->cfg.app);
 	return t.errors ? -1 : 0;
 }
 

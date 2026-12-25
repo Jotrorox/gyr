@@ -1,0 +1,44 @@
+// Ask fontconfig for the desktop's configured aliases, replacements
+// and collection indices. No shell, fontconfig library or daemon is
+// required. Minimal installations can use the directory walker alone.
+use os.process
+use std.str
+
+fn native(request: Request) -> Option<Match> {
+    var pattern: [u8; >..] = []
+    match request {
+        Request.Text => pattern.extend("sans-serif"),
+        Request.Mono => pattern.extend("monospace"),
+        Request.ColorEmoji => pattern.extend("emoji:color=true:charset=1f600"),
+        Request.Character(cp) => {
+            if cp > 0x10FFFF { return None }
+            pattern.extend("sans-serif:charset=")
+            str.push_hex(&mut pattern, cp, 6)
+        }
+    }
+    var cmd = process.command("fc-match")
+    process.arg(&mut cmd, "--format=%{index}\\n%{file}")
+    process.arg(&mut cmd, &pattern)
+    var output: [u8; >..] = []
+    let status = match process.output(&mut cmd, &mut output) {
+        Ok(s) => s,
+        Err(_) => return None,
+    }
+    if !process.success(&status) { return None }
+    let (number, path) = match str.split_once(&output, 10) {
+        Some(parts) => parts,
+        None => return None,
+    }
+    // The high bits identify a variable-font named instance.
+    let index = str.parse_u32(number).unwrap_or(0) & 0xFFFF
+    candidate(path, request, Some(index))
+}
+
+pub fn discover(request: Request) -> Option<Match> {
+    if let Some(m) = native(request) { return Some(m) }
+    if let Some(m) = under("XDG_DATA_HOME", "/fonts", request) { return Some(m) }
+    if let Some(m) = under("HOME", "/.local/share/fonts", request) { return Some(m) }
+    if let Some(m) = under("HOME", "/.fonts", request) { return Some(m) }
+    if let Some(m) = discover_in("/usr/local/share/fonts", request) { return Some(m) }
+    discover_in("/usr/share/fonts", request)
+}

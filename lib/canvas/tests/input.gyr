@@ -159,3 +159,14 @@ fn long_text_keeps_the_newest() {
     assert(input.text(&i).len() == 64)
     assert(input.text(&i)[63] == b'5')
 }
+
+#[test]
+fn desktop_events_reach_the_application_without_changing_the_keys() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.AppearanceChanged)
+    input.feed(&mut i, Event.Launch)
+    match input.next_event(&mut i) { Some(Event.AppearanceChanged) => {}, _ => assert(false) }
+    match input.next_event(&mut i) { Some(Event.Launch) => {}, _ => assert(false) }
+    assert(!i.closed && i.keys.text_len == 0)
+}

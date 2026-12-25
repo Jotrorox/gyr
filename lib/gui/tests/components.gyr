@@ -1,0 +1,231 @@
+use gui.live
+use gui
+use gui.desktop
+use gui.test
+use gui.layout
+use gui.theme
+use gfx.font
+use gfx.testfont
+use str
+use time
+use win
+use win.{Event, Key}
+
+#[test]
+fn desktop_actions_route_from_shortcuts_menu_context_and_palette() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    let actions = [
+        desktop.Action { label: "Save", hint: "Cmd+S", command: desktop.shortcut(1, Key.S, test.cmd()), enabled: false },
+        desktop.Action { label: "Reset", hint: "Cmd+R", command: desktop.shortcut(2, Key.R, test.cmd()), enabled: true },
+    ]
+    var bindings = desktop.BINDINGS
+    gui.frame(&mut ui, &f, 600.0, 500.0, 1.0)
+    gui.feed(&mut ui, Event.KeyDown { key: Key.R, mods: test.cmd(), repeat: false })
+    assert(desktop.accelerators(&mut ui, &mut bindings, &actions).unwrap() == 2)
+    assert(ui.inp.ops_len == 0)
+    gui.feed(&mut ui, Event.Menu(1))
+    gui.feed(&mut ui, Event.Menu(2))
+    assert(desktop.accelerators(&mut ui, &mut bindings, &actions).unwrap() == 2)
+    assert(desktop.accelerators(&mut ui, &mut bindings, &actions).is_none())
+    gui.context_menu_open(&mut ui, 55, 20.0, 30.0)
+    assert(gui.context_menu_begin(&mut ui, 55, 0))
+    desktop.menu_items(&mut ui, &mut bindings, &actions)
+    gui.context_menu_end(&mut ui)
+    gui.arrange(&mut ui)
+    assert(test.click(&mut ui, "Reset") != 0)
+    assert(desktop.activated(&ui, &bindings).unwrap() == 2)
+
+    var p = desktop.PICKER
+    desktop.show_picker(&mut ui, &mut p, 80)
+    for k in 0..2 {
+        gui.frame(&mut ui, &f, 600.0, 500.0, 1.0)
+        if k == 1 { gui.feed(&mut ui, Event.KeyDown { key: Key.Return, mods: win.NO_MODS, repeat: false }) }
+        desktop.palette(&mut ui, &mut p, 80, &actions)
+        gui.arrange(&mut ui)
+        assert(test.find(&ui, "Save") == 0)
+        if k == 0 { test.type_text(&mut ui, "rEs") } else { test.answer(&mut ui) }
+        let choice = desktop.picked(&mut ui, &mut p, 80)
+        if k == 0 { assert(choice.is_none()) } else { assert(choice.unwrap() == 2) }
+    }
+    assert(!gui.is_open(&ui, 80))
+}
+
+#[test]
+fn desktop_search_keeps_source_index() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    let opts: [&[u8]; 3] = ["North", "South", "East"]
+    var pick = desktop.PICKER
+    for k in 0..3 {
+        gui.frame(&mut ui, &f, 500.0, 420.0, 1.0)
+        desktop.searchable(&mut ui, &mut pick, 87, "Region", &opts)
+        gui.arrange(&mut ui)
+        if k == 0 {
+            assert(test.click(&mut ui, "Region") != 0)
+        } else if k == 1 {
+            test.type_text(&mut ui, "AS")
+        } else {
+            assert(test.find(&ui, "North") == 0)
+            assert(test.click(&mut ui, "East") != 0)
+        }
+        let value = desktop.picked(&mut ui, &mut pick, 87)
+        if k < 2 { assert(value.is_none()) } else { assert(value.unwrap() == 2) }
+    }
+}
+
+#[test]
+fn desktop_calendar_and_numeric_bounds() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var date = time.Date { year: 2024, month: 1, day: 31 }
+    var c = desktop.calendar(date)
+    var value: f32 = 8.0
+    for k in 0..2 {
+        gui.frame(&mut ui, &f, 600.0, 500.0, 1.0)
+        let n = desktop.numeric(&mut ui, "Size", value, 0.0, 9.0, 2.0)
+        desktop.date_picker(&mut ui, &mut c, date)
+        gui.arrange(&mut ui)
+        if k == 0 {
+            assert(test.click(&mut ui, "+") != 0)
+            assert(desktop.numeric_update(&mut ui, &n, &mut value))
+            assert(value == 9.0)
+            assert(test.click(&mut ui, "›") != 0)
+            assert(!desktop.date_update(&mut ui, &mut c, &mut date))
+            assert(c.page.month == 2 && date.month == 1)
+        } else {
+            assert(test.find(&ui, "30") == 0 && test.click(&mut ui, "29") != 0)
+            assert(desktop.date_update(&mut ui, &mut c, &mut date))
+            assert(date.month == 2 && date.day == 29)
+            gui.set_focus(&mut ui, test.find_kind(&ui, layout.Kind.TextInput, "Size"))
+            test.key_with(&mut ui, Key.A, test.cmd())
+            test.type_text(&mut ui, "12")
+            assert(!desktop.numeric_update(&mut ui, &n, &mut value) && value == 9.0)
+            test.key_with(&mut ui, Key.A, test.cmd())
+            test.type_text(&mut ui, "2.5")
+            assert(desktop.numeric_update(&mut ui, &n, &mut value) && value == 2.5)
+        }
+    }
+}
+
+#[test]
+fn desktop_style_priority_motion_and_notice() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.reduce_motion(&mut ui, true)
+    var n = desktop.SILENT
+    gui.frame_dt(&mut ui, &f, 500.0, 400.0, 2.0, 0.1)
+    assert(gui.dt(&ui) > 0.0 && gui.tween(&mut ui, 33, 2.0, 0.2) == 2.0)
+    let id = gui.button(&mut ui, "Button")
+    let at = ui.tree.last_node as usize
+    assert(gui.set_appearance(&mut ui, layout.Kind.Button, id, gui.Appearance { radius: Some(5.0), ..gui.DEFAULT_APPEARANCE }))
+    assert(gui.set_appearance(&mut ui, layout.Kind.Button, 0, gui.Appearance { fill: Some(gui.Tone.Danger), radius: Some(2.0), ..gui.DEFAULT_APPEARANCE }))
+    assert(desktop.notify(&mut ui, &mut n, "Saved", gui.Tone.Success, 0.0))
+    desktop.notice(&mut ui, &mut n)
+    gui.arrange(&mut ui)
+    assert(ui.tree.nodes[at].radius == 10.0 && ui.tree.nodes[at].bg.r == theme.rgb(0xFF8891).r)
+    assert(test.click(&mut ui, "Dismiss") != 0)
+    desktop.notice_update(&mut ui, &mut n)
+    assert(!ui.animating)
+    gui.frame_dt(&mut ui, &f, 500.0, 400.0, 2.0, 0.1)
+    desktop.notice(&mut ui, &mut n)
+    assert(test.find(&ui, "Saved") == 0)
+    gui.feed(&mut ui, Event.AppearanceChanged)
+    assert(ui.inp.appearance_changed)
+    gui.arrange(&mut ui)
+    test.answer(&mut ui)
+    assert(!ui.inp.appearance_changed)
+}
+
+#[test]
+fn desktop_live_theme_rejects_bad_tokens_and_scales_once() {
+    var ui = gui.new()
+    let base = live.parse_theme("{\"light\":true,\"accent\":255,\"gap\":5,\"font_size\":18}").unwrap()
+    assert(base.bg_hex == theme.BASE_LIGHT.bg_hex && base.focus_hex == 255)
+    live.apply(&mut ui, &base, 2.0)
+    live.apply(&mut ui, &base, 3.0)
+    assert(ui.theme.gap == 15.0 && ui.theme.font_size == 54.0)
+    assert(live.parse_theme("{\"accent\":16777216}").is_none())
+    assert(live.parse_theme("{\"padding\":-1}").is_none())
+    assert(live.parse_theme("{\"row_height\":10}").is_none())
+    assert(live.parse_theme("{").is_none())
+    assert(live.parse_theme("{}").unwrap().gap == theme.BASE.gap)
+}
+
+#[test]
+fn desktop_script_trace_and_pin_follow_ids() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 600.0, 360.0, 1.0)
+    gui.set_trace(&mut ui, true)
+    gui.set_inspect(&mut ui, true)
+    gui.set_inspector_key(&mut ui, Some(Key.F12))
+    let check = gui.checkbox(&mut ui, "Enabled")
+    let _ = gui.text_input(&mut ui, "Name")
+    gui.arrange(&mut ui)
+    let steps = [
+        test.Step.Visible("Enabled"),
+        test.Step.Click("Enabled"),
+        test.Step.Checked { label: "Enabled", value: true },
+        test.Step.TypeInto { label: "Name", text: "private" },
+        test.Step.Focused("Name"),
+        test.Step.Text { label: "Name", value: "private" },
+    ]
+    assert(test.script(&mut ui, &steps).is_none())
+    assert(test.script(&mut ui, &[test.Step.Visible("Name"), test.Step.Click("Missing")]).unwrap() == 1)
+    gui.pin_inspector(&mut ui, check)
+    assert(ui.tree.nodes[gui.inspected(&ui)].id == check)
+    var out: [u8; >..] = []
+    let _ = gui.inspect_text(&ui, &mut out)
+    assert(str.contains(&out, "pin ") && str.contains(&out, "text  focus") && !str.contains(&out, "private"))
+    test.key_with(&mut ui, Key.F12, test.shift())
+    assert(gui.inspecting(&ui) && ui.tree.nodes[gui.inspected(&ui)].id != check)
+    gui.set_trace(&mut ui, false)
+    var quiet: [u8; >..] = []
+    let _ = gui.inspect_text(&ui, &mut quiet)
+    assert(!str.contains(&quiet, "text  focus"))
+}
+
+#[test]
+fn desktop_screenshot_diff_locates_failures() {
+    let a: [u8; 24] = [32; 24]
+    var b = a
+    b[0] = 34
+    b[11] = 0
+    b[12] = 255
+    let d = test.diff_rgba(&a, &b, 3, 2).unwrap()
+    assert(d.pixels == 2 && d.max_delta == 223)
+    assert(d.x == 0 && d.y == 0 && d.width == 3 && d.height == 2)
+    assert(test.diff_rgba(&a, &b, 3, 223).unwrap().pixels == 0)
+    assert(test.diff_rgba(&a, &b, 0, 0).is_none())
+    assert(test.diff_rgba(&a, &b, 4, 0).is_none())
+    assert(test.diff_rgba(&a, &b[0..23], 3, 0).is_none())
+}
+
+#[test]
+fn desktop_contrast_survives_scale_and_theme_changes() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    ui.high_contrast = true
+    gui.set_theme(&mut ui, gui.THEME_DARK)
+    assert(ui.theme.bg_hex == 0 && ui.theme.text_hex == 0xFFFFFF)
+    gui.frame(&mut ui, &f, 600.0, 360.0, 2.0)
+    assert(ui.theme.border_w == 4.0 && ui.theme.text_hex == 0xFFFFFF)
+    gui.set_theme(&mut ui, gui.THEME_LIGHT)
+    assert(ui.theme.text_hex == 0 && ui.theme.bg_hex == 0xFFFFFF)
+    live.apply(&mut ui, &theme.BASE, 2.0)
+    gui.frame(&mut ui, &f, 300.0, 180.0, 1.0)
+    assert(ui.theme.bg_hex == theme.BASE.bg_hex)
+}

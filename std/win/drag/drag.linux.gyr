@@ -1,0 +1,43 @@
+use hal.host
+
+// A single XChangeProperty request and bounded Wayland send buffer.
+pub const MAX_BYTES: usize = 131072
+
+extern "C" {
+    fn SDL_GetWindowProperties(win: usize) -> u32
+    fn SDL_GetNumberProperty(props: u32, name: usize, fallback: i64) -> i64
+    fn SDL_GetPointerProperty(props: u32, name: usize, fallback: usize) -> usize
+    fn SDL_SetPointerPropertyWithCleanup(props: u32, name: usize, value: usize, cb: fn(usize, usize), user: usize) -> bool
+    fn SDL_PumpEvents()
+    fn SDL_GetKeyboardState(count: &mut i32) -> usize
+    fn SDL_GetTicks() -> u64
+    fn SDL_Delay(ms: u32)
+}
+
+fn x_window(props: u32) -> u32 {
+    SDL_GetNumberProperty(props, host.addr("SDL.window.x11.window\0"), 0) as u32
+}
+
+fn wl_surface(props: u32) -> usize {
+    SDL_GetPointerProperty(props, host.addr("SDL.window.wayland.surface\0"), 0)
+}
+
+pub fn enable(win: usize) -> bool {
+    let props = SDL_GetWindowProperties(win)
+    if x_window(props) != 0 { return true }
+    let display = SDL_GetPointerProperty(props, host.addr("SDL.window.wayland.display\0"), 0)
+    if display == 0 || wl_surface(props) == 0 { return false }
+    let key = host.addr("gyr.wayland.drag\0")
+    if SDL_GetPointerProperty(props, key, 0) != 0 { return true }
+    if !wl_attach(display) { return false }
+    // SDL also invokes the cleanup routine if registration fails.
+    SDL_SetPointerPropertyWithCleanup(props, key, display, wl_detach, wl_surface(props))
+}
+
+pub fn start(win: usize, uris: &[u8]) -> bool {
+    if uris.len() == 0 || uris.len() > MAX_BYTES { return false }
+    let props = SDL_GetWindowProperties(win)
+    let x = x_window(props)
+    if x != 0 { return x_start(x, uris) }
+    wl_start(wl_surface(props), uris)
+}

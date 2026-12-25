@@ -390,7 +390,7 @@ to keep its page maps and undo records near 33 MiB per database.
 | Foreign-key fields per table, checks per table, UPSERT clauses per statement | 64 each |
 | Explicit indexes and sources per join | 64 each |
 | Materialized rows, result rows and intermediate join pairs | 131,072 each on Linux and macOS, 32,768 each on Windows |
-| Payload storage per store and per statement, including temporary values | 128 MiB on Linux and macOS, 16 MiB on Windows |
+| Payload storage per store and per statement, including temporary values | 128 MiB on Linux and macOS, 32 MiB on Windows |
 | Paged file | 16,777,216 pages on Linux and macOS, 1,048,576 on Windows (64 GiB and 4 GiB respectively at 4 KiB per page) |
 | Image file and serialized snapshot | 128 MiB, subject to the in-memory limits |
 | SQL tokens and parameter slots | 65,536 tokens and 32,766 slots per statement |

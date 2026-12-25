@@ -143,8 +143,13 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -o swift.zip https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/win64/chrome-headless-shell-win64.zip
           echo '7ad3b156ffc0c19e6cb6ecb2767c00b4d97496425d1792688e1a98bed58e8ccd  swift.zip' | sha256sum -c -
-          unzip -j swift.zip '*/vulkan-1.dll' '*/vk_swiftshader.dll' '*/vk_swiftshader_icd.json' -d swift
-          echo "GYR_GUI_SWIFTSHADER=$(cygpath -m "$PWD/swift")" >> "$GITHUB_ENV"
+          python - <<'PY'
+          from zipfile import ZipFile
+          with ZipFile("swift.zip") as archive:
+              for name in ("vulkan-1.dll", "vk_swiftshader.dll", "vk_swiftshader_icd.json"):
+                  archive.extract("chrome-headless-shell-win64/" + name, "swift")
+          PY
+          echo "GYR_GUI_SWIFTSHADER=$(cygpath -m "$PWD/swift/chrome-headless-shell-win64")" >> "$GITHUB_ENV"
       - run: OUT=build GYR_BUILT=1 ./test/run.sh
 
   fuzz:

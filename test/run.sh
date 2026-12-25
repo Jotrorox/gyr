@@ -745,27 +745,36 @@ fi
 # first, and refresh it from the parts' "run.sh: slowest" lines when a
 # part runs much longer than the others.
 first="golden 0
-rp2350:riscv 2500
-esp:wake 2500
-thumb_corpus 2000
-thumb_corpus:rp2350 1800
-rv_corpus:noa 1400
-gyr_test:std_rp2350 1400
-rp2350 1400
-rv_corpus:c3 1200
-gyr_test:std_rp2040 1000
-gyr_test:std 850
-hw:pico 700
-rv_corpus:e 650
-rv_corpus:full 650
-tls 650
-net 600
-ir_corpus 600
-host_corpus 600
-sim_corpus 500
-hw 400
-release 250
-wasm 200
+gyr_test:std_rp2350 4250
+rp2350:riscv 4000
+rv_corpus:c3 3500
+esp:wake 3200
+rp2350 3150
+gyr_test:std 3050
+thumb_corpus 2550
+thumb_corpus:rp2350 1650
+gyr_test:std_rp2040 1550
+rv_corpus:noa 1200
+ir_corpus 1200
+hw:pico 1100
+rv_corpus:e 1100
+tls 1050
+rv_corpus:full 1000
+sim_corpus 950
+gyr_test:std_nrf52840 800
+net 800
+host_corpus 700
+hw 700
+release 550
+drivers:ws2812 450
+net:host 400
+desktop 300
+flash:esp 300
+wasm 300
+wifi:http 250
+http:corpus_rp2350 200
+sqlite 200
+esp:lp 150
 fmt:decoder 100"
 i=1
 while [ "$i" -le "$njobs" ]; do

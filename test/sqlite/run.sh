@@ -200,7 +200,9 @@ if command -v sqlite3 >/dev/null 2>&1 && sqlite3 :memory: "SELECT 1 IS DISTINCT 
         cat rift.sql rift-queries.sql
         echo 'COMMIT;'
     } | sqlite3 -batch -bail -quote :memory: >reference
-    tr -d '\r' <reference >normalized
+    # SQLite CLI versions differ on the X prefix in quoted blob fields.
+    # Keep the payload and all other result types in the comparison.
+    tr -d '\r' <reference | sed -E "s/(^|,)X'([[:xdigit:]]*)'/\1x'\2'/g" >normalized
     diff -u normalized results
     sqlite3 -batch -bail instances.db "PRAGMA integrity_check; PRAGMA user_version;
         SELECT name,node,port,phase,explicitly_stopped,definition FROM instances ORDER BY name;

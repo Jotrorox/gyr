@@ -45,7 +45,9 @@ fn receive(fd: &host.Fd, d: &mut [u8], origin: &mut socket.SocketAddr) -> usize 
             n
         }
         Err(e) => {
-            assert(e.code == sys.EAGAIN || e.code == sys.EINTR)
+            // Like the listener, this UDP relay can outlive a peer.
+            // Winsock reports its closed port on the next receive.
+            assert(e.code == sys.EAGAIN || e.code == sys.EINTR || e.code == sys.ECONNRESET)
             0
         }
     }

@@ -1880,9 +1880,11 @@ static struct thumb_image *backend_thumb(const struct opts *o, struct program *p
 static void log_uart(struct program *p)
 {
 	struct fmt_table *t = p->logs;
-	if (!t)
-		return;
 	t->nuarts = p->nsoft_tx;
+	/* A program sending std.bytes frames directly has no log sites.
+	 * Keep its UART in the image record only when it is unambiguous. */
+	if (!t->n && !t->baud && !t->console[0] && p->nsoft_tx == 1)
+		t->baud = p->soft_tx[0].baud;
 	int found = -1, n = 0, typed = -1, nt = 0;
 	for (uint32_t i = 0; i < p->nsoft_tx; i++)
 		if (p->soft_tx[i].baud == t->baud) {
@@ -4974,10 +4976,7 @@ static struct sim *sim_build(const struct opts *o, const char *const *mts, int n
 				ck->status[i] = img->fns[i].kind == AVRF_VECTORS || !img->fns[i].size
 					? STS_NORETURN : si->p[i].status;
 			}
-			if (p.logs) {
-				log_uart(&p);
-				fmt_copy(logs, p.logs);
-			}
+			fmt_copy(logs, image_record(&p));
 			if (!o->regions) {
 				char *text = NULL;
 				size_t len = 0;
@@ -5094,37 +5093,22 @@ static uint64_t cycles_ns(uint64_t t, uint64_t hz)
 	return t / hz * 1000000000u + t % hz * 1000000000u / hz;
 }
 
-/* The deferred log the run sent (docs/fmt.md §6): the bytes of the log's
- * uart decoder through the table, each record at the simulator time its
- * first start bit fell. */
+/* UART and console streams share the monitor decoder. A record or frame
+ * gets the simulator time of its first byte. */
 static void print_log_bytes(const uint8_t *b, const uint64_t *t, uint32_t n, uint64_t hz,
-			    uint64_t now, const struct fmt_table *logs, FILE *out, const char *prefix,
-			    int frames)
+			    uint64_t now, const struct fmt_table *logs, FILE *out, int frames)
 {
 	struct fmt_decoder d;
-	fmt_decoder_init(&d, logs, out, prefix);
+	fmt_decoder_init(&d, logs, out, out == stdout ? "log       " : "");
 	if (frames)
 		fmt_decoder_frames(&d);
 	for (uint32_t i = 0; i < n; i++)
 		fmt_decoder_feed(&d, b[i], cycles_ns(t[i], hz));
 	fmt_decoder_finish(&d, cycles_ns(now, hz));
-}
-
-static void sim_print_log(struct sim *s, int u, const struct fmt_table *logs, FILE *out,
-			  const char *prefix)
-{
-	const uint8_t *b;
-	const uint64_t *t;
-	uint32_t n = sim_uart_bytes(s, u, &b, &t);
-	uint64_t hz = sim_clock(s);
-	struct fmt_decoder d;
-	fmt_decoder_init(&d, logs, out, prefix);
-	for (uint32_t i = 0; i < n; i++)
-		fmt_decoder_feed(&d, b[i], cycles_ns(t[i], hz));
-	fmt_decoder_finish(&d, cycles_ns(sim_time(s), hz));
 	if (out != stdout)
-		fprintf(out, "# %" PRIu64 " record%s, %" PRIu64 " byte%s dropped; end of the run\n",
-			d.records, d.records == 1 ? "" : "s", d.dropped, d.dropped == 1 ? "" : "s");
+		fprintf(out, "# %" PRIu64 " %s%s, %" PRIu64 " byte%s dropped; end of the run\n",
+			d.records, frames ? "frame" : "record", d.records == 1 ? "" : "s",
+			d.dropped, d.dropped == 1 ? "" : "s");
 }
 
 /* --capture FILE (docs/sim.md §9.7): the log's bytes as the simulator's
@@ -5137,36 +5121,20 @@ static void write_capture(const char *path, const uint8_t *b, uint32_t n)
 		error_plain("cannot write '%s'", path);
 }
 
-/* --log FILE (docs/sim.md §9.7): the decoded log in the monitor's format
- * (docs/flash.md §6), headed as simulator output: no board wrote it. */
-static void sim_write_log(struct sim *s, int u, const struct fmt_table *logs, const char *path,
-			  const char *image)
+/* --log FILE is the decoded stream. --capture FILE keeps the same bytes
+ * for replay through flash --dry-run --monitor. */
+static void sim_output_log(const struct opts *o, const char *image, const struct fmt_table *logs,
+			   int console, const uint8_t *b, const uint64_t *t, uint32_t n,
+			   uint64_t hz, uint64_t now)
 {
-	FILE *f = fopen(path, "w");
-	if (!f) {
-		error_plain("cannot write '%s'", path);
+	print_log_bytes(b, t, n, hz, now, logs, stdout, o->frames);
+	if (o->capture)
+		write_capture(o->capture, b, n);
+	if (!o->log)
 		return;
-	}
-	char t[32];
-	uint64_t hz = sim_clock(s), now = sim_time(s);
-	snprintf(t, sizeof t, "%" PRIu64 ".%06" PRIu64, now / hz, now % hz * 1000000u / hz);
-	fprintf(f, "# simulator output, not a board log: gyr sim %s, %s s simulated; the log UART "
-		"%s at %" PRIu32 " baud decoded as gyr flash --monitor does, times are the "
-		"simulator's (docs/targets.md)\n", image, t, logs->pin, logs->baud);
-	sim_print_log(s, u, logs, f, "");
-	if (fclose(f) != 0)
-		error_plain("cannot write '%s'", path);
-}
-
-/* --log FILE on a Cortex-M part: as sim_write_log, from the log UART's
- * bytes and their times. */
-static void cm_write_log(const uint8_t *b, const uint64_t *t, uint32_t n, uint64_t hz, uint64_t now,
-			 const struct fmt_table *logs, const char *path, const char *image, int console,
-			 int frames)
-{
-	FILE *f = fopen(path, "w");
+	FILE *f = fopen(o->log, "w");
 	if (!f) {
-		error_plain("cannot write '%s'", path);
+		error_plain("cannot write '%s'", o->log);
 		return;
 	}
 	char src[64];
@@ -5177,19 +5145,10 @@ static void cm_write_log(const uint8_t *b, const uint64_t *t, uint32_t n, uint64
 	fprintf(f, "# simulator output, not a board log: gyr sim %s, %" PRIu64 ".%06" PRIu64 " s "
 		"simulated; %s decoded as gyr flash --monitor%s does, "
 		"times are the simulator's (docs/targets.md)\n", image, now / hz,
-		now % hz * 1000000u / hz, src, frames ? " --frames" : "");
-	struct fmt_decoder d;
-	fmt_decoder_init(&d, logs, f, "");
-	if (frames)
-		fmt_decoder_frames(&d);
-	for (uint32_t i = 0; i < n; i++)
-		fmt_decoder_feed(&d, b[i], cycles_ns(t[i], hz));
-	fmt_decoder_finish(&d, cycles_ns(now, hz));
-	const char *what = frames ? "frame" : "record";
-	fprintf(f, "# %" PRIu64 " %s%s, %" PRIu64 " byte%s dropped; end of the run\n",
-		d.records, what, d.records == 1 ? "" : "s", d.dropped, d.dropped == 1 ? "" : "s");
+		now % hz * 1000000u / hz, src, o->frames ? " --frames" : "");
+	print_log_bytes(b, t, n, hz, now, logs, f, o->frames);
 	if (fclose(f) != 0)
-		error_plain("cannot write '%s'", path);
+		error_plain("cannot write '%s'", o->log);
 }
 
 /* gyr sim --machine FILE: the Cortex-M simulator (docs/sim_cm.md §9) on
@@ -5287,10 +5246,7 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 					ck->resident[i] = si->p[i].resident;
 				}
 			}
-			if (p.logs) {
-				log_uart(&p);
-				fmt_copy(logs, p.logs);
-			}
+			fmt_copy(logs, image_record(&p));
 			if (!o->regions) {
 				char *text = NULL;
 				size_t len = 0;
@@ -5459,10 +5415,9 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 		diag_summary();
 		return EXIT_USAGE;
 	}
-	if (o->bootloader || (o->log && !nmt) || (o->profile && !nmt)) {
-		error_plain("sim: --bootloader is the AVR simulator's, and on a Cortex-M part --log and "
-			    "--profile need the program's .gyr files (the log table, the names and the "
-			    "analysis)");
+	if (o->bootloader || (o->profile && !nmt)) {
+		error_plain("sim: --bootloader is the AVR simulator's, and on a Cortex-M part --profile "
+			    "needs the program's .gyr files (the names and the analysis)");
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -5562,11 +5517,11 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 			/* frames on the console, else on the log UART (docs/fmt.md §6.1) */
 			if (cms_find_periph(s, "usbjtag", 0))
 				log_u = -2;
-			else if (logs.pin[0])
-				log_u = cms_log_uart(s, logs.pin, logs.baud);
+			else
+				log_u = cms_frame_uart(s, logs.pin, sizeof logs.pin, &logs.baud);
 			if (log_u == -1) {
-				error_plain("sim --frames: the machine has no USB-Serial-JTAG console and the "
-					    "log table names no log UART to read frames from");
+				error_plain("sim --frames: no console or unambiguous UART; "
+					    "declare one 'uart PIN BAUD' in the simulation script");
 				rc = 1;
 			}
 		} else if (rc == 0 && logs.n) {
@@ -5632,13 +5587,8 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 				const uint8_t *lb;
 				const uint64_t *lt;
 				uint32_t ln = log_u >= 0 ? cms_uart_bytes(s, log_u, &lb, &lt) : cms_console_bytes(s, &lb, &lt);
-				print_log_bytes(lb, lt, ln, m.clock_hz, cms_time(s), &logs, stdout,
-						"log       ", o->frames);
-				if (o->log)
-					cm_write_log(lb, lt, ln, m.clock_hz, cms_time(s), &logs, o->log, mts[0],
-						     log_u == -2, o->frames);
-				if (o->capture)
-					write_capture(o->capture, lb, ln);
+				sim_output_log(o, image ? image : mts[0], &logs, log_u == -2, lb, lt, ln,
+					       m.clock_hz, cms_time(s));
 			} else if (o->log || o->capture) {
 				error_plain("sim: --log %s: the program has no log the simulator can decode",
 					    o->log ? o->log : o->capture);
@@ -5853,17 +5803,20 @@ int cmd_sim(const struct opts *o)
 			rc = sim_load(s, script, sim_load_script);
 		int log_u = -1;
 		if (rc == 0 && o->frames) {
-			error_plain("sim --frames: frames are decoded on the Cortex-M and RV32 machines' "
-				    "consoles and log UARTs, not yet on the AVR simulator");
-			rc = -1;
-		}
-		if (rc == 0 && logs.n) {
+			log_u = sim_frame_uart(s, logs.pin, sizeof logs.pin, &logs.baud);
+			if (log_u < 0) {
+				error_plain("sim --frames: no unambiguous UART; "
+					    "declare one 'uart PIN BAUD' in the simulation script");
+				rc = 1;
+			}
+		} else if (rc == 0 && logs.n) {
 			if (logs.pin[0])
 				log_u = sim_log_uart(s, logs.pin, logs.baud);
-			if (log_u < 0)
+			if (log_u < 0) {
 				warning_plain("the log table names %s, so the log is not decoded",
 					      !logs.baud ? "no log UART" : !logs.pin[0]
 					      ? "no pin for its log UART" : "a pin or baud the simulator cannot decode");
+			}
 		}
 		uint64_t until;
 		if (rc == 0 && o->until) {
@@ -5890,19 +5843,16 @@ int cmd_sim(const struct opts *o)
 			fflush(stdout);
 			sim_check(s);
 			sim_report(s, stdout);
-			if (log_u >= 0)
-				sim_print_log(s, log_u, &logs, stdout, "log       ");
-			if (log_u >= 0 && o->log)
-				sim_write_log(s, log_u, &logs, o->log, hex ? hex : mts[0]);
-			if (log_u >= 0 && o->capture) {
-				const uint8_t *cb;
-				const uint64_t *ct;
-				uint32_t cn = sim_uart_bytes(s, log_u, &cb, &ct);
-				write_capture(o->capture, cb, cn);
-			}
-			if (log_u < 0 && (o->log || o->capture))
+			if (log_u >= 0) {
+				const uint8_t *lb;
+				const uint64_t *lt;
+				uint32_t ln = sim_uart_bytes(s, log_u, &lb, &lt);
+				sim_output_log(o, hex ? hex : mts[0], &logs, 0, lb, lt, ln,
+					       sim_clock(s), sim_time(s));
+			} else if (o->log || o->capture) {
 				error_plain("sim: --log '%s': the program sends no log the simulator can decode",
 					    o->log ? o->log : o->capture);
+			}
 			if (ck.syms) {
 				uint16_t low = sim_lowest_sp(s);
 				sim_check_analysis(s, avr_profile, low == 0xFFFF || low >= ck.stack_top ? 0

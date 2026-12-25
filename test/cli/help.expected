@@ -156,9 +156,10 @@ options:
                   bound (worst + XIP miss cost) with the cache's misses
   --bootloader B  sim: none (start the image from reset) or micronucleus
                   (behind the bootloader's model; default: the image's)
-  --log FILE      sim: write the decoded log as flash --monitor prints it
-  --frames        sim, flash --monitor: the console carries std.bytes frames
-                  (COBS, CRC-8), decoded one line each instead of records
+  --log FILE      sim: save decoded monitor output
+  --capture FILE  sim: save raw UART or console bytes
+  --frames        sim, flash --monitor: decode std.bytes frames (COBS, CRC-8)
+                  from the console or UART
   --machine FILE  sim: run the Cortex-M simulator on this machine record
   --strict-timing an ISR over its cycle budget is an error, not a warning
   --strict-events a wait the two-waiters check cannot follow is an error

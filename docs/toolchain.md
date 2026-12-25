@@ -376,7 +376,7 @@ bound is the minimum. More runs give the test more power.
 
 | Command | Action |
 |---|---|
-| `gyr sim PROG [SCRIPT.sim]` | Runs a `.gyr`, `.hex`, `.bin`, or `.uf2` program on the built-in AVR, Cortex-M, or RV32 simulator. Supports `--until TIME`, `--vcd FILE` for waveform dumps, `--trace`, `--disasm`, `--profile`, `--xip`, `--log FILE`, `--frames`, `--net fd:N\|tap:NAME`, `--gdb PORT`, and `--machine FILE`. |
+| `gyr sim PROG [SCRIPT.sim]` | Runs a `.gyr`, `.hex`, `.bin`, or `.uf2` program on the built-in AVR, Cortex-M, or RV32 simulator. Supports `--until TIME`, `--vcd FILE` for waveform dumps, `--trace`, `--disasm`, `--profile`, `--xip`, `--log FILE`, [`--frames` and `--capture FILE`](targets.md#decoding-serial-frames), `--net fd:N\|tap:NAME`, `--gdb PORT`, and `--machine FILE`. |
 | `gyr flash PROG [--programmer P]` | Programs a connected board via `stk500v1`, `micronucleus`, `uf2`, `cmsis-dap`, or `esp`. Supports `--port PATH`, `--drive PATH`, `--probe PATH`, `--dry-run`, `--secure`, and `--monitor` to decode deferred logs or COBS frames after flashing. |
 | `gyr debug PROG` | Wraps GDB or LLDB with awareness of Gyr registers, ISRs, and tasks. Supports `--connect HOST:PORT`, `--sim`, `--probe PATH`, `--dump`, `--decode REG=VAL`, and `--regs gdb\|lldb`. |
 | `gyr sign FILE` | Applies and verifies an ad hoc code signature on a macOS Mach-O executable (`gyr build` signs automatically). |

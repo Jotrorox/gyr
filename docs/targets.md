@@ -88,6 +88,22 @@ Select a host shader engine with `--shader-engine msl|spirv|cpu_lanes` or `[shad
 
 Simulator scripts (`.sim` files) drive pins, I2C devices, UART traffic, and WS2812 frame decoding, and assert outputs and cycle counts. Pass `--vcd FILE` to write pin timelines for GTKWave or PulseView, `--profile` to check runtime cycles against `gyr timing` and `gyr stack`, or `--gdb PORT` to attach GDB.
 
+### Decoding serial frames
+
+`gyr sim --frames` decodes the COBS and CRC-8 frames sent by `std.bytes.frame` on AVR, Cortex-M and RV32. It reads the USB-Serial-JTAG console when present, then falls back to the UART in the image's `.fmt` record. For a program without log calls, the compiler records the pin and baud when it finds exactly one UART transmitter. The flash monitor also uses this baud unless you pass `--baud`.
+
+If the image has no UART pin, declare one decoder in the `.sim` script, for example `uart PB2 9600`. This also works for a raw image without a `.fmt` file. With multiple scripted UARTs and no pin in the image, the simulator reports an error.
+
+Run the ATtiny85 sample for two complete frames and replay the captured bytes through the monitor.
+
+```sh
+gyr build --target attiny85 test/fmt/frames.gyr -o samples.hex
+gyr sim --target attiny85 --until 38ms --frames --log samples.log --capture samples.raw samples.hex
+gyr flash --dry-run --monitor --frames --port samples.raw samples.fmt
+```
+
+`--log` saves decoded lines with simulator timestamps. `--capture` saves only the bytes, so replay derives timestamps from the baud and omits pauses between writes.
+
 ## Hardware flashing and debugging
 
 ### Flashing

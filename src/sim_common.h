@@ -264,6 +264,9 @@ void simc_uart_pin(struct simc_script *sc, int pin, uint64_t t, int level);
 void simc_uart_finish(struct simc_script *sc, uint64_t now);
 /* The deferred log's decoder (docs/fmt.md §6): sim_log_uart's work. */
 int simc_log_uart(struct simc_script *sc, const char *pin, uint32_t baud);
+/* For --frames, fall back to the script's sole uart if pin is empty.
+ * On success pin and baud describe the decoder actually used. */
+int simc_frame_uart(struct simc_script *sc, char *pin, size_t cap, uint32_t *baud);
 uint32_t simc_uart_bytes(const struct simc_script *sc, int u, const uint8_t **bytes,
 			 const uint64_t **times);
 

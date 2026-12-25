@@ -1,0 +1,12 @@
+// gyr: sim --target attiny85 --frames --until 5ms
+// Neither transmitter is identified by a logger. Do not guess which
+// one carries frames, even when both use the same baud.
+use hal.uart
+
+fn main() -> never {
+    var a = uart.soft_tx(PB1, baud = 9600)
+    var b = uart.soft_tx(PB2, baud = 9600)
+    a.write(0).block()
+    b.write(0).block()
+    loop {}
+}

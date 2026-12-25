@@ -1,0 +1,4 @@
+# gyr: sim --target attiny85 --frames frames.gyr
+# Two complete samples and the start of a third. The program sends
+# frames directly on PB2 without a logger or a scripted UART.
+until 45ms

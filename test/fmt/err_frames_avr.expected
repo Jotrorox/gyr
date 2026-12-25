@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: sim --frames: frames are decoded on the Cortex-M and RV32 machines' consoles and log UARTs, not yet on the AVR simulator
+gyr: error: sim --frames: no unambiguous UART; declare one 'uart PIN BAUD' in the simulation script
 1 error generated.
---- exit 2
+--- exit 1

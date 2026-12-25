@@ -1,0 +1,8 @@
+# gyr: sim --frames --target rp2040 uart.hex
+# The echo image has no UART metadata. Its one scripted decoder
+# supplies the pin and baud for the frame returned by UART0.
+until 1ms
+at 0us: GPIO1 high
+at 100us: uart GPIO1 115200 "\x01\x01\x01\x00"
+uart GPIO0 115200
+expect uart GPIO0 "\x01\x01\x01\x00"

@@ -608,6 +608,9 @@ uint32_t cms_resets(const struct cms *s);
 /* The log UART: a decoder of pin at baud (its index, or -1), and the bytes
  * it decoded with the time each started (docs/fmt.md §6). */
 int cms_log_uart(struct cms *s, const char *pin, uint32_t baud);
+/* For --frames, fall back to the script's sole uart if pin is empty.
+ * On success pin and baud describe the decoder actually used. */
+int cms_frame_uart(struct cms *s, char *pin, size_t cap, uint32_t *baud);
 uint32_t cms_uart_bytes(const struct cms *s, int u, const uint8_t **bytes, const uint64_t **times);
 uint32_t cms_lowest_msp(const struct cms *s, int core);
 /* The blob OS layer's threads run on stacks in the [c] blob_heap, [lo, hi):

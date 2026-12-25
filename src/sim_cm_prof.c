@@ -359,6 +359,11 @@ int cms_log_uart(struct cms *s, const char *pin, uint32_t baud)
 	return simc_log_uart(&s->sc, pin, baud);
 }
 
+int cms_frame_uart(struct cms *s, char *pin, size_t cap, uint32_t *baud)
+{
+	return simc_frame_uart(&s->sc, pin, cap, baud);
+}
+
 uint32_t cms_uart_bytes(const struct cms *s, int u, const uint8_t **bytes, const uint64_t **times)
 {
 	return simc_uart_bytes(&s->sc, u, bytes, times);

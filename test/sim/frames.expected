@@ -1,0 +1,8 @@
+stop      until (asleep, power-down)
+time      10000 cycles (10.000 ms), 3 executed, 9997 asleep (9.997 ms)
+stack     0 bytes
+uart PB4  "\x03\x01\x02\x00\x01\x01\x01\x00" (8 bytes at 10000 baud)
+expect    1 met
+log       0.001000 ?     frame dropped (3 bytes): its CRC-8 does not check
+log       0.005000 frame 1 byte: 00
+--- exit 0

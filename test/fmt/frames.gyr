@@ -5,8 +5,7 @@
 // then Samples as this program frames them, seq 1 at 21.5 degrees C, seq
 // 2 at 21.75 with one byte changed (its CRC-8 does not check: dropped),
 // and seq 3 at -10.25 (q<8,8> 0xF5C0, little-endian). Times are the
-// bytes' places at 115200 baud, a frame stream's default (docs/flash.md
-// §6).
+// bytes' places at the program's only UART's baud (9600).
 use hal.uart
 use std.bytes
 

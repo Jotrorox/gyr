@@ -1,0 +1,4 @@
+--- stderr
+gyr: error: sim --frames: no unambiguous UART; declare one 'uart PIN BAUD' in the simulation script
+1 error generated.
+--- exit 1

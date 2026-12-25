@@ -3437,6 +3437,11 @@ int sim_log_uart(struct sim *s, const char *pin, uint32_t baud)
 	return simc_log_uart(&s->sc, pin, baud);
 }
 
+int sim_frame_uart(struct sim *s, char *pin, size_t cap, uint32_t *baud)
+{
+	return simc_frame_uart(&s->sc, pin, cap, baud);
+}
+
 uint32_t sim_uart_bytes(const struct sim *s, int u, const uint8_t **bytes, const uint64_t **times)
 {
 	return simc_uart_bytes(&s->sc, u, bytes, times);

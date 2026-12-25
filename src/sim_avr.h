@@ -289,6 +289,9 @@ enum sim_stop sim_stopped(const struct sim *s);
  * after loading the script, before running. Returns the decoder, or -1
  * (no such pin, a baud above the clock, SIM_MAX_UARTS decoders). */
 int sim_log_uart(struct sim *s, const char *pin, uint32_t baud);
+/* For --frames, fall back to the script's sole uart if pin is empty.
+ * On success pin and baud describe the decoder actually used. */
+int sim_frame_uart(struct sim *s, char *pin, size_t cap, uint32_t *baud);
 /* The bytes decoder u kept, and the cycle at which each started (the
  * falling edge of its start bit); returns how many. */
 uint32_t sim_uart_bytes(const struct sim *s, int u, const uint8_t **bytes, const uint64_t **times);

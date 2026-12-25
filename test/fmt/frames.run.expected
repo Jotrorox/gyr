@@ -1,0 +1,7 @@
+stop      until
+time      45000 cycles (45.000 ms), 45000 executed, 0 asleep (0.000 us)
+stack     63 bytes (lowest SP 0x021e)
+log       0.001396 frame 13 bytes: 01 00 80 15 04 72 6f 6f 66 00 00 00 00
+log       0.019927 frame 13 bytes: 02 00 80 15 04 72 6f 6f 66 00 00 00 00
+log       0.038458 ?     the stream ends inside a frame (6 bytes)
+--- exit 0

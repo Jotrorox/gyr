@@ -555,6 +555,23 @@ int simc_log_uart(struct simc_script *sc, const char *pin, uint32_t baud)
 	return (int)u;
 }
 
+int simc_frame_uart(struct simc_script *sc, char *pin, size_t cap, uint32_t *baud)
+{
+	if (!pin[0]) {
+		if (sc->nuart != 1)
+			return -1;
+		const char *name = sc->h->pin_name(sc->h->ctx, sc->uart[0].pin);
+		if (strlen(name) >= cap)
+			return -1;
+		strcpy(pin, name);
+		*baud = sc->uart[0].baud;
+	}
+	int u = simc_log_uart(sc, pin, *baud);
+	if (u >= 0)
+		*baud = sc->uart[u].baud;
+	return u;
+}
+
 uint32_t simc_uart_bytes(const struct simc_script *sc, int u, const uint8_t **bytes,
 			 const uint64_t **times)
 {

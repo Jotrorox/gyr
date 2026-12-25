@@ -1,5 +1,3 @@
 // gyr: sim --target rp2040 --frames --until 1ms
-// gyr sim --frames (docs/fmt.md §6.1) reads the USB-Serial-JTAG console,
-// else the log table's UART: the RP2040 has no such console, and a
-// program without a log names no UART.
+// No console, UART transmitter or scripted decoder can supply frames.
 fn main() -> never { loop {} }

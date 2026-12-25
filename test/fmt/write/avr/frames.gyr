@@ -1,0 +1,11 @@
+// gyr: sim --frames --until 5ms
+// On the ATmega328P the hardware USART keeps shifting the last two
+// bytes after write returns. The simulator samples PD1 at 38400 baud.
+use hal.usart
+use std.bytes
+
+fn main() -> never {
+    var tx = usart.tx(PD1, baud = 38400)
+    for b in bytes.frame([0x41 as u8, 0, 0x42]) { tx.write(b).block() }
+    loop {}
+}

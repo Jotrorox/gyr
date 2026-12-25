@@ -1,0 +1,8 @@
+# gyr: sim --frames idle.hex
+# A raw image without a .fmt record. Use the script's UART and recover
+# at the delimiter after a damaged frame. The final frame encodes 00.
+until 10ms
+uart PB4 10000
+at 0us: PB4 high
+at 1ms: uart PB4 10000 "\x03\x01\x02\x00\x01\x01\x01\x00"
+expect uart PB4 "\x03\x01\x02\x00\x01\x01\x01\x00"

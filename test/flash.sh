@@ -92,6 +92,30 @@ grep -q "at 115200 baud, log table .*log16.fmt" "$tmp/out" || { no "the record's
 	>"$tmp/out" 2>"$tmp/err"
 grep -q "at 115200 baud, log table .*log16.fmt" "$tmp/out" || { no "the monitor does not read a .fmt given to it:"; cat "$tmp/out" "$tmp/err"; }
 
+# An image that sends frames without a logger retains its UART. Replay
+# its raw stream through the monitor. Capture times omit inter-byte gaps.
+"$gyr" build --target attiny85 "$root/test/fmt/frames.gyr" -o frames.hex >out 2>err &&
+	"$gyr" sim --target attiny85 --frames --until 45ms --log frames.log \
+		--capture frames.raw frames.hex >out 2>err &&
+	"$gyr" flash --dry-run --monitor --frames --port frames.raw frames.fmt >replay 2>err ||
+	{ no "frame capture or replay failed:"; cat out err; }
+grep -q 'UART PB2 at 9600 baud decoded as gyr flash --monitor --frames' frames.log &&
+	grep -q '^# 2 frames, 6 bytes dropped; end of the run$' frames.log &&
+	grep -q 'at 9600 baud, frames' replay || no "wrong UART or frame counts"
+sed -n 's/^log       //p' "$root/test/fmt/frames.run.expected" >want
+grep -v '^#' frames.log >actual
+cmp -s want actual || { no "frame log differs from the source run:"; diff want actual; }
+sed 's/^[^ ]* //' want >payloads
+sed '/^#/d; s/^[^ ]* //' replay >received
+cmp -s payloads received || { no "frame replay differs:"; diff payloads received; }
+
+# A prebuilt Cortex-M image can also write a log using a scripted UART.
+"$gyr" sim --target rp2040 --frames --log echo.log "$root/test/sim/rp2/uart.hex" \
+	"$root/test/sim/rp2/frames.sim" >out 2>err &&
+	grep -q 'uart.hex, .*UART GPIO0 at 115200 baud' echo.log &&
+	grep -q '^# 1 frame, 0 bytes dropped; end of the run$' echo.log ||
+	{ no "RP2040 frame log failed:"; cat out err; }
+
 # 5b. The driver's example flashes the same way: its examples/gyr.toml is
 # the Digispark's (micronucleus at 0x1780, 16.5 MHz; docs/drivers.md §5).
 if ! "$gyr" flash "$root/std/drivers/sht40/examples/log_temp.gyr" --dry-run -o "$tmp/lt.hex" \

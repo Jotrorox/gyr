@@ -1005,24 +1005,39 @@ static void emit_spawn(struct x64_ctx *C)
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_R12, SLOT_MAP_LEN), X64_RAX);
 	store_imm(C, X64_SZ64, AT(X64_R12, SLOT_DS), 0);
 	store_imm(C, X64_SZ64, AT(X64_R12, SLOT_DS_LEN), 0);
-	/* its data stacks, their guards decommitted */
-	x64_em_mov_rm(C, X64_SZ64, X64_RSI, AT(X64_RBX, 24));
-	x64_em_test_rr(C, X64_SZ64, X64_RSI, X64_RSI);
+	/* Keep the program-wide offsets, but don't charge each worker for
+	 * all of main's stacks. Reserve once and commit just the worker's
+	 * intervals, leaving the page-aligned guards uncommitted. */
+	x64_em_mov_rm(C, X64_SZ64, X64_RDX, AT(X64_RBX, 24));
+	x64_em_test_rr(C, X64_SZ64, X64_RDX, X64_RDX);
 	x64_em_jcc(C, X64_CC_E, no_ds);
-	x64_em_call_sym(C, x64_need_helper(C, X64H_W_MMAP));
+	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
+	x64_em_mov_ri(C, X64_SZ32, X64_R8, W_MEM_RESERVE);
+	x64_em_mov_ri(C, X64_SZ32, X64_R9, W_PAGE_READWRITE);
+	wcall(C, "VirtualAlloc");
 	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
-	x64_em_jcc(C, X64_CC_S, fail);
+	x64_em_jcc(C, X64_CC_E, fail);
 	x64_em_mov_rr(C, X64_SZ64, X64_R14, X64_RAX);
 	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RBX, 24));
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_R13, X64_TB_DS), X64_R14);
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_R13, X64_TB_DS_LEN), X64_RAX);
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_R12, SLOT_DS), X64_R14);
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_R12, SLOT_DS_LEN), X64_RAX);
-	for (uint32_t k = 0; ds && ds->guard && k < ds->ns; k++) {
-		x64_em_add_imm(C, X64_RDI, X64_R14, (int64_t)ds->s[k].guard_at);
-		x64_em_mov_ri(C, X64_SZ64, X64_RSI, ds->guard);
-		x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
-		x64_em_call_sym(C, x64_need_helper(C, X64H_W_MPROTECT));
+	for (uint32_t k = 0; ds && k < ds->ns; k++) {
+		if (!ds->s[k].share)
+			continue;
+		uint32_t skip = x64_new_label(C);
+		x64_em_load(C, 1, 0, X64_RAX, AT(X64_RBX, 40 + (int32_t)(k / 8)));
+		x64_em_alu_ri(C, X64_ALU_AND, X64_SZ32, X64_RAX, 1 << (k % 8));
+		x64_em_jcc(C, X64_CC_E, skip);
+		x64_em_add_imm(C, X64_RCX, X64_R14, (int64_t)ds->s[k].base);
+		x64_em_mov_ri(C, X64_SZ64, X64_RDX, (int64_t)ds->s[k].share);
+		x64_em_mov_ri(C, X64_SZ32, X64_R8, W_MEM_COMMIT);
+		x64_em_mov_ri(C, X64_SZ32, X64_R9, W_PAGE_READWRITE);
+		wcall(C, "VirtualAlloc");
+		x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
+		x64_em_jcc(C, X64_CC_E, fail);
+		x64_place_label(C, skip);
 	}
 	x64_place_label(C, no_ds);
 	/* CreateThread(NULL, stack, entry, block, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL) */

@@ -86,6 +86,14 @@ void x64_thread_descs(struct x64_ctx *C)
 		for (int i = 0; i < 5; i++)
 			for (int b = 0; b < 8; b++)
 				d[i * 8 + b] = (uint8_t)(w[i] >> (8 * b));
+		/* The region layout is shared with main, but a worker needs
+		 * storage only for stacks whose tops its program references.
+		 * Windows uses the descriptor's last word as a commit mask. */
+		_Static_assert(IR_MAX_DS <= 64, "thread data stacks must fit the descriptor mask");
+		if (x64_win(C))
+			for (uint32_t j = 0; j < IR_MAX_DS; j++)
+				if (C->ir->tds_top[k][j])
+					d[40 + j / 8] |= (uint8_t)(1u << (j % 8));
 		if (init)
 			memcpy(d + 48, C->tls_tmpl[k], init);
 		C->tdesc_sym[k] = x64_add_rodata(C, d, 48u + init, 8u);

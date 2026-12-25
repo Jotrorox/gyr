@@ -120,6 +120,16 @@ golden probe.asm.txt "$tmp/asm"
 	awk '/<__gyr_thread_exit>:/ { on = 1 } on && n++ < 6' >"$tmp/tls"
 golden tls.asm.txt "$tmp/tls"
 
+# A worker reserves the same layout as main, committing only its stacks.
+case $(uname -s) in
+MINGW*|MSYS*|CYGWIN*)
+	ran=$((ran + 1))
+	if ! bounded 90 "$gyr" run --host "$h" --until 30s "$here/worker_stacks.gyr"; then
+		echo "FAIL Windows worker data stack commitment"
+		fail=$((fail + 1))
+	fi ;;
+esac
+
 # 3. a Gyr DLL (docs/windows.md §3.4): its summary, header and read-back
 mkdir -p "$tmp/lib"
 (cd "$tmp/lib" && "$gyr" build --lib --host $h -o winlib.dll "$here/lib/winlib.gyr" &&

@@ -1,0 +1,41 @@
+// gyr: check --host windows-x86_64
+// Main keeps three checked stacks live. The worker needs only one.
+// Measure the commit charge while the worker is still using its array.
+use thread
+use os.env
+
+fn committed() -> usize {
+    var m = MemoryCounters { cb: 72, faults: 0, peak_ws: 0, ws: 0, quota: [0; 4], pagefile: 0, peak_pagefile: 0 }
+    assert(sys_K32GetProcessMemoryInfo(sys_GetCurrentProcess(), &mut m, 72) != 0)
+    m.pagefile
+}
+
+#[thread] fn worker() {
+    var items: [u8; >..] = []
+    let n = thread.qget<usize>()
+    for _ in 0..n { items.push(42) }
+    thread.qput(items.len() as u32)
+    let i = thread.qget<usize>()
+    assert(items[i] == 42)
+}
+
+fn main() -> u8 {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    var c: [u8; >..] = []
+    for _ in 0..env.count() {
+        a.push(1)
+        b.push(2)
+        c.push(3)
+    }
+    let before = committed()
+    let t = thread.spawn(worker).unwrap()
+    thread.qput(a.len())
+    assert(thread.qget<u32>() as usize == a.len())
+    // One 256 MiB data stack plus room for the native thread and TLS.
+    assert(committed() < before + 384 * 1024 * 1024)
+    thread.qput(b.len() - 1)
+    thread.join(t)
+    assert(a[0] + b[0] + c[0] == 6)
+    0
+}

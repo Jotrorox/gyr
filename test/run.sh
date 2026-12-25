@@ -790,19 +790,26 @@ done >"$q/names"
 # The cache test compares the tree's .gyr directories before and after.
 # Wait for host tests to finish writing their .gyr/stacks measurements.
 alone="hw:selftest uring cache"
-# Windows charges committed memory for every data stack up front.
-# Avoid overlapping the Wasm workers and the large Lua arenas.
+# The Pico dry run times a pseudo-terminal echo to within 5 ms.
+# Give it a quiet machine on the macOS runner.
+if [ "$(uname -s)" = Darwin ]; then
+	alone="$alone hw:pico"
+fi
+# Windows charges main's data stacks up front. Avoid overlapping
+# the editor, the Wasm workers and the large Lua arenas.
 if [ -n "$win" ]; then
-	alone="$alone gyr_test:wasm gyr_test:lua lua"
+	alone="$alone gui gyr_test:wasm gyr_test:lua lua"
 fi
 for f in $alone; do
 	awk -v f="$f" '$2 == f { print $1 }' "$q/names"
 done >"$q/alone"
 printf '%s\n' "$first" >"$q/weights"
-awk 'FILENAME == ARGV[1] { w[$1] = $2; o[++n] = $1; next }
-	{ id[$2] = $1 }
+# A platform can move a weighted group into the serial queue.
+awk 'FILENAME == ARGV[1] { serial[$1] = 1; next }
+	FILENAME == ARGV[2] { w[$1] = $2; o[++n] = $1; next }
+	!($1 in serial) { id[$2] = $1 }
 	END { for (i = 1; i <= n; i++) if (o[i] in id) print id[o[i]], w[o[i]] }' \
-	"$q/weights" "$q/names" >"$q/first"
+	"$q/alone" "$q/weights" "$q/names" >"$q/first"
 awk '{ print $1 }' "$q/first" >"$q/order"
 # (FILENAME, not NR == FNR: either list may be empty when names select
 # the groups.)

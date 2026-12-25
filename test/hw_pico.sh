@@ -35,7 +35,7 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 fail=0
 
 ok() { echo "ok    $1"; }
-bad() { echo "FAIL  $1"; [ -f "$tmp/out" ] && sed 's/^/      /' "$tmp/out" | head -n 30; fail=1; }
+bad() { echo "FAIL  $1"; [ -f "$tmp/out" ] && sed 's/^/      /' "$tmp/out"; fail=1; }
 expect() {
 	want=$1 name=$2
 	shift 2
@@ -189,7 +189,11 @@ has "the echo ends after 1300 of 1369 bytes" "fake: says where it stopped"
 # 5. The procedure, dry (rp2350-riscv: the Pico 2's Hazard3 cores, docs/hw.md §17).
 for part in rp2040 rp2350-riscv rp2350; do   # rp2350 last: the size check below reads its run
 	expect 0 "pico.sh --dry-run $part" bounded 900 env GYR="$gyr" sh test/hw/pico.sh --dry-run "$part"
+	# The UART checker's diagnostic follows the size and flash logs.
+	# Report it once, without repeating the transcript for each missing line.
+	[ "$got" -eq 0 ] || continue
 	has "pico.sh: the Pico" "pico.sh --dry-run $part: the board passed"
+	has "1369 bytes sent, 1369 echoed" "pico.sh --dry-run $part: the complete sequence"
 	has "echo.sh: the echo passed" "pico.sh --dry-run $part: the echo checked over the pseudo-terminal"
 	has "blink.sh: logged to" "pico.sh --dry-run $part: blink flashed by copy and logged"
 done

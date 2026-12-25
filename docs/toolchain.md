@@ -143,11 +143,20 @@ Outside a project, tree and doctor inspect the installed packages.
 
 Explicitly setting `opt = "size"` under `[target]` on RV32 reduces the
 inlining budget for repeated calls, simplifies the IR after async lowering,
-and uses shared copy and fill routines more often. On full-register RV32
-images it can also place small zero-initialized globals ahead of large
-buffers to improve access through `gp`. Omit the setting for the default
-inlining and layout policy. Both modes use compressed instructions when
-supported. Check stack bounds and timings when changing modes.
+and uses shared copy and fill routines more often. Functions with multiple
+returns and saved registers share one restore sequence when all jumps
+can reach it. Earlier returns execute one extra forward jump. This leaves
+the frame size unchanged.
+
+On cores with compressed instructions, size mode also reuses argument
+registers for temporary values when the registers are free for the full
+lifetime of the temporary. It gives `s0` and `s1` to values that benefit
+most from short encodings without changing which registers the function
+saves. On full-register RV32 images the compiler can also place small
+zero-initialized globals ahead of large buffers to improve access through
+`gp`. Omit the setting for the default inlining and layout policy. Both
+modes use compressed instructions when supported. Check stack bounds and
+timings when changing modes.
 
 For Thumb and RV32 images linked with C objects, `gyr size -v` reports
 `module:` rows on stderr with code and flash constants attributed to the

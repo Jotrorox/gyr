@@ -547,8 +547,8 @@ All measurements below come from `bench/sizes_gate.txt`, `bench/sizes.txt`, `tes
 | 3 tasks plus 2 ISRs | RP2350 (Hazard3 RV32) | At most 3072 B | 2512 B | Met |
 | Two-core WS2812 plus UART console | RP2350 (Cortex-M33) | At most 4096 B | 2948 B | Met |
 | Two-core WS2812 plus UART console | RP2350 (Hazard3 RV32) | At most 4096 B | 3252 B | Met |
-| BLE temperature beacon (Gyr code beside blob) | ESP32-C3 | At most 10752 B | 11125 B | 373 B over goal |
-| HTTP server, 64 connections (Gyr code beside blob) | ESP32-C3 | At most 53248 B | 55210 B | 1962 B over goal |
+| BLE temperature beacon (Gyr code beside blob) | ESP32-C3 | At most 10752 B | 10613 B | 139 B under goal |
+| HTTP server, 64 connections (Gyr code beside blob) | ESP32-C3 | At most 53248 B | 53162 B | 86 B under goal |
 | Hello world (static ELF) | Linux x86-64 | At most 1024 B | 336 B | Met |
 | Hello world (static ELF) | Linux AArch64 | At most 1024 B | 349 B | Met |
 | Hello world (signed Mach-O) | macOS AArch64 | At most 20480 B | 16768 B | Met |
@@ -560,7 +560,7 @@ All measurements below come from `bench/sizes_gate.txt`, `bench/sizes.txt`, `tes
 The [ESP32-C3 investigation](../bench/esp32c3.md) records the original
 6,144 and 12,288 byte goals, replacement budgets and unchanged radio
 accounting. [Regression ceilings](../bench/gates.txt) lock today's
-measured results separately from the next engineering goals.
+measured results below both engineering goals.
 
 Build speed on a synthetic 190-module, 100516-line project:
 
@@ -692,7 +692,7 @@ Phases 1 through 4 of the original roadmap are largely implemented in this repos
 
 - **Phase 1, core language and AVR.** Complete. Front end, root inference, `comptime`, IR, whole-program passes, micro executor, `std.bytes`, `std.fmt`, AVR backend, AVR simulator, and ATtiny85/ATmega328P manifests all pass CI.
 - **Phase 2, Arm Cortex-M and tasks.** Complete. Thumb-2 backend, Cortex-M simulator with PIO model, full and priority executors, static data stacks, `core` blocks, affine DMA, MPU guards, UF2 and CMSIS-DAP flashing, `gyr debug`, `gyr lsp`, and the RP2040/RP2350 two-core WS2812 gate all pass.
-- **Phase 3, RISC-V, C interop, and networking.** Implemented. The RV32IMAC/E backend, simulators, bundled C parser, bindgen, archive linker, ESP image tools, Secure Boot V2, C6 LP core boot and C3 radio applications run. Device networking selects transport paths and buffers from application use. The 64-client Wi-Fi server uses 55,210 bytes of Gyr flash and 243,632 bytes of static RAM. The beacon uses 11,125 and 55,024 bytes respectively. Both share radio queue and wake logic. Next measure receive frame ownership, TCP ring usage and repeated resume code against the [component budgets](../bench/esp32c3.md).
+- **Phase 3, RISC-V, C interop, and networking.** Implemented. The RV32IMAC/E backend, simulators, bundled C parser, bindgen, archive linker, ESP image tools, Secure Boot V2, C6 LP core boot and C3 radio applications run. Device networking selects transport paths and buffers from application use. The 64-client Wi-Fi server uses 53,162 bytes of Gyr flash and 243,632 bytes of static RAM. The beacon uses 10,613 and 55,024 bytes respectively. Both share radio queue and wake logic. Next measure receive frame ownership, TCP ring usage and repeated resume code against the [component budgets](../bench/esp32c3.md).
 - **Phase 4, hosted platforms and GPUs.** Implemented. AArch64 and x86-64 backends, ELF64, Mach-O with ad hoc signing, and PE32+ image writers, reserved-address-space data stacks, `std.os`, `#[thread]` workers, `std.simd` and `#[dispatch]`, `hal.linux`, `gyr run`, `gyr bench`, `gyr prof`, `gyr build --lib`, `std.collections`, `std.encoding`, and `shader` blocks over Metal, Vulkan SPIR-V, and CPU lanes all run.
 - **Phase 5, ecosystem and 1.0.** Remaining work before a 1.0 language freeze includes expanding `std/drivers/` and `std/hal/devices/`, shrinking the ESP32-C3 radio gate images, adding hardware-in-the-loop verification for untested drivers, and finalizing reserved keywords (`dyn`, `unsafe`, `defer`, `yield`, `impl`, `where`, `mesh`, `raygen`, `union`, `move`) before freezing the grammar.
 

@@ -25,7 +25,7 @@ n=0
 for part in rv32full rv32noa rv32e; do
 	for prog in test/rv32/sel/arith.gyr test/rv32/sel/mem.gyr test/rv32/sel/wide.gyr test/rv32/sel/abi.gyr \
 		test/rv32/isr.gyr test/rv32/zb.gyr test/rv32/atomics.gyr test/rv32/compress.gyr \
-		test/return_from/frames.gyr; do
+		test/rv32/size/returns.gyr test/rv32/size/registers.gyr test/return_from/frames.gyr; do
 		[ -f "$root/$prog" ] || continue
 		dir=$(dirname "$root/$prog")
 		base=$(basename "$prog" .gyr)

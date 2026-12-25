@@ -1,0 +1,6 @@
+# gyr: sim returns.gyr --profile
+# Exercise both jumps and the fall-through, checking both result words.
+expect stop break
+expect mem 0x20000000 0 0 0 0 1 0 0 0
+expect mem 0x20000008 1 0 0 0 2 0 0 0
+expect mem 0x20000010 3 0 0 0 3 0 0 0

@@ -1,0 +1,23 @@
+// gyr: size --sim
+// All six compact argument registers are occupied on entry. Keep the
+// array pointer and two scalars across a call, then store constants
+// through the pointer while the result is still live.
+static var out: [u32; 5] = [0; 5]
+
+#[noinline]
+fn combine(a: u32, b: u32, c: u32) -> u32 { a +% b *% c }
+
+#[noinline]
+fn update(a: u32, b: u32, c: u32, x: u32, y: u32, p: &mut [u32; 5]) {
+    let n = combine(a, b, c)
+    p[0] = 11
+    p[1] = 12
+    p[2] = 13
+    p[3] = 14
+    p[4] = n +% x *% y
+}
+
+fn main() {
+    update(5, 4, 3, 2, 1, &mut out)
+    update(1, 2, out[2], 4, 5, &mut out)
+}

@@ -1,0 +1,22 @@
+// gyr: debug --dump --sim
+// Each return sets up a distinct pair in a0/a1. In size mode the two
+// early returns jump to the last restore of ra and the saved registers.
+// The line table keeps the three return sites and CFI unwinds once.
+static var out: [u64; 3] = [0; 3]
+
+#[noinline]
+fn next(x: u32) -> u32 { x +% 1 }
+
+#[noinline]
+fn pick(x: u32) -> u64 {
+    let n = next(x)
+    if n == 1 { return (x as u64) | 0x100000000 }
+    if n == 2 { return (x as u64) | 0x200000000 }
+    (n as u64) | 0x300000000
+}
+
+fn main() {
+    out[0] = pick(0)
+    out[1] = pick(1)
+    out[2] = pick(2)
+}

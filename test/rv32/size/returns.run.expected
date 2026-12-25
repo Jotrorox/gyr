@@ -1,0 +1,14 @@
+stop      break at 0x1000001e
+time      142243 cycles (1.137 ms), 8798 executed, 0 asleep (0.000 us)
+stack     core 0: 32 bytes (lowest sp 0x20041fe0)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     7 us counted, 0 alarms fired
+profile     calls       min       max  function
+               1       106       106  0x10000022 main
+               1      5392      5392  0x10000050 hal.devices.rv32full.clock_init
+               3        26        29  0x100000e6 pick
+               3         3         3  0x10000136 next
+expect    4 met
+bound     stack 32 bytes (gyr stack)
+timing    0 exact as computed, 0 differ; 4 data-dependent within their range, 0 outside
+--- exit 0

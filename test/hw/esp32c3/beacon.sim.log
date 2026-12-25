@@ -1,5 +1,5 @@
 # simulator output, not a board log: gyr sim sim.gyr, 600.000000 s simulated; the USB-Serial-JTAG console decoded as gyr flash --monitor --frames does, times are the simulator's (docs/targets.md)
-0.010129 frame 13 bytes: 00 00 80 15 07 63 33 2d 64 65 73 6b 00
+0.010013 frame 13 bytes: 00 00 80 15 07 63 33 2d 64 65 73 6b 00
 5.018965 frame 13 bytes: 01 00 80 15 07 63 33 2d 64 65 73 6b 00
 10.027965 frame 13 bytes: 02 00 80 15 07 63 33 2d 64 65 73 6b 00
 15.036965 frame 13 bytes: 03 00 80 15 07 63 33 2d 64 65 73 6b 00

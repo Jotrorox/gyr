@@ -79,11 +79,11 @@ held to `bench/gates.txt`'s `c3_beacon` line; the others are recorded.
 | `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `gyr size --target esp32c3 echo.gyr` |
 | `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 1988 | 67600 | `gyr size --target esp32c3 sht40.gyr` |
 | `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3433 | 69040 | `gyr size --target esp32c3 --exec full three.gyr` |
-| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Gyr's bytes beside the blob | 11125 | 396144 | `gyr size` of `test/hw/esp32c3/beacon`, its `gyr code` line |
+| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Gyr's bytes beside the blob | 10613 | 395632 | `gyr size` of `test/hw/esp32c3/beacon`, its `gyr code` line |
 
-The beacon's 11125 bytes are 6263 of the program (the executor, drivers.ble,
+The beacon's 10613 bytes are 5895 of the program (the executor, drivers.ble,
 the SHT40 driver, the I2C and console HAL, std.bytes, the startup and runtime)
-and 4862 of the modules that bind the blob (the blob OS layer, the controller's
+and 4718 of the modules that bind the blob (the blob OS layer, the controller's
 binding and its generated `c.esp_ble`); the blob itself, Espressif's archives
 and the layer's C half, is on `gyr size`'s `linked C objects` line, about
 320 KB. The current goal is 10752 bytes. The original was 6144.
@@ -102,7 +102,7 @@ them. The current goal is 53248 bytes. The original was 12288.
 
 | | program | Gyr code | ceiling | network RAM | blob | blob heap | flash | measured by |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 55210 | 55210 | 77271 | 378126 | 98304 | 440692 | `gyr size web.gyr` in `test/hw/esp32c3/web` |
+| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 53162 | 53162 | 77271 | 378126 | 98304 | 438644 | `gyr size web.gyr` in `test/hw/esp32c3/web` |
 
 ## The hosts
 

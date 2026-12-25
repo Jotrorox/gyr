@@ -478,7 +478,7 @@ static void gen_ccall(struct thumb *T, struct ir_func *f, struct thumb_fn *fn)
 	fn->pushed = fn->locals = 0;
 }
 
-static void rename_scratch(struct thumb *T, struct thumb_fn *fn);
+static void compress_regs(struct thumb *T, struct thumb_fn *fn, uint32_t saved, arena *tmp);
 
 static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, arena *tmp)
 {
@@ -687,9 +687,20 @@ static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, ar
 	}
 	R->blk_seen = NULL;
 	R->nblk = 0;
-	/* each ret: the epilogue in its place (TK_EPI) */
 	struct thumb_mi *body = fn->mi;
 	uint32_t nbody = fn->nmi;
+	/* In explicit size mode share the last restore sequence. With a saved
+	 * register, even compressed loads, sp adjustment and return cost more
+	 * than a four-byte jump. All jumps go forward, so they add no back
+	 * edges. Bound the distance by eight bytes per body instruction (the
+	 * longest relaxed form) to keep even the first jump in JAL range. */
+	uint32_t last_epi = 0, shared = UINT32_MAX;
+	if (R->size_opt && nsave && nbody < (1u << 20) / 8)
+		for (uint32_t k = nbody; k-- > 0;)
+			if (body[k].kind == TK_EPI) {
+				last_epi = k;
+				break;
+			}
 	fn->mi = NULL;
 	fn->nmi = fn->capmi = 0;
 	for (uint32_t i = 0; i < nbody; i++) {
@@ -699,13 +710,23 @@ static void gen_func(struct thumb *T, struct ir_func *f, struct thumb_fn *fn, ar
 		}
 		T->src_file = body[i].file;
 		T->src_pos = body[i].pos;
+		/* The result moves precede TK_EPI. Keep the return's source
+		 * location on the jump and the body CFI until the first load. */
+		if (i < last_epi) {
+			if (shared == UINT32_MAX)
+				shared = thumb_label(T);
+			rv_j(T, shared);
+			continue;
+		}
+		if (shared != UINT32_MAX)
+			rv_place(T, shared);
 		epilogue(g);
 	}
-	if (R->compress)
-		rename_scratch(T, fn);
+	if (R->compress && !T->errors)
+		compress_regs(T, fn, g->ra.used & R->saved, tmp);
 }
 
-/* ---- the scratch registers in the compressed set (docs/rv32.md §6.12) ---------------- */
+/* ---- register choice for compressed instructions (docs/rv32.md §6.12) --------------- */
 
 /* Which of rd, rs1, rs2 instruction m names as registers: bits 0, 1, 2. */
 static unsigned mi_fields(const struct thumb_mi *m)
@@ -754,12 +775,28 @@ static unsigned fn_saving(const struct thumb_fn *fn, const uint8_t *map)
 	return n;
 }
 
-/* t2, t0 and t1, the code generator's scratch registers, are outside
- * x8..x15, the registers most compressed forms reach. In a function that
- * names none of a0..a5 (caller-saved, like them, and live across no IR
- * instruction either), each takes the free one that saves the most bytes:
- * t2 and t0 together (a store of t0 through t2 is c.sw with both), then
- * t1. Not in a function holding a word of code (TK_WORD). */
+static uint32_t mi_reads(const struct thumb_mi *m)
+{
+	unsigned f = mi_fields(m);
+	return (f & 2 ? XBIT(m->rn) : 0) | (f & 4 ? XBIT(m->rm) : 0);
+}
+
+static uint32_t mi_writes(const struct thumb_mi *m)
+{
+	return mi_fields(m) & 1 ? XBIT(m->rd) : 0;
+}
+
+static void mi_rename(struct thumb_mi *m, const uint8_t *map)
+{
+	unsigned f = mi_fields(m);
+	if (f & 1)
+		m->rd = map[m->rd];
+	if (f & 2)
+		m->rn = map[m->rn];
+	if (f & 4)
+		m->rm = map[m->rm];
+}
+
 /* The argument and result registers of the convention abi (bits). */
 static uint32_t abi_regs(const struct rv_abi *a)
 {
@@ -770,31 +807,142 @@ static uint32_t abi_regs(const struct rv_abi *a)
 	return r;
 }
 
-static void rename_scratch(struct thumb *T, struct thumb_fn *fn)
+/* A value passed on where it arrived, or returned where a callee left
+ * it, need not appear in any explicit operand. Helpers and indirect calls
+ * take at most four words. The trap stub supplies its own arguments. */
+static uint32_t call_regs(const struct thumb *T, const struct thumb_mi *m)
 {
-	const struct rv32 *R = T->rvx;
-	/* a register no instruction names may still hold a value: an argument
-	 * passed on to a callee where it arrived, a callee's result returned
-	 * where it came: the function's own, each callee's, and a0-a3 of a
-	 * helper and of an indirect call are never free */
-	uint32_t used = fn->ir ? abi_regs(&R->abi[fn->ir->mark]) : ~0u;
-	for (uint32_t k = 0; k < fn->nmi; k++) {
-		const struct thumb_mi *m = &fn->mi[k];
-		if (m->kind == TK_WORD)
-			return;
-		unsigned f = mi_fields(m);
-		used |= (f & 1 ? XBIT(m->rd & 31) : 0) | (f & 2 ? XBIT(m->rn & 31) : 0) | (f & 4 ? XBIT(m->rm & 31) : 0);
-		uint32_t sym = m->kind == TK_BL ? m->target
-			: m->kind == TK_B && m->target == UINT32_MAX ? (uint32_t)m->imm : UINT32_MAX;
-		if (m->kind == TK_OP && m->op == RV_JALR && m->rd == X_RA)
-			used |= 0xFu << X_A0;
-		if (sym == UINT32_MAX || (m->kind == TK_BL && m->site))   /* a trap stub sets a0 itself */
-			continue;
-		const struct thumb_sym *y = &T->syms[sym];
-		const struct thumb_fn *c = y->kind == TS_FN ? &T->img->fns[y->idx] : NULL;
-		const struct ir_func *cf = c ? (c->ir ? c->ir : c->cfn) : NULL;
-		used |= cf ? abi_regs(&R->abi[cf->mark]) : 0xFu << X_A0;
+	if (m->kind == TK_OP && m->op == RV_JALR)
+		return m->rd == X_RA ? 0xFu << X_A0 : 0;
+	uint32_t sym;
+	if (m->kind == TK_BL && !m->site && m->target != UINT32_MAX)
+		sym = m->target;
+	else if (m->kind == TK_B && m->target == UINT32_MAX)
+		sym = (uint32_t)m->imm;
+	else
+		return 0;
+	const struct thumb_sym *y = &T->syms[sym];
+	const struct thumb_fn *c = y->kind == TS_FN ? &T->img->fns[y->idx] : NULL;
+	const struct ir_func *cf = c ? (c->ir ? c->ir : c->cfn) : NULL;
+	return cf ? abi_regs(&T->rvx->abi[cf->mark]) : 0xFu << X_A0;
+}
+
+/* Caller-saved registers live after each instruction. A scratch value
+ * can reach another block (in particular t2's cached address), so join
+ * both ways out of each branch and iterate for back edges. */
+static uint32_t *scratch_live(const struct thumb *T, const struct thumb_fn *fn, arena *tmp)
+{
+	uint32_t *labels = arena_alloc(tmp, (fn->nlabels + 1) * sizeof *labels);
+	uint32_t *live = arena_alloc(tmp, (fn->nmi + 1) * sizeof *live);
+	memset(labels, 0, (fn->nlabels + 1) * sizeof *labels);
+	int changed;
+	do {
+		changed = 0;
+		uint32_t bits = 0;
+		for (uint32_t i = fn->nmi; i-- > 0;) {
+			const struct thumb_mi *m = &fn->mi[i];
+			if (m->kind == TK_B) {
+				if (m->op == RV_JAL)
+					bits = 0;
+				bits |= m->target == UINT32_MAX ? call_regs(T, m) : labels[m->target];
+			}
+			live[i] = bits;
+			if (m->kind == TK_BL || (m->kind == TK_OP && m->op == RV_JALR))
+				bits = m->rd == X_ZERO ? XBIT(X_A0) | XBIT(X_A1) : call_regs(T, m);
+			bits = (bits & ~mi_writes(m)) | mi_reads(m);
+			if (m->kind == TK_LABEL && labels[m->target] != bits) {
+				labels[m->target] = bits;
+				changed = 1;
+			}
+		}
+	} while (changed);
+	return live;
+}
+
+/* Rename a complete straight-line lifetime, from a fresh definition to
+ * the last use. Only borrow argument registers already written here so
+ * the interrupt entry never has to save another register. Reserve the
+ * chosen register throughout the range for the next scratch pass. */
+static void compact_scratch(const struct thumb *T, struct thumb_fn *fn, arena *tmp)
+{
+	uint32_t written = 0;
+	for (uint32_t i = 0; i < fn->nmi; i++)
+		written |= mi_writes(&fn->mi[i]);
+	uint32_t spare = written & (0x3Fu << X_A0);
+	if (!spare || !(written & (XBIT(X_T0) | XBIT(X_T1) | XBIT(X_T2))))
+		return;
+	uint32_t *live = scratch_live(T, fn, tmp);
+	uint8_t map[32];
+	for (int r = 0; r < 32; r++)
+		map[r] = (uint8_t)r;
+	for (int r = X_T2; r >= X_T0; r--) {
+		uint32_t start = 0, avail = 0;
+		for (uint32_t i = 0; i < fn->nmi; i++) {
+			const struct thumb_mi *m = &fn->mi[i];
+			if (m->pro || (m->kind != TK_OP && m->kind != TK_LIT && m->kind != TK_B) ||
+			    (m->kind == TK_OP && m->op == RV_JALR)) {
+				avail = 0;
+				continue;
+			}
+			uint32_t reads = mi_reads(m), writes = mi_writes(m);
+			if ((writes & XBIT(r)) && !(reads & XBIT(r))) {
+				start = i;
+				avail = spare;
+			}
+			avail &= ~(reads | writes | live[i]);
+			if (avail && !(live[i] & XBIT(r))) {
+				map[r] = (uint8_t)__builtin_ctz(avail);
+				for (uint32_t k = start; k <= i; k++) {
+					mi_rename(&fn->mi[k], map);
+					live[k] |= XBIT(map[r]);
+				}
+				map[r] = (uint8_t)r;
+				avail = 0;
+			}
+			if (m->kind == TK_B)
+				avail = 0;
+		}
 	}
+}
+
+/* Only s0 and s1 of the saved registers have short forms. Swap each
+ * with the most profitable higher register already in use. Leave the
+ * frame, save order and unwind information unchanged. */
+static void compact_saved(struct thumb_fn *fn, uint32_t saved)
+{
+	if (!(saved & ~(XBIT(X_S0) | XBIT(X_S1))))
+		return;
+	uint8_t map[32];
+	for (int r = 0; r < 32; r++)
+		map[r] = (uint8_t)r;
+	unsigned base = fn_saving(fn, map), best = base;
+	for (int r = X_S0; r <= X_S1; r++) {
+		if (!(saved & XBIT(r)))
+			continue;
+		int pick = r;
+		for (int s = X_S2; s <= X_S11; s++) {
+			if (!(saved & XBIT(s)) || map[s] != s)
+				continue;
+			map[r] = (uint8_t)s;
+			map[s] = (uint8_t)r;
+			unsigned n = fn_saving(fn, map);
+			if (n > best)
+				best = n, pick = s;
+			map[s] = (uint8_t)s;
+		}
+		map[r] = (uint8_t)pick;
+		map[pick] = (uint8_t)r;
+	}
+	if (best > base)
+		for (uint32_t k = 0; k < fn->nmi; k++)
+			if (!fn->mi[k].pro)
+				mi_rename(&fn->mi[k], map);
+}
+
+/* Assign wholly unused argument registers first. Try t2 and t0 together
+ * (a store of t0 through t2 needs both for c.sw), then t1. */
+static void rename_scratch(struct thumb_fn *fn, uint32_t used)
+{
 	uint8_t map[32];
 	for (int r = 0; r < 32; r++)
 		map[r] = (uint8_t)r;
@@ -829,19 +977,25 @@ static void rename_scratch(struct thumb *T, struct thumb_fn *fn)
 		}
 		map[X_T1] = X_T1;
 	}
-	if (best == base)
-		return;
+	if (best > base)
+		for (uint32_t k = 0; k < fn->nmi; k++)
+			mi_rename(&fn->mi[k], map);
+}
+
+static void compress_regs(struct thumb *T, struct thumb_fn *fn, uint32_t saved, arena *tmp)
+{
+	uint32_t used = abi_regs(&T->rvx->abi[fn->ir->mark]);
 	for (uint32_t k = 0; k < fn->nmi; k++) {
-		struct thumb_mi *m = &fn->mi[k];
-		unsigned f = mi_fields(m);
-		if (f & 1)
-			m->rd = map[m->rd & 31];
-		if (f & 2)
-			m->rn = map[m->rn & 31];
-		if (f & 4)
-			m->rm = map[m->rm & 31];
+		const struct thumb_mi *m = &fn->mi[k];
+		if (m->kind == TK_WORD)
+			return;
+		used |= mi_reads(m) | mi_writes(m) | call_regs(T, m);
 	}
-	(void)T;
+	rename_scratch(fn, used);
+	if (T->rvx->size_opt) {
+		compact_scratch(T, fn, tmp);
+		compact_saved(fn, saved);
+	}
 }
 
 /* ---- interrupt enables (docs/rv32.md §4) --------------------------------------------- */

@@ -176,31 +176,90 @@ the receive-only case. Its driver task fell from 56 to 20 bytes.
 The RP2350 echo driver now uses 16,216 bytes, within a tightened
 16 KiB package budget (previously 28 KiB).
 
+### Sharing RV32 return sequences
+
+With `opt = "size"`, the [RV32 backend](../src/rv32.c) emits one
+register restore sequence per function. Earlier returns put their results
+in the usual registers and jump forward to the last epilogue. A function
+without saved registers keeps its local returns. The backend also keeps
+local returns if the maximum instruction widths put a jump out of reach.
+
+I compared the same workloads before and after the change, starting
+from the compiler at `59a41832`. In `gyr build --asm test/hw/esp32c3/web/web.gyr`,
+`serve.poll` had seven copies of a 58-byte epilogue and
+`net.run<Wifi>.poll` had four copies of a 30-byte epilogue. Both now
+have one. After branch relaxation the functions shrank from 7,232 to
+6,896 bytes and from 6,258 to 6,174 bytes respectively. Together they
+saved 420 bytes. The whole-image figures include other functions and
+alignment.
+
+| Bytes | Before | After | Saved |
+|---|---:|---:|---:|
+| HTTP Gyr flash | 55,210 | 53,930 | 1,280 |
+| HTTP whole flash | 440,692 | 439,412 | 1,280 |
+| HTTP simulator image | 31,879 | 31,111 | 768 |
+| BLE Gyr flash | 11,125 | 10,869 | 256 |
+| BLE whole flash | 332,211 | 331,955 | 256 |
+
+Static RAM and stack bounds stayed at 243,632 and 48,144 bytes for HTTP,
+55,024 and 3,856 for BLE. On the [network matrix](net/sizes.txt) above,
+UDP echo and DNS A each shed 256 bytes of flash and the combined image
+shed 512. The other seven flash sizes and all memory bounds held.
+
+In the [three-return test](../test/rv32/size/returns.gyr), `pick` shrank
+from 92 to 80 bytes. On `rv32full`, `main` took 106 cycles instead of
+102 for three calls and stores. The simulator checked both words of each
+result and the timing bounds. The DWARF dump shows the three source
+locations and one set of restores. In a 600-second simulation all 120
+beacon payloads matched the earlier run. The first arrived 114 microseconds
+earlier and the rest one microsecond later. The simulated HTTP server
+served 256 responses over 64 connections and closed all idle connections
+after 9,999–10,000 ms.
+
+### Choosing registers for shorter RV32 instructions
+
+The next build kept the shared returns and the same two applications.
+Many RV32 compressed instructions can only use `s0`, `s1` and `a0` through
+`a5`. Previously a scratch register could use an argument register only
+if it was free throughout the function. In explicit size mode the
+[backend](../src/rv32.c) now checks whether the register is free from
+the definition to the last use of a temporary. It also tries swapping
+`s0` or `s1` with another saved register to shorten more instructions.
+
+In the [register test](../test/rv32/size/registers.gyr), all six argument
+registers are occupied on entry. Moving the array pointer from `s2` to
+`s0` and reusing `a5` after the call turns four stores into `c.sw`.
+The function shrinks from 68 to 60 bytes and keeps its 16-byte frame.
+
+| Bytes | Shared returns | With register selection | Saved |
+|---|---:|---:|---:|
+| HTTP Gyr flash | 53,930 | 53,162 | 768 |
+| HTTP whole flash | 439,412 | 438,644 | 768 |
+| HTTP simulator image | 31,111 | 30,599 | 512 |
+| BLE Gyr flash | 10,869 | 10,613 | 256 |
+| BLE whole flash | 331,955 | 331,699 | 256 |
+| BLE simulator image | 5,323 | 5,067 | 256 |
+
+Whole-image savings include alignment before the interrupt entry.
+The radio archives, static RAM and stack bounds stayed the same.
+The [network benchmarks](net/sizes.txt) saved another 256 bytes each
+for seven workloads and 512 for the combined image. UDP echo and DNS A
+held steady. All 120 simulated beacon payloads matched the previous
+ten-minute run. The HTTP simulation served 256 responses over 64
+connections and closed all 64 after 9,999–10,000 ms idle.
+
 ### Goals and regression limits
 
-| Gyr flash | Historical goal | Next engineering goal | Enforced ceiling |
-|---|---:|---:|---:|
-| BLE | 6,144 | 10,752 | 11,125 |
-| HTTP | 12,288 | 53,248 | 55,210 |
+| Gyr flash | Historical goal | Engineering goal | Enforced ceiling | Below goal |
+|---|---:|---:|---:|---:|
+| BLE | 6,144 | 10,752 | 10,613 | 139 |
+| HTTP | 12,288 | 53,248 | 53,162 | 86 |
 
-The historical BLE goal leaves 1,282 bytes after 4,862 bytes of bindings.
-The driver alone needs 1,973, and I2C and the sensor another 1,344.
-Even the 5,323-byte stub build plus bindings far exceeds the goal.
-HTTP needs 20,346 bytes just for WPA, AES and bindings, before TCP/IP
-or HTTP. Its simulator counterpart still needs 31,879 bytes. Neither
-original goal is credible with these interfaces. They remain historical
-reference points. No code moved across the C boundary.
-
-The engineering goals stay fixed. BLE is now 373 bytes away. Saving
-7% across the remaining 4,862 bytes of bindings and 1,973 of driver
-would yield about 478 bytes, leaving 105 for alignment and variation.
-HTTP needs 1,962 bytes. A 10% cut across networking and HTTP would save
-about 2,302, leaving 340. These estimates include no changes to the
-radio archives or the workload. Look next at repeated resume sequences
-in the 7,232-byte server poll and the 6,258-byte driver poll.
-The [ceilings](gates.txt) tighten from 11,638 via 11,381 for BLE and
-from 58,618 via 55,466 for HTTP. Static RAM and stack remain separately
-checked. Both stack bounds include C-call allowances.
+The [ceilings](gates.txt) also constrain static RAM and stack.
+Both stack bounds include C-call allowances. The original targets remain
+historical reference points. Even the 5,067-byte BLE stub plus 4,718
+bytes of bindings exceeds 6,144 bytes, and the HTTP simulator image
+alone exceeds 12,288 bytes.
 
 TCP rings still take 68,608 bytes. Every further 16-byte reduction in a
 handler saves 1,024 bytes. Eliminating the 1,516-byte receive frame

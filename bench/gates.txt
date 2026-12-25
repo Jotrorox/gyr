@@ -28,19 +28,21 @@ rv_gate  4096   std/drivers/ws2812/examples/two_cores.gyr
 # Gyr's bytes of flash beside the BLE blob (gyr size's "gyr code" line,
 # docs/link.md §8.1: the image's flash less the C objects' code and data).
 # Historical goal 6144. Current architecture goal 10752. The measured
-# regression ceiling fell from 11638 via 11381 after CRC folding and OSI sharing (bench/esp32c3.md).
+# regression ceiling fell from 11638 via 11381, 11125 and 10869 after CRC
+# folding, OSI sharing and RV32 epilogue sharing. Register selection
+# brought it below the goal (bench/esp32c3.md).
 # Raised once, 12410 -> 12666 (2026-11-20): the 12410-byte build never
 # advertised on a board; its 256 bytes are what made the controller run on
 # silicon (the BT module's clock, the coexistence priorities, the VHCI
 # callbacks registered after the controller's task has run: docs/blob_osi.md
 # §6.1). test/hw/esp32c3/beacon.sh enforces it.
-c3_beacon 11125 test/hw/esp32c3/beacon
+c3_beacon 10613 test/hw/esp32c3/beacon
 
 # The web-server gate's line (Phase 3 task 64, docs/wifi.md §8): Gyr's bytes
 # of flash beside the Wi-Fi blob. Historical goal 12288. Current
-# architecture goal 53248. The 58618 ceiling tightened via 55466 to the full
-# measured image's Gyr bytes. bench/esp32c3.md records both baselines.
-http 55210 test/hw/esp32c3/web
+# architecture goal 53248. The 58618 ceiling tightened via 55466, 55210 and
+# 53930 to the measured image's Gyr bytes. See bench/esp32c3.md.
+http 53162 test/hw/esp32c3/web
 
 # Separate ceilings for static RAM including C data, heaps and pools,
 # and the reported stack bound. bench/size.sh enforces all four.

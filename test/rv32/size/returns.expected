@@ -1,0 +1,105 @@
+flash 316 of 2097152 bytes, ram 24 of 270336 bytes, stack 32 bytes from 0x20042000
+elf32 riscv executable, entry 0x10000000, flags 0x00000001
+sections:
+   1 .text            progbits   ax  0x10000000    316
+   2 .bss             nobits     aw  0x20000000     24
+   3 .debug_abbrev    progbits       0x00000000     39
+   4 .debug_info      progbits       0x00000000    145
+   5 .debug_str       progbits       0x00000000     51
+   6 .debug_line_str  progbits       0x00000000  paths
+   7 .debug_line      progbits       0x00000000    292
+   8 .debug_aranges   progbits       0x00000000     80
+   9 .debug_rnglists  progbits       0x00000000     33
+  10 .debug_frame     progbits       0x00000000    132
+  11 .symtab          symtab         0x00000000    112
+  12 .strtab          strtab         0x00000000     60
+  13 .shstrtab        strtab         0x00000000    147
+segments:
+  load vma 0x10000000 lma 0x10000000 file 316 mem 316 r-x
+  load vma 0x20000000 lma 0x20000000 file 0 mem 24 rw-
+symbols:
+  0x10000000     34 func   global __reset
+  0x10000022     46 func   global main
+  0x10000050    150 func   global hal.devices.rv32full.clock_init
+  0x100000e6     80 func   global pick
+  0x10000136      4 func   global next
+  0x20000000     24 object global out
+units:
+  returns.gyr (dir ., producer gyr, language 0x000c)
+    ranges 0x10000022..0x10000050 0x100000e6..0x1000013a
+    fn main 0x10000022..0x10000050 decl 1:18:4
+    fn pick 0x100000e6..0x10000136 decl 1:11:4
+    fn next 0x10000136..0x1000013a decl 1:8:4
+  ../../../std/hal/devices/rv32full/periph.gyr (dir ., producer gyr, language 0x000c)
+    ranges 0x10000050..0x100000e6
+    fn hal.devices.rv32full.clock_init 0x10000050..0x100000e6 decl 1:205:8
+lines:
+  unit returns.gyr
+    header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
+    dir 0 .
+    file 0 returns.gyr (dir 0)
+    file 1 returns.gyr (dir 0)
+    0x10000022 returns.gyr:18:4
+    0x10000026 returns.gyr:19:14 prologue_end
+    0x1000002a returns.gyr:19:5
+    0x10000032 returns.gyr:20:14
+    0x10000036 returns.gyr:20:5
+    0x1000003e returns.gyr:21:14
+    0x10000042 returns.gyr:21:5
+    0x1000004a returns.gyr:18:11
+    0x10000050 end
+    0x100000e6 returns.gyr:11:4
+    0x100000ec returns.gyr:11:4 prologue_end
+    0x100000ee returns.gyr:12:13
+    0x100000f2 returns.gyr:13:8
+    0x100000f8 returns.gyr:13:25
+    0x100000fc returns.gyr:13:24
+    0x10000104 returns.gyr:13:17
+    0x1000010a returns.gyr:14:8
+    0x10000110 returns.gyr:14:25
+    0x10000114 returns.gyr:14:24
+    0x1000011c returns.gyr:14:17
+    0x10000122 returns.gyr:15:6
+    0x10000126 returns.gyr:15:5
+    0x1000012e returns.gyr:11:24
+    0x10000136 end
+    0x10000136 returns.gyr:8:26 prologue_end
+    0x10000138 returns.gyr:8:24
+    0x1000013a end
+  unit ../../../std/hal/devices/rv32full/periph.gyr
+    header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
+    dir 0 .
+    dir 1 ../../../std/hal/devices/rv32full
+    file 0 periph.gyr (dir 1)
+    file 1 periph.gyr (dir 1)
+    0x10000050 periph.gyr:206:5 prologue_end
+    0x1000005a periph.gyr:207:5
+    0x10000064 periph.gyr:208:11
+    0x1000006a periph.gyr:209:5
+    0x10000072 periph.gyr:210:11
+    0x1000007a periph.gyr:211:5
+    0x1000007e periph.gyr:212:11
+    0x10000086 periph.gyr:213:5
+    0x1000008e periph.gyr:214:5
+    0x10000096 periph.gyr:215:11
+    0x100000a2 periph.gyr:216:5
+    0x100000aa periph.gyr:217:5
+    0x100000b0 periph.gyr:218:5
+    0x100000b4 periph.gyr:219:11
+    0x100000ba periph.gyr:220:5
+    0x100000c0 periph.gyr:221:5
+    0x100000c4 periph.gyr:222:5
+    0x100000cc periph.gyr:223:11
+    0x100000d4 periph.gyr:224:5
+    0x100000da periph.gyr:225:5
+    0x100000e4 periph.gyr:205:21
+    0x100000e6 end
+frames:
+  cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r1: cfa r2+0
+  fde 0x10000000..0x10000022 (cie @0): undefined r1
+  fde 0x10000022..0x10000050 (cie @0): @0x10000024 cfa 16 @0x10000026 r1@cfa-4 @0x1000004c restore r1 @0x1000004e cfa 0
+  fde 0x10000050..0x100000e6 (cie @0):
+  fde 0x100000e6..0x10000136 (cie @0): @0x100000e8 cfa 16 @0x100000ea r1@cfa-4 @0x100000ec r8@cfa-8 @0x10000130 restore r1 @0x10000132 restore r8 @0x10000134 cfa 0
+  fde 0x10000136..0x1000013a (cie @0):
+check: ok, 2 units, 4 functions, 49 rows
+--- exit 0

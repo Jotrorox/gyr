@@ -1,22 +1,22 @@
-flash 5323 of 4194304 bytes, ram 49344 of 393200 bytes (+16 reserved), stack 464 bytes from 0x3fcde700
+flash 5067 of 4194304 bytes, ram 49344 of 393200 bytes (+16 reserved), stack 464 bytes from 0x3fcde700
    size  addr        function
-   2182  0x42000534  sample.sample<Stub>.poll
-   1054  0x4200009e  exec.micro.run
-    802  0x42000dba  ble.exchange<Stub>.poll
-    216  0x420010dc  ble.ad_payload
-    168  0x420011ea  hal.i2c.go
+   2076  0x420004e6  sample.sample<Stub>.poll
+    976  0x4200009e  exec.micro.run
+    744  0x42000d02  ble.exchange<Stub>.poll
+    216  0x42000fea  ble.ad_payload
+    148  0x420010f8  hal.i2c.go
     126  0x42000020  __reset
-    120  0x420004bc  hal.devices.esp32c3.clock_init
-    118  0x42001400  __irq
-     72  0x42001336  __trap
-     62  0x42001292  hal.i2c.op
-     56  0x420012fe  __memcpy
-     54  0x420011b4  hal.i2c.begin
-     30  0x420012e0  __fill
-     16  0x420012d0  hal.timer.tick.alarm
-      4  0x42001382  __trap_bounds
-      4  0x42001386  __trap_overflow
-      4  0x4200137e  __trap_unwrap
+    120  0x4200046e  hal.devices.esp32c3.clock_init
+    118  0x42001300  __irq
+     72  0x42001230  __trap
+     62  0x4200118c  hal.i2c.op
+     56  0x420011f8  __memcpy
+     54  0x420010c2  hal.i2c.begin
+     30  0x420011da  __fill
+     16  0x420011ca  hal.timer.tick.alarm
+      4  0x4200127c  __trap_bounds
+      4  0x42001280  __trap_overflow
+      4  0x42001278  __trap_unwrap
    size  addr        static
     160  0x3fc80014  @main.slots (ram .bss)
      95  0x3c010034  @ble.STEPS (flash)

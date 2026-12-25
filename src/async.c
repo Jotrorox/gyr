@@ -3947,7 +3947,7 @@ static void report(struct ctx *C)
 	     plural(bytes, "byte", "bytes"));
 }
 
-/* ---- .block() on a call that never suspends (§10) ------------------------- */
+/* ---- .block() and direct awaits of immediate calls (§10) ----------------- */
 
 /* Does g, an async function, finish at its first poll whatever happens:
  * no await, select, spawn, cancel, nested future, wait or block in it?
@@ -4001,13 +4001,40 @@ static struct ir_func *plain_block(const struct ir_func *f, uint32_t b, uint32_t
 	return fu->callee;
 }
 
+/* The leaf-wait inliner handles scalars. An immediately awaited status
+ * (e.g. a statically dispatched bus returning Result<(), E>) can use the same
+ * calling convention as .block(): the resume block starts with just the
+ * result address, if needed, and the take. Move the call to that take
+ * only if the future has no other use and no instruction intervenes. */
+static struct ir_insn *plain_take(struct ir_func *f, uint32_t b, uint32_t i)
+{
+	struct ir_block *bl = &f->blocks[b];
+	struct ir_insn *fu = &bl->ins[i];
+	if (fu->op != IR_FUTURE || !fu->callee || !fu->callee->sret || i + 2 != bl->n ||
+	    fu->callee->ret->kind != TY_RESULT || fu->callee->ret->a->kind != TY_UNIT)
+		return NULL;
+	struct ir_insn *ap = &bl->ins[i + 1];
+	if (ap->op != IR_AWAIT_POINT || ap->n != 1 || ap->a[0].kind != IRO_REG ||
+	    ap->a[0].reg != fu->dst || ap->nsucc != 1 || !never_suspends(fu->callee))
+		return NULL;
+	struct ir_block *r = &f->blocks[ap->succ[0]];
+	uint32_t k = r->n && r->ins[0].op == IR_ADDR;
+	if (k >= r->n)
+		return NULL;
+	struct ir_insn *take = &r->ins[k];
+	if (take->op != IR_AWAIT_TAKE || take->sret == IR_NONE || take->n != 1 ||
+	    take->a[0].kind != IRO_REG || take->a[0].reg != fu->dst || reg_uses(f, fu->dst) != 2)
+		return NULL;
+	return take;
+}
+
 /* doc.pdf: "Code without an executor, and tests, call rx.read().block(),
  * which spins on the spot". When the function blocked on finishes at its
  * first poll (§10), the future and the block are the plain call: no state
- * slot, no poll. Only when every future of the function is such a block,
- * so it is no machine at all and becomes a plain function. gyr size
- * --traps lists the block all the same (it reads the IR before this
- * pass). Returns the number of blocks made calls. */
+ * slot, no poll. Do this only when every use is such a block or a direct
+ * status await (plain_take), so no caller needs the state machine.
+ * gyr size --traps lists the block all the same (it reads the IR before
+ * this pass). Returns the number of calls simplified. */
 static uint32_t plain_calls(struct ir_program *ir)
 {
 	uint32_t nf = ir->nfuncs, made = 0;
@@ -4033,7 +4060,7 @@ static uint32_t plain_calls(struct ir_program *ir)
 			}
 		}
 	}
-	/* Per function: its futures, and how many are plain blocks. */
+	/* Per function: its futures, and how many can be plain calls. */
 	arena ta = {0};
 	uint32_t *futs = arena_alloc(&ta, nf * sizeof *futs), *plain = arena_alloc(&ta, nf * sizeof *plain);
 	memset(futs, 0, nf * sizeof *futs);
@@ -4041,7 +4068,7 @@ static uint32_t plain_calls(struct ir_program *ir)
 	for (uint32_t i = 0; i < nf; i++)
 		ir->funcs[i]->mark = i;
 	for (uint32_t i = 0; i < nf; i++) {
-		const struct ir_func *f = ir->funcs[i];
+		struct ir_func *f = ir->funcs[i];
 		if (!(f->flags & IRF_LOWERED))
 			continue;
 		for (uint32_t b = 0; b < f->nblocks; b++)
@@ -4052,6 +4079,8 @@ static uint32_t plain_calls(struct ir_program *ir)
 				struct ir_func *g = plain_block(f, b, k);
 				if (g)
 					plain[g->mark]++;
+				if (plain_take(f, b, k))
+					plain[in->callee->mark]++;
 			}
 	}
 	for (uint32_t i = 0; i < nf; i++) {
@@ -4061,6 +4090,25 @@ static uint32_t plain_calls(struct ir_program *ir)
 		for (uint32_t b = 0; b < f->nblocks; b++) {
 			struct ir_block *bl = &f->blocks[b];
 			for (uint32_t k = 0; k < bl->n; k++) {
+				struct ir_insn *take = plain_take(f, b, k);
+				if (take) {
+					struct ir_insn *fu = &bl->ins[k];
+					uint32_t j = fu->callee->mark;
+					if (plain[j] == futs[j]) {
+						fu->op = IR_CALL;
+						fu->dst = IR_NONE;
+						fu->sret = take->sret;
+						*take = *fu;
+						*fu = mk(IR_BR, fu[1].sp);
+						fu->succ = fu[1].succ;
+						fu->nsucc = 1;
+						bl->n--;
+						if (f->nawait)
+							f->nawait--;
+						made++;
+					}
+					continue;
+				}
 				struct ir_func *g = plain_block(f, b, k);
 				if (!g || plain[g->mark] != futs[g->mark])
 					continue;
@@ -4080,7 +4128,7 @@ static uint32_t plain_calls(struct ir_program *ir)
 			ir->funcs[i]->flags &= ~(uint32_t)IRF_ASYNC;
 	arena_free(&ta);
 	if (made)
-		vlog(ir, "async: %u .block() of a call that never suspends made the call\n", made);
+		vlog(ir, "async: %u immediate blocks or awaits made calls\n", made);
 	return made;
 }
 

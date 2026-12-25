@@ -33,7 +33,7 @@ The memory model builds on ideas from Goose. Gyr has no heap allocator on any ta
 
 The core language fits inside an ATtiny85 and scales upward to desktop machines. Each target manifest declares a set of hardware and operating system capabilities. A library's `gyr.toml` declares `requires = [...]` using those capabilities, and `tier = N` is shorthand for a preset capability set.
 
-The compiler checks capabilities per core rather than per chip. For example, the ESP32-C6 has a Tier 2 high-performance core and a Tier 0 low-power core on the same silicon. A library builds on any target whose capabilities satisfy its requirements. When a target lacks a capability, the compiler prints the missing requirement. For example, the SHT40 sensor driver requires `hal.I2cBus` and runs unchanged on an ATtiny85, an ESP32-C3, or Linux through `/dev/i2c`. A bit-banged driver that requires `exact-timing` fails to compile for Linux userspace because Linux does not provide cycle-exact GPIO timing.
+The compiler checks capabilities per core rather than per chip. For example, the ESP32-C6 has a Tier 2 high-performance core and a Tier 0 low-power core on the same silicon. A library builds on any target whose capabilities satisfy its requirements. When a target lacks a capability, the compiler prints the missing requirement. For example, the AHT20 sensor driver requires `hal.I2cBus` and runs unchanged on an ATtiny85, an ESP32-C3, or Linux through `/dev/i2c`. A bit-banged driver that requires `exact-timing` fails to compile for Linux userspace because Linux does not provide cycle-exact GPIO timing.
 
 ### Capabilities
 
@@ -123,7 +123,7 @@ std/
 ├── cpu/           comptime CPU feature checks and runtime dispatch helpers
 ├── crc16/         CRC-16 routines and comptime table builders
 ├── crypto/        Sha256, Aes128, Rng traits and software implementations
-├── drivers/       aht20, ble, sht40, ws2812
+├── drivers/       aht20, ble, bmp280, ws2812
 ├── encoding/      JSON, TOML, INI, CBOR, CSV, Base64, URL, DEFLATE, decimal to f64 conversion
 ├── exec/          micro executor, full executor, events, timers, Watch
 ├── fmt/           deferred logger, buffer formatter, Ryu float formatting, Gyr log decoder
@@ -340,7 +340,7 @@ Multi-core parts declare each core in their manifest with its own ISA, clock, me
 
 ### Host manifests and `hal.linux`
 
-A host manifest describes the ABI, page size, executable format, system boundary (raw syscalls on Linux, `libSystem` imports on macOS, DLL imports on Windows), signals, wake source, thread creation model, and CPU instruction sets. On top of the Linux manifest, `hal.linux` implements `hal.traits` over `/dev/gpiochip`, `/dev/i2c-*`, `/dev/spidev`, and TTY devices so bare-metal bus drivers such as `sht40` run unchanged on Linux boards.
+A host manifest describes the ABI, page size, executable format, system boundary (raw syscalls on Linux, `libSystem` imports on macOS, DLL imports on Windows), signals, wake source, thread creation model, and CPU instruction sets. On top of the Linux manifest, `hal.linux` implements `hal.traits` over `/dev/gpiochip`, `/dev/i2c-*`, `/dev/spidev`, and TTY devices so bare-metal bus drivers such as `aht20` run unchanged on Linux boards.
 
 ## Programmable state machines
 

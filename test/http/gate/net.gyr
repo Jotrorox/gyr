@@ -5,13 +5,13 @@
 // address comes by DHCP from the host station (test/net/netclient.c -H,
 // which then opens 64 connections and fetches both paths on each); the
 // serve lines are web.gyr's (test/hw/esp32c3/http.sh checks), the page the
-// same file, the SHT40 the script's mock.
+// same file, the AHT20 the script's mock.
 use exec.full.{with_timeout, Watch}
 use fmt
 use hal.netdev
 use hal.{i2c, timer, uart}
 use net
-use sht40
+use aht20
 use std.http
 use std.http.{Get, Invalid}
 
@@ -65,14 +65,15 @@ async fn server(listener: net.TcpListener) -> never {
 
 async fn sensor() -> never {
     var bus = i2c.i2c(GPIO5, GPIO6)
-    var s = sht40.new(&mut bus)
+    var s = aht20.new(&mut bus)
     var seq: u16 = 0
     loop {
+        // The factory-calibrated AHT20 spends about 80 ms measuring.
         if let Ok(t) = await s.read_celsius() {
             seq +%= 1
             latest.set(Sample { seq: seq, temp: t })
         }
-        await timer.after(1.s())
+        await timer.after(920.ms())
     }
 }
 

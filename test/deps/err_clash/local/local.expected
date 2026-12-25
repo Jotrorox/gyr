@@ -12,7 +12,7 @@
    7 | gauge = { path = "../gauge" }
      | ^~~~~
 ../gyr.toml:5:1: note: 'gauge' is first asked for here
-   5 | gauge = { path = "../sht40" }
+   5 | gauge = { path = "../aht20" }
      | ^~~~~
 4 errors generated.
 --- exit 1

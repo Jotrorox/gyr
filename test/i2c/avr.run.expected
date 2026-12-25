@@ -1,0 +1,7 @@
+stop      break at 0x000e
+time      113085 cycles (113.085 ms), 113085 executed, 0 asleep (0.000 us)
+stack     60 bytes (lowest SP 0x0223)
+i2c       SDA PB0, SCL PB2: 20 transactions, 0 not acknowledged; SCL at most 22.2 kHz (high 35.000 us, low 10.000 us at least)
+aht20     0x38: 1 measurement, 1 read out, 18 reads while busy
+expect    3 met
+--- exit 0

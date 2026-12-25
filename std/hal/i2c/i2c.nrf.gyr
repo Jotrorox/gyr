@@ -1,0 +1,92 @@
+// nRF52840 TWIM0 at 100 kHz. EasyDMA can only reach RAM. Stage a
+// transaction in a claimed static so a flash source works too and a
+// cancelled future never leaves hardware pointing into a caller's frame.
+// LASTTX starts RX only after the write, so they can share the space.
+use exec.event
+use hal.device.Pin
+use hal.gpio
+use hal.i2c.{deadline, irq}
+use hal.traits as tr
+use hal.traits.{DmaBuf, I2cError}
+
+pub const MAX_BYTES: usize = 256
+static var STAGING: [u8; MAX_BYTES] = [0; MAX_BYTES]
+
+pub affine struct I2c { buf: DmaBuf<u8> }
+
+#[claim(sda, scl)]
+pub fn i2c(sda: Pin, scl: Pin) -> I2c {
+    irq.wanted()
+    TWIM0_ENABLE = 0
+    gpio.cnf(sda, 0x60C)    // S0D1, input connected, pull-up
+    gpio.cnf(scl, 0x60C)
+    TWIM0_PSEL_SDA = gpio.psel(sda)
+    TWIM0_PSEL_SCL = gpio.psel(scl)
+    TWIM0_FREQUENCY = 0x01980000
+    I2c { buf: tr.dma_buffer(&mut STAGING) }
+}
+
+affine struct Active { on: bool }
+
+fn close(a: Active) {
+    let Active { on: _on } = a
+    TWIM0_INTENCLR = irq.EVENTS
+    TWIM0_ENABLE = 0
+}
+
+async fn transfer(addr: u8, ptr: u32, tx: u32, rx: u32) -> Result<(), I2cError> {
+    TWIM0_ENABLE = 6
+    TWIM0_ERRORSRC = 7
+    TWIM0_EVENTS_ERROR = 0
+    TWIM0_EVENTS_STOPPED = 0
+    TWIM0_ADDRESS = addr as u32
+    TWIM0_TXD_PTR = ptr
+    TWIM0_TXD_MAXCNT = tx
+    TWIM0_RXD_PTR = ptr
+    TWIM0_RXD_MAXCNT = rx
+    // LASTTX_STOP, or LASTTX_STARTRX followed by LASTRX_STOP.
+    TWIM0_SHORTS = if rx == 0 { 1 << 9 } else { 1 << 7 | 1 << 12 }
+    let at = deadline.start() +% ((tx + rx) * 100)
+    if tx == 0 { TWIM0_TASKS_STARTRX = 1 } else { TWIM0_TASKS_STARTTX = 1 }
+    loop {
+        if TWIM0_EVENTS_ERROR != 0 {
+            TWIM0_EVENTS_ERROR = 0
+            if TWIM0_EVENTS_STOPPED == 0 { TWIM0_TASKS_STOP = 1 }
+        }
+        if TWIM0_EVENTS_STOPPED != 0 {
+            if TWIM0_ERRORSRC & 6 != 0 { return Err(I2cError.Nack) }
+            if TWIM0_ERRORSRC != 0 || (tx != 0 && TWIM0_TXD_AMOUNT != tx) || (rx != 0 && TWIM0_RXD_AMOUNT != rx) {
+                return Err(I2cError.Bus)
+            }
+            return Ok(())
+        }
+        if deadline.expired(at) { return Err(I2cError.Timeout) }
+        event.register(&irq.READY)
+        TWIM0_INTENSET = irq.EVENTS
+        NVIC_ISER.spim0_spis0_twim0_twis0_spi0_twi0_irq = 1
+        await event.pending()
+    }
+}
+
+pub async fn write_read(b: &mut I2c, addr: u8, data: &[u8], buf: &mut [u8]) -> Result<(), I2cError> {
+    if addr >= 128 || data.len() > MAX_BYTES || buf.len() > MAX_BYTES || (data.len() == 0 && buf.len() == 0) {
+        return Err(I2cError.Bus)
+    }
+    // Another arm of this task may still own the EasyDMA buffer.
+    if TWIM0_ENABLE != 0 { return Err(I2cError.Bus) }
+    b.buf.write(0, data)
+    let guard = Active { on: true }
+    let r = await transfer(addr, b.buf.addr(), data.len() as u32, buf.len() as u32)
+    close(guard)
+    if r.is_ok() { b.buf.read(0, buf) }
+    r
+}
+
+pub async fn write(b: &mut I2c, addr: u8, data: &[u8]) -> Result<(), I2cError> {
+    var empty: [u8; 0] = []
+    await write_read(b, addr, data, &mut empty)
+}
+
+pub async fn read(b: &mut I2c, addr: u8, buf: &mut [u8]) -> Result<(), I2cError> {
+    await write_read(b, addr, &[], buf)
+}

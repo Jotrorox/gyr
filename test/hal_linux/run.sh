@@ -7,8 +7,8 @@
 # - uart.gyr: hal.linux.tty over a pseudo-terminal pair, built for io_uring
 #   and for epoll and under --check-roots, against uart.linux-aarch64.expected
 #   (no kernel module needed);
-# - the kernel devices: gpio.gyr against gpio-sim's chip and the SHT40
-#   driver against i2c-stub (sht40.gyr, sht40_async.gyr, stub.gyr), built here
+# - the kernel devices: gpio.gyr against gpio-sim's chip and the AHT20
+#   driver against i2c-stub (aht20.gyr, aht20_async.gyr, stub.gyr), built here
 #   and run as root by vm.sh on a Linux AArch64 machine that can load
 #   modules, against kernel.expected. That machine is GYR_HAL_VM, a
 #   command prefix that runs `sh vm.sh ROOT BIN` as root there and sees
@@ -104,7 +104,7 @@ if [ -z "$vm" ]; then
 else
 	mkdir "$tmp/bin"
 	built=1
-	for p in stub sht40 sht40_async gpio; do
+	for p in stub aht20 aht20_async gpio; do
 		"$gyr" build --host linux-aarch64 "$here/$p.gyr" -o "$tmp/bin/$p" >"$tmp/build" 2>&1 \
 			|| { echo "FAIL building $p.gyr:"; sed 's/^/  /' "$tmp/build"; built=0; }
 	done

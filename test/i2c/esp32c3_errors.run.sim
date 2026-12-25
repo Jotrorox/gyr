@@ -1,0 +1,10 @@
+# gyr: sim --target esp32c3 errors.gyr
+until 52ms
+i2c GPIO4 GPIO5
+aht20 0x38
+at 0ms: GPIO5 low
+at 30ms: GPIO5 z
+at 34ms: GPIO4 low
+at 41ms: GPIO4 z
+uart GPIO0 115200
+expect uart GPIO0 "TANR"

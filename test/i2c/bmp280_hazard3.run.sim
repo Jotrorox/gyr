@@ -1,0 +1,7 @@
+# gyr: sim --target rp2350-riscv aht20.gyr
+# A missing AHT20 leaves the pressure sensor operational.
+until 1450ms
+i2c GPIO4 GPIO5
+bmp280 0x77
+expect bmp280 0x77 reads 2
+expect stop sleep

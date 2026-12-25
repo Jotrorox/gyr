@@ -1,0 +1,18 @@
+--- stderr
+err_bmp280.sim:4:1: error: bmp280 ADDR (0x76 or 0x77)
+   4 | bmp280 0x78             # // error@+0: bmp280 ADDR (0x76 or 0x77)
+     | ^~~~~~~~~~~
+err_bmp280.sim:5:1: error: bmp280 ADDR (0x76 or 0x77)
+   5 | bmp280                  # // error@+0: bmp280 ADDR (0x76 or 0x77)
+     | ^~~~~~
+err_bmp280.sim:6:1: error: bmp280 ADDR (0x76 or 0x77)
+   6 | bmp280 0x76 20 50       # // error@+0: bmp280 ADDR (0x76 or 0x77)
+     | ^~~~~~~~~~~~~~~~~
+err_bmp280.sim:7:1: error: bmp280 uses a fixed reference sample
+   7 | at 1ms: bmp280 0x77 1 2 # // error@+0: bmp280 uses a fixed reference sample
+     | ^~~~~~~~~~~~~~~~~~~~~~~
+err_bmp280.sim:8:1: error: no bmp280 is attached at 0x76
+   8 | expect bmp280 0x76 reads 1 # // error@+0: no bmp280 is attached at 0x76
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~
+5 errors generated.
+--- exit 1

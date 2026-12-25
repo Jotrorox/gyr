@@ -128,9 +128,9 @@ async fn animate() {
 use c.esp_ble as ble
 use common.frame
 
-async fn sample(sensor: &mut sht40.Dev, adv: &mut ble.Advertiser, log: &mut
+async fn sample(sensor: &mut aht20.Dev, adv: &mut ble.Advertiser, log: &mut
 uart.Tx)
--> Result<(), sht40.Error>
+-> Result<(), aht20.Error>
 {
     var seq: u16 = 0
     loop {

@@ -1,0 +1,16 @@
+stop      until (asleep, wfi)
+time      14400000 cycles (90.000 ms), 24162 executed, 14375838 asleep (89.848 ms)
+core 1    1065556 executed, 5853695 asleep (36.585 ms), asleep
+stack     core 0: 32 bytes (lowest sp 0x4087e5e0)
+stack     core 1: 208 bytes (lowest sp 0x50003f20)
+trap      core 1: 89 taken, nested 1 deep
+i2c       SDA GPIO6, SCL GPIO7: 3 transactions, 1 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
+aht20     0x38: 0 measurements, 0 read out, 0 reads while busy
+SYSTIMER  unit 0 at 1440000, 0 alarms
+GPIO      out 0x00000000, enable 0x00000000, in 0x00020000
+PMU       0 sleeps of the HP core, the LP core started 1 time, 0 requests from it
+LP_TIMER  target 0 fired 0 times, target 1 89; at 12240 counts
+LP_I2C0   master: 4 bytes written, 1 read, 1 not acknowledged
+LP_IO     out 0x08, enable 0x08
+expect    2 met
+--- exit 0

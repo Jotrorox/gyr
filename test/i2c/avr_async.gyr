@@ -1,0 +1,22 @@
+// gyr: size --target attiny85
+use hal.{i2c, timer, uart}
+use drivers.aht20
+use fmt
+
+async fn main() -> never {
+    var bus = i2c.i2c(PB0, PB2)
+    var sensor = aht20.new(&mut bus)
+    var log = fmt.logger(uart.soft_tx(PB1, baud = 9600))
+    await timer.after(100.ms())
+    while (await sensor.init()).is_err() {
+        log.warn("AHT20 init failed")
+        await timer.after(1.s())
+    }
+    loop {
+        match await sensor.read() {
+            Ok(r) => log.info("AHT20 {} C {} %RH", r.celsius, r.humidity),
+            Err(_) => log.warn("AHT20 read failed"),
+        }
+        await timer.after(1.s())
+    }
+}

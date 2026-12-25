@@ -16,13 +16,10 @@
 #      board's test/hw/attiny85/probe.board.events once committed), its
 #      -r record read back with -f, and a fake poll and clock (USB_POLL,
 #      USB_CLOCK, USB_SLEEP);
-#   4. log_temp (docs/drivers.md §5): ten readings of the simulator's
-#      SHT40, the log equal to test/hw/attiny85/log_temp.sim.log and passed
-#      by test/hw/check_temp.sh, and the checker's refusals;
-#   5. log_temp of the AHT20 driver (docs/drivers.md §8), the stand-in on
-#      an AHT20 + BMP280 breakout: ten readings of the simulator's AHT20,
-#      the log equal to test/hw/attiny85/log_temp_aht20.sim.log and passed
-#      by check_temp.sh -p 2.082.
+#   4. Ten AHT20 readings behind the micronucleus model, the recorded
+#      temperature log, and the checker's refusals.
+#   5. The RP2350 AHT20 and BMP280 board capture, with negative checks
+#      for an incorrect ID, a dropped sample and a failed DMA transfer.
 #
 #   sh test/hw.sh GYR ROOT
 set -u
@@ -163,17 +160,13 @@ expect 1 "usb_period: the time runs out" env USB_POLL="echo present" \
 	USB_SLEEP=true sh "$usb" -w 20
 has "before the time ran out" "usb_period: says the time ran out"
 
-# 4. log_temp (std/drivers/sht40/examples), the third hardware program
-# (docs/drivers.md §5): ten readings of the simulator's SHT40 behind the
-# micronucleus model, the log equal to the committed
-# test/hw/attiny85/log_temp.sim.log and passed by check_temp.sh; then what
-# the checker must refuse.
+# 4. Ten AHT20 readings and the checks on the decoded temperatures.
 tcheck=test/hw/check_temp.sh
-tlog=test/hw/attiny85/log_temp.sim.log
+tlog=test/hw/attiny85/log_temp_aht20.sim.log
 expect 0 "log_temp: ten readings in the simulator" "$gyr" sim \
-	std/drivers/sht40/examples/log_temp.gyr --script test/hw/attiny85/log_temp/ten_readings.script \
+	std/drivers/aht20/examples/log_temp.gyr --script test/hw/attiny85/log_temp_aht20/ten_readings.script \
 	--log "$tmp/log_temp.sim.log"
-has "sht40     0x44: 10 measurements, 10 read out" "log_temp: ten measurements read out"
+has "aht20     0x38: 10 measurements, 10 read out" "log_temp: ten measurements read out"
 if [ "${UPDATE:-}" = 1 ] && ! cmp -s "$tmp/log_temp.sim.log" "$tlog"; then
 	cp "$tmp/log_temp.sim.log" "$tlog"
 	echo "UPDATED $tlog"
@@ -186,14 +179,14 @@ else
 fi
 expect 0 "check_temp: the simulator's log" sh "$tcheck" "$tlog"
 has "range     21.500 .. 23.000 C" "check_temp: the temperatures"
-has "period    2.009942 s measured" "check_temp: the period"
+has "period    2.082932 s measured" "check_temp: the period"
 awk '!/reading 7:/' "$tlog" >"$tmp/t_lost.log"
 expect 0 "check_temp: a lost record" sh "$tcheck" -n 9 "$tmp/t_lost.log"
 has "lost      1 record" "check_temp: says it lost one"
 expect 1 "check_temp: nine readings are not ten" sh "$tcheck" "$tmp/t_lost.log"
-sed 's/reading 4: 21.500 C/reading 4: the SHT40 does not answer/' "$tlog" >"$tmp/t_err.log"
+sed 's/reading 4: 22.250 C/reading 4: the AHT20 does not answer/' "$tlog" >"$tmp/t_err.log"
 expect 1 "check_temp: a failed reading" sh "$tcheck" -n 9 "$tmp/t_err.log"
-has "1 reading failed (the first: reading 4: the SHT40 does not answer)" "check_temp: says which"
+has "1 reading failed (the first: reading 4: the AHT20 does not answer)" "check_temp: says which"
 sed 's/reading 5: 22.250 C/reading 5: 85.000 C/' "$tlog" >"$tmp/t_hot.log"
 expect 1 "check_temp: 85 C is no room" sh "$tcheck" "$tmp/t_hot.log"
 has "reading 5 is 85.000 C" "check_temp: says which reading"
@@ -210,26 +203,16 @@ expect 2 "check_temp: no log" sh "$tcheck"
 expect 2 "check_temp: an unreadable log" sh "$tcheck" "$tmp/none.log"
 expect 2 "check_temp: a bad option" sh "$tcheck" -x "$tlog"
 
-# 5. log_temp of the AHT20 driver (docs/drivers.md §8): ten readings of
-# the simulator's AHT20, the log equal to the committed
-# test/hw/attiny85/log_temp_aht20.sim.log and passed by check_temp.sh at
-# its period, 2 s plus the 80 ms the sensor measures.
-alog=test/hw/attiny85/log_temp_aht20.sim.log
-expect 0 "log_temp (AHT20): ten readings in the simulator" "$gyr" sim \
-	std/drivers/aht20/examples/log_temp.gyr --script test/hw/attiny85/log_temp_aht20/ten_readings.script \
-	--log "$tmp/log_temp_aht20.sim.log"
-has "aht20     0x38: 10 measurements, 10 read out" "log_temp (AHT20): ten measurements read out"
-if [ "${UPDATE:-}" = 1 ] && ! cmp -s "$tmp/log_temp_aht20.sim.log" "$alog"; then
-	cp "$tmp/log_temp_aht20.sim.log" "$alog"
-	echo "UPDATED $alog"
-fi
-if cmp -s "$tmp/log_temp_aht20.sim.log" "$alog"; then
-	ok "log_temp (AHT20): the log equals $alog"
-else
-	diff "$alog" "$tmp/log_temp_aht20.sim.log" >"$tmp/out" 2>&1
-	bad "log_temp (AHT20): the log differs from $alog (UPDATE=1 rewrites it)"
-fi
-expect 0 "check_temp: the AHT20's log" sh "$tcheck" -p 2.082 "$alog"
-has "period    2.082019 s measured" "check_temp: the AHT20's period"
+# 5. The RP2350 capture exercises interrupt-driven I2C and DMA.
+clog=test/hw/rp2350/aht20.board.log
+ccheck=test/hw/check_climate.sh
+expect 0 "climate: AHT20 and BMP280 board capture" sh "$ccheck" "$clog"
+has "26 pairs" "climate: all samples decoded"
+sed 's/ID 0x58/ID 0x60/' "$clog" >"$tmp/id"
+expect 1 "climate: wrong chip" sh "$ccheck" "$tmp/id"
+sed '/AHT20 #3 /d' "$clog" >"$tmp/missing"
+expect 1 "climate: missing reading" sh "$ccheck" "$tmp/missing"
+sed 's/DMA TX.RX CRC OK/DMA check failed/' "$clog" >"$tmp/dma"
+expect 1 "climate: failed DMA check" sh "$ccheck" "$tmp/dma"
 
 [ "$fail" -eq 0 ]

@@ -1,0 +1,9 @@
+--- stderr
+err_avr.gyr:7:16: error: the USI's SDA is PB0 on the attiny85
+   7 |     var _bus = i2c.i2c(PB2, PB0)
+     |                ^~~~~~~~~~~~~~~~~
+err_avr.gyr:7:16: error: the USI's SCL is PB2 on the attiny85
+   7 |     var _bus = i2c.i2c(PB2, PB0)
+     |                ^~~~~~~~~~~~~~~~~
+2 errors generated.
+--- exit 1

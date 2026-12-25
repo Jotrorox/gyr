@@ -1,0 +1,9 @@
+# gyr: sim --target esp32c6 esp_recover.gyr
+until 52ms
+i2c GPIO4 GPIO5
+aht20 0x38
+at 0us: GPIO5 low
+at 31ms: GPIO5 z
+uart GPIO0 115200
+expect uart GPIO0 "OCTR"
+expect stop sleep

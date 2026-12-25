@@ -1,0 +1,26 @@
+// RP2040 or RP2350. Set the address to 0x76 for SDO low.
+use hal.{i2c, timer, uart}
+use bmp280
+use fmt
+
+async fn main() -> never {
+    var bus = i2c.i2c(GPIO4, GPIO5)
+    var log = fmt.logger(uart.tx(GPIO0, baud = 115200))
+    loop {
+        await timer.after(10.ms())
+        if let Ok(sensor) = await bmp280.open(&mut bus, 0x77) {
+            var dev = sensor
+            loop {
+                if (await dev.trigger()).is_err() { break }
+                await timer.after(12.ms())
+                match await dev.finish() {
+                    Ok(r) => log.info("BMP280 {} C {} Pa", r.celsius, r.pressure_pa),
+                    Err(_) => break,
+                }
+                await timer.after(1.s())
+            }
+        }
+        log.warn("BMP280 unavailable, retrying")
+        await timer.after(1.s())
+    }
+}

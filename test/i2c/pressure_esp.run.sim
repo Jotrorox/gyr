@@ -1,0 +1,7 @@
+# gyr: sim --target esp32c3 ../../std/drivers/bmp280/examples/pressure.gyr
+# Use the same portable example on the ESP32 FIFO master.
+until 1200ms
+i2c GPIO4 GPIO5
+bmp280 0x77
+expect bmp280 0x77 reads 2
+expect stop sleep

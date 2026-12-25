@@ -1,6 +1,6 @@
-stop      break at 0x0016
-time      9552304 cycles (9.552 s), 9552304 executed, 0 asleep (0.000 us)
-stack     49 bytes (lowest SP 0x022c)
-mem       0x0031: 00 00 2e
+stop      break at 0x000e
+time      110564 cycles (110.564 ms), 110564 executed, 0 asleep (0.000 us)
+stack     56 bytes (lowest SP 0x0227)
+mem       0x0031: 00 00 09
 expect    1 met
 --- exit 0

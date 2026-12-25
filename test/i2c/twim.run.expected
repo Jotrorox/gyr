@@ -1,0 +1,13 @@
+stop      until (asleep, wfi)
+time      3328000 cycles (52.000 ms), 39846 executed, 3288154 asleep (51.377 ms)
+stack     core 0: 176 bytes (lowest MSP 0x2003ff48)
+exception core 0: 5 taken, 0 tail-chained, nested 1 deep
+uart P1_11 "BOCTR" (5 bytes at 115200 baud)
+i2c       SDA P0_04, SCL P0_05: 2 transactions, 0 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
+aht20     0x38: 0 measurements, 0 read out, 0 reads while busy
+clocks    HFCLK 64 MHz from HFXO, LFCLK off
+uart      UART0: 5 bytes sent, 0 received
+TWIM0     1 bytes written, 49 read, 1 stops, 0 aborts
+timer     TIMER1: running at 1000000 Hz, count 51626, 4 compares
+expect    2 met
+--- exit 0

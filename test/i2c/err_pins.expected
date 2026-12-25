@@ -1,0 +1,21 @@
+--- stderr
+err_pins.gyr:8:22: error: I2C0 already claimed, even on different pins
+   8 |     var _duplicate = i2c.i2c(GPIO8, GPIO9)
+     |                      ^~~~~~~~~~~~~~~~~~~~~
+err_pins.gyr:5:18: note: I2C0 is first claimed here
+   5 |     var _first = i2c.i2c(GPIO4, GPIO5)
+     |                  ^~~~~~~~~~~~~~~~~~~~~
+err_pins.gyr:10:21: error: invalid I2C pair GPIO13, GPIO12: SDA requires an even GPIO and SCL an odd GPIO
+  10 |     var _reversed = i2c.i2c(GPIO13, GPIO12)
+     |                     ^~~~~~~~~~~~~~~~~~~~~~~
+err_pins.gyr:12:18: error: GPIO16 is I2C0 SDA but GPIO19 is I2C1 SCL
+  12 |     var _mixed = i2c.i2c(GPIO16, GPIO19)
+     |                  ^~~~~~~~~~~~~~~~~~~~~~~
+err_pins.gyr:14:23: error: GPIO4 already claimed by `_first`
+  14 |     var _tx = uart.tx(GPIO4, baud = 115200)
+     |                       ^~~~~
+err_pins.gyr:5:26: note: GPIO4 is first claimed here
+   5 |     var _first = i2c.i2c(GPIO4, GPIO5)
+     |                          ^~~~~
+4 errors generated.
+--- exit 1

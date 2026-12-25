@@ -1,6 +1,6 @@
 // The AHT20 driver under `gyr test` against std.test.MockI2c
 // (docs/drivers.md §8): a good reading, the sensor still measuring, init
-// with the sensor calibrated and not, a CRC error, no sensor. The bytes are the
+// with and without calibration, a CRC error and bus faults. The bytes are the
 // sensor's for 23.5 C and 45 %RH, and -10.25 C and 80 %RH: the status
 // 0x18, S_RH = RH x 2^20 / 100 and S_T = (T + 50) x 2^20 / 200 in twenty
 // bits each, and the CRC-8 of the six.
@@ -79,14 +79,17 @@ fn crc_error<B: I2cBus>(bus: &mut B) {
     }
 }
 
-// Nothing acknowledges the command: no sensor at 0x38.
-const ABSENT: [u8; 2] = [test.NACK, 0x38]
+// A transfer fault is never a busy status. Each call consumes only
+// one script step and returns the original cause.
+const FAILURES: [u8; 8] = [test.NACK, 0x38, test.TIMEOUT, 0x38, test.ARBITRATION_LOST, 0x38, test.BUS, 0x38]
 
-#[test(i2c = ABSENT)]
-fn no_sensor<B: I2cBus>(bus: &mut B) {
+#[test(i2c = FAILURES)]
+fn bus_failures<B: I2cBus>(bus: &mut B) {
     var sensor = aht20.new(bus)
-    match sensor.read_celsius().block() {
-        Ok(_) => assert(false),
-        Err(e) => assert(e == aht20.Error.Nack),
+    for cause in [aht20.Error.Nack, aht20.Error.Timeout, aht20.Error.ArbitrationLost, aht20.Error.Bus] {
+        match sensor.read_celsius().block() {
+            Ok(_) => assert(false),
+            Err(e) => assert(e == cause),
+        }
     }
 }

@@ -1,14 +1,13 @@
-# I2C0 on the ESP32-C3 as a master reading an SHT40 (docs/sim_esp.md §6):
+# I2C0 on the ESP32-C3 as a master reading an AHT20 (docs/sim_esp.md §6):
 # SDA on GPIO5 and SCL on GPIO6 through the GPIO matrix, open drain, at 100
 # kHz from the 40 MHz crystal with ESP-IDF's timing for it. The program
-# writes the command 0xFD (measure, high repeatability), then asks for the
-# six bytes until the sensor acknowledges its read header ("NACK while
-# measuring"), and stores them.
+# writes the measurement command, then reads seven bytes at a time
+# until the status byte is idle. Save the final bytes and the read count.
 # march: rv32imc_zicsr
 	.include "esp32c3.inc"
 	.equ	SIG_SCL, 53
 	.equ	SIG_SDA, 54
-	.equ	ADDR, 0x44
+	.equ	ADDR, 0x38
 	.globl	_start
 _start:
 	li	s0, I2C0
@@ -44,22 +43,25 @@ _start:
 	sw	t0, I2C_SDA_HOLD(s0)
 	li	t0, 99
 	sw	t0, I2C_SDA_SAMPLE(s0)
-	# the command: START, address + W and 0xFD with their ACKs checked, STOP
+	# the command: START, address + W and 0xAC 0x33 0x00 with their ACKs checked, STOP
 	li	t0, ADDR << 1
 	sw	t0, I2C_DATA(s0)
-	li	t0, 0xFD
+	li	t0, 0xAC
 	sw	t0, I2C_DATA(s0)
+	li	t0, 0x33
+	sw	t0, I2C_DATA(s0)
+	sw	zero, I2C_DATA(s0)
 	li	t0, 6 << 11
 	sw	t0, I2C_COMD0(s0)
-	li	t0, 1 << 11 | 1 << 8 | 2
+	li	t0, 1 << 11 | 1 << 8 | 4
 	sw	t0, I2C_COMD0 + 4(s0)
 	li	t0, 2 << 11
 	sw	t0, I2C_COMD0 + 8(s0)
 	jal	run
 	andi	a0, a0, 1 << 10
 	bnez	a0, fail			# the command was not acknowledged
-	# the read: START, address + R with its ACK checked, 5 bytes acknowledged,
-	# the sixth not, STOP; again while the sensor is busy
+	# the read: START, address + R with its ACK checked, 6 bytes acknowledged,
+	# the seventh not, STOP; again while the sensor is busy
 read:
 	li	t0, ADDR << 1 | 1
 	sw	t0, I2C_DATA(s0)
@@ -67,7 +69,7 @@ read:
 	sw	t0, I2C_COMD0(s0)
 	li	t0, 1 << 11 | 1 << 8 | 1
 	sw	t0, I2C_COMD0 + 4(s0)
-	li	t0, 3 << 11 | 5
+	li	t0, 3 << 11 | 6
 	sw	t0, I2C_COMD0 + 8(s0)
 	li	t0, 3 << 11 | 1 << 10 | 1
 	sw	t0, I2C_COMD0 + 12(s0)
@@ -78,13 +80,17 @@ read:
 	addi	t1, t1, 1
 	sw	t1, 8(s3)			# the tries
 	andi	a0, a0, 1 << 10
-	bnez	a0, read
-	li	t1, 6
+	bnez	a0, fail
+	li	t1, 7
 1:	lw	a0, I2C_DATA(s0)
 	sb	a0, 0(s3)
 	addi	s3, s3, 1
 	addi	t1, t1, -1
 	bnez	t1, 1b
+	addi	s3, s3, -7
+	lbu	t0, 0(s3)
+	andi	t0, t0, 0x80
+	bnez	t0, read
 	ebreak
 fail:
 	ebreak

@@ -1,0 +1,2 @@
+// The ATtiny85's USI master also accepts the common constructor.
+pub use hal.usi.{I2c, i2c}

@@ -2,5 +2,5 @@
 bytes = { path = "../meter" }
 std = { path = "../meter" }
 local = { path = "../gauge" }
-gauge = { path = "../sht40" }
+gauge = { path = "../aht20" }
 meter = { path = "../meter" }

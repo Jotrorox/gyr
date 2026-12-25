@@ -1,11 +1,11 @@
 // gyr: check --std ../../std --target attiny85
-// The standard library's SHT40 driver, a package (std/drivers/sht40:
-// gyr.toml, src/sht40.gyr), reached both ways (docs/drivers.md §1).
-use sht40
-use drivers.sht40 as again
+// The standard library's AHT20 driver, a package (std/drivers/aht20:
+// gyr.toml, src/aht20.gyr), reached both ways (docs/drivers.md §1).
+use aht20
+use drivers.aht20 as again
 
 fn main() -> never {
-    let a: u8 = sht40.ADDR
+    let a: u8 = aht20.ADDR
     let b: u8 = again.ADDR
     loop {}
 }

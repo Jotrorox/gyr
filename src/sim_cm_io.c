@@ -871,7 +871,7 @@ static void host_check(void *ctx, const struct simc_expect *x)
 
 /* `trng SEED` (docs/sim_rp2.md §14.2): the TRNG's sequence starts from
  * SEED, for a machine that has one (or the random number register of an
- * ESP part, docs/sim_esp.md §13.3); `i2c SDA SCL`, `sht40|aht20 ADDR [T
+ * ESP part, docs/sim_esp.md §13.3); `i2c SDA SCL`, `aht20 ADDR [T
  * RH]` (sim_cm_i2c.c). */
 static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
 			  uint32_t b, span stmt)
@@ -908,9 +908,9 @@ void cms_host_init(struct cms *s)
 	h->mem_rule = "an address in a memory region of the machine";
 	h->mem_ok = host_mem_ok;
 	h->peek = host_peek;
-	h->statements = "until, at, uart, trng, i2c, sht40, aht20, print, expect";
+	h->statements = "until, at, uart, trng, i2c, aht20, bmp280, print, expect";
 	h->expects = "a pin, uart, mem, cycles, stop, resets, a register, asleep, exceptions, "
-		     "tailchains, bootsel, core, sht40, aht20 or usbjtag";
+		     "tailchains, bootsel, core, aht20, bmp280 or usbjtag";
 	h->statement = host_statement;
 	h->at_ext = host_at;
 	h->expect_ext = host_expect;

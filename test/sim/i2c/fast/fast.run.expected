@@ -2,7 +2,7 @@ stop      break at 0x0006
 time      130 cycles (7.878 us), 130 executed, 0 asleep (0.000 us)
 stack     2 bytes (lowest SP 0x025d)
 i2c       SDA PB0, SCL PB2: 3 transactions, 1 not acknowledged; SCL at most 1650.1 kHz (high 0.121 us, low 0.121 us at least), 36 timing violations
-sht40     0x44: 0 measurements, 0 read out, 0 headers not acknowledged
+aht20     0x38: 0 measurements, 0 read out, 0 reads while busy
 expect    1 met
 --- stderr
 gyr: error: i2c: at cycle 8, from a start to SCL falling took 2 cycles (0.121 us); standard mode needs t_HD;STA >= 4.000 us

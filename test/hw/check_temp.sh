@@ -1,15 +1,12 @@
 #!/bin/sh
-# Checks a log of log_temp (std/drivers/sht40/examples/log_temp.gyr, the
-# third hardware program) in the format of `gyr flash --monitor`
-# (docs/flash.md §6): '#' lines, then one record per line, "TIME LEVEL
-# TEXT". docs/drivers.md §5 is the spec; it says where the expected values
-# come from.
+# Check the AHT20 log from std/drivers/aht20/examples/log_temp.gyr
+# decoded by gyr flash --monitor.
 #
 #   test/hw/check_temp.sh [-p PERIOD] [-t PCT] [-n READINGS] [-l LOW] [-h HIGH] LOG
 #
 #   -p PERIOD   the expected time between two readings, in seconds
-#               (default 2.010: timer.delay(2.s()) and the reading, about
-#               10 ms: the sensor measures up to 8.3 ms)
+#               (default 2.082: timer.delay(2.s()) and the reading, about
+#               82 ms including the conversion)
 #   -t PCT      the tolerance for the internal RC oscillator, in percent
 #               (default 2: docs/hw.md §6)
 #   -n READINGS how many readings the log must hold (default 10)
@@ -25,7 +22,7 @@
 # PERIOD within PCT. It prints what it measured and exits 0 when every
 # check holds, 1 when one fails, 2 on bad usage.
 
-period=2.010
+period=2.082
 tol=2
 need=10
 low=5

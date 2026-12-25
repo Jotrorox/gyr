@@ -49,7 +49,7 @@ units:
     fn tick_twice 0x20000038..0x20000064 decl 1:23:4
   ../../std/hal/devices/rp2350/manifest.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x100000c4..0x10000154
-    fn hal.devices.rp2350.clock_init 0x100000c4..0x10000154 decl 1:200:8
+    fn hal.devices.rp2350.clock_init 0x100000c4..0x10000154 decl 1:202:8
   ../../std/hal/devices/rp2350/core.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x10000154..0x10000174
     fn hal.devices.rp2350.system_reset 0x10000154..0x10000174 decl 1:342:8
@@ -86,30 +86,30 @@ lines:
     dir 1 ../../std/hal/devices/rp2350
     file 0 manifest.gyr (dir 1)
     file 1 manifest.gyr (dir 1)
-    0x100000c4 manifest.gyr:201:5 prologue_end
-    0x100000cc manifest.gyr:202:5
-    0x100000d0 manifest.gyr:203:11
-    0x100000d6 manifest.gyr:204:5
-    0x100000dc manifest.gyr:205:11
-    0x100000e2 manifest.gyr:206:5
-    0x100000e6 manifest.gyr:207:11
-    0x100000ec manifest.gyr:208:5
-    0x100000f6 manifest.gyr:209:5
-    0x100000fc manifest.gyr:210:11
-    0x10000106 manifest.gyr:211:5
-    0x1000010e manifest.gyr:212:5
-    0x10000112 manifest.gyr:213:5
-    0x10000116 manifest.gyr:214:11
-    0x1000011c manifest.gyr:215:5
-    0x10000122 manifest.gyr:216:5
-    0x10000126 manifest.gyr:217:5
-    0x1000012a manifest.gyr:218:11
-    0x10000130 manifest.gyr:219:5
-    0x10000136 manifest.gyr:220:5
-    0x1000013e manifest.gyr:221:5
-    0x10000140 manifest.gyr:222:5
-    0x10000142 manifest.gyr:223:5
-    0x10000144 manifest.gyr:200:21
+    0x100000c4 manifest.gyr:203:5 prologue_end
+    0x100000cc manifest.gyr:204:5
+    0x100000d0 manifest.gyr:205:11
+    0x100000d6 manifest.gyr:206:5
+    0x100000dc manifest.gyr:207:11
+    0x100000e2 manifest.gyr:208:5
+    0x100000e6 manifest.gyr:209:11
+    0x100000ec manifest.gyr:210:5
+    0x100000f6 manifest.gyr:211:5
+    0x100000fc manifest.gyr:212:11
+    0x10000106 manifest.gyr:213:5
+    0x1000010e manifest.gyr:214:5
+    0x10000112 manifest.gyr:215:5
+    0x10000116 manifest.gyr:216:11
+    0x1000011c manifest.gyr:217:5
+    0x10000122 manifest.gyr:218:5
+    0x10000126 manifest.gyr:219:5
+    0x1000012a manifest.gyr:220:11
+    0x10000130 manifest.gyr:221:5
+    0x10000136 manifest.gyr:222:5
+    0x1000013e manifest.gyr:223:5
+    0x10000140 manifest.gyr:224:5
+    0x10000142 manifest.gyr:225:5
+    0x10000144 manifest.gyr:202:21
     0x10000146 end
   unit ../../std/hal/devices/rp2350/core.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13

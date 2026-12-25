@@ -50,7 +50,7 @@ units:
     fn weight 0x10000248..0x1000026a decl 1:14:4
   ../../std/hal/devices/rp2040/manifest.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x100001b4..0x10000248
-    fn hal.devices.rp2040.clock_init 0x100001b4..0x10000248 decl 1:298:8
+    fn hal.devices.rp2040.clock_init 0x100001b4..0x10000248 decl 1:300:8
   ../../std/hal/gpio/gpio.arm.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x1000026a..0x10000290
     fn hal.gpio.banks_on 0x1000026a..0x10000290 decl 1:35:8
@@ -64,16 +64,16 @@ lines:
     file 1 dump_rp2040.gyr (dir 0)
     file 2 gpio.arm.gyr (dir 1)
     file 3 timer.gyr (dir 2)
-    0x10000130 gpio.arm.gyr:175:5 prologue_end
-    0x1000013e gpio.arm.gyr:176:5
-    0x10000140 gpio.arm.gyr:177:5
+    0x10000130 gpio.arm.gyr:182:5 prologue_end
+    0x1000013e gpio.arm.gyr:183:5
+    0x10000140 gpio.arm.gyr:184:5
     0x10000142 gpio.arm.gyr:76:17
-    0x10000146 gpio.arm.gyr:188:5
-    0x1000014a gpio.arm.gyr:189:5
+    0x10000146 gpio.arm.gyr:195:5
+    0x1000014a gpio.arm.gyr:196:5
     0x1000014e gpio.arm.gyr:93:16
     0x10000154 gpio.arm.gyr:53:16
     0x10000158 dump_rp2040.gyr:27:18
-    0x1000015a gpio.arm.gyr:208:36
+    0x1000015a gpio.arm.gyr:215:36
     0x1000015e dump_rp2040.gyr:29:12
     0x10000160 dump_rp2040.gyr:30:17
     0x1000016a dump_rp2040.gyr:31:13
@@ -83,8 +83,8 @@ lines:
     0x10000186 dump_rp2040.gyr:35:29
     0x1000018a dump_rp2040.gyr:35:22
     0x1000018c dump_rp2040.gyr:35:12
-    0x10000196 gpio.arm.gyr:196:29
-    0x10000198 gpio.arm.gyr:196:27
+    0x10000196 gpio.arm.gyr:203:29
+    0x10000198 gpio.arm.gyr:203:27
     0x1000019a end
     0x10000248 dump_rp2040.gyr:14:4
     0x1000024a dump_rp2040.gyr:15:20 prologue_end
@@ -102,27 +102,27 @@ lines:
     dir 1 ../../std/hal/devices/rp2040
     file 0 manifest.gyr (dir 1)
     file 1 manifest.gyr (dir 1)
-    0x100001b4 manifest.gyr:299:5 prologue_end
-    0x100001ba manifest.gyr:300:5
-    0x100001be manifest.gyr:301:11
-    0x100001c4 manifest.gyr:302:5
-    0x100001ca manifest.gyr:303:11
-    0x100001d0 manifest.gyr:304:5
-    0x100001d4 manifest.gyr:305:11
-    0x100001da manifest.gyr:306:5
-    0x100001e2 manifest.gyr:307:5
-    0x100001e6 manifest.gyr:308:11
-    0x100001ee manifest.gyr:309:5
-    0x100001f4 manifest.gyr:310:5
-    0x100001f8 manifest.gyr:311:5
-    0x100001fc manifest.gyr:312:11
-    0x10000202 manifest.gyr:313:5
-    0x10000208 manifest.gyr:314:5
-    0x1000020c manifest.gyr:315:5
-    0x10000210 manifest.gyr:316:11
-    0x10000216 manifest.gyr:317:5
-    0x1000021c manifest.gyr:318:5
-    0x10000224 manifest.gyr:298:21
+    0x100001b4 manifest.gyr:301:5 prologue_end
+    0x100001ba manifest.gyr:302:5
+    0x100001be manifest.gyr:303:11
+    0x100001c4 manifest.gyr:304:5
+    0x100001ca manifest.gyr:305:11
+    0x100001d0 manifest.gyr:306:5
+    0x100001d4 manifest.gyr:307:11
+    0x100001da manifest.gyr:308:5
+    0x100001e2 manifest.gyr:309:5
+    0x100001e6 manifest.gyr:310:11
+    0x100001ee manifest.gyr:311:5
+    0x100001f4 manifest.gyr:312:5
+    0x100001f8 manifest.gyr:313:5
+    0x100001fc manifest.gyr:314:11
+    0x10000202 manifest.gyr:315:5
+    0x10000208 manifest.gyr:316:5
+    0x1000020c manifest.gyr:317:5
+    0x10000210 manifest.gyr:318:11
+    0x10000216 manifest.gyr:319:5
+    0x1000021c manifest.gyr:320:5
+    0x10000224 manifest.gyr:300:21
     0x10000226 end
   unit ../../std/hal/gpio/gpio.arm.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13

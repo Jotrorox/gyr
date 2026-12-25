@@ -1,0 +1,24 @@
+// gyr: check --target rp2350
+// I2C1 on non-adjacent pins. A repeated start, multiple FIFO refills,
+// address and data NACKs, and a successful transfer after each fault.
+use hal.{i2c, uart}
+use hal.traits.I2cError
+
+fn main() -> never {
+    var bus = i2c.i2c(GPIO6, GPIO11)
+    var tx = uart.tx(GPIO0, baud = 115200)
+    let status: [u8; 1] = [0x71]
+    var rx: [u8; 49] = [0; 49]
+    if let Err(e) = bus.write(0x55, &status).block() {
+        if e == I2cError.Nack { tx.write(65).block() }
+    }
+    if bus.write_read(0x38, &status, &mut rx).block().is_ok() && rx[0] == 0x18 && rx[48] == 0xFF {
+        tx.write(66).block()
+    }
+    let bad: [u8; 32] = [0x71; 32]
+    if let Err(e) = bus.write(0x38, &bad).block() {
+        if e == I2cError.Nack { tx.write(67).block() }
+    }
+    if bus.read(0x38, &mut rx).block().is_ok() { tx.write(68).block() }
+    loop {}
+}

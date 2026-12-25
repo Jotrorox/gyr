@@ -1,0 +1,10 @@
+# gyr: sim --target rp2350 aht20.gyr
+# Reference pair from Bosch, including the 24-byte trim burst.
+until 1450ms
+i2c GPIO4 GPIO5
+aht20 0x38 23.5 45
+bmp280 0x76
+at 800ms: aht20 0x38 -10.25 80
+expect aht20 0x38 reads 3
+expect bmp280 0x76 reads 2
+expect stop sleep

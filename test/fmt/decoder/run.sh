@@ -158,13 +158,13 @@ logcase() {
 hw=$root/test/hw
 logcase ws2812 test/hw/rp2350/ws2812.sim.log 0 115200 0.4 601 "$root/std/drivers/ws2812/examples" \
 	two_cores.gyr rp2350
-# the beacons' script: beacon.sh's, the SHT40 a quarter of a degree warmer each minute
+# the beacons' script: beacon.sh's, the AHT20 a quarter of a degree warmer each minute
 {
 	echo "i2c GPIO6 GPIO7"
-	echo "sht40 0x44 21.5 45"
+	echo "aht20 0x38 21.5 45"
 	m=1
 	while [ "$m" -lt 10 ]; do
-		awk -v m="$m" 'BEGIN { printf "at %ds: sht40 0x44 %.2f %d\n", m * 60, 21.5 + m * 0.25, 45 - m }'
+		awk -v m="$m" 'BEGIN { printf "at %ds: aht20 0x38 %.2f %d\n", m * 60, 21.5 + m * 0.25, 45 - m }'
 		m=$((m + 1))
 	done
 } >"$tmp/beacon.sim"
@@ -176,8 +176,6 @@ logcase heartbeat test/hw/attiny85/heartbeat.sim.log 0 115200 20 606.4 "$root" \
 	test/hw/attiny85/heartbeat - --script test/hw/attiny85/heartbeat/ten_minutes.script
 logcase heartbeat328 test/hw/atmega328p/heartbeat.sim.log 0 38400 20 600.5 "$root" \
 	test/hw/atmega328p/heartbeat - --script test/hw/atmega328p/heartbeat/ten_minutes.script
-logcase log_temp test/hw/attiny85/log_temp.sim.log 0 115200 25 25 "$root" \
-	std/drivers/sht40/examples/log_temp.gyr - --script test/hw/attiny85/log_temp/ten_readings.script
 logcase log_temp_aht20 test/hw/attiny85/log_temp_aht20.sim.log 0 115200 26 26 "$root" \
 	std/drivers/aht20/examples/log_temp.gyr - \
 	--script test/hw/attiny85/log_temp_aht20/ten_readings.script

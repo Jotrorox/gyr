@@ -1,7 +1,7 @@
 # The Phase 3 web-server gate on the ESP32-C3 (docs/wifi.md §8): the
 # concept's web server, joined to a WPA2-PSK network by wifi.join in
 # main, over Gyr's own TCP/IP (std.net) on the Wi-Fi driver's raw frames:
-# 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive and
+# 64 connections, / from flash, /temp the AHT20 as JSON, keep-alive and
 # the 10-second timeout. test/hw/esp32c3/http.sh builds it with the
 # network's name and passphrase in wifi/ (the committed ones are
 # placeholders), flashes it and runs the test client against it.

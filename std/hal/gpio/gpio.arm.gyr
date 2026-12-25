@@ -168,6 +168,13 @@ fn pad_v(bit: u8, v: u32) {
     }
 }
 
+// Function 3 is open-drain I2C. Enable input and the weak pull-up on
+// both parts, including pads that start isolated on the RP2350.
+pub fn i2c_line(bit: u8) {
+    function(bit, 3)
+    pad_v(bit, 0x5A)
+}
+
 // The pin as an output, driven low.
 pub fn output(g: Gpio) -> Output {
     let Gpio { pin } = g

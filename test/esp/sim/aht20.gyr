@@ -1,0 +1,33 @@
+// gyr: size --std ../../../std --target esp32c3
+// log_temp compiled for the ESP32-C3 and run in the simulator (Phase 3
+// task 56; docs/drivers.md §5): the Phase 1 AHT20 driver against hal.i2c's
+// I2C0 behind hal.traits.I2cBus, SDA on GPIO5 and SCL on GPIO6; the log on
+// the USB-Serial-JTAG console, a 20 ms pause between readings.
+use fmt
+use hal.{i2c, timer, usbjtag}
+use aht20
+
+fn main() -> never {
+    var bus = i2c.i2c(GPIO5, GPIO6)
+    var sensor = aht20.new(&mut bus)
+    var log = fmt.logger(usbjtag.tx())
+    log.info("log_temp: AHT20 at 0x38 on SDA GPIO5, SCL GPIO6")
+    timer.delay(100.ms())
+    if sensor.init().block().is_err() { log.warn("AHT20 initialization failed") }
+    var n: u16 = 0
+    loop {
+        n +%= 1
+        match sensor.read_celsius().block() {
+            Ok(t) => log.info("reading {}: {} C", n, t),
+            Err(e) => match e {
+                aht20.Error.Nack => log.warn("reading {}: the AHT20 does not answer", n),
+                aht20.Error.Timeout => log.warn("reading {}: I2C timeout", n),
+                aht20.Error.ArbitrationLost => log.warn("reading {}: I2C arbitration lost", n),
+                aht20.Error.Bus => log.warn("reading {}: I2C bus error", n),
+                aht20.Error.Busy => log.warn("reading {}: AHT20 still busy", n),
+                aht20.Error.Crc => log.warn("reading {}: CRC error", n),
+            },
+        }
+        timer.delay(20.ms())
+    }
+}

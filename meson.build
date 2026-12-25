@@ -234,6 +234,7 @@ core_src = files(
   'src/sim_cm_dec.c',
   'src/sim_cm_fp.c',
   'src/sim_cm_i2c.c',
+  'src/sim_i2c_master.c',
   'src/sim_cm_io.c',
   'src/sim_cm_mpu.c',
   'src/sim_cm_prof.c',

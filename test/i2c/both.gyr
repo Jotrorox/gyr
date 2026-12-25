@@ -1,0 +1,18 @@
+// gyr: size --events --strict-events --target rp2040
+// The two sensors live in different tasks on independent controllers.
+// Follow the bus borrowed through aht20.new to its own waker slot.
+use hal.i2c
+use drivers.aht20
+
+async fn read_other(bus: &mut i2c.I2c) -> never {
+    var sensor = aht20.new(bus)
+    loop { let _ = await sensor.read() }
+}
+
+async fn main() {
+    var bus1 = i2c.i2c(GPIO6, GPIO7)
+    var bus0 = i2c.i2c(GPIO4, GPIO5)
+    spawn read_other(&mut bus1)
+    var sensor = aht20.new(&mut bus0)
+    loop { let _ = await sensor.read() }
+}

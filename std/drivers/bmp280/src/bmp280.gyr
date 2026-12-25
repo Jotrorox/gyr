@@ -1,0 +1,97 @@
+// Bosch BMP280 data sheet BST-BMP280-DS001-26, sections 3.11 and 3.12.
+// Read the factory trim once at 0x88 and each pressure/temperature pair
+// in a single burst at 0xF7. All byte order and scaling stay here.
+use hal.traits.{I2cBus, I2cError}
+
+pub const ID: u8 = 0x58
+pub enum Error { Transfer(I2cError), WrongId(u8), Busy, Invalid }
+
+pub struct Dev<B: I2cBus> {
+    bus: &mut B,
+    addr: u8,
+    cal: [u8; 24],
+}
+
+// Check the identity before writing any configuration. The SDO pin
+// selects address 0x76 or 0x77. Register reads require a repeated START.
+pub async fn open<B: I2cBus>(bus: &mut B, addr: u8) -> Result<Dev<B>, Error> {
+    if addr != 0x76 && addr != 0x77 { return Err(Error.Invalid) }
+    var id: [u8; 1] = [0]
+    if let Err(e) = await bus.write_read(addr, &[0xD0], &mut id) { return Err(Error.Transfer(e)) }
+    if id[0] != ID { return Err(Error.WrongId(id[0])) }
+    var cal: [u8; 24] = [0; 24]
+    if let Err(e) = await bus.write_read(addr, &[0x88], &mut cal) { return Err(Error.Transfer(e)) }
+    Ok(Dev { bus: bus, addr: addr, cal: cal })
+}
+
+// Forced mode with temperature and pressure sampled once each.
+// Give the converter 10 ms before calling finish.
+pub async fn trigger<B: I2cBus>(d: &mut Dev<B>) -> Result<(), Error> {
+    if let Err(e) = await d.bus.write(d.addr, &[0xF4, 0x25]) { return Err(Error.Transfer(e)) }
+    Ok(())
+}
+
+pub async fn finish<B: I2cBus>(d: &mut Dev<B>) -> Result<Reading, Error> {
+    var status: [u8; 1] = [0]
+    if let Err(e) = await d.bus.write_read(d.addr, &[0xF3], &mut status) { return Err(Error.Transfer(e)) }
+    if status[0] & 9 != 0 { return Err(Error.Busy) }
+    var raw: [u8; 6] = [0; 6]
+    if let Err(e) = await d.bus.write_read(d.addr, &[0xF7], &mut raw) { return Err(Error.Transfer(e)) }
+    match compensate(&d.cal, &raw) {
+        Some(r) => Ok(r),
+        None => Err(Error.Invalid),
+    }
+}
+
+const MAX_SPAN: u64 = 0xFFFF_FFFF_FFFF_FFFF / 3125
+
+pub struct Reading {
+    pub celsius: q<8, 8>,
+    pub pressure_pa: u32,
+}
+
+fn word(cal: &[u8; 24], at: usize) -> u16 {
+    cal[at] as u16 | ((cal[at + 1] as u16) << 8)
+}
+
+fn signed(cal: &[u8; 24], at: usize) -> i64 { word(cal, at) as i16 as i64 }
+
+fn adc(raw: &[u8; 6], at: usize) -> i64 {
+    ((raw[at] as i64) << 12) | ((raw[at + 1] as i64) << 4) | (raw[at + 2] as i64 >> 4)
+}
+
+// None for an erased trim, a skipped conversion or a reading outside
+// the sensor's operating range (-40..85 C and 300..1100 hPa).
+pub fn compensate(cal: &[u8; 24], raw: &[u8; 6]) -> Option<Reading> {
+    let t1 = word(cal, 0) as i64
+    let p1 = word(cal, 6) as i64
+    let p = adc(raw, 0)
+    let t = adc(raw, 3)
+    if t1 == 0 || p1 == 0 || t1 == 65535 || p1 == 65535 || t == 0x80000 || p == 0x80000 { return None }
+
+    // t_fine is in 1/5120 C, so one Q8.8 step is exactly 20 units.
+    let dt = (t >> 4) - t1
+    let fine = ((((t >> 3) - 2 * t1) * signed(cal, 2)) >> 11) + (((dt * dt >> 12) * signed(cal, 4)) >> 14)
+    if fine < -204800 || fine > 435200 { return None }
+    let temp = (fine + (if fine < 0 { -10 } else { 10 })) / 20
+
+    // Bosch's 64-bit compensation. Use unsigned products for the two
+    // large positive numerators so bad trim cannot overflow signed i64.
+    let x = fine - 128000
+    let offset = x * x * signed(cal, 16) + ((x * signed(cal, 14)) << 17) + (signed(cal, 12) << 35)
+    let gain = (1 << 47) + ((x * x * signed(cal, 10)) >> 8) + ((x * signed(cal, 8)) << 12)
+    let span = ((1048576 - p) << 31) - offset
+    if gain <= 0 || span <= 0 || span as u64 > MAX_SPAN { return None }
+    let divisor = (gain as u64 * p1 as u64) >> 33
+    if divisor == 0 { return None }
+    let base = (span as u64 * 3125) / divisor
+    // Bound the uncorrected Q16 pressure before its quadratic correction.
+    if base > (262144 << 16) { return None }
+    let pressure = base as i64
+    let hi = pressure >> 13
+    let adjust = ((signed(cal, 22) * hi * hi) >> 25) + ((signed(cal, 20) * pressure) >> 19)
+    let pa256 = ((pressure + adjust) >> 8) + (signed(cal, 18) << 4)
+    let pa = (pa256 + 128) >> 8
+    if pa < 30000 || pa > 110000 { return None }
+    Some(Reading { celsius: temp as i16 as q<8, 8>, pressure_pa: pa as u32 })
+}

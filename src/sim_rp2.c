@@ -232,7 +232,7 @@ static int resets_write(struct cms_periph *p, uint32_t off, unsigned size, uint3
 	r->reset = merge(old, mask, val) & cms_param(p, "all", RESETS_ALL);
 	/* a block put into reset loses its state */
 	uint32_t asserted = r->reset & ~old;
-	static const char *const kinds[] = {"iobank", "pads", "pll", "pl011", "timer", "trng", "sha256"};
+	static const char *const kinds[] = {"iobank", "pads", "pll", "pl011", "dwi2c", "timer", "trng", "sha256"};
 	for (size_t i = 0; asserted && i < sizeof kinds / sizeof kinds[0]; i++)
 		for (int n = 0;; n++) {
 			struct cms_periph *q = cms_find_periph(p->s, kinds[i], n);
@@ -263,7 +263,7 @@ int rp2_warm_reset(struct cms *s)
 		return 0;
 	struct resets *r = p->st;
 	r->reset &= ~mask;
-	static const char *const kinds[] = {"iobank", "pads", "pll", "pl011", "timer", "trng", "sha256"};
+	static const char *const kinds[] = {"iobank", "pads", "pll", "pl011", "dwi2c", "timer", "trng", "sha256"};
 	for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++)
 		for (int n = 0;; n++) {
 			struct cms_periph *q = cms_find_periph(s, kinds[i], n);
@@ -2302,6 +2302,16 @@ uint32_t rp2_inputs(struct cms_periph *bank)
 	return x;
 }
 
+/* Function 3 repeats every four pins: SDA0, SCL0, SDA1, SCL1. */
+int rp2_i2c_input(struct cms *s, int role)
+{
+	struct cms_periph *p = cms_find_periph(s, "iobank", 0);
+	for (int k = role; p && k < NPINS; k += 4)
+		if ((((struct iobank *)p->st)->ctrl[k] & 31) == 3)
+			return pin_input(s, k);
+	return 1;
+}
+
 /* What the function selected on pin drives: its output and enable. */
 static void peri_out(struct cms *s, int pin, int func, int *out, int *oe)
 {
@@ -2312,6 +2322,8 @@ static void peri_out(struct cms *s, int pin, int func, int *out, int *oe)
 			struct sio *o = p->st;
 			*out = (int)(o->out >> pin & 1), *oe = (int)(o->oe >> pin & 1);
 		}
+	} else if (func == 3) {
+		*oe = cms_dw_pull(s, pin);   /* open drain */
 	} else if (func == 2) {
 		for (int n = 0;; n++) {
 			struct cms_periph *p = cms_find_periph(s, "pl011", n);
@@ -2539,9 +2551,9 @@ static int iobank_write(struct cms_periph *p, uint32_t off, unsigned size, uint3
 	*r = merge(*r, mask, val) & (kind == BR_CTRL ? 0x3033331Fu : 0xFFFFFFFFu);
 	uint32_t f = *r & 0x1F;
 	int l2 = layout2(p);
-	if (kind == BR_CTRL && f != 5 && f != 2 && f != 6 && f != 7 && f != 0x1F && !(l2 && f == 8))
+	if (kind == BR_CTRL && f != 5 && f != 3 && f != 2 && f != 6 && f != 7 && f != 0x1F && !(l2 && f == 8))
 		cms_fail(p->s, "IO_BANK0_GPIO%d_CTRL selects function %u, which the simulator does not "
-			 "model (2 UART, 5 SIO, 6 PIO0, 7 PIO1%s, 31 none)", i, (unsigned)f,
+			 "model (2 UART, 3 I2C, 5 SIO, 6 PIO0, 7 PIO1%s, 31 none)", i, (unsigned)f,
 			 l2 ? ", 8 PIO2" : "");
 	iobank_update(p->s);
 	iobank_inputs(p);

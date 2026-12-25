@@ -18,6 +18,10 @@
 uint32_t cms_uart_dreq(struct cms_periph *uart);
 void cms_uart_on_dreq(struct cms_periph *uart, cms_dreq_fn fn, void *ctx);
 
+/* DesignWare I2C uses a pair of request lines in the same order. */
+uint32_t cms_dw_dreq(struct cms_periph *p);
+void cms_dw_on_dreq(struct cms_periph *p, cms_dreq_fn fn, void *ctx);
+
 /* The RP2350's SHA-256 block (sim_accel.c, docs/sim_rp2.md §14): its one
  * line, high while WDATA takes data, on the block's `dreq` parameter. */
 uint32_t cms_sha_dreq(struct cms_periph *sha);

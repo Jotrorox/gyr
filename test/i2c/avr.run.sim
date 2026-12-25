@@ -1,0 +1,9 @@
+# gyr: sim --target attiny85 avr.gyr
+i2c PB0 PB2
+aht20 0x38 23.5 45
+at 0ms: PB2 low
+at 7ms: PB2 z
+until 155ms
+expect mem 0x31 1 1
+expect aht20 0x38 reads 1
+expect stop break

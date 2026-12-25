@@ -23,14 +23,14 @@ pub trait UartTx {
     async fn write(&mut self, b: u8)
 }
 
-// Why an I2C transaction failed: the device did not acknowledge its
-// address or a byte the master wrote.
-pub enum I2cError { Nack }
+// Nack means an address or data byte was refused. Timeout reports a stall,
+// ArbitrationLost a competing master and Bus other request or controller errors.
+pub enum I2cError { Nack, Timeout, ArbitrationLost, Bus }
 
 // An I2C master (doc.pdf, "Hardware buses via traits": SpiBus, I2cBus,
-// UartTx / UartRx, "one async trait on every tier"; the SHT40 driver
+// UartTx / UartRx, "one async trait on every tier"; the AHT20 driver
 // "requires only hal.I2cBus"). addr is the device's 7-bit address
-// (0x44 for the SHT40), not shifted. A transaction is a start, the
+// (0x38 for the AHT20), not shifted. A transaction is a start, the
 // address with the direction bit, the bytes, and a stop; write_read is a
 // write and a read with a repeated start between them and no stop. A
 // Tier 0 bus completes each transaction before its first poll returns,

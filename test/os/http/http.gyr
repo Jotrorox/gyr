@@ -7,7 +7,7 @@
 // machine, and a client task of the same program connects to it over the
 // loopback interface, asks for /temp and then / with Connection: close,
 // and prints what came back; the reading is a constant here, as the
-// SHT40 is the gate's. run.sh runs it on each host that runs here.
+// AHT20 is the gate's. run.sh runs it on each host that runs here.
 use exec.full.{with_timeout, Watch}
 use fmt
 use net

@@ -1,0 +1,9 @@
+// gyr: check --target attiny85 --std ../../std
+// The re-export must still enforce the part's USI pin assignment.
+use hal.i2c
+
+fn main() -> never {
+    // error@+1: the USI's SDA is PB0 on the attiny85 // error@+1: the USI's SCL is PB2 on the attiny85
+    var _bus = i2c.i2c(PB2, PB0)
+    loop {}
+}

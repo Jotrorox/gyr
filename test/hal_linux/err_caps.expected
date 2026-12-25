@@ -6,10 +6,10 @@ err_caps.gyr:13:9: note: if this is intentional, name it '_n'
   13 |     let n = dht22.bits()
      |         ^
 err_caps.gyr:14:9: warning: unused binding 'a'
-  14 |     let a = sht40.ADDR
+  14 |     let a = aht20.ADDR
      |         ^
 err_caps.gyr:14:9: note: if this is intentional, name it '_a'
-  14 |     let a = sht40.ADDR
+  14 |     let a = aht20.ADDR
      |         ^
 err_caps.gyr:8:5: error: package 'dht22' cannot be used on the linux-aarch64: it requires exact-timing, and the linux-aarch64 does not have exact-timing (it has: ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs, gpu)
    8 | use dht22

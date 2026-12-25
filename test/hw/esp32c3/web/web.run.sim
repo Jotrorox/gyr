@@ -10,5 +10,5 @@
 # stack, the threads' sp would read 210 928 bytes against a bound of 49 184.
 until 20ms
 i2c GPIO5 GPIO6
-sht40 0x44 25 50
+aht20 0x38 25 50
 expect stop radio

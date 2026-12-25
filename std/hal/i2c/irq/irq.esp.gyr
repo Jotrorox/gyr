@@ -1,0 +1,84 @@
+// Interrupt-driven ESP32-C3/C6 I2C0. Moving an existing master into
+// this adapter binds I2C_EXT0 only for programs that need the interrupt.
+use hal.i2c
+use hal.traits.I2cError
+use exec.event
+
+pub affine struct Bus { controller: i2c.I2c }
+pub fn master(controller: i2c.I2c) -> Bus { Bus { controller: controller } }
+
+static READY: Atomic<u8> = Atomic.new(0)
+// A select may borrow this master twice in one task. Reserve the FIFO
+// across the entire transaction, including each END and repeated START.
+static BUSY: Atomic<bool> = Atomic.new(false)
+
+#[isr(I2C_EXT0)]
+fn ready() {
+    I2C0_INT_ENA = 0
+    if event.exec_full() { event.fire(&READY) } else { event.wake() }
+}
+
+affine struct Active { on: bool }
+
+fn release(a: Active) {
+    let Active { on: _on } = a
+    BUSY.store(false)
+}
+
+fn close(a: Active) {
+    I2C0_INT_ENA = 0
+    i2c.reset()
+    release(a)
+}
+
+async fn run(b: &mut i2c.I2c, stop: bool) -> Result<(), I2cError> {
+    let mask = i2c.launch(b, stop)
+    loop {
+        let raw = I2C0_INT_RAW as u32
+        if raw & mask != 0 {
+            I2C0_INT_ENA = 0
+            return i2c.complete(raw)
+        }
+        event.register(&READY)
+        I2C0_INT_ENA = mask
+        await event.pending()
+    }
+}
+
+pub async fn write_read(b: &mut Bus, addr: u8, data: &[u8], buf: &mut [u8]) -> Result<(), I2cError> {
+    if addr >= 128 || (data.len() == 0 && buf.len() == 0) { return Err(I2cError.Bus) }
+    if BUSY.swap(true) { return Err(I2cError.Bus) }
+    let guard = Active { on: true }
+    let result = await transfer(b, addr, data, buf)
+    release(guard)
+    result
+}
+
+async fn transfer(b: &mut Bus, addr: u8, data: &[u8], buf: &mut [u8]) -> Result<(), I2cError> {
+    i2c.begin(&mut b.controller)
+    var i: usize = 0
+    while i < data.len() {
+        i = i2c.queue_write(&mut b.controller, addr, data, i)
+        if i == data.len() && buf.len() != 0 { break }
+        await run(&mut b.controller, i == data.len())?
+    }
+    i = 0
+    while i < buf.len() {
+        let end = i2c.queue_read(&mut b.controller, addr, buf.len(), i)
+        await run(&mut b.controller, end == buf.len())?
+        while i < end {
+            buf[i] = I2C0_DATA.fifo_rdata as u8
+            i += 1
+        }
+    }
+    Ok(())
+}
+
+pub async fn write(b: &mut Bus, addr: u8, data: &[u8]) -> Result<(), I2cError> {
+    var empty: [u8; 0] = []
+    await write_read(b, addr, data, &mut empty)
+}
+
+pub async fn read(b: &mut Bus, addr: u8, buf: &mut [u8]) -> Result<(), I2cError> {
+    await write_read(b, addr, &[], buf)
+}

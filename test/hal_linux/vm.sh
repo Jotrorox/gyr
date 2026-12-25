@@ -3,14 +3,14 @@
 # root on a Linux AArch64 machine that can load modules: the podman
 # machine's VM (`podman machine ssh`), or a CI runner. BIN is a directory
 # the machine sees at the same path, holding the programs run.sh built for
-# linux-aarch64: stub, sht40, sht40_async, gpio, gpio_epoll.
+# linux-aarch64: stub, aht20, aht20_async, gpio, gpio_epoll.
 #
 # gpio-sim: a chip of eight lines made in configfs; gpio (io_uring) and
 # gpio_epoll run against it, each line they print answered once the
 # simulated line is checked or moved through sysfs. i2c-stub: loaded with a
-# device at 0x44, its registers written by stub, the SHT40 driver's reading
-# made by sht40 (no executor) and sht40_async (from tasks); then loaded
-# again with its device at 0x45, nothing at the SHT40's address. What is
+# device at 0x38, its registers written by stub, the AHT20 driver's reading
+# made by aht20 (no executor) and aht20_async (from tasks); then loaded
+# again with its device at 0x39, nothing at the AHT20's address. What is
 # printed is compared by run.sh with kernel.expected.
 #
 # A module this script loaded is unloaded at its end (and gpio-sim's chip
@@ -161,21 +161,24 @@ run() {
 	echo "  $p: exit $code"
 }
 
-stub_load 0x44
-echo "i2c-stub: a device at 0x44"
-echo "sht40, 23.5 C and 45 %RH in the registers:"
-run stub "$bus" 44 fd=64 fe=34 ff=56 0=68 1=72 2=79
-run sht40 "$bus"
-echo "sht40, the temperature's CRC wrong:"
-run stub "$bus" 44 ff=57
-run sht40 "$bus"
-echo "sht40, -10.25 C and 80 %RH:"
-run stub "$bus" 44 fd=32 fe=d5 ff=1b 0=b0 1=20 2=96
-run sht40 "$bus"
-echo "sht40_async, 23.5 C and 45 %RH:"
-run stub "$bus" 44 fd=64 fe=34 ff=56 0=68 1=72 2=79
-run sht40_async "$bus"
-stub_load 0x45
-echo "i2c-stub: a device at 0x45, nothing at 0x44"
-run sht40 "$bus"
+stub_load 0x38
+echo "i2c-stub: a device at 0x38"
+# Register 1 is the initial status. The next seven bytes are the
+# frames in std/drivers/aht20/tests/sim.gyr. Write register 0 last
+# to position the stub for the driver's first receive-byte.
+echo "aht20, 23.5 C and 45 %RH in the registers:"
+run stub "$bus" 38 1=18 2=18 3=73 4=33 5=35 6=e1 7=48 8=54 0=00
+run aht20 "$bus"
+echo "aht20, wrong frame CRC:"
+run stub "$bus" 38 8=55 0=00
+run aht20 "$bus"
+echo "aht20, -10.25 C and 80 %RH:"
+run stub "$bus" 38 2=18 3=cc 4=cc 5=d3 6=2e 7=14 8=1a 0=00
+run aht20 "$bus"
+echo "aht20_async, 23.5 C and 45 %RH:"
+run stub "$bus" 38 2=18 3=73 4=33 5=35 6=e1 7=48 8=54 0=00
+run aht20_async "$bus"
+stub_load 0x39
+echo "i2c-stub: a device at 0x39, nothing at 0x38"
+run aht20 "$bus"
 exit 0

@@ -1,19 +1,17 @@
 #!/bin/sh
 # The concept's LP-core beacon on the ESP32-C6 in the simulator, visible in
 # its VCD (Phase 3 task 59, docs/cores.md §11): beacon/ runs for 125 s with
-# the mock SHT40 on LP_GPIO6/7 (beacon.run.sim's script), --vcd to a file,
+# the mock AHT20 on LP_GPIO6/7 (beacon.run.sim's script), --vcd to a file,
 # and the VCD must show
 #
 #   - the HP core off (sleep0 high for more than 5 s at a time) three
 #     times, its two wakes at 50 s and 110 s, each within 0.2 s of the
 #     sixth sample (the samples are 10 s apart from the LP core's start);
-#   - an SHT40 transaction on the LP I2C's SCL (GPIO7) every 10 s, 13 of
-#     them from 0 to 120 s, each 10 to 10.05 s after the one before (the
-#     LP core's loop waits 10 s after its measurement, which takes the
-#     SHT40's 8.3 ms and the polls around it);
+#   - an AHT20 transaction on the LP I2C's SCL (GPIO7) every 10 s, 13 of
+#     them from 0 to 120 s, each 10 to 10.05 s after the one before (83 ms
+#     asleep during conversion, then 9916 ms and two ticks of bus traffic);
 #   - the LP core (sleep1) asleep at least 98 % of the time after its
-#     start (its tick wakes it every millisecond, and it polls the SHT40
-#     while it measures);
+#     start (its tick wakes it every millisecond);
 #
 # and the log the twelve samples in order. It prints what it measured.
 #
@@ -65,18 +63,18 @@ END {
 		bad = 1
 	} else
 		printf "lp: the HP core off between its wakes, woken at %.6f s and %.6f s\n", wake[1], wake[2]
-	ok = nb == 13 && burst[1] < 0.01
+	ok = nb == 13 && burst[1] >= 0.1 && burst[1] < 0.11
 	for (k = 2; k <= nb; k++) {
 		d = burst[k] - burst[k - 1]
 		if (d < 10 || d > 10.05) ok = 0
 	}
 	if (!ok) {
-		printf "lp: %d SHT40 transactions on GPIO7:", nb
+		printf "lp: %d AHT20 transactions on GPIO7:", nb
 		for (k = 1; k <= nb; k++) printf " %.3f", burst[k]
 		printf "; not one every 10 s from 0 to 120 s\n"
 		bad = 1
 	} else
-		printf "lp: 13 SHT40 transactions on LP_GPIO7, from %.6f s to %.6f s, %.6f s apart\n", burst[1], burst[13], (burst[13] - burst[1]) / 12
+		printf "lp: 13 AHT20 transactions on LP_GPIO7, from %.6f s to %.6f s, %.6f s apart\n", burst[1], burst[13], (burst[13] - burst[1]) / 12
 	f = (end - t1) > 0 ? 100 * asleep1 / (end - t1) : 0
 	if (f < 98) { printf "lp: the LP core asleep %.3f %% of the time after its start, not 98 %%\n", f; bad = 1 }
 	else printf "lp: the LP core asleep %.3f %% of the time after its start at %.6f s\n", f, t1

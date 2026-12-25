@@ -1,0 +1,6 @@
+task main: 1 instance
+  @hal.i2c.irq.READY[main:main.bus0.unit], waited for at both.gyr:17:26
+task read_other: 1 instance, spawned at both.gyr:15:11
+  @hal.i2c.irq.READY[main:main.bus1.unit], waited for at both.gyr:9:26
+2 tasks, 2 waits on events
+--- exit 0

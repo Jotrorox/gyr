@@ -1,0 +1,6 @@
+# gyr: sim --target rp2350 transactions.gyr
+until 85ms
+i2c GPIO6 GPIO11
+aht20 0x38
+uart GPIO0 115200
+expect uart GPIO0 "ABCD"

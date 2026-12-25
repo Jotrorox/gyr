@@ -1,0 +1,11 @@
+# gyr: sim --target rp2350 errors.gyr
+# The RP2350 starts the program about 64 ms into the simulation.
+until 120ms
+i2c GPIO4 GPIO5
+aht20 0x38
+at 0ms: GPIO5 low
+at 94ms: GPIO5 z
+at 97ms: GPIO4 low
+at 105ms: GPIO4 z
+uart GPIO0 115200
+expect uart GPIO0 "TANR"

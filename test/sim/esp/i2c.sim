@@ -1,13 +1,10 @@
 # gyr: sim i2c.hex --std ../../../std --target esp32c3
-# The I2C master against the mock SHT40 (docs/sim_esp.md §6, §10; docs/
-# sim.md §8.8, §8.9): the bus on GPIO5 and GPIO6 checks standard-mode
-# timing at every edge, and reports none broken. The sensor measures 25
-# degrees C and 50 %: S_T = (25 + 45) x 65535 / 175 = 26214 = 0x6666 and
-# S_RH = (50 + 6) x 65535 / 125 = 29359.68, rounded 29360 = 0x72B0, each
-# followed by its CRC-8 (polynomial 0x31 from 0xFF: 0x93 and 0xDC; the CRC of the datasheet's example 0xBE 0xEF is 0x92).
-until 20ms
+# The AHT20 at 25 C, 50 %RH returns status 0x18, humidity 0x80000,
+# temperature 0x60000 and CRC-8. Polling while busy must drain the
+# FIFO for each seven-byte reply before starting the next transfer.
+until 100ms
 i2c GPIO5 GPIO6
-sht40 0x44 25 50
-expect mem 0x3FC80000 0x66 0x66 0x93 0x72 0xB0 0xDC
-expect sht40 0x44 reads 1
+aht20 0x38 25 50
+expect mem 0x3FC80000 0x18 0x80 0 6 0 0 0x23
+expect aht20 0x38 reads 1
 expect stop break

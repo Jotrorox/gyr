@@ -1,0 +1,9 @@
+# gyr: sim --std ../../../std --target esp32c3 aht20.gyr
+# Poll the AHT20 status until each conversion completes. The first
+# measurement starts after the 100 ms power-up delay. The console logs
+# 25 C once and 27.5 C twice, with 20 ms pauses between conversions.
+until 398ms
+i2c GPIO5 GPIO6
+aht20 0x38 25 50
+at 190ms: aht20 0x38 27.5 40
+expect aht20 0x38 reads 3

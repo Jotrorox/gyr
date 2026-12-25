@@ -1,0 +1,6 @@
+// gyr: check
+// A stand-in for drivers/aht20, found by `use aht20`.
+
+pub struct Dev { addr: u8 }
+
+pub enum Error { Nack, Crc }

@@ -1,0 +1,18 @@
+// gyr: size --events --target rp2350
+// An affine controller can have only one interrupt waiter, even when
+// both tasks access it indirectly through a sensor.
+use hal.i2c
+use drivers.aht20
+
+async fn other(bus: &mut i2c.I2c) -> never {
+    var sensor = aht20.new(bus)
+    // error@+1: the event @hal.i2c.irq.READY[main:main.bus.unit] has two waiters: task other waits for it here, and task main can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/stdlib.md)
+    loop { let _ = await sensor.read() }
+}
+
+async fn main() {
+    var bus = i2c.i2c(GPIO4, GPIO5)
+    spawn other(&mut bus)
+    var sensor = aht20.new(&mut bus)
+    loop { let _ = await sensor.read() }
+}

@@ -1,0 +1,26 @@
+// gyr: check --target esp32c3
+// The same application on I2C0 of both families. SCL held, a competing
+// low on an address bit, then a missing device and a working device.
+// A read of the AHT20 must expose the actual failure of the command.
+use hal.{i2c, timer, uart}
+use hal.traits.I2cError
+use drivers.aht20
+
+fn main() -> never {
+    var bus = i2c.i2c(GPIO4, GPIO5)
+    var tx = uart.tx(GPIO0, baud = 115200)
+    var sensor = aht20.new(&mut bus)
+    for _ in 0..2 {
+        if let Err(e) = sensor.read().block() {
+            if e == aht20.Error.Timeout { tx.write(84).block() }
+            if e == aht20.Error.ArbitrationLost { tx.write(65).block() }
+        }
+        timer.delay(10.ms())
+    }
+    var buf: [u8; 1] = [0]
+    if let Err(e) = bus.read(0x55, &mut buf).block() {
+        if e == I2cError.Nack { tx.write(78).block() }
+    }
+    if bus.read(0x38, &mut buf).block().is_ok() && buf[0] == 0x18 { tx.write(82).block() }
+    loop {}
+}

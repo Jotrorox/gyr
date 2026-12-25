@@ -49,12 +49,11 @@ task sensor: 32 bytes x 1 slot = 32 bytes (@sensor.slots, poll sensor.poll)
   4   4  at: u32  (shares bytes with at.2)
   1   1  bus: I2c
  24   4  s: Dev<I2c>
-  4  20  fut0: sht40.read_celsius<I2c>.state  (shares bytes with at.2, left, step, at)
+  4  20  fut0: aht20.read_celsius<I2c>.state  (shares bytes with at.2, left, step, at)
            4   1  tag: u8
            6   4  ret: Result<q<8,8>, Error>
           12   4  d: &mut ram Dev<I2c>
-          16   6  raw: [u8; 6]
-           5   1  cmd: [u8; 1]
+          16   7  raw: [u8; 7]
 task serve: 624 bytes, up to 64 instances of 624 bytes in data stack 0 (#[pool(dynamic)], waker 4, poll serve.poll)
   0   1  tag: u8
   1   1  conn: TcpStream

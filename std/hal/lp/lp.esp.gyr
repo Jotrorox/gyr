@@ -7,12 +7,13 @@
 // XTAL_D2 (LP_CLKRST_LPPERI's lp_i2c_clk_sel 1):
 //
 //     var bus = lp.i2c(GPIO6, GPIO7)
-//     var sensor = sht40.new(&mut bus)
+//     var sensor = aht20.new(&mut bus)
 //
-// The controller is I2C0's (docs/manifest.md §24.6) with 16-byte FIFOs: a
-// transaction is one command list and at most 15 bytes each way; a longer
-// one, a NACK, a timeout or a lost arbitration is Err(Nack). The LP timer
-// is the LP core's tick, so its timer.after is hal.timer's.
+// The LP controller uses a single command list and 16-byte FIFOs.
+// Reserving room for both addresses, the HAL accepts up to 14 data
+// bytes written and 15 read. Longer transfers return Bus. INT_RAW
+// distinguishes NACK, arbitration loss and timeout. The LP timer is
+// the LP core's tick, so its timer.after is hal.timer's.
 
 use hal.device.Pin
 use hal.traits.I2cError
@@ -26,7 +27,9 @@ const READ: u32 = 3 << 11
 const NACK: u32 = 1 << 10
 const STOP: u32 = 2 << 11
 const DONE: u32 = 1 << 7
-const FAILED: u32 = 1 << 5 | 1 << 8 | 1 << 10
+const ARB_LOST: u32 = 1 << 5
+const TIMEOUT: u32 = 1 << 8
+const FAILED: u32 = ARB_LOST | TIMEOUT | NACK
 // CTR: sda_force_out, scl_force_out, rx_full_ack_level, arbitration_en;
 // the LP controller is a master alone (no ms_mode)
 const CTR: u32 = 0x20B
@@ -63,18 +66,21 @@ pub fn i2c(sda: Pin, scl: Pin) -> I2c {
 
 // I2cBus's methods, each one transaction, complete before it returns.
 pub async fn write(b: &mut I2c, addr: u8, data: &[u8]) -> Result<(), I2cError> {
+    if addr >= 128 { return Err(I2cError.Bus) }
     begin(b)
     send(b, addr, data)?
     go(b)
 }
 
 pub async fn read(b: &mut I2c, addr: u8, buf: &mut [u8]) -> Result<(), I2cError> {
+    if addr >= 128 { return Err(I2cError.Bus) }
     begin(b)
     receive(b, addr, buf)
 }
 
 pub async fn write_read(b: &mut I2c, addr: u8, data: &[u8], buf: &mut [u8])
     -> Result<(), I2cError> {
+    if addr >= 128 { return Err(I2cError.Bus) }
     begin(b)
     send(b, addr, data)?
     receive(b, addr, buf)
@@ -91,7 +97,7 @@ fn begin(b: &mut I2c) {
 // A start, the address for a write and the bytes, the list left open.
 fn send(b: &mut I2c, addr: u8, data: &[u8]) -> Result<(), I2cError> {
     let len = data.len() as u32
-    if len > FIFO - 1 { return Err(I2cError.Nack) }
+    if len > FIFO - 1 { return Err(I2cError.Bus) }
     op(b, RSTART)
     LP_I2C0_I2C_DATA = (addr as u32) << 1
     var i: u32 = 0
@@ -107,7 +113,7 @@ fn send(b: &mut I2c, addr: u8, data: &[u8]) -> Result<(), I2cError> {
 // not acknowledged) and a stop.
 fn receive(b: &mut I2c, addr: u8, buf: &mut [u8]) -> Result<(), I2cError> {
     let len = buf.len() as u32
-    if len > FIFO { return Err(I2cError.Nack) }
+    if len > FIFO { return Err(I2cError.Bus) }
     op(b, RSTART)
     LP_I2C0_I2C_DATA = (addr as u32) << 1 | 1
     op(b, WRITE | 1)
@@ -149,6 +155,8 @@ fn go(b: &mut I2c) -> Result<(), I2cError> {
             var n: u32 = 0
             while raw & NACK != 0 && LP_I2C0_I2C_INT_RAW as u32 & DONE == 0 && n < 1000 { n += 1 }
             LP_I2C0_I2C_CTR = CTR | 1 << 10
+            if raw & ARB_LOST != 0 { return Err(I2cError.ArbitrationLost) }
+            if raw & TIMEOUT != 0 { return Err(I2cError.Timeout) }
             return Err(I2cError.Nack)
         }
         if raw & DONE != 0 { return Ok(()) }

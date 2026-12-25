@@ -1,0 +1,34 @@
+// gyr: check --target rp2040
+// A losing select and then a bus timeout with SCL held low. Both
+// transfers must release the controller for the next operation.
+use hal.{i2c, timer, uart}
+use exec.full.with_timeout
+use hal.traits.I2cError
+
+async fn main() {
+    var bus = i2c.i2c(GPIO4, GPIO5)
+    var tx = uart.tx(GPIO0, baud = 115200)
+    var rx: [u8; 1] = [0]
+    // Two arms in one task share a waker. The second must leave the
+    // pending read alone, even though they borrow the same controller.
+    var other: [u8; 1] = [0]
+    let r = select {
+        a = bus.read(0x38, &mut rx) => a,
+        b = bus.read(0x55, &mut other) => b,
+    }
+    if let Err(e) = r {
+        if e == I2cError.Bus { await tx.write(79) }
+    }
+    if let Err(_) = await with_timeout(1.ms(), bus.read(0x38, &mut rx)) {
+        await tx.write(67)
+    }
+    if let Err(e) = await bus.read(0x38, &mut rx) {
+        if e == I2cError.Timeout { await tx.write(84) }
+    }
+    await timer.after(10.ms())
+    if let Ok(_) = await bus.read(0x38, &mut rx) {
+        if rx[0] == 0x18 { await tx.write(82) }
+    }
+    bus.leak()
+    tx.leak()
+}

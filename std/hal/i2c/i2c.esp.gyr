@@ -1,18 +1,21 @@
 // I2C0 on an ESP part as an I2C master (docs/manifest.md §24.6): the
 // ESP32-C3's I2C controller behind hal.traits.I2cBus, at 100 kHz, SDA and
 // SCL on any two pins through the GPIO matrix, open drain with the pads'
-// pull-ups (a board adds its own, as the SHT40's breakout does):
+// pull-ups (a board adds its own, as the AHT20's breakout does):
 //
 //     var bus = i2c.i2c(GPIO5, GPIO6)
-//     var sensor = sht40.new(&mut bus)
+//     var sensor = aht20.new(&mut bus)
+//
+// For interrupt-driven transfers, import hal.i2c.irq and move this
+// master into irq.master before borrowing it for the sensor.
 //
 // The controller runs a list of up to eight commands (COMD0..COMD7: RSTART,
 // WRITE n, READ n, STOP, END) over 32-byte FIFOs. A transaction is one
 // list where its bytes fit; a longer one goes in pieces, each ended by an
 // END command, which holds SCL low until the next piece starts. The
 // controller checks every acknowledge of a byte the master writes; a
-// NACK, a timeout or a lost arbitration ends the transaction with
-// Err(Nack) and resets the controller's state machine.
+// NACK, a timeout or a lost arbitration ends the transaction and
+// resets the controller's state machine.
 //
 // The timing is ESP-IDF's for 100 kHz from the 40 MHz crystal (its
 // i2c_ll_cal_bus_clk): half a period of 200 cycles, SCL high for 102 of
@@ -39,7 +42,9 @@ const END: u32 = 4 << 11
 // INT_RAW: end_detect, trans_complete; arbitration_lost, time_out, nack.
 const DONE_END: u32 = 1 << 3
 const DONE_STOP: u32 = 1 << 7
-const FAILED: u32 = 1 << 5 | 1 << 8 | 1 << 10
+const ARB_LOST: u32 = 1 << 5
+const TIMEOUT: u32 = 1 << 8
+const FAILED: u32 = ARB_LOST | TIMEOUT | NACK
 
 // CTR: sda_force_out, scl_force_out, rx_full_ack_level, arbitration_en
 // (the reset's), ms_mode the master; trans_start, fsm_rst and conf_upgate
@@ -82,26 +87,52 @@ fn line(bit: u8, signal: u32) {
 // (async, and it never suspends, docs/async.md §10). Err(Nack) when the
 // device does not acknowledge its address or a byte written to it.
 pub async fn write(b: &mut I2c, addr: u8, data: &[u8]) -> Result<(), I2cError> {
+    if addr >= 128 { return Err(I2cError.Bus) }
     begin(b)
+    // A single FIFO load needs no command cursor. The compiler can
+    // eliminate the streaming path entirely for small fixed requests.
+    if data.len() <= 31 {
+        I2C0_COMD0 = RSTART
+        I2C0_DATA = (addr as u32) << 1
+        for byte in data { I2C0_DATA = byte as u32 }
+        I2C0_COMD1 = WRITE | (1 + data.len() as u32)
+        I2C0_COMD2 = STOP
+        return run(DONE_STOP)
+    }
     send(b, addr, data)?
     go(b, STOP)
 }
 
 pub async fn read(b: &mut I2c, addr: u8, buf: &mut [u8]) -> Result<(), I2cError> {
+    if addr >= 128 { return Err(I2cError.Bus) }
     begin(b)
+    let len = buf.len() as u32
+    if len > 1 && len <= 32 {
+        I2C0_DATA = (addr as u32) << 1 | 1
+        I2C0_COMD0 = RSTART
+        I2C0_COMD1 = WRITE | 1
+        I2C0_COMD2 = READ | (len - 1)
+        I2C0_COMD3 = READ | NACK | 1
+        I2C0_COMD4 = STOP
+        run(DONE_STOP)?
+        for i in 0..len { buf[i] = I2C0_DATA.fifo_rdata as u8 }
+        return Ok(())
+    }
     receive(b, addr, buf)
 }
 
 // The write, a repeated start, and the read.
 pub async fn write_read(b: &mut I2c, addr: u8, data: &[u8], buf: &mut [u8])
     -> Result<(), I2cError> {
+    if addr >= 128 { return Err(I2cError.Bus) }
     begin(b)
     send(b, addr, data)?
     receive(b, addr, buf)
 }
 
-// A new list, with both FIFOs emptied.
-fn begin(b: &mut I2c) {
+// Command-list operations shared with hal.i2c.irq. Empty both FIFOs
+// once per transaction, keeping them intact across END commands.
+pub fn begin(b: &mut I2c) {
     b.k = 0
     I2C0_FIFO_CONF.rx_fifo_rst = 1
     I2C0_FIFO_CONF.tx_fifo_rst = 1
@@ -109,55 +140,60 @@ fn begin(b: &mut I2c) {
     I2C0_FIFO_CONF.tx_fifo_rst = 0
 }
 
-// A start and the address byte for a write, then the bytes of data: the
-// commands are left in the list for the caller to end, a piece of 31
-// bytes at a time (the TX FIFO, with room for a read's address after it).
+// Leave one FIFO slot for the read address after a repeated start.
+pub fn queue_write(b: &mut I2c, addr: u8, data: &[u8], offset: usize) -> usize {
+    var n: u32 = 0
+    if offset == 0 {
+        op(b, RSTART)
+        I2C0_DATA = (addr as u32) << 1
+        n = 1
+    }
+    var i = offset
+    while i < data.len() && n < 31 {
+        I2C0_DATA = data[i] as u32
+        i += 1
+        n += 1
+    }
+    op(b, WRITE | n)
+    i
+}
+
 fn send(b: &mut I2c, addr: u8, data: &[u8]) -> Result<(), I2cError> {
-    op(b, RSTART)
-    I2C0_DATA = (addr as u32) << 1
-    var n: u32 = 1
-    var i: u32 = 0
-    let len = data.len() as u32
+    var i: usize = 0
     loop {
-        while i < len && n < 31 {
-            I2C0_DATA = data[i] as u32
-            i += 1
-            n += 1
-        }
-        op(b, WRITE | n)
-        if i == len { return Ok(()) }
+        i = queue_write(b, addr, data, i)
+        if i == data.len() { return Ok(()) }
         go(b, END)?
-        n = 0
     }
 }
 
-// A (repeated) start and the address byte for a read, then buf's bytes,
-// every one acknowledged but the last, and a stop: 32 bytes a piece (the
-// RX FIFO).
+// Read up to a FIFO, acknowledging every byte except the very last.
+pub fn queue_read(b: &mut I2c, addr: u8, len: usize, offset: usize) -> usize {
+    if offset == 0 {
+        op(b, RSTART)
+        I2C0_DATA = (addr as u32) << 1 | 1
+        op(b, WRITE | 1)
+    }
+    let left = len - offset
+    if left > 32 {
+        op(b, READ | 32)
+        return offset + 32
+    }
+    if left > 1 { op(b, READ | (left as u32 - 1)) }
+    if left > 0 { op(b, READ | NACK | 1) }
+    len
+}
+
 fn receive(b: &mut I2c, addr: u8, buf: &mut [u8]) -> Result<(), I2cError> {
-    op(b, RSTART)
-    I2C0_DATA = (addr as u32) << 1 | 1
-    op(b, WRITE | 1)
-    let len = buf.len() as u32
-    if len == 0 { return go(b, STOP) }
-    var i: u32 = 0
+    var i: usize = 0
     loop {
-        let n = if len - i > 32 { 32 } else { len - i }
-        if i + n == len {
-            if n > 1 { op(b, READ | (n - 1)) }
-            op(b, READ | NACK | 1)
-            go(b, STOP)?
-        } else {
-            op(b, READ | n)
-            go(b, END)?
+        let end = queue_read(b, addr, buf.len(), i)
+        go(b, if end == buf.len() { STOP } else { END })?
+        while i < end {
+            buf[i] = I2C0_DATA.fifo_rdata as u8
+            i += 1
         }
-        var j: u32 = 0
-        while j < n {
-            buf[i + j] = I2C0_DATA.fifo_rdata as u8
-            j += 1
-        }
-        i += n
-        if i == len { return Ok(()) }
+        if i == buf.len() { return Ok(()) }
     }
 }
 
@@ -182,20 +218,41 @@ fn op(b: &mut I2c, v: u32) {
 fn go(b: &mut I2c, last: u32) -> Result<(), I2cError> {
     op(b, last)
     b.k = 0
-    I2C0_INT_CLR = 0x3FFFF
-    I2C0_CTR = CTR | 1 << 5          // trans_start
-    let done = if last == END { DONE_END } else { DONE_STOP }
+    run(if last == END { DONE_END } else { DONE_STOP })
+}
+
+fn run(done: u32) -> Result<(), I2cError> {
+    start()
     loop {
         let raw = I2C0_INT_RAW as u32
-        if raw & FAILED != 0 {
-            // after a NACK the master sends its stop by itself: the bus is
-            // let go when that is done (trans_complete), within the stop's
-            // few microseconds, before the state machine's reset
-            var n: u32 = 0
-            while raw & NACK != 0 && I2C0_INT_RAW as u32 & DONE_STOP == 0 && n < 1000 { n += 1 }
-            I2C0_CTR = CTR | 1 << 10   // fsm_rst
-            return Err(I2cError.Nack)
-        }
-        if raw & done != 0 { return Ok(()) }
+        if raw & (done | FAILED) != 0 { return complete(raw) }
     }
+}
+
+fn start() {
+    I2C0_INT_CLR = 0x3FFFF
+    I2C0_CTR = CTR | 1 << 5          // trans_start
+}
+
+// The interrupt-driven master waits for this mask and calls complete
+// with the saved status. END holds SCL for the next command list.
+pub fn launch(b: &mut I2c, stop: bool) -> u32 {
+    op(b, if stop { STOP } else { END })
+    b.k = 0
+    start()
+    FAILED | (if stop { DONE_STOP } else { DONE_END })
+}
+
+pub fn reset() { I2C0_CTR = CTR | 1 << 10 }
+
+pub fn complete(raw: u32) -> Result<(), I2cError> {
+    if raw & FAILED == 0 { return Ok(()) }
+    // A NACK triggers an automatic STOP. Allow it to finish before
+    // resetting the state machine, even if the interrupt came early.
+    var n: u32 = 0
+    while raw & NACK != 0 && I2C0_INT_RAW as u32 & DONE_STOP == 0 && n < 1000 { n += 1 }
+    reset()
+    if raw & ARB_LOST != 0 { return Err(I2cError.ArbitrationLost) }
+    if raw & TIMEOUT != 0 { return Err(I2cError.Timeout) }
+    Err(I2cError.Nack)
 }

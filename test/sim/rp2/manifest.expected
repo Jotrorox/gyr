@@ -17,6 +17,8 @@ periph    PLL_SYS   0x40028000  16 KiB   pll, cost 2, wait 1, reset 12
 periph    PLL_USB   0x4002c000  16 KiB   pll, cost 2, wait 1, reset 13
 periph    UART0     0x40034000  16 KiB   pl011, cost 2, wait 1, reset 22, irq 20, unit 0, dreq 20
 periph    UART1     0x40038000  16 KiB   pl011, cost 2, wait 1, reset 23, irq 21, unit 1, dreq 22
+periph    I2C0      0x40044000  16 KiB   dwi2c, cost 2, wait 1, reset 3, irq 23, unit 0, dreq 32
+periph    I2C1      0x40048000  16 KiB   dwi2c, cost 2, wait 1, reset 4, irq 24, unit 1, dreq 34
 periph    TIMER     0x40054000  16 KiB   timer, cost 2, wait 1, reset 21, irq 0
 periph    WATCHDOG  0x40058000  16 KiB   watchdog, cost 2, wait 1
 periph    XIP_SSI   0x18000000  256 B    ssi, cost 2, wait 1

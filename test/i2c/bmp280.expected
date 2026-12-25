@@ -1,0 +1,5 @@
+test      bmp280.gyr (rp2350, 2 tests, 2626 bytes of flash)
+ok        wrong_device         716403 cycles
+ok        calibration_failure  718765 cycles
+result    2 passed, 0 failed
+--- exit 0

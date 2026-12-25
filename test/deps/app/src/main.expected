@@ -1,5 +1,5 @@
 deps     3 packages
 meter    path ../meter
-sht40    path ../sht40
+aht20    path ../aht20
 gauge    path ../gauge (from meter)
 --- exit 0

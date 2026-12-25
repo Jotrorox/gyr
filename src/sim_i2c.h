@@ -1,14 +1,9 @@
 #ifndef GYR_SIM_I2C_H
 #define GYR_SIM_I2C_H
-/* The simulator's I2C bus and the mock devices attached to it
- * (docs/sim.md §8.8, §8.9): two open-drain lines with their pull-ups, the
- * slave side of the protocol bit by bit, the standard-mode timing checked
- * at every edge, and mock humidity and temperature sensors. The bus
- * knows nothing of the core: the simulator (sim_avr.c) tells it what the
- * part drives and gets the lines' levels back, with the conditions and
- * clock edges that happened, in order. Two mock sensors: the SHT40
- * (§8.9) and the AHT20 (§8.10). Everything is allocated from the
- * arena given to sim_i2c_new(). */
+/* Open-drain I2C bus with pull-ups, standard-mode timing checks,
+ * and AHT20 and BMP280 devices (docs/stdlib.md). Each simulator supplies
+ * the master drive levels and receives the bus levels and transitions.
+ * The bus and devices live in the arena passed to sim_i2c_new(). */
 #include "arena.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -24,7 +19,7 @@ enum {
 };
 
 /* The kinds of mock device. */
-enum { SIM_I2C_SHT40, SIM_I2C_AHT20, SIM_I2C__KINDS };
+enum { SIM_I2C_AHT20, SIM_I2C_BMP280, SIM_I2C__KINDS };
 
 struct sim_i2c;
 
@@ -32,13 +27,12 @@ struct sim_i2c;
  * of clock_hz. */
 struct sim_i2c *sim_i2c_new(arena *a, uint64_t clock_hz);
 
-/* A kind's name as the script and the report write it ("sht40",
- * "aht20"). */
+/* A kind's name as the script and the report write it ("aht20", "bmp280"). */
 const char *sim_i2c_kind_name(int kind);
 
 /* Attaches a sensor of the kind at the 7-bit address addr, reading t_mc
  * (milli-degrees Celsius) and rh_m (thousandths of a percent of relative
- * humidity). Returns its index, or -1 when SIM_I2C_MAX_DEVICES are
+ * humidity). The BMP280 uses a fixed reference sample. Returns its index, or -1 when SIM_I2C_MAX_DEVICES are
  * attached or a device has that address. */
 int sim_i2c_add(struct sim_i2c *b, int kind, uint8_t addr, int32_t t_mc, int32_t rh_m);
 
@@ -51,8 +45,8 @@ int sim_i2c_kind(const struct sim_i2c *b, int dev);
 /* What a sensor measures from now on. */
 void sim_i2c_set(struct sim_i2c *b, int dev, int32_t t_mc, int32_t rh_m);
 
-/* Its measurements read out to the end (all six bytes of an SHT40's,
- * all seven of an AHT20's). */
+/* Its measurements read out to the end (all seven bytes of an AHT20's,
+ * the six-byte data burst of a BMP280). */
 uint32_t sim_i2c_reads(const struct sim_i2c *b, int dev);
 
 /* At time t the part pulls SDA (SCL) low when sda_low (scl_low), else

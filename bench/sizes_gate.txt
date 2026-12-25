@@ -77,16 +77,16 @@ held to `bench/gates.txt`'s `c3_beacon` line; the others are recorded.
 |---|---|---:|---:|---|
 | `c3_blink` | Blink: the SuperMini's LED (GPIO8) every 500 ms on the executor | 1368 | 66976 | `gyr size --target esp32c3 blink.gyr` |
 | `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `gyr size --target esp32c3 echo.gyr` |
-| `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 1988 | 67600 | `gyr size --target esp32c3 sht40.gyr` |
+| `c3_sensor` | log_temp: the AHT20 driver on I2C0, the log on the USB-Serial-JTAG console | 3027 | 68624 | `gyr size --target esp32c3 aht20.gyr` |
 | `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3433 | 69040 | `gyr size --target esp32c3 --exec full three.gyr` |
-| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Gyr's bytes beside the blob | 10613 | 395632 | `gyr size` of `test/hw/esp32c3/beacon`, its `gyr code` line |
+| `c3_beacon` | The BLE beacon (Phase 3 gate): the AHT20, a Sample advertised over Espressif's controller and COBS-framed on the console; Gyr's bytes beside the blob | 10361 | 395376 | `gyr size` of `test/hw/esp32c3/beacon`, its `gyr code` line |
 
-The beacon's 10613 bytes are 5895 of the program (the executor, drivers.ble,
-the SHT40 driver, the I2C and console HAL, std.bytes, the startup and runtime)
+The beacon's 10361 bytes are 5643 of the program (the executor, drivers.ble,
+the AHT20 driver, the I2C and console HAL, std.bytes, the startup and runtime)
 and 4718 of the modules that bind the blob (the blob OS layer, the controller's
 binding and its generated `c.esp_ble`); the blob itself, Espressif's archives
 and the layer's C half, is on `gyr size`'s `linked C objects` line, about
-320 KB. The current goal is 10752 bytes. The original was 6144.
+320 KB. The current goal is 10613 bytes. The original was 6144.
 
 ## The web-server gate
 
@@ -102,7 +102,7 @@ them. The current goal is 53248 bytes. The original was 12288.
 
 | | program | Gyr code | ceiling | network RAM | blob | blob heap | flash | measured by |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 53162 | 53162 | 77271 | 378126 | 98304 | 438644 | `gyr size web.gyr` in `test/hw/esp32c3/web` |
+| `http` | the web server: 64 connections, / from flash, /temp the AHT20 as JSON, keep-alive, the 10 s timeout | 52910 | 53162 | 77271 | 378126 | 98304 | 438392 | `gyr size web.gyr` in `test/hw/esp32c3/web` |
 
 ## The hosts
 
@@ -120,15 +120,15 @@ signature of task 82).
 | `host_linux_x86_64` | hello as a static ELF for Linux on x86-64 | 336 | 336 | 1024 | `gyr size --host linux-x86_64 bench/host/hello.gyr` |
 | `host_macos_aarch64` | hello as a Mach-O for macOS on Apple silicon, signed ad hoc | 16768 | 16768 | 20480 | `gyr size --host macos-aarch64 bench/host/hello.gyr` |
 
-The bridge (Phase 4 task 80, docs/hal_linux.md §7): the SHT40 driver,
+The bridge (Phase 4 task 80, docs/hal_linux.md §7): the AHT20 driver,
 unchanged, over the hosted HAL's I2C (`hal.linux.i2c`), as a static ELF for
 Linux on AArch64. `test/hal_linux/run.sh` runs it against i2c-stub, the
 kernel's simulated SMBus device, in the podman machine's VM (or on an arm64
 runner that loads modules). Deferred until a board arrives: the line that
-reads a real SHT40 on a Raspberry Pi 5's I2C (`/dev/i2c-1`, through
+reads a real AHT20 on a Raspberry Pi 5's I2C (`/dev/i2c-1`, through
 I2C_RDWR, which i2c-stub cannot take), after which `raspberrypi5` joins
-`tested_on` in `std/drivers/sht40/gyr.toml`.
+`tested_on` in `std/drivers/aht20/gyr.toml`.
 
-| | program | image | tested on | deferred | measured by |
+| | program | image | kernel test | deferred | measured by |
 |---|---|---:|---|---|---|
-| `host_bridge` | the SHT40 driver over `hal.linux.i2c` (`test/hal_linux/sht40.gyr`) | 12288 | i2c-stub (Linux 7.2, aarch64, VM) | a real SHT40 on a Raspberry Pi 5; `raspberrypi5` in `tested_on` | `gyr size --host linux-aarch64 test/hal_linux/sht40.gyr` |
+| `host_bridge` | the AHT20 driver over `hal.linux.i2c` (`test/hal_linux/aht20.gyr`) | 12288 | i2c-stub (Linux AArch64 fixture) | a real AHT20 on a Raspberry Pi 5; `raspberrypi5` in `tested_on` | `gyr size --host linux-aarch64 test/hal_linux/aht20.gyr` |

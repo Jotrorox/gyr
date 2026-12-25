@@ -1,0 +1,34 @@
+// gyr: check --target rp2040
+// The second arm of a join cannot take over a busy controller. Check
+// both DMA directions, then transfer on the returned channel.
+use exec.full.join
+use hal.{dma, i2c, uart}
+use hal.traits.I2cError
+
+static var TX: [u16; 1] = [0x71]
+static var RX: [u8; 1] = [0]
+
+async fn main() {
+    var bus = i2c.i2c(GPIO4, GPIO5)
+    var tx = uart.tx(GPIO0, baud = 115200)
+    var status: [u8; 1] = [0]
+    let (a, b) = await join(bus.read(0x38, &mut status), bus.write_dma(0x55, dma.channel(DMA3), dma.buffer16(&mut TX)))
+    let (cmd, c1, wrote) = b
+    if let Err(e) = wrote {
+        if e == I2cError.Bus && a.is_ok() && status[0] == 0x18 && cmd.get(0) == 0x71 { await tx.write(87) }
+    }
+    let (c, d) = await join(bus.write_dma(0x38, c1, cmd), bus.read_dma(0x55, dma.channel(DMA2), dma.buffer(&mut RX)))
+    let (out, c2, sent) = c
+    let (buf, c3, read) = d
+    if let Err(e) = read {
+        if e == I2cError.Bus && sent.is_ok() && buf.get(0) == 0 { await tx.write(82) }
+    }
+    let (r, ch, ok) = await bus.read_dma(0x38, c3, buf)
+    if ok.is_ok() && r.get(0) == 0x18 { await tx.write(75) }
+    ch.leak()
+    r.leak()
+    out.leak()
+    c2.leak()
+    bus.leak()
+    tx.leak()
+}

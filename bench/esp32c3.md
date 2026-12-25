@@ -6,7 +6,7 @@ I rebuilt the release compiler at `8f2b750a` and measured the hardware
 programs before editing. The HTTP starting point is 256 bytes smaller
 than the preceding report. Only savings from the fresh baseline count
 here. Both builds use the same radio archives, ROM symbols, heap sizes,
-`opt = "size"`, page, SHT40, logging and security configuration.
+`opt = "size"`, page, sensor driver, logging and security configuration.
 
 | Bytes, except function counts | BLE before | BLE after | HTTP before | HTTP after |
 |---|---:|---:|---:|---:|
@@ -414,7 +414,7 @@ and application logic. Conversely, HTTP `serve.poll` grew from 3,420 to
 | OS bindings, objects and interrupts | 4,140 | 3,792 |
 | BLE controller binding | 1,260 | 1,216 |
 | BLE driver | 2,251 | 1,975 |
-| I2C and SHT40 | 1,590 | 1,344 |
+| I2C and sensor driver | 1,590 | 1,344 |
 | Framing and CRC | 674 | 558 |
 | Main and sample | 769 | 773 |
 | Executor and events | 188 | 174 |

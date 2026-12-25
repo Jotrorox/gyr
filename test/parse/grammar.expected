@@ -1,7 +1,7 @@
 use hal.{gpio, timer}
 use std.{net, bytes.frame}
 use c.esp_ble as ble
-pub use drivers.sht40
+pub use drivers.aht20
 
 const BAUD = 115_200
 pub const UBRR: u16 = comptime (F_CPU / 16 / BAUD - 1)
@@ -104,7 +104,7 @@ fn sum<T: Int>(xs: &[T]) -> T {
 
 fn Fifo(T: type, N: usize) -> type { [T; ..N] }
 
-async fn sample(var seq: u16, sensor: &mut sht40.Dev) -> Result<(), sht40.Error> {
+async fn sample(var seq: u16, sensor: &mut aht20.Dev) -> Result<(), aht20.Error> {
     let t = await sensor.read_celsius()?
     seq +%= 1
 }

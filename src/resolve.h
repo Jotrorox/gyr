@@ -9,7 +9,7 @@
  * A module is a directory; all .gyr files directly in it form one module and
  * share one namespace. `use a.b` names the module in directory a/b, looked
  * up relative to the project root, then the standard library root, then the
- * standard library's drivers/ (so `use sht40` finds drivers/sht40). When
+ * standard library's drivers/ (so `use aht20` finds drivers/aht20). When
  * a/b is not a module but a is, `use a.b` imports item b of module a. The
  * project root is the nearest directory upwards from the first input that
  * holds a gyr.toml (its src/ if that exists), else the input's directory.

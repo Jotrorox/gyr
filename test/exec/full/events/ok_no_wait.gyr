@@ -1,0 +1,24 @@
+// gyr: size --events
+// Constructors and copies create more than EV_MAX_MEM reference fields,
+// but no task registers an event. Still list both tasks in --events.
+struct Ref { byte: &u8 }
+
+fn wrap(value: &u8) -> Ref { Ref { byte: value } }
+
+async fn child() {}
+
+async fn main() {
+    spawn child()
+    let x: u8 = 7
+    let a = wrap(&x)
+    let b = (a, a)
+    let c = (b, b)
+    let d = (c, c)
+    let e = (d, d)
+    let f = (e, e)
+    let g = (f, f)
+    let h = (g, g)
+    let i = (h, h)
+    let j = (i, i)
+    let _k = (j, j)
+}

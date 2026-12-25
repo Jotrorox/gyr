@@ -1,0 +1,12 @@
+--- stderr
+err_esp.gyr:7:22: error: LP I2C requires GPIO6 for SDA and GPIO7 for SCL
+   7 |         var _fixed = lp.i2c(GPIO7, GPIO6)
+     |                      ^~~~~~~~~~~~~~~~~~~~
+err_esp.gyr:15:19: error: I2C0 already claimed, even on different pins
+  15 |     var _second = i2c.i2c(GPIO8, GPIO9)
+     |                   ^~~~~~~~~~~~~~~~~~~~~
+err_esp.gyr:13:18: note: I2C0 is first claimed here
+  13 |     var _first = i2c.i2c(GPIO4, GPIO5)
+     |                  ^~~~~~~~~~~~~~~~~~~~~
+2 errors generated.
+--- exit 1

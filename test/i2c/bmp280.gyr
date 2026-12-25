@@ -1,0 +1,26 @@
+// gyr: test --target rp2350
+// Keep the mock bus out of the compensation suite, which also fits
+// on an ATtiny85. A wrong chip must never see a configuration write.
+use std.test
+use hal.traits.{I2cBus, I2cError}
+use drivers.bmp280
+
+const WRONG: [u8; 8] = [test.W, 0x76, 1, 0xD0, test.R, 0x76, 1, 0x60]
+
+#[test(i2c = WRONG)]
+fn wrong_device<B: I2cBus>(bus: &mut B) {
+    match bmp280.open(bus, 0x76).block() {
+        Err(bmp280.Error.WrongId(id)) => assert(id == 0x60),
+        _ => assert(false),
+    }
+}
+
+const LOST: [u8; 10] = [test.W, 0x77, 1, 0xD0, test.R, 0x77, 1, 0x58, test.ARBITRATION_LOST, 0x77]
+
+#[test(i2c = LOST)]
+fn calibration_failure<B: I2cBus>(bus: &mut B) {
+    match bmp280.open(bus, 0x77).block() {
+        Err(bmp280.Error.Transfer(e)) => assert(e == I2cError.ArbitrationLost),
+        _ => assert(false),
+    }
+}

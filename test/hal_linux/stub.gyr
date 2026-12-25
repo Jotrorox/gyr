@@ -2,10 +2,10 @@
 // i2c-stub's register map, written through hal.linux.i2c (docs/hal_linux.md
 // §6): `stub /dev/i2c-N ADDR REG=VALUE…` (hexadecimal) writes each value
 // into its register with a two-byte write, which on the SMBus-only stub is
-// write-byte-data. run.sh writes a measurement's six bytes where the SHT40
-// driver's read finds them: its command 0xFD sets the stub's register
-// pointer to 0xFD, and its six receive-bytes read 0xFD, 0xFE, 0xFF and,
-// the pointer a byte, 0x00, 0x01, 0x02.
+// write-byte-data. vm.sh writes the AHT20 status to register 1, the
+// measurement to 2..8 and register 0 last to leave the read pointer at
+// 1. The driver's init reads register 1. Its three-byte trigger writes
+// a word at 0xAC, which leaves i2c-stub's pointer at register 2.
 use hal.linux.i2c
 use os.env
 use os.process

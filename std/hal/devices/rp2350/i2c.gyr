@@ -1,0 +1,53 @@
+// DesignWare I2C master registers used by hal.i2c (Pico SDK hardware/regs/i2c.h).
+
+pub const I2C0_DATA_ADDR: u32 = 0x40090010
+pub const DREQ_I2C0_TX: u8 = 44
+pub const DREQ_I2C0_RX: u8 = 45
+pub reg I2C0_IC_CON @0x40090000 : u32
+pub reg I2C0_IC_TAR @0x40090004 : u32
+pub reg I2C0_IC_DATA_CMD @0x40090010 : u32
+pub reg I2C0_IC_FS_SCL_HCNT @0x4009001C : u32
+pub reg I2C0_IC_FS_SCL_LCNT @0x40090020 : u32
+pub reg I2C0_IC_INTR_MASK @0x40090030 : u32
+pub reg I2C0_IC_RAW_INTR_STAT @0x40090034 : u32 access ro
+pub reg I2C0_IC_RX_TL @0x40090038 : u32
+pub reg I2C0_IC_TX_TL @0x4009003C : u32
+pub reg I2C0_IC_CLR_INTR @0x40090040 : u32 access ro
+pub reg I2C0_IC_ENABLE @0x4009006C : u32
+pub reg I2C0_IC_TXFLR @0x40090074 : u32 access ro
+pub reg I2C0_IC_RXFLR @0x40090078 : u32 access ro
+pub reg I2C0_IC_SDA_HOLD @0x4009007C : u32
+pub reg I2C0_IC_TX_ABRT_SOURCE @0x40090080 : u32 access ro
+pub reg I2C0_IC_DMA_CR @0x40090088 : u32
+pub reg I2C0_IC_DMA_TDLR @0x4009008C : u32
+pub reg I2C0_IC_DMA_RDLR @0x40090090 : u32
+pub reg I2C0_IC_ENABLE_STATUS @0x4009009C : u32 access ro
+pub reg I2C0_IC_FS_SPKLEN @0x400900A0 : u32
+
+pub fn i2c0_irq_on() { NVIC_ISER1.i2c0_irq = 1 }
+
+pub const I2C1_DATA_ADDR: u32 = 0x40098010
+pub const DREQ_I2C1_TX: u8 = 46
+pub const DREQ_I2C1_RX: u8 = 47
+pub reg I2C1_IC_CON @0x40098000 : u32
+pub reg I2C1_IC_TAR @0x40098004 : u32
+pub reg I2C1_IC_DATA_CMD @0x40098010 : u32
+pub reg I2C1_IC_FS_SCL_HCNT @0x4009801C : u32
+pub reg I2C1_IC_FS_SCL_LCNT @0x40098020 : u32
+pub reg I2C1_IC_INTR_MASK @0x40098030 : u32
+pub reg I2C1_IC_RAW_INTR_STAT @0x40098034 : u32 access ro
+pub reg I2C1_IC_RX_TL @0x40098038 : u32
+pub reg I2C1_IC_TX_TL @0x4009803C : u32
+pub reg I2C1_IC_CLR_INTR @0x40098040 : u32 access ro
+pub reg I2C1_IC_ENABLE @0x4009806C : u32
+pub reg I2C1_IC_TXFLR @0x40098074 : u32 access ro
+pub reg I2C1_IC_RXFLR @0x40098078 : u32 access ro
+pub reg I2C1_IC_SDA_HOLD @0x4009807C : u32
+pub reg I2C1_IC_TX_ABRT_SOURCE @0x40098080 : u32 access ro
+pub reg I2C1_IC_DMA_CR @0x40098088 : u32
+pub reg I2C1_IC_DMA_TDLR @0x4009808C : u32
+pub reg I2C1_IC_DMA_RDLR @0x40098090 : u32
+pub reg I2C1_IC_ENABLE_STATUS @0x4009809C : u32 access ro
+pub reg I2C1_IC_FS_SPKLEN @0x400980A0 : u32
+
+pub fn i2c1_irq_on() { NVIC_ISER1.i2c1_irq = 1 }

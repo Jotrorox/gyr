@@ -370,7 +370,7 @@ extern const struct cms_periph_ops *const cms_periph_kinds[];
  * a block no model exists for. */
 extern const struct cms_periph_ops cms_psm_ops;
 extern const struct cms_periph_ops cms_resets_ops, cms_xosc_ops, cms_pll_ops, cms_watchdog_ops,
-	cms_clocks_ops, cms_timer_ops, cms_pads_ops, cms_sio_ops, cms_pl011_ops, cms_iobank_ops, cms_ticks_ops,
+	cms_clocks_ops, cms_timer_ops, cms_pads_ops, cms_sio_ops, cms_pl011_ops, cms_dwi2c_ops, cms_iobank_ops, cms_ticks_ops,
 	cms_absent_ops, cms_pio_ops, cms_ssi_ops, cms_qspipads_ops, cms_dma_ops;
 extern const struct cms_periph_ops cms_sha256_ops, cms_trng_ops;   /* sim_accel.c */
 /* The ESP32-C3's and -C6's blocks (sim_esp.c, docs/sim_esp.md). */
@@ -407,7 +407,9 @@ uint32_t cms_console_bytes(struct cms *s, const uint8_t **bytes, const uint64_t 
  * a reset with the UF2 bootloader's GPREGRET 0x57 stops the run in the
  * bootloader (cms_bootloader_stop); 1 when it did. */
 extern const struct cms_periph_ops cms_nrfpower_ops, cms_nrfnvmc_ops, cms_nrftimer_ops, cms_nrfuart_ops,
-	cms_nrfgpio_ops;
+	cms_nrfgpio_ops, cms_nrftwim_ops;
+void cms_nrf_pins(struct cms *s);
+int cms_twim_pull(struct cms *s, int pin);
 int nrf_boot_magic(struct cms *s, const char *by);
 void cms_bootloader_stop(struct cms *s, const char *by);
 /* The simulator's network device (sim_net.c, docs/sim_net.md) and its host:
@@ -435,6 +437,8 @@ int rp2_warm_reset(struct cms *s);
 int rp2_watchdog_reboot(struct cms *s, uint32_t delay_ms, uint32_t p0, uint32_t p1);
 void cms_bootsel_vector(struct cms *s, const char *by, uint32_t p0, uint32_t p1);
 void rp2_pins_update(struct cms *s);
+int rp2_i2c_input(struct cms *s, int role);
+int cms_dw_pull(struct cms *s, int pin);
 void rp2_pio_inputs(struct cms *s);
 /* A PIO block's pad outputs and output enables (DBG_PADOUT, DBG_PADOE). */
 void rp2_pio_pads(struct cms_periph *pio, uint32_t *out, uint32_t *oe);

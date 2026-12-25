@@ -1,0 +1,9 @@
+--- stderr
+err_twim.gyr:7:18: error: TWIM0 already claimed, even on different pins
+   7 |     var _other = i2c.i2c(P1_01, P1_02)
+     |                  ^~~~~~~~~~~~~~~~~~~~~
+err_twim.gyr:5:18: note: TWIM0 is first claimed here
+   5 |     var _first = i2c.i2c(P0_04, P0_05)
+     |                  ^~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

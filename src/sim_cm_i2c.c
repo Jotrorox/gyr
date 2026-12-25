@@ -1,7 +1,7 @@
 /* sim_cm_i2c.c: the I2C bus of sim_i2c.c on the pins of the Cortex-M and
  * RV32 simulator's machine, and the script's statements for it — `i2c SDA
- * SCL`, `sht40 ADDR [T RH]`, `aht20 ADDR [T RH]`, `at TIME: sht40 ADDR T
- * RH`, `expect sht40 ADDR reads N` — as the AVR simulator has them
+ * SCL`, `bmp280 ADDR`, `aht20 ADDR [T RH]`, `at TIME: aht20 ADDR T
+ * RH`, `expect aht20 ADDR reads N` — as the AVR simulator has them
  * (docs/sim.md §8.8, §9.1). The specification is docs/sim_esp.md §6.
  *
  * The bus is two open-drain lines with pull-ups on two pins of the
@@ -93,8 +93,8 @@ static int sensor_addr(const struct cms *s, const struct simc_line *l, uint32_t 
 static int sensor_values(struct simc_line *l, int32_t *t_mc, int32_t *rh_m)
 {
 	uint32_t a, b;
-	return simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, -45000, 130000, t_mc) == 0 &&
-	       simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, -6000, 119000, rh_m) == 0 ? 0 : -1;
+	return simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, -50000, 150000, t_mc) == 0 &&
+	       simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, 0, 100000, rh_m) == 0 ? 0 : -1;
 }
 
 int cms_i2c_statement(struct cms *s, struct simc_line *l, uint32_t a, uint32_t b, span stmt)
@@ -125,12 +125,20 @@ int cms_i2c_statement(struct cms *s, struct simc_line *l, uint32_t a, uint32_t b
 	int dev;
 	int32_t tv = 25000, rv = 50000;
 	if (!simc_token(l, 1, &c, &e) || sensor_addr(s, l, c, e, &addr, &dev) != 0) {
-		error_at(stmt, "%s ADDR [T RH] (a 7-bit address; T degrees C, RH %%)", name);
+		if (kind == SIM_I2C_BMP280)
+			error_at(stmt, "bmp280 ADDR (0x76 or 0x77)");
+		else
+			error_at(stmt, "%s ADDR [T RH] (a 7-bit address; T degrees C, RH %%)", name);
 		return -1;
 	}
 	struct simc_line rest = *l;
-	if (simc_token(&rest, 1, &c, &e) && sensor_values(l, &tv, &rv) != 0) {
-		error_at(stmt, "%s ADDR [T RH] (T from -45 to 130 degrees C, RH from -6 to 119 %%, up to "
+	if (kind == SIM_I2C_BMP280) {
+		if ((addr != 0x76 && addr != 0x77) || simc_token(&rest, 1, &c, &e)) {
+			error_at(stmt, "bmp280 ADDR (0x76 or 0x77)");
+			return -1;
+		}
+	} else if (simc_token(&rest, 1, &c, &e) && sensor_values(l, &tv, &rv) != 0) {
+		error_at(stmt, "%s ADDR [T RH] (T from -50 to 150 degrees C, RH from 0 to 100 %%, up to "
 			 "three decimals)", name);
 		return -1;
 	}
@@ -155,9 +163,13 @@ int cms_i2c_at(struct cms *s, struct simc_line *l, uint32_t a, uint32_t b, span 
 	uint8_t addr;
 	int dev;
 	uint32_t c, e;
+	if (kind == SIM_I2C_BMP280) {
+		error_at(stmt, "bmp280 uses a fixed reference sample");
+		return -1;
+	}
 	if (!simc_token(l, 1, &c, &e) || sensor_addr(s, l, c, e, &addr, &dev) != 0 ||
 	    sensor_values(l, &m->x, &m->y) != 0) {
-		error_at(stmt, "at TIME: %s ADDR T RH (T from -45 to 130 degrees C, RH from -6 to 119 %%, up "
+		error_at(stmt, "at TIME: %s ADDR T RH (T from -50 to 150 degrees C, RH from 0 to 100 %%, up "
 			 "to three decimals)", name);
 		return -1;
 	}

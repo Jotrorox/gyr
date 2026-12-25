@@ -1,0 +1,51 @@
+// gyr: check --host linux-aarch64
+// AHT20 on a Linux kernel I2C adapter. vm.sh loads the status byte
+// and seven-byte measurement into i2c-stub at 0x38. The driver issues
+// its real calibration check, trigger and read and validates the CRC.
+// Each transaction runs synchronously here. See aht20_async.gyr for
+// the same driver called from a task.
+use fmt.sink
+use hal.linux.i2c
+use os.env
+use os.stdio
+use aht20
+
+fn show(r: Result<aht20.Reading, aht20.Error>) {
+    var out = stdio.stdout()
+    match r {
+        Ok(v) => { let _ = sink.print(&mut out, "{} C {} %RH\n", v.celsius, v.humidity) }
+        Err(aht20.Error.Crc) => stdio.out("CRC error\n"),
+        Err(aht20.Error.Nack) => stdio.out("no sensor (NACK)\n"),
+        Err(_) => stdio.out("measurement failed\n"),
+    }
+}
+
+fn main() {
+    var path: [u8; 64] = [0; 64]
+    let n = match env.arg(1, &mut path) {
+        Some(k) => k,
+        None => {
+            stdio.err("usage: aht20 /dev/i2c-N\n")
+            return
+        }
+    }
+    var bus = match i2c.open(&path[0..n]) {
+        Ok(b) => b,
+        Err(e) => {
+            var out = stdio.stdout()
+            let _ = sink.print(&mut out, "open: errno {}\n", e.code)
+            return
+        }
+    }
+    if i2c.plain(&bus) {
+        stdio.out("adapter: I2C (I2C_RDWR)\n")
+    } else {
+        stdio.out("adapter: SMBus only (I2C_SMBUS)\n")
+    }
+    var sensor = aht20.new(&mut bus)
+    match sensor.init().block() {
+        Ok(_) => show(sensor.read().block()),
+        Err(e) => show(Err(e)),
+    }
+    i2c.close(bus)
+}

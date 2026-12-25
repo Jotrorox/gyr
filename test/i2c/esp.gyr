@@ -1,0 +1,23 @@
+// gyr: size --target esp32c3
+use hal.{i2c, timer, uart}
+use hal.i2c.irq
+use drivers.aht20
+use fmt
+
+async fn main() -> never {
+    var bus = irq.master(i2c.i2c(GPIO4, GPIO5))
+    var sensor = aht20.new(&mut bus)
+    var log = fmt.logger(uart.tx(GPIO0, baud = 115200))
+    await timer.after(100.ms())
+    while (await sensor.init()).is_err() {
+        log.warn("AHT20 init failed")
+        await timer.after(1.s())
+    }
+    loop {
+        match await sensor.read() {
+            Ok(r) => log.info("AHT20 {} C {} %RH", r.celsius, r.humidity),
+            Err(_) => log.warn("AHT20 read failed"),
+        }
+        await timer.after(1.s())
+    }
+}

@@ -1,0 +1,18 @@
+// gyr: size --sim --target attiny85
+// An unclocked sensor reports Timeout. Reuse the same bus once SCL
+// rises and check both words of a real measurement.
+use hal.{i2c, timer}
+use drivers.aht20
+
+fn main() {
+    var bus = i2c.i2c(PB0, PB2)
+    var sensor = aht20.new(&mut bus)
+    for _ in 0..2 {
+        match sensor.read().block() {
+            Err(e) => if e == aht20.Error.Timeout { GPIOR0 = 1 },
+            Ok(r) => if r.celsius == 23.5 && r.humidity == 45.0 { GPIOR1 = 1 },
+        }
+        timer.delay(10.ms())
+    }
+    bus.leak()
+}

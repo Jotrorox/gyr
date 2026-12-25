@@ -2,10 +2,10 @@
 // I2C master in standard mode (doc.pdf: hal/devices/attiny85 holds "gpio,
 // usi, timers for this part, implementing hal.traits"). I2c implements
 // hal.traits.I2cBus, so a driver written against the trait
-// (std/drivers/sht40) runs on it:
+// (std/drivers/aht20) runs on it:
 //
 //     var bus = usi.i2c(PB0, PB2)
-//     var sensor = sht40.new(&mut bus)
+//     var sensor = aht20.new(&mut bus)
 //
 // The pins are the USI's, SDA then SCL (the ATtiny85's PB0 and PB2; the
 // manifest's USI table says which, and the compiler checks the call
@@ -14,7 +14,7 @@
 // cycles of the configured clock, so the bus meets standard mode's
 // minimum times (t_LOW 4.7 us, t_HIGH 4.0 us, the start, stop and
 // bus-free times) at any clock; the code between the waits only adds to
-// them (docs/drivers.md §2). The lines need pull-up resistors (an SHT40
+// them (docs/drivers.md §2). The lines need pull-up resistors (an AHT20
 // breakout has them): in two-wire mode the USI drives them low or lets
 // them go, and the part's own pull-ups are off.
 
@@ -26,7 +26,7 @@ use hal.traits.I2cError
 pub const RATE: Frequency = 100.khz()
 
 // The bus, which owns the two pins for the whole program.
-pub affine struct I2c { on: bool }
+pub affine struct I2c { stalled: bool }
 
 const SDA: u8 = 1 << (USI.sda.bit & 7)
 const SCL: u8 = 1 << (USI.scl.bit & 7)
@@ -51,58 +51,69 @@ pub fn i2c(sda: Pin, scl: Pin) -> I2c {
     USIDR = 0xFF
     USICR = CR
     USISR = BYTE
-    I2c { on: true }
+    I2c { stalled: false }
 }
 
 // I2cBus's methods: each is one transaction, complete before it returns
 // (async, and it never suspends, docs/async.md §10). Err(Nack) when the
-// device does not acknowledge its address or a byte written to it.
+// device does not acknowledge its address or a byte written to it,
+// Err(Timeout) if it holds SCL low past the clock-stretch limit.
 pub async fn write(b: &mut I2c, addr: u8, data: &[u8]) -> Result<(), I2cError> {
     let none: [u8; 0] = []
     var buf = none
-    run(addr, data, &mut buf)
+    run(b, addr, data, &mut buf)
 }
 
 pub async fn read(b: &mut I2c, addr: u8, buf: &mut [u8]) -> Result<(), I2cError> {
     let none: [u8; 0] = []
-    run(addr, &none, buf)
+    run(b, addr, &none, buf)
 }
 
 // The write, a repeated start, and the read.
 pub async fn write_read(b: &mut I2c, addr: u8, data: &[u8], buf: &mut [u8])
     -> Result<(), I2cError> {
-    run(addr, data, buf)
+    run(b, addr, data, buf)
 }
 
 // A transaction: a start and the write of data (when there is some, or
 // nothing to read), then a (repeated) start and the read of buf, every
 // byte but the last acknowledged; a stop. Err(Nack) at the first byte
 // the device does not acknowledge.
-fn run(addr: u8, data: &[u8], buf: &mut [u8]) -> Result<(), I2cError> {
+fn run(b: &mut I2c, addr: u8, data: &[u8], buf: &mut [u8]) -> Result<(), I2cError> {
+    if addr >= 128 { return Err(I2cError.Bus) }
+    b.stalled = false
     var ok = true
     if data.len() > 0 || buf.len() == 0 {
-        ok = put(addr << 1, data)
+        ok = put(b, addr << 1, data)
     }
     if ok && buf.len() > 0 {
-        ok = put(addr << 1 | 1, &[])
+        ok = put(b, addr << 1 | 1, &[])
         for i in 0..buf.len() {
-            if ok {
-                buf[i] = recv(i + 1 == buf.len())
+            if ok && !b.stalled {
+                buf[i] = recv(b, i + 1 == buf.len())
             }
         }
     }
-    stop()
+    if !b.stalled { stop(b) }
+    if b.stalled {
+        // Release both lines even if a clock was interrupted mid-byte.
+        USIDR = 0xFF
+        PORTB = PORTB | SDA | SCL
+        DDRB = DDRB | SDA | SCL
+        return Err(I2cError.Timeout)
+    }
     if ok { Ok(()) } else { Err(I2cError.Nack) }
 }
 
 // A start, the address byte a and the bytes of data, until one is not
 // acknowledged; whether all were.
-fn put(a: u8, data: &[u8]) -> bool {
-    start()
-    var ok = send(a)
+fn put(b: &mut I2c, a: u8, data: &[u8]) -> bool {
+    start(b)
+    if b.stalled { return false }
+    var ok = send(b, a)
     for x in data {
         if ok {
-            ok = send(x)
+            ok = send(b, x)
         }
     }
     ok
@@ -112,22 +123,24 @@ fn put(a: u8, data: &[u8]) -> bool {
 fn half() { 5.us().spin() }
 
 // Waits while a device stretches the clock, for at most 255 reads of the
-// pin: a line nothing pulls up reads low, and the transaction goes on (its
-// acknowledge then fails or its data is wrong) rather than hang.
-fn scl_high() {
+// pin. A bounded wait that expires aborts the transaction, including
+// during a read where corrupt bits could otherwise look like success.
+fn scl_high(b: &mut I2c) {
     var n: u8 = 255
     while PINB & SCL == 0 && n != 0 {
         n -%= 1
     }
+    if n == 0 { b.stalled = true }
 }
 
 // A start, or a repeated start with SCL low: SCL let go, then SDA low
 // while SCL is high, then SCL low and SDA back to the shift register's
 // bit 7. SCL is an input while SDA falls: the USI's start detector holds
 // SCL low while its output is on, which would cut t_HD;STA short.
-fn start() {
+fn start(b: &mut I2c) {
     PORTB = PORTB | SCL
-    scl_high()
+    scl_high(b)
+    if b.stalled { return }
     DDRB = DDRB & ~SCL
     half()
     PORTB = PORTB & ~SDA
@@ -139,11 +152,11 @@ fn start() {
 
 // A stop: SDA low while SCL is low, SCL let go, then SDA let go while SCL
 // is high, and the bus-free time after it.
-fn stop() {
+fn stop(b: &mut I2c) {
     PORTB = PORTB & ~SDA
     half()
     PORTB = PORTB | SCL
-    scl_high()
+    scl_high(b)
     half()
     PORTB = PORTB | SDA
     half()
@@ -152,12 +165,13 @@ fn stop() {
 // Clocks the counter to its overflow from sr: the shift register sends
 // its bits on SDA and takes in what SDA reads at each rising edge. Then
 // SDA is let go again (all ones, an output) and the byte read returned.
-fn transfer(sr: u8) -> u8 {
+fn transfer(b: &mut I2c, sr: u8) -> u8 {
     USISR = sr
     loop {
         half()
         USICR = TICK
-        scl_high()
+        scl_high(b)
+        if b.stalled { break }
         half()
         USICR = TICK
         if USISR.usioif == 1 {
@@ -173,18 +187,20 @@ fn transfer(sr: u8) -> u8 {
 
 // Sends v; whether the device acknowledged it (held SDA low on the ninth
 // clock).
-fn send(v: u8) -> bool {
+fn send(b: &mut I2c, v: u8) -> bool {
     USIDR = v
-    transfer(BYTE)
+    transfer(b, BYTE)
+    if b.stalled { return false }
     DDRB = DDRB & ~SDA
-    transfer(BIT) & 1 == 0
+    transfer(b, BIT) & 1 == 0 && !b.stalled
 }
 
 // Reads a byte and acknowledges it, or not when it is the last.
-fn recv(last: bool) -> u8 {
+fn recv(b: &mut I2c, last: bool) -> u8 {
     DDRB = DDRB & ~SDA
-    let v = transfer(BYTE)
+    let v = transfer(b, BYTE)
+    if b.stalled { return 0 }
     USIDR = if last { 0xFF } else { 0x00 }
-    transfer(BIT)
+    transfer(b, BIT)
     v
 }

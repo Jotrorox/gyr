@@ -1,0 +1,43 @@
+// gyr: check --target esp32c6
+// Each failure must leave the LP master usable for the next command.
+// Raise GPIO3 only after distinguishing all four errors and reading
+// the status of the attached AHT20.
+use hal.{lp, timer}
+use hal.traits.I2cError
+
+core lp {
+    async fn main() -> never {
+        var bus = lp.i2c(GPIO6, GPIO7)
+        let mark = lp.output(GPIO3)
+        var buf: [u8; 16] = [0; 16]
+        var checks: u8 = 0
+        if let Err(e) = await bus.read(0x38, &mut buf) {
+            if e == I2cError.Bus { checks += 1 }
+        }
+        if let Err(e) = await bus.write(0x38, &[0x71]) {
+            if e == I2cError.Timeout { checks += 1 }
+        }
+        await timer.after(10.ms())
+        if let Err(e) = await bus.write(0x38, &[0x71]) {
+            if e == I2cError.ArbitrationLost { checks += 1 }
+        }
+        await timer.after(10.ms())
+        var status: [u8; 1] = [0]
+        if let Err(e) = await bus.read(0x55, &mut status) {
+            if e == I2cError.Nack { checks += 1 }
+        }
+        if let Ok(_) = await bus.read(0x38, &mut status) {
+            if checks == 4 && status[0] == 0x18 { mark.set_high() }
+        }
+        loop {
+            await timer.after(1.s())
+        }
+    }
+}
+
+async fn main() -> never {
+    core.lp.start()
+    loop {
+        await timer.after(1.s())
+    }
+}

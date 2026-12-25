@@ -42,6 +42,8 @@ blocks
   PLL_USB    pll      0x40058000, 16384 bytes, cost 2, wait 1, reset 15
   UART0      pl011    0x40070000, 16384 bytes, cost 2, wait 1, reset 26, irq 33, unit 0, dreq 28
   UART1      pl011    0x40078000, 16384 bytes, cost 2, wait 1, reset 27, irq 34, unit 1, dreq 30
+  I2C0       dwi2c    0x40090000, 16384 bytes, cost 2, wait 1, reset 4, irq 36, unit 0, dreq 44
+  I2C1       dwi2c    0x40098000, 16384 bytes, cost 2, wait 1, reset 5, irq 37, unit 1, dreq 46
   TIMER0     timer    0x400B0000, 16384 bytes, cost 2, wait 1, reset 23, irq 0, tick 2, layout 2
   TIMER1     timer    0x400B8000, 16384 bytes, cost 2, wait 1, reset 24, irq 4, tick 3, layout 2
   PSM        psm      0x40018000, 16384 bytes, cost 2, wait 1
@@ -454,6 +456,46 @@ registers
   0x40078FF4  UART1_PCELLID1 atomic  uartpcellid1 0..7 ro
   0x40078FF8  UART1_PCELLID2 atomic  uartpcellid2 0..7 ro
   0x40078FFC  UART1_PCELLID3 atomic  uartpcellid3 0..7 ro
+  0x40090000  I2C0_IC_CON atomic  u32
+  0x40090004  I2C0_IC_TAR atomic  u32
+  0x40090010  I2C0_IC_DATA_CMD atomic  u32
+  0x4009001C  I2C0_IC_FS_SCL_HCNT atomic  u32
+  0x40090020  I2C0_IC_FS_SCL_LCNT atomic  u32
+  0x40090030  I2C0_IC_INTR_MASK atomic  u32
+  0x40090034  I2C0_IC_RAW_INTR_STAT atomic  u32 ro
+  0x40090038  I2C0_IC_RX_TL atomic  u32
+  0x4009003C  I2C0_IC_TX_TL atomic  u32
+  0x40090040  I2C0_IC_CLR_INTR atomic  u32 ro
+  0x4009006C  I2C0_IC_ENABLE atomic  u32
+  0x40090074  I2C0_IC_TXFLR atomic  u32 ro
+  0x40090078  I2C0_IC_RXFLR atomic  u32 ro
+  0x4009007C  I2C0_IC_SDA_HOLD atomic  u32
+  0x40090080  I2C0_IC_TX_ABRT_SOURCE atomic  u32 ro
+  0x40090088  I2C0_IC_DMA_CR atomic  u32
+  0x4009008C  I2C0_IC_DMA_TDLR atomic  u32
+  0x40090090  I2C0_IC_DMA_RDLR atomic  u32
+  0x4009009C  I2C0_IC_ENABLE_STATUS atomic  u32 ro
+  0x400900A0  I2C0_IC_FS_SPKLEN atomic  u32
+  0x40098000  I2C1_IC_CON atomic  u32
+  0x40098004  I2C1_IC_TAR atomic  u32
+  0x40098010  I2C1_IC_DATA_CMD atomic  u32
+  0x4009801C  I2C1_IC_FS_SCL_HCNT atomic  u32
+  0x40098020  I2C1_IC_FS_SCL_LCNT atomic  u32
+  0x40098030  I2C1_IC_INTR_MASK atomic  u32
+  0x40098034  I2C1_IC_RAW_INTR_STAT atomic  u32 ro
+  0x40098038  I2C1_IC_RX_TL atomic  u32
+  0x4009803C  I2C1_IC_TX_TL atomic  u32
+  0x40098040  I2C1_IC_CLR_INTR atomic  u32 ro
+  0x4009806C  I2C1_IC_ENABLE atomic  u32
+  0x40098074  I2C1_IC_TXFLR atomic  u32 ro
+  0x40098078  I2C1_IC_RXFLR atomic  u32 ro
+  0x4009807C  I2C1_IC_SDA_HOLD atomic  u32
+  0x40098080  I2C1_IC_TX_ABRT_SOURCE atomic  u32 ro
+  0x40098088  I2C1_IC_DMA_CR atomic  u32
+  0x4009808C  I2C1_IC_DMA_TDLR atomic  u32
+  0x40098090  I2C1_IC_DMA_RDLR atomic  u32
+  0x4009809C  I2C1_IC_ENABLE_STATUS atomic  u32 ro
+  0x400980A0  I2C1_IC_FS_SPKLEN atomic  u32
   0x400B0000  TIMER0_TIMEHW atomic  u32 wo
   0x400B0004  TIMER0_TIMELW atomic  u32 wo
   0x400B0008  TIMER0_TIMEHR atomic  u32 ro

@@ -1,0 +1,4 @@
+task main: 1 instance
+task child: 1 instance, spawned at ok_no_wait.gyr:11:11
+2 tasks, 0 waits on events
+--- exit 0

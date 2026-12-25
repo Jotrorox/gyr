@@ -15,7 +15,7 @@ beacon	module	hal.timer.tick	2	2
 beacon	module	hal.usbjtag	98	98
 beacon	module	main	230	230
 beacon	module	sample	543	543
-beacon	module	sht40	420	420
+beacon	module	<sensor driver>	420	420
 beacon	module	std.bytes	558	322
 beacon	function	__fill	30	30
 beacon	function	__irq	150	150
@@ -114,7 +114,7 @@ web	module	hal.usbjtag	74	74
 web	module	main	3014	2988
 web	module	net	17282	15076
 web	module	net.mem	886	842
-web	module	sht40	398	398
+web	module	<sensor driver>	398	398
 web	module	std.crypto.aes128	1732	1732
 web	module	std.http	7766	7098
 web	module	std.wpa	8320	8320

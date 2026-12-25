@@ -8,7 +8,7 @@
 # timeout is timed on each; the log is test/hw/esp32c3/http.log, which
 # test/hw/check_http.sh checks.
 #
-# The board run (a SuperMini on its USB-Serial-JTAG port, an SHT40 on
+# The board run (a SuperMini on its USB-Serial-JTAG port, an AHT20 on
 # SDA GPIO5 and SCL GPIO6, a WPA2-PSK access point the host reaches):
 #   1. web/ is made a project in a temporary directory (web.gyr as its
 #      src/main.gyr, the bootloader and [flash]/[esp] as gyr_blink's) with
@@ -33,14 +33,11 @@
 #      keep-alive, ten seconds), and check_http.sh checks that log;
 #   4. what the board run would do is printed.
 #
-# usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG] [-S SENSOR] [-i SDA,SCL]
+# usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG] [-i SDA,SCL]
 #        -p PORT     the C3's USB-Serial-JTAG port (default GYR_PORT, else /dev/ttyACM0)
 #        -T SECONDS  how long the client fetches (default 600)
 #        -n CONNS    the connections (default 64)
 #        -l LOG      the log (default test/hw/esp32c3/http.log)
-#        -S SENSOR   the board's sensor: sht40 (default) or aht20 (the AHT20 +
-#                    BMP280 breakout, docs/drivers.md §8: the same Dev,
-#                    read_celsius and Error), put in the copy in place of sht40
 #        -i SDA,SCL  its pins in the copy (default GPIO5,GPIO6, web.gyr's)
 #        (GYR: the gyr binary, default build/gyr; CC: the C compiler, default cc)
 set -u
@@ -54,28 +51,22 @@ port=${GYR_PORT:-/dev/ttyACM0}
 secs=600
 conns=64
 log=$here/http.log
-sensor=sht40
 pins=GPIO5,GPIO6
-usage="usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG] [-S SENSOR] [-i SDA,SCL]"
+usage="usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG] [-i SDA,SCL]"
 if [ "${1:-}" = --dry-run ]; then
 	dry=1
 	shift
 fi
-while getopts p:T:n:l:S:i: o; do
+while getopts p:T:n:l:i: o; do
 	case $o in
 	p) port=$OPTARG ;;
 	T) secs=$OPTARG ;;
 	n) conns=$OPTARG ;;
 	l) log=$OPTARG ;;
-	S) sensor=$OPTARG ;;
 	i) pins=$OPTARG ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
-case $sensor in
-sht40 | aht20) ;;
-*) echo "http.sh: -S takes sht40 or aht20" >&2; exit 2 ;;
-esac
 case $pins in
 GPIO[0-9]*,GPIO[0-9]*) ;;
 *) echo "http.sh: -i takes SDA,SCL as GPION,GPIOM" >&2; exit 2 ;;
@@ -159,7 +150,7 @@ if [ $dry = 1 ]; then
 		bad "test/net/netclient.c does not build"
 		exit 1
 	fi
-	printf 'i2c GPIO5 GPIO6\nsht40 0x44 25 50\n' >"$tmp/gate.sim"
+	printf 'i2c GPIO5 GPIO6\naht20 0x38 25 50\n' >"$tmp/gate.sim"
 	(cd "$gate" && bounded 900 "$nc" -H index.html -c 64 -r 2 -w 500 fd -- \
 		"$gyr" sim net.gyr "$tmp/gate.sim" --net fd:3) >"$tmp/sim.out" 2>&1
 	grep ' info  conn ' "$tmp/sim.out" >"$tmp/sim.log"
@@ -218,7 +209,7 @@ fi
 # network's name and passphrase are only ever in the temporary directory.
 copy=$tmp/web
 mkdir -p "$copy/src" "$copy/wifi" || exit 2
-sed "s/sht40/$sensor/g; s/i2c\.i2c(GPIO5, GPIO6)/i2c.i2c(${pins%,*}, ${pins#*,})/" "$web/web.gyr" >"$copy/src/main.gyr" || exit 2
+sed "s/i2c\.i2c(GPIO5, GPIO6)/i2c.i2c(${pins%,*}, ${pins#*,})/" "$web/web.gyr" >"$copy/src/main.gyr" || exit 2
 cp "$web/index.html" "$copy/index.html" || exit 2
 printf '%s' "$GYR_WIFI_SSID" >"$copy/wifi/ssid"
 printf '%s' "$GYR_WIFI_PSK" >"$copy/wifi/psk"

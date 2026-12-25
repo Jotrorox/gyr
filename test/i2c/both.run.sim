@@ -1,0 +1,7 @@
+# gyr: sim --target rp2040 both.gyr
+# Only I2C0 has a sensor. I2C1 repeatedly NACKs on its own pins while
+# the first task measures and reads both words.
+until 100ms
+i2c GPIO4 GPIO5
+aht20 0x38 23.5 45
+expect aht20 0x38 reads 1

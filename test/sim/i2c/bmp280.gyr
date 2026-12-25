@@ -1,0 +1,32 @@
+// gyr: size --sim
+// Check the model before a conversion, during it, and after the
+// conversion. Partial bursts and repeated reads must not double count.
+use hal.{i2c, timer}
+
+fn main() {
+    var bus = i2c.i2c(PB0, PB2)
+    var raw: [u8; 6] = [0; 6]
+    var status: [u8; 1] = [0]
+    var flags: u8 = 0
+    if bus.write_read(0x77, &[0xF7], &mut raw).block().is_ok() && raw[0] == 0x80 && raw[3] == 0x80 {
+        flags = flags | 1
+    }
+    if bus.write(0x77, &[0xF4, 0x25]).block().is_ok() &&
+        bus.write_read(0x77, &[0xF3], &mut status).block().is_ok() && status[0] == 8 {
+        flags = flags | 2
+    }
+    timer.delay(10.ms())
+    if bus.write_read(0x77, &[0xF3], &mut status).block().is_ok() && status[0] == 0 {
+        flags = flags | 4
+    }
+    if bus.write_read(0x77, &[0xF7], &mut status).block().is_ok() && status[0] == 0x65 {
+        flags = flags | 8
+    }
+    for _ in 0..2 {
+        if bus.write_read(0x77, &[0xF7], &mut raw).block().is_ok() && raw[1] == 0x5A && raw[4] == 0xED {
+            flags += 16
+        }
+    }
+    GPIOR0 = flags
+    bus.leak()
+}

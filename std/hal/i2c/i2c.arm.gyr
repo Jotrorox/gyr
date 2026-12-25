@@ -1,0 +1,318 @@
+// RP2040 and RP2350 DesignWare I2C masters, 7-bit addressing at 100 kHz.
+// Function 3 selects SDA on 4n (I2C0) or 4n+2 (I2C1), SCL one pin
+// higher modulo four. The compiler checks both roles and claims the
+// controller even if a second pair would use entirely different pins.
+use exec.event
+use hal.device.Pin
+use hal.gpio
+use hal.i2c.{deadline, irq}
+use hal.dma
+use hal.dma.irq as dmairq
+use hal.traits.{DmaBuf, DmaDir, DmaTarget, I2cError}
+
+pub affine struct I2c { unit: u8 }
+
+// DATA_CMD bits and RAW_INTR_STAT bits.
+const READ: u32 = 1 << 8
+const STOP: u32 = 1 << 9
+const RESTART: u32 = 1 << 10
+const RX_FULL: u32 = 1 << 2
+const TX_EMPTY: u32 = 1 << 4
+const ABORT: u32 = 1 << 6
+const STOP_DET: u32 = 1 << 9
+const DEPTH: u32 = 16
+
+#[claim(sda, scl)]
+pub fn i2c(sda: Pin, scl: Pin) -> I2c {
+    gpio.banks_on()
+    irq.wanted()
+    let unit = (sda.bit >> 1) & 1
+    reset(unit)
+    gpio.i2c_line(sda.bit)
+    gpio.i2c_line(scl.bit)
+    I2c { unit: unit }
+}
+
+// The Pico SDK's fast-mode timing for standard speed, clocked by
+// clk_sys. Hold SDA for at least 300 ns. Enable repeated starts and
+// clock stretching on a full RX FIFO. Interrupts stay masked until a
+// waiter is registered.
+fn reset(unit: u8) {
+    let hz = DEVICE.clock / 1.hz()
+    let period = (hz + 50_000) / 100_000
+    let low = period * 3 / 5
+    let hold = hz * 3 / 10_000_000 + 1
+    if unit != 0 {
+        RESETS_RESET.i2c1 = 1
+        RESETS_RESET.i2c1 = 0
+        while RESETS_RESET_DONE.i2c1 == 0 {}
+        I2C1_IC_INTR_MASK = 0
+        I2C1_IC_CON = 0x265
+        I2C1_IC_FS_SCL_HCNT = period - low
+        I2C1_IC_FS_SCL_LCNT = low
+        I2C1_IC_FS_SPKLEN = low / 16
+        I2C1_IC_SDA_HOLD = hold
+        I2C1_IC_RX_TL = 7
+        I2C1_IC_TX_TL = 7
+    } else {
+        RESETS_RESET.i2c0 = 1
+        RESETS_RESET.i2c0 = 0
+        while RESETS_RESET_DONE.i2c0 == 0 {}
+        I2C0_IC_INTR_MASK = 0
+        I2C0_IC_CON = 0x265
+        I2C0_IC_FS_SCL_HCNT = period - low
+        I2C0_IC_FS_SCL_LCNT = low
+        I2C0_IC_FS_SPKLEN = low / 16
+        I2C0_IC_SDA_HOLD = hold
+        I2C0_IC_RX_TL = 7
+        I2C0_IC_TX_TL = 7
+    }
+}
+
+// Cancellation while waiting must also release the pins and flush
+// queued commands. The affine guard's closer runs on a losing select.
+affine struct Active { unit: u8 }
+
+fn close(a: Active) {
+    let Active { unit } = a
+    reset(unit)
+}
+
+// Two arms of one select can borrow the same master. Its enable bit
+// stays set until finish or cancellation, even after the ISR fires.
+fn busy(unit: u8) -> bool {
+    let enabled = if unit != 0 { I2C1_IC_ENABLE } else { I2C0_IC_ENABLE }
+    enabled & 1 != 0
+}
+
+fn begin(unit: u8, addr: u8) -> Active {
+    if unit != 0 {
+        _ = I2C1_IC_CLR_INTR
+        I2C1_IC_TAR = addr as u32
+        I2C1_IC_ENABLE = 1
+    } else {
+        _ = I2C0_IC_CLR_INTR
+        I2C0_IC_TAR = addr as u32
+        I2C0_IC_ENABLE = 1
+    }
+    Active { unit: unit }
+}
+
+fn finish(a: Active, result: Result<(), I2cError>) -> Result<(), I2cError> {
+    let Active { unit } = a
+    if result.is_err() {
+        reset(unit)
+        return result
+    }
+    if unit != 0 {
+        I2C1_IC_INTR_MASK = 0
+        I2C1_IC_DMA_CR = 0
+        I2C1_IC_ENABLE = 0
+    } else {
+        I2C0_IC_INTR_MASK = 0
+        I2C0_IC_DMA_CR = 0
+        I2C0_IC_ENABLE = 0
+    }
+    // ENABLE crosses clock domains. TAR must not be changed until the
+    // disable has taken effect, even on back-to-back transactions.
+    let at = deadline.start()
+    loop {
+        let state = if unit != 0 { I2C1_IC_ENABLE_STATUS } else { I2C0_IC_ENABLE_STATUS }
+        if state & 1 == 0 { return result }
+        if event.due(at) {
+            reset(unit)
+            return Err(I2cError.Timeout)
+        }
+    }
+}
+
+fn raw(unit: u8) -> u32 {
+    if unit != 0 { I2C1_IC_RAW_INTR_STAT } else { I2C0_IC_RAW_INTR_STAT }
+}
+
+// TX_ABRT on a NACK can precede the automatic STOP. Leave the sticky
+// abort source intact and wait only for STOP before resetting the block.
+// A master that lost arbitration must release the lines immediately.
+fn failure(unit: u8) -> I2cError {
+    let cause = if unit != 0 { I2C1_IC_TX_ABRT_SOURCE } else { I2C0_IC_TX_ABRT_SOURCE }
+    if cause & (1 << 12) != 0 { return I2cError.ArbitrationLost }
+    if cause & 9 != 0 { return I2cError.Nack }
+    I2cError.Bus
+}
+
+fn arm(unit: u8, mask: u32) {
+    event.register(&irq.READY[unit])
+    if unit != 0 {
+        I2C1_IC_INTR_MASK = mask
+        i2c1_irq_on()
+    } else {
+        I2C0_IC_INTR_MASK = mask
+        i2c0_irq_on()
+    }
+}
+
+fn push(unit: u8, cmd: u32) {
+    if unit != 0 { I2C1_IC_DATA_CMD = cmd } else { I2C0_IC_DATA_CMD = cmd }
+}
+
+// Drain before refilling. At most sixteen reads can be outstanding,
+// even if the task sleeps through several byte times. STOP belongs to
+// the very last command and RESTART to the first read after a write.
+async fn transfer(unit: u8, data: &[u8], buf: &mut [u8]) -> Result<(), I2cError> {
+    let tx = data.len() as u32
+    let rx = buf.len() as u32
+    var sent: u32 = 0
+    var requested: u32 = 0
+    var received: u32 = 0
+    var at = deadline.start()
+    loop {
+        let status = raw(unit)
+        if status & ABORT != 0 {
+            let cause = failure(unit)
+            if cause != I2cError.Nack || status & STOP_DET != 0 { return Err(cause) }
+            if deadline.expired(at) { return Err(I2cError.Timeout) }
+            arm(unit, STOP_DET)
+            await event.pending()
+            continue
+        }
+        let count = if unit != 0 { I2C1_IC_RXFLR } else { I2C0_IC_RXFLR }
+        if count > rx - received { return Err(I2cError.Bus) }
+        for _ in 0..count {
+            buf[received] = (if unit != 0 { I2C1_IC_DATA_CMD } else { I2C0_IC_DATA_CMD }) as u8
+            received += 1
+        }
+        if status & STOP_DET != 0 {
+            if sent != tx || received != rx { return Err(I2cError.Bus) }
+            return Ok(())
+        }
+        let level = if unit != 0 { I2C1_IC_TXFLR } else { I2C0_IC_TXFLR }
+        var space = DEPTH - level
+        while space != 0 && sent < tx {
+            var cmd = data[sent] as u32
+            sent += 1
+            if sent == tx && rx == 0 { cmd = cmd | STOP }
+            push(unit, cmd)
+            space -= 1
+        }
+        while space != 0 && requested < rx && requested - received < DEPTH {
+            var cmd = READ
+            if sent != 0 && requested == 0 { cmd = cmd | RESTART }
+            requested += 1
+            if requested == rx { cmd = cmd | STOP }
+            push(unit, cmd)
+            space -= 1
+        }
+        if count != 0 || space != DEPTH - level { at = deadline.start() }
+        var mask = STOP_DET | ABORT
+        if sent < tx || requested < rx {
+            mask = mask | (if requested - received == DEPTH { RX_FULL } else { TX_EMPTY })
+        }
+        if deadline.expired(at) { return Err(I2cError.Timeout) }
+        arm(unit, mask)
+        await event.pending()
+    }
+}
+
+pub async fn write_read(b: &mut I2c, addr: u8, data: &[u8], buf: &mut [u8]) -> Result<(), I2cError> {
+    if addr >= 128 || (data.len() == 0 && buf.len() == 0) || busy(b.unit) { return Err(I2cError.Bus) }
+    let a = begin(b.unit, addr)
+    let result = await transfer(b.unit, data, buf)
+    finish(a, result)
+}
+
+pub async fn write(b: &mut I2c, addr: u8, data: &[u8]) -> Result<(), I2cError> {
+    var empty: [u8; 0] = []
+    await write_read(b, addr, data, &mut empty)
+}
+
+pub async fn read(b: &mut I2c, addr: u8, buf: &mut [u8]) -> Result<(), I2cError> {
+    await write_read(b, addr, &[], buf)
+}
+
+// Bulk transfers opt in by moving a claimed channel and buffer into
+// the transaction. The sensor path above needs neither. TX uses
+// halfwords: an RP2 byte store replicates its bits into DATA_CMD's
+// command flags. RX reads only the low byte.
+fn target(unit: u8, receive: bool) -> DmaTarget {
+    let addr = if unit != 0 { I2C1_DATA_ADDR } else { I2C0_DATA_ADDR }
+    let control: u32 = if receive { 1 } else { 2 }
+    if unit != 0 { I2C1_IC_DMA_CR = control } else { I2C0_IC_DMA_CR = control }
+    if receive {
+        DmaTarget { addr: addr, dreq: if unit != 0 { DREQ_I2C1_RX } else { DREQ_I2C0_RX }, dir: DmaDir.FromPeripheral }
+    } else {
+        DmaTarget { addr: addr, dreq: if unit != 0 { DREQ_I2C1_TX } else { DREQ_I2C0_TX }, dir: DmaDir.ToPeripheral }
+    }
+}
+
+// One channel moves the payload. On RX the CPU feeds READ commands
+// whenever the TX FIFO drops below half full. Wait for the bus's STOP
+// even when the DMA has finished filling the FIFO. An abort can come
+// before DMA completion, so never wait for the channel alone.
+async fn bulk<T, n: u8>(unit: u8, t: &mut dma.Transfer<T, n>, len: u32, receive: bool) -> Result<(), I2cError> {
+    var left = if receive { len } else { 0 }
+    var at = deadline.start()
+    var moved: u32 = 0
+    loop {
+        let status = raw(unit)
+        if status & ABORT != 0 {
+            let cause = failure(unit)
+            if cause != I2cError.Nack || status & STOP_DET != 0 { return Err(cause) }
+            if deadline.expired(at) { return Err(I2cError.Timeout) }
+            arm(unit, STOP_DET)
+            await event.pending()
+            continue
+        }
+        event.register(&dmairq.DONE[n])
+        let done = t.finished()
+        if status & STOP_DET != 0 && done { return Ok(()) }
+        if left > 0 {
+            var space = DEPTH - (if unit != 0 { I2C1_IC_TXFLR } else { I2C0_IC_TXFLR })
+            while space > 0 && left > 0 {
+                left -= 1
+                push(unit, if left == 0 { READ | STOP } else { READ })
+                space -= 1
+            }
+        }
+        let count = t.moved()
+        if count != moved {
+            moved = count
+            at = deadline.start()
+        }
+        if deadline.expired(at) { return Err(I2cError.Timeout) }
+        if status & STOP_DET == 0 {
+            arm(unit, ABORT | STOP_DET | (if left > 0 { TX_EMPTY } else { 0 }))
+        }
+        await event.pending()
+    }
+}
+
+// One data byte per halfword, upper bits zero. Restore the last word
+// before handing the buffer back, including on an error.
+pub async fn write_dma<n: u8>(b: &mut I2c, addr: u8, ch: dma.Channel<n>, var data: DmaBuf<u16>)
+    -> (DmaBuf<u16>, dma.Channel<n>, Result<(), I2cError>) {
+    let len = data.len()
+    if addr >= 128 || len == 0 || busy(b.unit) { return (data, ch, Err(I2cError.Bus)) }
+    for i in 0..len {
+        if data.get(i) > 255 { return (data, ch, Err(I2cError.Bus)) }
+    }
+    let last = data.get(len - 1)
+    data.set(len - 1, last | STOP as u16)
+    let a = begin(b.unit, addr)
+    var t = ch.start(data, target(b.unit, false))
+    let result = await bulk(b.unit, &mut t, len, false)
+    let (buf, c, _count) = t.abort()
+    var out = buf
+    out.set(len - 1, last)
+    (out, c, finish(a, result))
+}
+
+pub async fn read_dma<n: u8>(b: &mut I2c, addr: u8, ch: dma.Channel<n>, data: DmaBuf<u8>)
+    -> (DmaBuf<u8>, dma.Channel<n>, Result<(), I2cError>) {
+    let len = data.len()
+    if addr >= 128 || len == 0 || busy(b.unit) { return (data, ch, Err(I2cError.Bus)) }
+    let a = begin(b.unit, addr)
+    var t = ch.start(data, target(b.unit, true))
+    let result = await bulk(b.unit, &mut t, len, true)
+    let (buf, c, _count) = t.abort()
+    (buf, c, finish(a, result))
+}

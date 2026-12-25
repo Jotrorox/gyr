@@ -1,0 +1,13 @@
+use exec.event
+
+pub static READY: Atomic<u8> = Atomic.new(0)
+pub const EVENTS: u32 = 1 << 1 | 1 << 9   // STOPPED and ERROR
+
+#[isr(SPIM0_SPIS0_TWIM0_TWIS0_SPI0_TWI0_IRQ)]
+fn ready() {
+    TWIM0_INTENCLR = EVENTS
+    _ = TWIM0_INTENCLR
+    if event.exec_full() { event.fire(&READY) } else { event.wake() }
+}
+
+pub fn wanted() {}

@@ -359,8 +359,8 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# Test and benchmark discovery across large directory trees.
 	run discovery sh "$root/test/testing/discovery.sh" "$OUT/gyr"
 	# The standard library's own tests (docs/tools.md §2): every
-	# std/**/tests directory, built and run in the simulator (the SHT40
-	# and AHT20 drivers', std/drivers/*/tests, among them).
+	# std/**/tests directory, built and run in the simulator (the AHT20
+	# and BMP280 drivers', std/drivers/*/tests, among them).
 	run gyr_test:std "$OUT/gyr" test "$root/std"
 	# the same tests on the Cortex-M simulator (docs/tools.md §2.6)
 	run gyr_test:std_rp2040 "$OUT/gyr" test "$root/std" --target rp2040
@@ -368,16 +368,16 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# and on the nRF52840's Cortex-M4F the suites that rest on no RP2 block
 	# (its GPIO and UART are test/nrf52840's golden cases)
 	run gyr_test:std_nrf52840 "$OUT/gyr" test "$root/std/bytes" "$root/std/collections" \
-		"$root/std/crc16" "$root/std/crypto" "$root/std/drivers/aht20" "$root/std/drivers/sht40" \
+		"$root/std/crc16" "$root/std/crypto" "$root/std/drivers/aht20" "$root/std/drivers/bmp280" \
 		"$root/std/encoding" "$root/std/exec/full" "$root/std/fmt" "$root/std/hal/timer" \
 		"$root/std/math" "$root/std/str" "$root/std/test" "$root/std/time" --target nrf52840
 	# the accelerated traits' tests on the ESP32-C3, whose SHA, AES and RNG
 	# engines they then run on (docs/accel.md §9)
 	run gyr_test:accel_esp32c3 "$OUT/gyr" test "$root/std/crypto" "$root/std/math/crc32" --target esp32c3
-	# The SHT40, AHT20 and ws2812 drivers' bytes in their examples against their [size] budgets
+	# The AHT20, BMP280 and ws2812 drivers' bytes in their examples against their [size] budgets
 	# (docs/drivers.md §4): exit 1 over budget.
-	run size_driver:sht40 "$OUT/gyr" size --driver sht40 --std "$root/std"
 	run size_driver:aht20 "$OUT/gyr" size --driver aht20 --std "$root/std"
+	run size_driver:bmp280 "$OUT/gyr" size --driver bmp280 --std "$root/std"
 	run size_driver:ws2812 "$OUT/gyr" size --driver ws2812 --std "$root/std"
 	# The ws2812 driver and the Phase 2 gate in the simulators (docs/drivers.md
 	# §9, docs/hw.md §14): the cpu engine's and PIO's timelines compared, the
@@ -683,7 +683,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# hal.linux, the hosted HAL (docs/hal_linux.md §6): its ioctl numbers
 	# and layouts against the kernel's headers, a tty over a pty pair; and,
 	# on a Linux machine that loads modules (the podman machine's VM),
-	# gpio-sim's lines through sysfs and the SHT40 driver on i2c-stub;
+	# gpio-sim's lines through sysfs and the AHT20 driver on i2c-stub;
 	# skipped with a line where there is none.
 	run hal_linux sh "$root/test/hal_linux/run.sh" "$OUT/gyr" "$root"
 	# std.simd and #[dispatch] (docs/simd.md §11): test/simd/lanes.gyr and the

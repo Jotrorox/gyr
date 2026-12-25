@@ -106,6 +106,7 @@ struct ev {
 	uint32_t nmem, capmem;
 	uint32_t mem_gen;  /* bumped whenever mem or taint changes */
 	uint32_t hit_rec;  /* bumped when walk stops on a recursive call */
+	int track_refs;    /* at least one call can register an event */
 	int taint;         /* a reference was stored where the pass cannot tell */
 	int grew;          /* this round changed a remembered place */
 	arena *a;
@@ -199,8 +200,17 @@ static int has_ref(const struct type *t, int depth)
 				return 1;
 		return 0;
 	}
-	case TY_ENUM:
-		return 1;   /* payloads not walked here: assume one */
+	case TY_ENUM: {
+		/* Copying a fieldless error code through a future's result
+		 * cannot overwrite a reference. Stay conservative for payloads. */
+		const struct node *en = struct_node(t);
+		if (!en)
+			return 1;
+		for (uint32_t i = 0; i < en->n; i++)
+			if (en->list[i]->n)
+				return 1;
+		return 0;
+	}
 	default:
 		return 0;
 	}
@@ -333,6 +343,7 @@ static void find_matters(struct ev *E)
 			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 				const struct ir_insn *in = &f->blocks[b].ins[i];
 				ncall += in->op == IR_CALL;
+				E->track_refs |= is_register_call(in);
 				E->mat[k] |= (uint8_t)does_matter(f, in);
 			}
 	}
@@ -449,7 +460,10 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 		v.known = 0;
 		return v;
 	case IR_STORE: {
-		if (in->n < 2 || in->a[1].kind != IRO_REG || f->regs[in->a[1].reg].ty->kind != TY_REF)
+		/* Even a program without waits needs its tasks enumerated for
+		 * --events, but none of its references can identify a waiter. */
+		if (!E->track_refs || in->n < 2 || in->a[1].kind != IRO_REG ||
+		    f->regs[in->a[1].reg].ty->kind != TY_REF)
 			return v;
 		struct av x = opnd(r, &in->a[1]);
 		if (named(&a))
@@ -461,7 +475,7 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 		return v;
 	}
 	case IR_MEMCPY: {
-		if (in->n < 2 || !has_ref(in->ty, 0))
+		if (!E->track_refs || in->n < 2 || !has_ref(in->ty, 0))
 			return v;
 		struct av src = opnd(r, &in->a[1]);
 		if (!named(&a) || !named(&src)) {
@@ -501,9 +515,12 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 					    f->regs[in->dst].ty->kind != TY_INT)))
 			return v;
 		struct av args[IR_MAX_ARGS + 1];
-		uint32_t base = g->sret ? 1 : 0, n = 0;
-		for (uint32_t k = 0; k < base; k++)
-			args[n++] = av_any();
+		uint32_t n = 0;
+		/* A constructor can store a reference (e.g. a borrowed bus)
+		 * directly into the caller's aggregate result. Follow it just
+		 * like a store through an explicit output parameter. */
+		if (g->sret)
+			args[n++] = in->sret == IR_NONE ? av_any() : r[in->sret];
 		for (uint32_t k = 0; k < in->n && n <= IR_MAX_ARGS; k++)
 			args[n++] = opnd(r, &in->a[k]);
 		return walk(E, g, args, n, depth + 1, record && mat, at);

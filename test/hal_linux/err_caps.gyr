@@ -3,13 +3,13 @@
 // os, mmu, threads, no exact-timing, no programs. A driver that needs a
 // processor timed to the cycle (dht22, a stand-in in this directory that
 // requires exact-timing) or a program engine (std's ws2812: programs |
-// exact-timing) is refused by name at its use; the SHT40's, which requires
+// exact-timing) is refused by name at its use; the AHT20's, which requires
 // only hal.I2cBus, is not.
 use dht22
-use sht40
+use aht20
 use ws2812
 
 fn main() {
     let n = dht22.bits()
-    let a = sht40.ADDR
+    let a = aht20.ADDR
 }

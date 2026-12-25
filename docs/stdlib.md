@@ -701,18 +701,126 @@ The `dense` case declares 1,500 labels. The `document` case scrolls through 100,
 - `std/hal/engines/` holds compile-time lowering passes for `pio`, `cpu`, `msl`, `spirv`, and `cpu_lanes`.
 - `std/hal/arch/` holds architecture startup, interrupt glue, and ESP32 blob bindings (`esp_osi`, `esp_ble`, `esp_wifi`).
 
+### I2C masters and the AHT20
+
+`hal.i2c.i2c(sda, scl)` claims both pins and returns an affine master. The compiler checks the pin roles and rejects a second claim on the same controller, even through a different pin pair. The AHT20 borrows the master through `hal.traits.I2cBus`. Gyr statically dispatches each transaction to the concrete bus type.
+
+```gyr
+use hal.{i2c, timer, uart}
+use drivers.aht20
+use fmt
+
+async fn main() -> never {
+    var bus = i2c.i2c(GPIO4, GPIO5)
+    var sensor = aht20.new(&mut bus)
+    var log = fmt.logger(uart.tx(GPIO0, baud = 115200))
+    await timer.after(100.ms())
+    while (await sensor.init()).is_err() {
+        log.warn("AHT20 init failed")
+        await timer.after(1.s())
+    }
+    loop {
+        match await sensor.read() {
+            Ok(r) => log.info("AHT20 {} C {} %RH", r.celsius, r.humidity),
+            Err(_) => log.warn("AHT20 read failed"),
+        }
+        await timer.after(1.s())
+    }
+}
+```
+
+[The complete example](../test/i2c/climate.gyr) builds for all three RP2 targets. Use unshifted 7-bit addresses. The AHT20 uses `0x38`. For a register read, `await bus.write_read(addr, &command, &mut response)` issues a repeated START between the write and read. Code without an executor can use `sensor.read().block()` or `.block()` on any of the bus methods.
+
+| Target | Bus initialization | How it transfers |
+|---|---|---|
+| RP2040, RP2350 Arm and Hazard3 | `i2c.i2c(GPIO4, GPIO5)` | I2C0 with FIFO interrupts. GPIO6 and GPIO7 select I2C1. |
+| ATtiny85 | `i2c.i2c(PB0, PB2)` | The USI clocks the bus during the first poll. `hal.usi.i2c` still works. |
+| ESP32-C3, ESP32-C6 | `i2c.i2c(GPIO4, GPIO5)` | I2C0 completes in the first poll. For interrupts, import `hal.i2c.irq` and use `irq.master(i2c.i2c(GPIO4, GPIO5))`. |
+| ESP32-C6 LP core | `lp.i2c(GPIO6, GPIO7)` | Fixed pins. The HAL accepts up to 14 data bytes written and 15 read in one transaction. |
+| nRF52840 | `i2c.i2c(P0_04, P0_05)` | TWIM0 interrupts and EasyDMA with a shared 256-byte staging buffer. Each direction may transfer up to `i2c.MAX_BYTES` bytes. |
+
+The masters use standard-mode timing up to 100 kHz. On RP2, GPIO numbers modulo four select SDA0, SCL0, SDA1 and SCL1 in order. The pins may be nonadjacent. [Two tasks can wait on independent controllers](../test/i2c/both.gyr). The compiler rejects two tasks waiting on the same controller. Within one task, overlapping transfers on the same interrupt-driven master return `I2cError.Bus` to the second caller before it can modify the FIFO or DMA buffer. The [RP2 timing setup](../std/hal/i2c/i2c.arm.gyr) follows the [Pico SDK master](https://github.com/raspberrypi/pico-sdk/blob/master/src/rp2_common/hardware_i2c/i2c.c). The [Nordic register definitions](../std/hal/devices/nrf52840/i2c.gyr) use the [nrfx TWIM layout](https://github.com/NordicSemiconductor/nrfx/blob/v3.12.0/mdk/nrf52840.h).
+
+`I2cError.Nack` reports a rejected address or data byte. `Timeout` reports a stalled transfer, `ArbitrationLost` reports another master winning arbitration on RP2 or ESP32, and `Bus` covers other controller errors and unsupported requests. RP2 rejects empty transactions and uses a 25 ms progress timeout. Cancelling an in-flight bus operation resets or disables the controller. The AHT20 polls the busy status for up to 255 reads. It passes through bus errors and reports `Crc` for a bad checksum. A scripted `std.test.MockI2c` can inject `NACK`, `TIMEOUT`, `ARBITRATION_LOST` or `BUS` followed by the device address.
+
+For bulk RP2 transfers, [the DMA example](../test/i2c/dma.gyr) uses `read_dma` and `write_dma`. Both take ownership of a DMA channel and a static buffer and return `(buffer, channel, result)` on success or error. RX uses `dma.buffer` with bytes. TX uses `dma.buffer16` with one byte per halfword, upper bits zero, so the final word can carry STOP. The driver restores the word before returning. A cancelled DMA future aborts the channel and discards both claims, as with `hal.dma`. Ordinary sensor reads need no DMA channel.
+
+#### Measurements and verification
+
+These are whole images in bytes from `build/gyr size --target PART test/i2c/PROGRAM.gyr`. RAM is static allocation. The stack column is the compiler's separate estimate. The portable loggers wait one second between conversions. The [ATtiny85 logger](../test/i2c/avr_async.gyr) uses a 9600 baud software UART on PB1 with the default 1 MHz clock. The separate blocking test `avr` uses `--sim` and checks timeout recovery and both sensor values.
+
+| Target | Program | Flash | Static RAM | Stack |
+|---|---|---:|---:|---:|
+| RP2040 | climate | 5783 | 128 | 268 |
+| RP2350 | climate | 5443 | 128 | 268 |
+| RP2350 RISC-V | climate | 5579 | 128 | 240 |
+| RP2040 | aht20 (with BMP280 and DMA) | 15871 | 244 | 472 |
+| RP2350 | aht20 (with BMP280 and DMA) | 15351 | 248 | 472 |
+| RP2350 RISC-V | aht20 (with BMP280 and DMA) | 16243 | 248 | 464 |
+| RP2040 | dma | 5824 | 180 | 316 |
+| RP2350 | dma | 5448 | 184 | 316 |
+| RP2350 RISC-V | dma | 5576 | 184 | 320 |
+| ATtiny85 | avr_async | 2654 | 22 | 69 |
+| ATtiny85 | avr | 1639 | 0 | 60 |
+| ESP32-C3 | esp | 5735 | 124 | 272 |
+| ESP32-C6 | esp | 5735 | 124 | 272 |
+| nRF52840 | nordic | 4539 | 388 | 240 |
+
+Run `./test/run.sh test/i2c` for the controller and pin tests and `build/gyr test std/drivers/aht20` for scripted failures, CRC and conversion tests. The simulator checks signals on the selected pins, including timing, address and data acknowledgements, repeated starts and STOP. It decodes the logger's two readings at 23.5 °C and 45 %RH, then −10.25 °C and 80 %RH.
+
+To check the packaged firmware, build a UF2 and matching log dictionary for each target, then boot the images in the simulator. The Pico 2 script allows time for the boot ROM on all three targets.
+
+```sh
+mkdir -p build/i2c
+for part in rp2040 rp2350 rp2350-riscv; do
+    image="build/i2c/climate-$part.uf2"
+    build/gyr build --target "$part" test/i2c/climate.gyr -o "$image"
+    build/gyr sim --target "$part" "$image" --script test/i2c/pico2.run.sim
+done
+```
+
+#### AHT20 and BMP280 on one bus
+
+The [RP2 board test](../test/i2c/aht20.gyr) reads both sensors on the same pair of pins. Wire SDA to GP4, SCL to GP5, power to 3V3 and ground to GND. Pull both lines up to 3.3 V if the breakout has no pull-ups. Connect GP0 to the RX input of a 3.3 V UART adapter and connect the grounds. The logger uses 115200 baud.
+
+- The AHT20 uses address `0x38`. Call `await sensor.init()` after power-up. Use `await sensor.read()` for a complete measurement or `await sensor.trigger()`, `await timer.after(90.ms())` and `await sensor.finish()` to let the executor sleep during conversion. Both paths check the CRC and distinguish transfer failures from a busy device.
+- The [BMP280 example](../std/drivers/bmp280/examples/pressure.gyr) opens address `0x77`. Use `0x76` when SDO is low. `await bmp280.open(&mut bus, addr)` checks the chip ID before writing any configuration and reads 24 bytes of factory calibration. Reuse the returned device for successive forced conversions. Call `await dev.trigger()`, wait 12 ms and call `await dev.finish()` for temperature in °C and pressure in Pa. `Error.Transfer(e)` carries the original bus error. A different chip gives `WrongId(id)`, an unfinished conversion gives `Busy` and invalid calibration or data gives `Invalid`. Compensation follows the [Bosch BMP280 data sheet](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp280-ds001.pdf).
+
+The ATtiny85 runs the AHT20 application. The BMP280 compensation tests also fit, but a blocking program that opened the BMP280 over USI, triggered one conversion and checked both results needed 9922 bytes of flash. The ATtiny85 has 8192 bytes.
+
+For a shared bus, the board test scopes each mutable borrow to a single sample. It tries both pressure sensor addresses each time. This exercises recovery after a NACK and lets either device keep working if the other is absent. The first AHT20 measurement checks DMA transmit, receive and CRC. Later readings use FIFO interrupts. On RP2350 Arm, a watchdog returns a stalled startup to BOOTSEL after eight seconds. It disarms after the third pass.
+
+The [physical RP2350 Arm capture](../test/hw/rp2350/aht20.board.log) contains 26 consecutive pairs at a mean interval of 1.0082 s, with zero dropped UART bytes. The AHT20 reported 22.293–22.352 °C and 50.324–51.191 %RH. The BMP280 at `0x77` returned ID `0x58`, 22.582–22.762 °C and 97832–97897 Pa. This checks communication and decoding. Absolute accuracy requires a calibrated reference.
+
+The simulator accepts `bmp280 0x76` or `bmp280 0x77` and `expect bmp280 ADDR reads N`. Its forced-mode model uses Bosch’s fixed reference calibration and ADC sample (25.082 °C and 100653 Pa). A full six-byte read counts once per conversion. The AHT20 model accepts changing temperature and humidity. Run the combined simulation and the recorded hardware check with
+
+```sh
+build/gyr sim --target rp2350 test/i2c/aht20.gyr --script test/i2c/bmp280.run.sim
+sh test/hw/check_climate.sh test/hw/rp2350/aht20.board.log
+```
+
+To collect a fresh log, put the RP2350 into BOOTSEL and set `PORT` to the UART adapter. The load replaces the program on the board. Start the monitor in one terminal and run `picotool reboot` from another after the monitor opens. Capture at least ten pairs.
+
+```sh
+mkdir -p build/i2c
+build/gyr build --target rp2350 test/i2c/aht20.gyr -o build/i2c/aht20-rp2350.uf2
+picotool load -v build/i2c/aht20-rp2350.uf2
+build/gyr flash --monitor build/i2c/aht20-rp2350.fmt --port "$PORT" --until 30s >build/i2c/board.log
+sh test/hw/check_climate.sh build/i2c/board.log
+```
+
 ## Built-in drivers (`std/drivers/`)
 
 Each driver under `std/drivers/` is a self-contained package with its own `gyr.toml`, `src/`, `tests/`, and `examples/`.
 
 | Driver | Tier | Requires | What it drives | Budgeted examples |
 |---|---|---|---|---|
-| `sht40` | 0 | `hal.I2cBus` | Sensirion SHT40 temperature and humidity sensor | ATtiny85 (`600 B` driver budget), ESP32-C3, Linux `i2c-stub` |
-| `aht20` | 0 | `hal.I2cBus` | AHT20 temperature and humidity sensor | ATtiny85, ATmega328P |
+| `aht20` | 0 | `hal.I2cBus` | AHT20 temperature and humidity sensor | ATtiny85 (`600 B`), RP2040, RP2350, ESP32-C3/C6, nRF52840, Linux |
+| `bmp280` | 0 | `hal.I2cBus` | BMP280 pressure and temperature sensor | RP2040 and RP2350 (`3600 B` each), RP2350 hardware |
 | `ws2812` | 0 | `programs \| exact-timing` | WS2812 LED strips via PIO on RP2 parts or CPU engine on AVR | ATmega328P (`750 B`), RP2040 (`200 B`), RP2350 (`200 B`) |
 | `ble` | 0 | `hal.Hci` | BLE advertiser over HCI (runs over ESP32-C3 VHCI blob or mock controller) | ESP32-C3 BLE beacon |
 
-Run `gyr size --driver sht40` or `gyr size --driver ws2812` to verify a driver's byte count against its `[size]` budget.
+Run `gyr size --driver aht20` or `gyr size --driver ws2812` to verify a driver's byte count against its `[size]` budget.
 
 ## Testing helpers (`std.test`)
 

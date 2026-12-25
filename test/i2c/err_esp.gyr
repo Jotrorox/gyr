@@ -1,0 +1,18 @@
+// gyr: check --target esp32c6 --std ../../std
+use hal.{i2c, lp, timer}
+
+core lp {
+    async fn main() -> never {
+        // error@+1: LP I2C requires GPIO6 for SDA and GPIO7 for SCL
+        var _fixed = lp.i2c(GPIO7, GPIO6)
+        loop { await timer.after(1.s()) }
+    }
+}
+
+async fn main() -> never {
+    var _first = i2c.i2c(GPIO4, GPIO5)
+    // error@+1: I2C0 already claimed, even on different pins
+    var _second = i2c.i2c(GPIO8, GPIO9)
+    core.lp.start()
+    loop { await timer.after(1.s()) }
+}

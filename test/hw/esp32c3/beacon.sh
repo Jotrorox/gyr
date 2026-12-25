@@ -1,6 +1,6 @@
 #!/bin/sh
 # The BLE beacon gate on an ESP32-C3 SuperMini (Phase 3 task 61,
-# docs/beacon.md): test/hw/esp32c3/beacon, doc.pdf's beacon with an SHT40
+# docs/beacon.md): test/hw/esp32c3/beacon, doc.pdf's beacon with an AHT20
 # on GPIO6 (SDA) and GPIO7 (SCL). The board run builds it, checks its size
 # (Gyr's bytes beside the blob against bench/gates.txt's c3_beacon line),
 # flashes it with its bootloader and partition table through the ROM
@@ -13,7 +13,7 @@
 # --dry-run (in the suite): no board. The size and the flash plan as
 # above; then the simulator's program (beacon/sim.gyr: the same sample
 # task, a stub in place of Espressif's controller, docs/beacon.md §4)
-# for -T SECONDS (default 60) against a mock SHT40 whose temperature steps
+# for -T SECONDS (default 60) against a mock AHT20 whose temperature steps
 # every minute, its frames decoded as the monitor decodes them, checked by
 # check_beacon.sh and compared with the first frames of the committed
 # ten-minute simulator log test/hw/esp32c3/beacon.sim.log, which is
@@ -32,15 +32,7 @@
 # not measured. --dry-run runs -T SECONDS (default 140: five wakes) on the
 # simulator's deep-sleep model (docs/sim_esp.md §15).
 #
-# -S aht20: a board whose sensor is an AHT20 (the AHT20 + BMP280 breakout,
-# docs/drivers.md §8) on the same pins. The board run then flashes a copy
-# of the project made in its temporary directory, as http.sh makes its:
-# the driver aht20 in place of sht40 (the same Dev, read_celsius and Error),
-# gyr.toml's paths made relative to there, the lock dropped (it records
-# the tree's paths; the blobs are checked against their hashes beside them
-# all the same). The size line and the dry run stay the committed program's.
-#
-# usage: test/hw/esp32c3/beacon.sh [--sleep [-c CURRENT]] [--dry-run] [-S sht40|aht20] [-p PORT] [-T SECONDS] [-l LOG]
+# usage: test/hw/esp32c3/beacon.sh [--sleep [-c CURRENT]] [--dry-run] [-p PORT] [-T SECONDS] [-l LOG]
 #        (GYR: the gyr binary, default build/gyr)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -52,24 +44,18 @@ current=
 port=
 secs=
 log=
-sensor=sht40
 while [ $# -gt 0 ]; do
 	case $1 in
 	--dry-run) dry=1 ;;
 	--sleep) sleep=1 ;;
 	-c) current=$2; shift ;;
-	-S) sensor=$2; shift ;;
 	-p) port=$2; shift ;;
 	-T) secs=$2; shift ;;
 	-l) log=$2; shift ;;
-	*) echo "usage: $0 [--sleep [-c CURRENT]] [--dry-run] [-S sht40|aht20] [-p PORT] [-T SECONDS] [-l LOG]" >&2; exit 2 ;;
+	*) echo "usage: $0 [--sleep [-c CURRENT]] [--dry-run] [-p PORT] [-T SECONDS] [-l LOG]" >&2; exit 2 ;;
 	esac
 	shift
 done
-case $sensor in
-sht40 | aht20) ;;
-*) echo "beacon.sh: -S takes sht40 or aht20" >&2; exit 2 ;;
-esac
 if [ "$sleep" -eq 1 ]; then
 	name=beacon_sleep
 	check="-s -p 33"
@@ -123,15 +109,15 @@ else
 fi
 
 if [ "$dry" -eq 1 ]; then
-	# 3. the simulator: the mock SHT40 from 21.50 C, a quarter of a degree
+	# 3. the simulator: the mock AHT20 from 21.50 C, a quarter of a degree
 	# warmer every minute
 	{
 		echo "until ${secs}s"
 		echo "i2c GPIO6 GPIO7"
-		echo "sht40 0x44 21.5 45"
+		echo "aht20 0x38 21.5 45"
 		m=1
 		while [ $((m * 60)) -lt "$secs" ]; do
-			awk -v m="$m" 'BEGIN { printf "at %ds: sht40 0x44 %.2f %d\n", m * 60, 21.5 + m * 0.25, 45 - m }'
+			awk -v m="$m" 'BEGIN { printf "at %ds: aht20 0x38 %.2f %d\n", m * 60, 21.5 + m * 0.25, 45 - m }'
 			m=$((m + 1))
 		done
 	} >"$tmp/beacon.sim"
@@ -215,21 +201,10 @@ fi
 
 [ "$fail" -eq 0 ] || exit 1
 [ -n "$log" ] || log=$here/$name.board.log
-flashed=$proj
-if [ "$sensor" = aht20 ]; then
-	flashed=$tmp/$name
-	cp -R "$proj" "$flashed" || exit 2
-	rm -f "$flashed/gyr.lock"
-	find "$flashed" -name '*.gyr' -type f -exec sed -i.orig 's/sht40/aht20/g; s/the SHT40/the AHT20/g' {} + || exit 2
-	find "$flashed" -name '*.orig' -exec rm -f {} +
-	up=$(cd "$flashed" && pwd -P | sed 's#[^/][^/]*#..#g; s#^/##')
-	sed "s#\"\.\./\.\./\.\./\.\./#\"$up$root/#g" "$proj/gyr.toml" >"$flashed/gyr.toml" || exit 2
-	echo "board $name: an AHT20 in place of the SHT40, from a copy in $flashed"
-fi
 # the monitor kept 10 s past the span checked: it opens as the board
 # resets, and the first frame comes a period later, after the controller
 # is up (a SuperMini, 2026-11-27: 4.7 s)
-if ! (cd "$tmp" && exec "$gyr" flash --std "$root/std" ${port:+--port "$port"} "$flashed" --monitor --frames --until "$((secs + 10))s") >"$tmp/board" 2>&1; then
+if ! (cd "$tmp" && exec "$gyr" flash --std "$root/std" ${port:+--port "$port"} "$proj" --monitor --frames --until "$((secs + 10))s") >"$tmp/board" 2>&1; then
 	cat "$tmp/board"
 	exit 1
 fi

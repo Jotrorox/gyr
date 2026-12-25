@@ -229,9 +229,10 @@ pub const MEMORY: [Region; 2] = [
 // cache; GPIOTE; the two GPIO ports, whose registers start 0x500 into the
 // port's window (P0 at 0x50000500, P1 at 0x50000800; `port`, the pin
 // numbers port × 32 + n). A block is on the APB at a wait state.
-pub const BLOCKS: [Block; 7] = [
+pub const BLOCKS: [Block; 8] = [
     Block { model: "nrfpower", name: "CLOCK", base: 0x40000000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 0 }] },
     Block { model: "nrfuart", name: "UART0", base: 0x40002000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 2 }] },
+    Block { model: "nrftwim", name: "TWIM0", base: 0x40003000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 3 }] },
     Block { model: "absent", name: "GPIOTE", base: 0x40006000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 6 }] },
     Block { model: "nrftimer", name: "TIMER1", base: 0x40009000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 9 }, Param { key: "cc", value: 4 }] },
     Block { model: "nrfnvmc", name: "NVMC", base: 0x4001E000, size: 0x1000, cost: 2, wait: 1, params: [] },

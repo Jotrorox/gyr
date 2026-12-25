@@ -1,0 +1,22 @@
+stop      until (asleep, wfi)
+time      187500000 cycles (1.500 s), 156601 executed, 187199710 asleep (1.497 s)
+core 1    held
+stack     core 0: 420 bytes (lowest MSP 0x20041e54)
+exception core 0: 39 taken, 0 tail-chained, nested 1 deep
+i2c       SDA GPIO4, SCL GPIO5: 29 transactions, 2 not acknowledged; SCL at most 100.0 kHz (high 4.000 us, low 6.000 us at least)
+aht20     0x38: 3 measurements, 3 read out, 0 reads while busy
+bmp280    0x77: 2 measurements, 2 read out
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+UART0     tx "\x01\x00\x02\x00\x18\x03\x00\x05\x00\x01\x00M\x16\x802\x0c\x00\x01\x00wX\x15\x19-\x89\x01\x00\x05\x00\x02\x00M\x16\x802\x0c\x00\x02\x00wX\x15\x19-\x89\x01\x00" (47 bytes), rx 0 bytes
+I2C0      21 bytes written, 88 read, 21 stops, 2 aborts
+timer     1498783 us counted, 12 alarms fired
+DMA       ch2 7 transfers
+expect    3 met
+log       0.001238 info  I2C0 GP4/GP5 AHT20 + BMP280
+log       0.151523 info  AHT20 0x38 status 0x18
+log       0.242796 info  AHT20 DMA TX/RX CRC OK
+log       0.334242 info  AHT20 #1 22.301 C 50.500 %RH
+log       0.351115 info  BMP280 #1 0x77 ID 0x58 25.082 C 100653 Pa
+log       1.342506 info  AHT20 #2 22.301 C 50.500 %RH
+log       1.359168 info  BMP280 #2 0x77 ID 0x58 25.082 C 100653 Pa
+--- exit 0

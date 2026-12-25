@@ -1,0 +1,7 @@
+# gyr: sim --target nrf52840 nordic.gyr
+until 1400ms
+i2c P0_04 P0_05
+aht20 0x38 23.5 45
+at 500ms: aht20 0x38 -10.25 80
+expect aht20 0x38 reads 2
+expect stop sleep

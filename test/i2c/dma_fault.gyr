@@ -1,0 +1,34 @@
+// gyr: check --target rp2040
+// Recover the buffer and channel when a timeout or data NACK stops
+// DMA before the last word. A rejected word must never reach DATA_CMD.
+use hal.{dma, i2c, uart}
+use hal.traits.I2cError
+
+static var TX: [u16; 49] = [0x71; 49]
+static var RX: [u8; 1] = [0]
+
+async fn main() {
+    var bus = i2c.i2c(GPIO4, GPIO5)
+    var tx = uart.tx(GPIO0, baud = 115200)
+    let (a, c1, stalled) = await bus.write_dma(0x38, dma.channel(DMA3), dma.buffer16(&mut TX))
+    if let Err(e) = stalled {
+        if e == I2cError.Timeout && a.get(48) == 0x71 { await tx.write(84) }
+    }
+    let (b, c2, nack) = await bus.write_dma(0x38, c1, a)
+    if let Err(e) = nack {
+        if e == I2cError.Nack && b.get(48) == 0x71 { await tx.write(78) }
+    }
+    var buf = b
+    buf.set(3, 0x100)
+    let (c, c3, bad) = await bus.write_dma(0x38, c2, buf)
+    if let Err(e) = bad {
+        if e == I2cError.Bus { await tx.write(66) }
+    }
+    let (r, ch, ok) = await bus.read_dma(0x38, c3, dma.buffer(&mut RX))
+    if ok.is_ok() && r.get(0) == 0x18 { await tx.write(82) }
+    ch.leak()
+    r.leak()
+    c.leak()
+    bus.leak()
+    tx.leak()
+}

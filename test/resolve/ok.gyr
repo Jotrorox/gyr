@@ -6,7 +6,7 @@ use sensor
 use sensor.{read, Reading, LIMIT}
 use util.{self as u, clamp}
 use hal.gpio
-use sht40
+use aht20
 
 #[isr(PCINT0, budget = 12.cycles())]
 fn on_change() { count.store(count.load() + 1) }
@@ -55,7 +55,7 @@ fn map(x: i16, f: fn(i16) -> i16) -> i16 { f(x) }
 
 fn buffer(N: usize) -> type { [u8; N] }
 
-fn probe(dev: &sht40.Dev) -> Result<(), sht40.Error> {
+fn probe(dev: &aht20.Dev) -> Result<(), aht20.Error> {
     let (a, b) = (1, 2)
     let Pair { left, right: r } = Pair { left: a, right: b }
     let [first, ..rest] = [left, r]

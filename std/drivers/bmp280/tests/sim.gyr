@@ -1,0 +1,44 @@
+use bmp280
+
+// Data sheet section 3.12, encoded in register order. The sample
+// pressure ADC is 415148 and the temperature ADC is 519888.
+const CAL: [u8; 24] = [0x70, 0x6B, 0x43, 0x67, 0x18, 0xFC, 0x7D, 0x8E,
+    0x43, 0xD6, 0xD0, 0x0B, 0x27, 0x0B, 0x8C, 0, 0xF9, 0xFF, 0x8C, 0x3C, 0xF8, 0xC6, 0x70, 0x17]
+const SAMPLE: [u8; 6] = [0x65, 0x5A, 0xC0, 0x7E, 0xED, 0]
+
+#[test]
+fn bosch_reference() {
+    let cal = CAL
+    let raw = SAMPLE
+    let r = bmp280.compensate(&cal, &raw).unwrap()
+    assert(r.celsius as i16 == 6421 && r.pressure_pa == 100653)
+}
+
+#[test]
+fn below_freezing() {
+    // Same trim and pressure ADC, temperature ADC 400000.
+    let cal = CAL
+    let raw: [u8; 6] = [0x65, 0x5A, 0xC0, 0x61, 0xA8, 0]
+    let r = bmp280.compensate(&cal, &raw).unwrap()
+    assert(r.celsius as i16 == -3237 && r.pressure_pa == 94916)
+}
+
+#[test]
+fn skipped_reading() {
+    let cal = CAL
+    let no_pressure: [u8; 6] = [0x80, 0, 0, 0x7E, 0xED, 0]
+    let no_temperature: [u8; 6] = [0x65, 0x5A, 0xC0, 0x80, 0, 0]
+    assert(bmp280.compensate(&cal, &no_pressure).is_none())
+    assert(bmp280.compensate(&cal, &no_temperature).is_none())
+}
+
+#[test]
+fn invalid_trim() {
+    let raw = SAMPLE
+    var cal = CAL
+    cal[6] = 0
+    cal[7] = 0
+    assert(bmp280.compensate(&cal, &raw).is_none())
+    let erased: [u8; 24] = [0xFF; 24]
+    assert(bmp280.compensate(&erased, &raw).is_none())
+}

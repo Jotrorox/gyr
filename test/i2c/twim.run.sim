@@ -1,0 +1,9 @@
+# gyr: sim --target nrf52840 twim.gyr
+until 52ms
+i2c P0_04 P0_05
+aht20 0x38
+at 0us: P0_05 low
+at 35ms: P0_05 z
+uart P1_11 115200
+expect uart P1_11 "BOCTR"
+expect stop sleep

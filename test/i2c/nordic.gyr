@@ -1,0 +1,22 @@
+// gyr: size --target nrf52840
+use hal.{i2c, timer, uart}
+use drivers.aht20
+use fmt
+
+async fn main() -> never {
+    var bus = i2c.i2c(P0_04, P0_05)
+    var sensor = aht20.new(&mut bus)
+    var log = fmt.logger(uart.tx(P1_11, baud = 115200))
+    await timer.after(100.ms())
+    while (await sensor.init()).is_err() {
+        log.warn("AHT20 init failed")
+        await timer.after(1.s())
+    }
+    loop {
+        match await sensor.read() {
+            Ok(r) => log.info("AHT20 {} C {} %RH", r.celsius, r.humidity),
+            Err(_) => log.warn("AHT20 read failed"),
+        }
+        await timer.after(1.s())
+    }
+}

@@ -48,7 +48,8 @@ c60b758f4340e59b94aa182b51bf6918d4a80fdf9ab8f3d0b42092bb3579b3b3  std/drivers/ws
 0cca683f1e8432fe33ed05dc053ca6d7c55e0ad60faeadb81b42c2bffc552ad6  std/drivers/ws2812/examples/two_cores.gyr  rp2040
 5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.gyr  attiny85
 74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.gyr  atmega328p
-116057cf185e10e2cfb340efd4a5fbf3901bba26c65861c5c3654c0531809db4  std/drivers/sht40/examples/log_temp.gyr  attiny85
+# Unguarded AHT20 temperature logger on the Digispark.
+e111f4b57cd974b0528c7192d0e15fcf24c4f238fb0f2103dc2ad4583d22e344  std/drivers/aht20/examples/log_temp.gyr  attiny85
 #
 # The RISC-V half (docs/security.md §9, §10): the same, as the compiler of
 # commit 434742f (main before the RISC-V half) built them; test/security's

@@ -12,8 +12,8 @@
 // the mock from the script, passes it, and checks with finish() that
 // the test went through all of it:
 //
-//     const READ: [u8; 13] = [test.W, 0x44, 1, 0xFD,
-//                             test.R, 0x44, 6, 0x66, 0x66, 0x93, 0x80, 0x00, 0xA2]
+//     const READ: [u8; 8] = [test.W, 0x77, 1, 0xD0,
+//                            test.R, 0x77, 1, 0x58]
 //
 //     #[test(i2c = READ)]
 //     fn reads<B: I2cBus>(bus: &mut B) { … }
@@ -58,10 +58,14 @@ fn fail(v: u8) -> never {
 //   W, addr, n, b1 … bn    the test writes these n bytes to addr
 //   R, addr, n, b1 … bn    the test reads n bytes from addr and gets these
 //   NACK, addr             the next transaction, to addr, is not acknowledged
+//   TIMEOUT, ARBITRATION_LOST or BUS, addr    other transaction failures
 // write_read is a W step and an R step.
 pub const W: u8 = 0x57
 pub const R: u8 = 0x52
 pub const NACK: u8 = 0x4E
+pub const TIMEOUT: u8 = 0x54
+pub const ARBITRATION_LOST: u8 = 0x41
+pub const BUS: u8 = 0x42
 
 // A scripted I2C bus (doc.pdf: "std.test.MockI2c, a scripted bus that
 // records transactions and replays responses"). It implements
@@ -111,9 +115,7 @@ pub async fn write_read<n: usize>(m: &mut MockI2c<n>, addr: u8, data: &[u8], buf
 
 fn put_write(c: &mut Cursor, s: &[u8], log: &mut [u8], addr: u8, data: &[u8])
     -> Result<(), I2cError> {
-    if nacked(c, s, log, addr) {
-        return Err(I2cError.Nack)
-    }
+    fault(c, s, log, addr)?
     step(c, s, log, W, addr, data.len())
     for b in data {
         if s[c.pos] != b {
@@ -128,9 +130,7 @@ fn put_write(c: &mut Cursor, s: &[u8], log: &mut [u8], addr: u8, data: &[u8])
 
 fn get_read(c: &mut Cursor, s: &[u8], log: &mut [u8], addr: u8, buf: &mut [u8])
     -> Result<(), I2cError> {
-    if nacked(c, s, log, addr) {
-        return Err(I2cError.Nack)
-    }
+    fault(c, s, log, addr)?
     step(c, s, log, R, addr, buf.len())
     for i in 0..buf.len() {
         buf[i] = s[c.pos]
@@ -141,19 +141,23 @@ fn get_read(c: &mut Cursor, s: &[u8], log: &mut [u8], addr: u8, buf: &mut [u8])
     Ok(())
 }
 
-// A NACK step for addr is next: it is used up and recorded.
-fn nacked(c: &mut Cursor, s: &[u8], log: &mut [u8], addr: u8) -> bool {
-    if c.pos + 2 > s.len() || s[c.pos] != NACK {
-        return false
+// A scripted failure consumes one transaction just like a success.
+fn fault(c: &mut Cursor, s: &[u8], log: &mut [u8], addr: u8) -> Result<(), I2cError> {
+    if c.pos + 2 > s.len() { return Ok(()) }
+    let kind = s[c.pos]
+    let cause = match kind {
+        NACK => I2cError.Nack,
+        TIMEOUT => I2cError.Timeout,
+        ARBITRATION_LOST => I2cError.ArbitrationLost,
+        BUS => I2cError.Bus,
+        _ => return Ok(()),
     }
-    if s[c.pos + 1] != addr {
-        mismatch(c)
-    }
+    if s[c.pos + 1] != addr { mismatch(c) }
     c.pos = c.pos + 2
-    record(c, log, NACK)
+    record(c, log, kind)
     record(c, log, addr)
     c.count = c.count + 1
-    true
+    Err(cause)
 }
 
 // The next step is kind to addr with len bytes, all in the script.

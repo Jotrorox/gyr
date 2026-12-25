@@ -1,0 +1,16 @@
+// gyr: size --driver aht20 --std ../../std
+// Measure the humidity-only path in a supplied program at 1 MHz.
+// The packaged example measures temperature and initialization.
+use hal.usi
+use aht20
+
+fn main() -> never {
+    var bus = usi.i2c(PB0, PB2)
+    var sensor = aht20.new(&mut bus)
+    loop {
+        match sensor.read_humidity().block() {
+            Ok(h) => { GPIOR0 = (h as i16 >> 8) as u8 }
+            Err(_) => { GPIOR2 = 1 }
+        }
+    }
+}

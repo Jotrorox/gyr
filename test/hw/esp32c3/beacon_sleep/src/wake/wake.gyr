@@ -1,5 +1,5 @@
 // gyr: check --std ../../../../../../std
-// One wake of the deep-sleep beacon (docs/beacon.md §7): the SHT40 read,
+// One wake of the deep-sleep beacon (docs/beacon.md §7): the AHT20 read,
 // the Sample with sequence number seq advertised for ADVERTISE, then
 // stopped and written COBS-framed with a CRC-8 on the USB-Serial-JTAG
 // port. The port leaves the bus while the part sleeps and the host takes
@@ -12,7 +12,7 @@ use ble
 use common.frame
 use hal.{i2c, timer, usbjtag}
 use hal.traits.Hci
-use sht40
+use aht20
 use std.bytes
 
 // The node's name in each frame: [u8; ..8], so at most 8 bytes.
@@ -21,16 +21,20 @@ const NODE: [u8; ..8] = "c3-desk"
 // How long each wake advertises before the part sleeps again.
 pub const ADVERTISE_MS: u32 = 3000
 
-pub async fn once<H: Hci>(sensor: &mut sht40.Dev<i2c.I2c>, adv: &mut ble.Advertiser<H>, log: &mut usbjtag.Tx, seq: u16) {
-    let r = await sensor.read_celsius()
-    if let Ok(t) = r {
-        let f = frame.Sample { seq: seq, temp: t, node: NODE }
+pub async fn once<H: Hci>(sensor: &mut aht20.Dev<i2c.I2c>, adv: &mut ble.Advertiser<H>, log: &mut usbjtag.Tx, seq: u16) {
+    // The breakout stays powered through the ESP32-C3's deep sleep.
+    if seq == 0 { await timer.after(100.ms()) }
+    if (await sensor.init()).is_err() || (await sensor.trigger()).is_err() { return }
+    await timer.after(90.ms())
+    let r = await sensor.finish()
+    if let Ok(reading) = r {
+        let f = frame.Sample { seq: seq, temp: reading.celsius, node: NODE }
         let _ = await adv.set_payload(&f.to_bytes())
     }
     await timer.after((ADVERTISE_MS as u64).ms())
     let _ = await adv.stop()
-    if let Ok(t) = r {
-        let f = frame.Sample { seq: seq, temp: t, node: NODE }
+    if let Ok(reading) = r {
+        let f = frame.Sample { seq: seq, temp: reading.celsius, node: NODE }
         for b in bytes.frame(f.to_bytes()) { await log.write(b) }
         let _ = usbjtag.wait_sent(log, 100.ms())
     }

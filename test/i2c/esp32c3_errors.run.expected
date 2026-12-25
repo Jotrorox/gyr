@@ -1,0 +1,12 @@
+stop      until
+time      8320000 cycles (52.000 ms), 8319124 executed, 0 asleep (0.000 us)
+stack     core 0: 176 bytes (lowest sp 0x3fcde650)
+uart GPIO0 "TANR" (4 bytes at 115200 baud)
+i2c       SDA GPIO4, SCL GPIO5: 3 transactions, 1 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
+aht20     0x38: 0 measurements, 0 read out, 0 reads while busy
+UART0     tx "TANR" (4 bytes), rx 0 bytes
+GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
+I2C0      master: 4 bytes written, 1 read, 1 not acknowledged
+SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
+expect    1 met
+--- exit 0

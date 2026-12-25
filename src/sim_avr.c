@@ -3056,7 +3056,7 @@ static int parse_milli(const char *t, uint32_t a, uint32_t b, int32_t lo, int32_
 	return 0;
 }
 
-/* The kind of sensor a statement's word names (sht40, aht20), or -1. */
+/* The kind of sensor a statement's word names (aht20, bmp280), or -1. */
 static int sensor_kind(const struct simc_line *l, uint32_t a, uint32_t b)
 {
 	for (int k = 0; k < SIM_I2C__KINDS; k++)
@@ -3077,17 +3077,15 @@ static int sensor_addr(const struct sim *s, const struct simc_line *l, uint32_t 
 	return 0;
 }
 
-/* T RH of a sensor statement: degrees Celsius from -45 to 130 and percent
- * from -6 to 119, the SHT40's range (an AHT20 holds them to its own); 0,
- * or -1. */
+/* The AHT20 measurement fields encode -50..150 C and 0..100 %RH. */
 static int sensor_values(struct simc_line *l, int32_t *t_mc, int32_t *rh_m)
 {
 	uint32_t a, b;
-	return simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, -45000, 130000, t_mc) == 0 &&
-	       simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, -6000, 119000, rh_m) == 0 ? 0 : -1;
+	return simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, -50000, 150000, t_mc) == 0 &&
+	       simc_token(l, 1, &a, &b) && parse_milli(l->text, a, b, 0, 100000, rh_m) == 0 ? 0 : -1;
 }
 
-/* i2c SDA SCL; sht40|aht20 ADDR [T RH]. */
+/* i2c SDA SCL; aht20 ADDR [T RH]; bmp280 ADDR. */
 static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
 			  uint32_t b, span stmt)
 {
@@ -3118,13 +3116,21 @@ static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l
 	int dev;
 	int32_t tv = 25000, rv = 50000;
 	if (!simc_token(l, 1, &c, &e) || sensor_addr(s, l, c, e, &addr, &dev) != 0) {
-		error_at(stmt, "%s ADDR [T RH] (a 7-bit address; T degrees C, RH %%)", name);
+		if (kind == SIM_I2C_BMP280)
+			error_at(stmt, "bmp280 ADDR (0x76 or 0x77)");
+		else
+			error_at(stmt, "%s ADDR [T RH] (a 7-bit address; T degrees C, RH %%)", name);
 		return -1;
 	}
 	struct simc_line rest = *l;
-	if (simc_token(&rest, 1, &c, &e) && sensor_values(l, &tv, &rv) != 0) {
-		error_at(stmt, "%s ADDR [T RH] (T from -45 to 130 degrees C, RH from -6 to "
-			 "119 %%, up to three decimals)", name);
+	if (kind == SIM_I2C_BMP280) {
+		if ((addr != 0x76 && addr != 0x77) || simc_token(&rest, 1, &c, &e)) {
+			error_at(stmt, "bmp280 ADDR (0x76 or 0x77)");
+			return -1;
+		}
+	} else if (simc_token(&rest, 1, &c, &e) && sensor_values(l, &tv, &rv) != 0) {
+		error_at(stmt, "%s ADDR [T RH] (T from -50 to 150 degrees C, RH from 0 to "
+			 "100 %%, up to three decimals)", name);
 		return -1;
 	}
 	if (!s->bus) {
@@ -3141,7 +3147,7 @@ static int host_statement(void *ctx, struct simc_script *sc, struct simc_line *l
 	return 1;
 }
 
-/* at TIME: sht40|aht20 ADDR T RH: what it measures from then on. */
+/* at TIME: aht20 ADDR T RH: what it measures from then on. */
 static int host_at(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a, uint32_t b,
 		   span stmt, struct simc_ev *m)
 {
@@ -3153,10 +3159,14 @@ static int host_at(void *ctx, struct simc_script *sc, struct simc_line *l, uint3
 	uint8_t addr;
 	int dev;
 	uint32_t c, e;
+	if (kind == SIM_I2C_BMP280) {
+		error_at(stmt, "bmp280 uses a fixed reference sample");
+		return -1;
+	}
 	if (!simc_token(l, 1, &c, &e) || sensor_addr(s, l, c, e, &addr, &dev) != 0 ||
 	    sensor_values(l, &m->x, &m->y) != 0) {
-		error_at(stmt, "at TIME: %s ADDR T RH (T from -45 to 130 degrees C, RH "
-			 "from -6 to 119 %%, up to three decimals)", name);
+		error_at(stmt, "at TIME: %s ADDR T RH (T from -50 to 150 degrees C, RH "
+			 "from 0 to 100 %%, up to three decimals)", name);
 		return -1;
 	}
 	if (dev < 0 || sim_i2c_kind(s->bus, dev) != kind) {
@@ -3174,7 +3184,7 @@ static int host_at(void *ctx, struct simc_script *sc, struct simc_line *l, uint3
 	return 1;
 }
 
-/* expect sht40|aht20 ADDR reads N. */
+/* expect aht20|bmp280 ADDR reads N. */
 static int host_expect(void *ctx, struct simc_script *sc, struct simc_line *l, uint32_t a,
 		       uint32_t b, span stmt)
 {
@@ -3224,8 +3234,8 @@ static void host_init(struct sim *s)
 	h->pin_logic = host_pin_logic;
 	h->mem_top = s->ramend;
 	h->peek = host_peek;
-	h->statements = "until, at, uart, i2c, sht40, aht20, print, expect";
-	h->expects = "a pin, uart, mem, cycles, stop, resets, sht40 or aht20";
+	h->statements = "until, at, uart, i2c, aht20, bmp280, print, expect";
+	h->expects = "a pin, uart, mem, cycles, stop, resets, aht20 or bmp280";
 	h->statement = host_statement;
 	h->at_ext = host_at;
 	h->expect_ext = host_expect;

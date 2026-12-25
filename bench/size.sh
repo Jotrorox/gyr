@@ -502,7 +502,7 @@ c3row() {
 }
 c3row blink blink.gyr
 c3row echo echo.gyr
-c3row sensor sht40.gyr
+c3row sensor aht20.gyr
 c3row tasks three.gyr --exec full
 
 # The source spans survive inlining. Check that the verbose module rows
@@ -638,15 +638,15 @@ hostrow host_linux_aarch64 linux-aarch64 host_elf
 hostrow host_linux_x86_64 linux-x86_64 host_elf
 hostrow host_macos_aarch64 macos-aarch64 host_macho
 
-# The bridge (Phase 4 task 80, docs/hal_linux.md §7): the SHT40 driver,
+# The bridge (Phase 4 task 80, docs/hal_linux.md §7): the AHT20 driver,
 # unchanged, over hal.linux.i2c, as a static ELF for Linux on AArch64
-# (test/hal_linux/sht40.gyr): gyr size's image, which run.sh runs against
+# (test/hal_linux/aht20.gyr): gyr size's image, which run.sh runs against
 # i2c-stub in a VM; the reading of a real sensor on a Raspberry Pi 5 waits
 # for a board (the deferral is the row's text).
-bridge=$("$GYR" size --std "$root/std" --host linux-aarch64 "$root/test/hal_linux/sht40.gyr" 2>"$tmp/err" |
+bridge=$("$GYR" size --std "$root/std" --host linux-aarch64 "$root/test/hal_linux/aht20.gyr" 2>"$tmp/err" |
 	awk '$2 == "image:" { print $(NF - 1) }')
 if [ -z "$bridge" ]; then
-	echo "size.sh: gyr could not build test/hal_linux/sht40.gyr for linux-aarch64:" >&2
+	echo "size.sh: gyr could not build test/hal_linux/aht20.gyr for linux-aarch64:" >&2
 	cat "$tmp/err" >&2
 	exit 2
 fi
@@ -786,16 +786,16 @@ if [ "$update" = 1 ]; then
 		echo "|---|---|---:|---:|---|"
 		echo "| \`c3_blink\` | Blink: the SuperMini's LED (GPIO8) every 500 ms on the executor | $(c3 blink 2) | $(c3 blink 3) | \`gyr size --target esp32c3 blink.gyr\` |"
 		echo "| \`c3_echo\` | UART echo with ring buffer, the receiver asleep on its interrupt | $(c3 echo 2) | $(c3 echo 3) | \`gyr size --target esp32c3 echo.gyr\` |"
-		echo "| \`c3_sensor\` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | $(c3 sensor 2) | $(c3 sensor 3) | \`gyr size --target esp32c3 sht40.gyr\` |"
+		echo "| \`c3_sensor\` | log_temp: the AHT20 driver on I2C0, the log on the USB-Serial-JTAG console | $(c3 sensor 2) | $(c3 sensor 3) | \`gyr size --target esp32c3 aht20.gyr\` |"
 		echo "| \`c3_tasks\` | 3 cooperative tasks + 2 ISRs on the full executor | $(c3 tasks 2) | $(c3 tasks 3) | \`gyr size --target esp32c3 --exec full three.gyr\` |"
-		echo "| \`c3_beacon\` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Gyr's bytes beside the blob | $(c3 beacon 2) | $(c3 beacon 3) | \`gyr size\` of \`test/hw/esp32c3/beacon\`, its \`gyr code\` line |"
+		echo "| \`c3_beacon\` | The BLE beacon (Phase 3 gate): the AHT20, a Sample advertised over Espressif's controller and COBS-framed on the console; Gyr's bytes beside the blob | $(c3 beacon 2) | $(c3 beacon 3) | \`gyr size\` of \`test/hw/esp32c3/beacon\`, its \`gyr code\` line |"
 		echo
 		echo "The beacon's $(c3 beacon 2) bytes are $(c3 beacon 4) of the program (the executor, drivers.ble,"
-		echo "the SHT40 driver, the I2C and console HAL, std.bytes, the startup and runtime)"
+		echo "the AHT20 driver, the I2C and console HAL, std.bytes, the startup and runtime)"
 		echo "and $(c3 beacon 5) of the modules that bind the blob (the blob OS layer, the controller's"
 		echo "binding and its generated \`c.esp_ble\`); the blob itself, Espressif's archives"
 		echo "and the layer's C half, is on \`gyr size\`'s \`linked C objects\` line, about"
-		echo "320 KB. The current goal is 10752 bytes. The original was 6144."
+		echo "320 KB. The current goal is $(lim c3_beacon) bytes. The original was 6144."
 		h() { awk -v c="$1" '$1 == "http" { print $c }' "$tmp/c3rows"; }
 		echo
 		echo "## The web-server gate"
@@ -812,7 +812,7 @@ if [ "$update" = 1 ]; then
 		echo
 		echo "| | program | Gyr code | ceiling | network RAM | blob | blob heap | flash | measured by |"
 		echo "|---|---|---:|---:|---:|---:|---:|---:|---|"
-		echo "| \`http\` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | $(h 2) | $(lim http) | $(h 3) | $(h 4) | $(h 5) | $(h 6) | \`gyr size web.gyr\` in \`test/hw/esp32c3/web\` |"
+		echo "| \`http\` | the web server: 64 connections, / from flash, /temp the AHT20 as JSON, keep-alive, the 10 s timeout | $(h 2) | $(lim http) | $(h 3) | $(h 4) | $(h 5) | $(h 6) | \`gyr size web.gyr\` in \`test/hw/esp32c3/web\` |"
 		hr() { awk -v k="$1" -v c="$2" '$1 == k { print $c }' "$tmp/hostrows"; }
 		echo
 		echo "## The hosts"
@@ -831,18 +831,18 @@ if [ "$update" = 1 ]; then
 		echo "| \`host_linux_x86_64\` | hello as a static ELF for Linux on x86-64 | $(hr host_linux_x86_64 2) | $(hr host_linux_x86_64 3) | $(hr host_linux_x86_64 4) | \`gyr size --host linux-x86_64 bench/host/hello.gyr\` |"
 		echo "| \`host_macos_aarch64\` | hello as a Mach-O for macOS on Apple silicon, signed ad hoc | $(hr host_macos_aarch64 2) | $(hr host_macos_aarch64 3) | $(hr host_macos_aarch64 4) | \`gyr size --host macos-aarch64 bench/host/hello.gyr\` |"
 		echo
-		echo "The bridge (Phase 4 task 80, docs/hal_linux.md §7): the SHT40 driver,"
+		echo "The bridge (Phase 4 task 80, docs/hal_linux.md §7): the AHT20 driver,"
 		echo "unchanged, over the hosted HAL's I2C (\`hal.linux.i2c\`), as a static ELF for"
 		echo "Linux on AArch64. \`test/hal_linux/run.sh\` runs it against i2c-stub, the"
 		echo "kernel's simulated SMBus device, in the podman machine's VM (or on an arm64"
 		echo "runner that loads modules). Deferred until a board arrives: the line that"
-		echo "reads a real SHT40 on a Raspberry Pi 5's I2C (\`/dev/i2c-1\`, through"
+		echo "reads a real AHT20 on a Raspberry Pi 5's I2C (\`/dev/i2c-1\`, through"
 		echo "I2C_RDWR, which i2c-stub cannot take), after which \`raspberrypi5\` joins"
-		echo "\`tested_on\` in \`std/drivers/sht40/gyr.toml\`."
+		echo "\`tested_on\` in \`std/drivers/aht20/gyr.toml\`."
 		echo
-		echo "| | program | image | tested on | deferred | measured by |"
+		echo "| | program | image | kernel test | deferred | measured by |"
 		echo "|---|---|---:|---|---|---|"
-		echo "| \`host_bridge\` | the SHT40 driver over \`hal.linux.i2c\` (\`test/hal_linux/sht40.gyr\`) | $(hr host_bridge 2) | i2c-stub (Linux 7.2, aarch64, VM) | a real SHT40 on a Raspberry Pi 5; \`raspberrypi5\` in \`tested_on\` | \`gyr size --host linux-aarch64 test/hal_linux/sht40.gyr\` |"
+		echo "| \`host_bridge\` | the AHT20 driver over \`hal.linux.i2c\` (\`test/hal_linux/aht20.gyr\`) | $(hr host_bridge 2) | i2c-stub (Linux AArch64 fixture) | a real AHT20 on a Raspberry Pi 5; \`raspberrypi5\` in \`tested_on\` | \`gyr size --host linux-aarch64 test/hal_linux/aht20.gyr\` |"
 	} >"$md"
 	echo "size.sh: wrote $md"
 fi

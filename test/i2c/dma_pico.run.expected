@@ -1,0 +1,15 @@
+stop      until (asleep, wfi)
+time      1500000 cycles (12.000 ms), 45242 executed, 1313807 asleep (10.510 ms)
+core 1    held
+stack     core 0: 276 bytes (lowest MSP 0x20041ee4)
+exception core 0: 10 taken, 0 tail-chained, nested 1 deep
+uart GPIO0 "NWR" (3 bytes at 115200 baud)
+i2c       SDA GPIO6, SCL GPIO7: 3 transactions, 1 not acknowledged; SCL at most 100.0 kHz (high 4.000 us, low 6.000 us at least)
+aht20     0x38: 0 measurements, 0 read out, 0 reads while busy
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+UART0     tx "NWR" (3 bytes), rx 0 bytes
+I2C1      1 bytes written, 49 read, 3 stops, 1 aborts
+timer     10806 us counted, 0 alarms fired
+DMA       ch2 49 transfers
+expect    2 met
+--- exit 0

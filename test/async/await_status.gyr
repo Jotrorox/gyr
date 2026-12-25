@@ -1,0 +1,18 @@
+// gyr: ir --verify
+// A direct await of an immediate bus status can use the caller's
+// destination, even with error propagation and more than one call.
+enum Fault { Timeout }
+
+async fn send(n: u8) -> Result<(), Fault> {
+    if n == 0 { return Err(Fault.Timeout) }
+    Ok(())
+}
+
+async fn transfer() -> Result<(), Fault> {
+    await send(1)?
+    await send(0)
+}
+
+fn main() -> u8 {
+    if transfer().block().is_err() { 1 } else { 0 }
+}

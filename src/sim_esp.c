@@ -847,13 +847,13 @@ const struct cms_periph_ops cms_espuart_ops = {
 /* ---- espi2c: the I2C master (§6) ------------------------------------------------------------ */
 
 enum {
-	I_SCL_LOW = 0x00, I_CTR = 0x04, I_SR = 0x08, I_FIFO_CONF = 0x18, I_DATA = 0x1C, I_INT_RAW = 0x20,
+	I_SCL_LOW = 0x00, I_CTR = 0x04, I_SR = 0x08, I_TO = 0x0C, I_FIFO_CONF = 0x18, I_DATA = 0x1C, I_INT_RAW = 0x20,
 	I_INT_CLR = 0x24, I_INT_ENA = 0x28, I_INT_ST = 0x2C, I_SDA_HOLD = 0x30, I_SDA_SAMPLE = 0x34,
 	I_SCL_HIGH = 0x38, I_START_HOLD = 0x40, I_RSTART_SETUP = 0x44, I_STOP_HOLD = 0x48,
 	I_STOP_SETUP = 0x4C, I_CLK_CONF = 0x54, I_COMD0 = 0x58, I_DATE = 0xF8,
 	I_WORDS = 64, I_DEPTH = 32, I_QUEUE = 48, I_CMDS = 8,
 	II_END_DETECT = 1 << 3, II_BYTE_DONE = 1 << 4, II_TXFIFO_UDF = 1 << 6, II_TRANS_COMPLETE = 1 << 7,
-	II_NACK = 1 << 10,
+	II_ARB_LOST = 1 << 5, II_TIMEOUT = 1 << 8, II_NACK = 1 << 10,
 	IC_RSTART = 6, IC_WRITE = 1, IC_READ = 3, IC_STOP = 2, IC_END = 4,
 };
 
@@ -876,6 +876,7 @@ struct espi2c {
 	struct i2c_step q[I_QUEUE];
 	uint8_t qh, qn;
 	uint64_t t;               /* when the queue's head is due */
+	uint64_t stretched;       /* time SCL was first released but held low */
 	uint32_t writes, reads, nacks;
 	int irq, sig_scl, sig_sda;
 	int pin_scl, pin_sda;     /* its lines on pins of their own (the C6's LP I2C, §15.5); -1: the matrix's */
@@ -972,6 +973,43 @@ static void i2c_stop_steps(struct espi2c *c)
 	i2c_push(c, t.low - t.hold, IQ_SCL1);
 	i2c_push(c, t.stop_setup, IQ_SDA1);
 	i2c_push(c, t.stop_hold, IQ_COMPLETE);
+}
+
+/* Sample the actual pins, including an external low. A clock stretch
+ * delays this rising edge until SCL is released or TO expires. On a
+ * transmitted one (never the ACK clock), a low SDA loses arbitration. */
+static int i2c_rise(struct cms_periph *p, uint32_t cw)
+{
+	struct espi2c *c = p->st;
+	int scl = c->pin_scl >= 0 ? cms_pin_level(p->s, c->pin_scl) != SIMC_LOW
+				  : esp_signal_in(p->s, (unsigned)c->sig_scl, -1, 1);
+	if (!scl) {
+		uint32_t to = c->w[I_TO / 4];
+		if (!c->stretched)
+			c->stretched = c->t;
+		uint64_t dt = i2c_cycles(p, 1u << (to & 31));
+		if (!(to & 32) || c->t - c->stretched < dt) {
+			c->qh = (uint8_t)((c->qh + I_QUEUE - 1) % I_QUEUE);
+			c->qn++;
+			uint64_t step = i2c_cycles(p, 16);
+			c->t += step ? step : 1;
+			return 0;
+		}
+		c->raw |= II_TIMEOUT;
+	} else if (c->left && (cw >> 11 & 7) == IC_WRITE && c->nbit++ < 8 &&
+		   c->sda && !i2c_sda_in(p)) {
+		c->raw |= II_ARB_LOST;
+	} else {
+		c->stretched = 0;
+		return 1;
+	}
+	c->busy = c->qn = c->left = 0;
+	c->sda = c->scl = 1;
+	c->stretched = 0;
+	esp_pins_update(p->s);
+	cms_exact(p, 0);
+	i2c_line(p);
+	return 0;
 }
 
 /* The command at c->cmd, or the next byte of it: fills the queue. */
@@ -1079,6 +1117,8 @@ static void i2c_step(struct cms_periph *p)
 		break;
 	}
 	esp_pins_update(p->s);
+	if (q.op == IQ_SCL1 && !i2c_rise(p, cw))
+		return;
 	if (c->qn)
 		c->t += i2c_cycles(p, c->q[c->qh].dt);
 	else
@@ -1182,6 +1222,7 @@ static int i2c_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 		c->w[off / 4] = v & ~0xC20u;   /* trans_start, fsm_rst, conf_upgate: strobes */
 		if (v & 1u << 10) {   /* fsm_rst: the master lets the bus go */
 			c->busy = c->held = 0, c->qn = 0, c->left = 0;
+			c->stretched = 0;
 			c->scl = c->sda = 1;
 			cms_exact(p, 0);
 			esp_pins_update(p->s);

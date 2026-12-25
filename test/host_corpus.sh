@@ -326,7 +326,7 @@ corpus() {   # corpus HOST
 		done <<'EOF'
 cycle counts and times of the part:::^ *expect +(cycles|time|stop +until)
 stimuli at a time (pins, UART input, bus traffic):::^ *at +[0-9]
-the simulator's pins, UART, log or devices:::^ *(expect|print) +(pin|uart|log|ws2812|sht40|aht20|i2c|usbjtag|vcd|sleep|asleep|frames|frame|net|wakes|edge)
+the simulator's pins, UART, log or devices:::^ *(expect|print) +(pin|uart|log|ws2812|aht20|bmp280|i2c|usbjtag|vcd|sleep|asleep|frames|frame|net|wakes|edge)
 EOF
 		if [ -z "$reason" ] && grep -E '^ *expect ' "$f" | grep -vqE '^ *expect +(stop +(break|sleep) *$|resets |mem )'; then
 			reason="an expectation of the simulator's ($(grep -E '^ *expect ' "$f" |

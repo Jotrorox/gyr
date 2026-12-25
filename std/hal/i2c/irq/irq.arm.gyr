@@ -1,0 +1,21 @@
+// Mask the level until the task has serviced the FIFO or the abort.
+// Leave the sticky status and TX_ABRT_SOURCE for the task to inspect.
+use exec.event
+
+// Index by the affine handle's unit so the event checker can distinguish
+// tasks using different controllers and reject two waiters on one.
+pub static READY: [Atomic<u8>; 2] = [Atomic.new(0); 2]
+
+#[isr(I2C0_IRQ)]
+fn ready0() {
+    I2C0_IC_INTR_MASK = 0
+    if event.exec_full() { event.fire(&READY[0]) } else { event.wake() }
+}
+
+#[isr(I2C1_IRQ)]
+fn ready1() {
+    I2C1_IC_INTR_MASK = 0
+    if event.exec_full() { event.fire(&READY[1]) } else { event.wake() }
+}
+
+pub fn wanted() {}

@@ -141,7 +141,7 @@ static int nrf_input(struct cms *s, int pin)
  * (the UART takes the pin's value, the GPIO keeps its direction: the
  * Product Specification §6.33.2, "the TXD pin must be configured as an
  * output"). Called after every change of either. */
-static void nrf_pins(struct cms *s)
+void cms_nrf_pins(struct cms *s)
 {
 	struct cms_periph *g;
 	for (int n = 0; (g = cms_find_periph(s, "nrfgpio", n)) != NULL; n++) {
@@ -157,6 +157,8 @@ static void nrf_pins(struct cms *s)
 						lv = d;
 				}
 			}
+			if (((st->cnf[b] >> 8) & 7) == 6 && cms_twim_pull(s, pin))
+				lv = SIMC_LOW;   /* S0D1 */
 			cms_pin_drive(s, pin, lv);
 		}
 	}
@@ -187,7 +189,7 @@ static void gpio_reset(struct cms_periph *p)
 	g->out = 0;
 	for (int k = 0; k < 32; k++)
 		g->cnf[k] = 2;   /* input, its buffer disconnected */
-	nrf_pins(p->s);
+	cms_nrf_pins(p->s);
 }
 
 static uint32_t gpio_dir(const struct nrfgpio *g)
@@ -253,7 +255,7 @@ static int gpio_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 		if (v & 0x30000)
 			cms_fail(p->s, "%s_PIN_CNF%u: SENSE (0x%08" PRIx32 ") is not modelled", p->cfg->name, k, v);
 		g->cnf[k] = v & 0x3070F;
-		nrf_pins(p->s);
+		cms_nrf_pins(p->s);
 		return 0;
 	}
 	switch (off) {
@@ -271,7 +273,7 @@ static int gpio_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 		break;
 	default: return unmodelled(p, off, 1);
 	}
-	nrf_pins(p->s);
+	cms_nrf_pins(p->s);
 	return 0;
 }
 
@@ -862,7 +864,7 @@ static void tx_start(struct cms_periph *p, uint8_t b, uint64_t t)
 	struct nrfuart *u = p->st;
 	u->tx_busy = 1, u->tx_bit = 0, u->tx_byte = b, u->tx_t0 = t;
 	u->line = 0;   /* the start bit */
-	nrf_pins(p->s);
+	cms_nrf_pins(p->s);
 	cms_exact(p, 1);
 }
 
@@ -914,9 +916,9 @@ static int uart_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 		}
 		break;
 	case 0x004: if (v & 1) { u->rxon = 0; ev_set(p, &u->e, UEV_RXTO); } break;
-	case 0x008: if (v & 1) { u->txon = 1; nrf_pins(p->s); } break;   /* STARTTX */
-	case 0x00C: if (v & 1) { u->txon = 0; nrf_pins(p->s); } break;   /* STOPTX */
-	case 0x01C: if (v & 1) { u->txon = 0, u->rxon = 0; nrf_pins(p->s); } break;
+	case 0x008: if (v & 1) { u->txon = 1; cms_nrf_pins(p->s); } break;   /* STARTTX */
+	case 0x00C: if (v & 1) { u->txon = 0; cms_nrf_pins(p->s); } break;   /* STOPTX */
+	case 0x01C: if (v & 1) { u->txon = 0, u->rxon = 0; cms_nrf_pins(p->s); } break;
 	case 0x200:
 		if (v)
 			cms_fail(p->s, "%s_SHORTS 0x%" PRIx32 ": the shorts are not modelled", p->cfg->name, v);
@@ -927,11 +929,11 @@ static int uart_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 		if (u->enable && u->enable != 4)
 			cms_fail(p->s, "%s_ENABLE %" PRIu32 ": the model is the UART without EasyDMA (4); "
 				 "the UARTE (8) is not modelled", p->cfg->name, u->enable);
-		nrf_pins(p->s);
+		cms_nrf_pins(p->s);
 		break;
 	case 0x508: case 0x50C: case 0x510: case 0x514:
 		u->psel[(off - 0x508) / 4] = v & 0x8000003Fu;
-		nrf_pins(p->s);
+		cms_nrf_pins(p->s);
 		break;
 	case 0x51C:   /* TXD */
 		if (u->enable != 4 || !u->txon) {
@@ -998,7 +1000,7 @@ static void uart_advance(struct cms_periph *p, uint64_t at)
 				tx_start(p, u->next_byte, bit_at(p, u->tx_t0, 10));
 			}
 		}
-		nrf_pins(p->s);
+		cms_nrf_pins(p->s);
 	}
 	while (u->rx_busy) {
 		uint64_t m = bit_at(p, u->rx_t0, 2 * u->rx_bit + 1);

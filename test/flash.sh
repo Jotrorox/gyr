@@ -118,7 +118,7 @@ cmp -s payloads received || { no "frame replay differs:"; diff payloads received
 
 # 5b. The driver's example flashes the same way: its examples/gyr.toml is
 # the Digispark's (micronucleus at 0x1780, 16.5 MHz; docs/drivers.md §5).
-if ! "$gyr" flash "$root/std/drivers/sht40/examples/log_temp.gyr" --dry-run -o "$tmp/lt.hex" \
+if ! "$gyr" flash "$root/std/drivers/aht20/examples/log_temp.gyr" --dry-run -o "$tmp/lt.hex" \
 	>"$tmp/out" 2>"$tmp/err"; then
 	no "the log_temp dry run failed:"
 	cat "$tmp/out" "$tmp/err"

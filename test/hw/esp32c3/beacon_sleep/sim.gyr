@@ -7,7 +7,7 @@
 // the board's, a frame per wake, SEQ counting on across the resets.
 use ble
 use hal.{i2c, power, usbjtag}
-use sht40
+use aht20
 use wake.once
 
 static var SEQ: u16 in rtc_sram = 0
@@ -30,7 +30,7 @@ async fn recv(s: &mut Stub, buf: &mut [u8]) -> usize {
 
 async fn main() -> never {
     var bus = i2c.i2c(GPIO6, GPIO7)
-    var sensor = sht40.new(&mut bus)
+    var sensor = aht20.new(&mut bus)
     var log = usbjtag.tx()
     var adv = (await ble.init(Stub { op: 0 }, b"gyr-temp")).expect("ble init")
     await once(&mut sensor, &mut adv, &mut log, SEQ)

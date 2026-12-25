@@ -1,0 +1,9 @@
+--- stderr
+err_waiters.gyr:10:26: error: the event @hal.i2c.irq.READY[main:main.bus.unit] has two waiters: task other waits for it here, and task main can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/stdlib.md)
+  10 |     loop { let _ = await sensor.read() }
+     |                          ^~~~~~~~~~~~~
+err_waiters.gyr:17:26: note: task main waits for @hal.i2c.irq.READY[main:main.bus.unit] here
+  17 |     loop { let _ = await sensor.read() }
+     |                          ^~~~~~~~~~~~~
+1 error generated.
+--- exit 1

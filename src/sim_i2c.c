@@ -1,16 +1,9 @@
-/* The simulator's I2C bus and its mock devices; the specification is
- * docs/sim.md §8.8 (the bus), §8.9 (the SHT40) and §8.10 (the AHT20). */
+/* Open-drain I2C bus, AHT20 and BMP280 (docs/stdlib.md). */
 #include "sim_i2c.h"
 #include "diag.h"
 
 #include <inttypes.h>
 #include <string.h>
-
-/* The SHT40's commands and their measuring times, the datasheet's maxima
- * (Sensirion, "Datasheet SHT4x", table "Measurement duration"). */
-enum {
-	CMD_HIGH = 0xFD, CMD_MEDIUM = 0xF6, CMD_LOW = 0xE0, CMD_RESET = 0x94,
-};
 
 /* The AHT20's commands (Aosong, "AHT20 Product Manual", §5.3-5.4: a
  * command byte and, for the first two, two parameter bytes), its status
@@ -21,7 +14,7 @@ enum {
 	AHT_MEASURE_NS = 80000000, AHT_INIT_NS = 10000000, AHT_RESET_NS = 20000000,
 };
 
-static const char *const kind_names[SIM_I2C__KINDS] = {"sht40", "aht20"};
+static const char *const kind_names[SIM_I2C__KINDS] = {"aht20", "bmp280"};
 
 /* Standard mode (NXP UM10204, table "Characteristics of the SDA and SCL
  * bus lines"), in nanoseconds. */
@@ -48,13 +41,14 @@ enum { B_IDLE, B_ADDR, B_WRITE, B_READ, B_IGNORE };
 struct dev {
 	uint8_t kind, addr;
 	int32_t t_mc, rh_m;          /* what it measures */
-	uint8_t out[7];              /* a measurement, ready to read (the AHT20's: from out[1]) */
+	uint8_t out[7];              /* a measurement, ready to read (AHT20 data from out[1]) */
 	uint8_t ready, pos;          /* out holds one not yet read out; the next byte read */
+	uint8_t reg;                 /* BMP280 register pointer, retained across START */
 	uint8_t got_cmd;             /* this write transaction had its command byte */
 	uint8_t cmd[3], ncmd;        /* the AHT20: the bytes this write transaction gave */
 	uint8_t rbusy;               /* the AHT20: this read's status said busy */
 	uint64_t busy_until;         /* measuring (or resetting) until then */
-	uint32_t measurements, reads, nacks;   /* the AHT20's nacks: reads while busy */
+	uint32_t measurements, reads, busy_reads;
 };
 
 struct sim_i2c {
@@ -140,34 +134,6 @@ uint32_t sim_i2c_reads(const struct sim_i2c *b, int dev)
 	return b->dev[dev].reads;
 }
 
-/* ---- the SHT40 (§8.9) ------------------------------------------------------------ */
-
-/* x in thousandths, as the sensor's 16-bit word for -off + range x S / 65535
- * (rounded, held to 0 .. 65535). */
-static uint16_t sht40_word(int32_t x, int64_t off, int64_t range)
-{
-	int64_t v = (int64_t)x + off * 1000;
-	if (v <= 0)
-		return 0;
-	int64_t s = (v * 65535 + range * 500) / (range * 1000);
-	return (uint16_t)(s > 65535 ? 65535 : s);
-}
-
-static void sht40_measure(struct dev *d, uint64_t t, uint64_t busy)
-{
-	uint16_t st = sht40_word(d->t_mc, 45, 175), srh = sht40_word(d->rh_m, 6, 125);
-	d->out[0] = (uint8_t)(st >> 8);
-	d->out[1] = (uint8_t)st;
-	d->out[2] = sim_i2c_crc8(d->out, 2);
-	d->out[3] = (uint8_t)(srh >> 8);
-	d->out[4] = (uint8_t)srh;
-	d->out[5] = sim_i2c_crc8(d->out + 3, 2);
-	d->ready = 1;
-	d->pos = 0;
-	d->busy_until = t + busy;
-	d->measurements++;
-}
-
 static uint64_t cycles_of(const struct sim_i2c *b, uint64_t ns)
 {
 	return (ns * b->clock_hz + 999999999u) / 1000000000u;
@@ -243,7 +209,7 @@ static uint8_t aht20_read(struct dev *d, uint64_t t)
 		d->pos = 1;
 		d->rbusy = t < d->busy_until;
 		if (d->rbusy)
-			d->nacks++;
+			d->busy_reads++;
 		return (uint8_t)(d->rbusy ? AHT_IDLE | AHT_BUSY : AHT_IDLE);
 	}
 	if (d->pos >= 7)
@@ -256,74 +222,75 @@ static uint8_t aht20_read(struct dev *d, uint64_t t)
 	return v;
 }
 
-/* The header for the device: 1 to acknowledge it. While it measures, it
- * acknowledges none; a read needs a measurement to give. */
-static int dev_address(struct sim_i2c *b, struct dev *d, int rw, uint64_t t)
+/* BMP280 forced mode, temperature and pressure oversampled once.
+ * The factory trim and raw ADC pair are Bosch's reference example
+ * (BST-BMP280-DS001, §3.12), in order of increasing register address.
+ * Only the forced mode used by the driver is modelled. */
+static int bmp280_write(struct sim_i2c *b, struct dev *d, uint8_t v, uint64_t t)
 {
-	(void)b;
-	if (d->kind == SIM_I2C_AHT20) {   /* it acknowledges every header */
-		d->ncmd = 0;
-		d->pos = 0;
+	if (!d->got_cmd) {
+		d->got_cmd = 1;
+		d->reg = v;
 		return 1;
 	}
-	if (t < d->busy_until || (rw && !d->ready)) {
-		d->nacks++;
+	if (d->reg != 0xF4 || v != 0x25 || t < d->busy_until)
 		return 0;
-	}
+	d->busy_until = t + cycles_of(b, 6400000);
+	d->measurements++;
+	d->ready = 1;
 	d->got_cmd = 0;
 	return 1;
 }
 
-/* A byte written to it: 1 to acknowledge it. The first byte of a write
- * is a command; anything after it is refused. */
+static uint8_t bmp280_read(struct dev *d, uint64_t t)
+{
+	static const uint8_t trim[] = {
+		 0x70, 0x6B, 0x43, 0x67, 0x18, 0xFC, 0x7D, 0x8E,
+		 0x43, 0xD6, 0xD0, 0x0B, 0x27, 0x0B, 0x8C, 0x00,
+		 0xF9, 0xFF, 0x8C, 0x3C, 0xF8, 0xC6, 0x70, 0x17,
+	};
+	static const uint8_t sample[] = {0x65, 0x5A, 0xC0, 0x7E, 0xED, 0x00};
+	uint8_t r = d->reg++;
+	if (r >= 0x88 && r < 0x88 + sizeof trim)
+		return trim[r - 0x88];
+	if (r == 0xD0)
+		return 0x58;
+	if (r == 0xF3)
+		return t < d->busy_until ? 8 : 0;
+	if (r >= 0xF7 && r <= 0xFC) {
+		if (!d->measurements || t < d->busy_until)
+			return r == 0xF7 || r == 0xFA ? 0x80 : 0;
+		if (r == 0xFC && d->ready && d->pos == 5) {
+			d->reads++;
+			d->ready = 0;
+		}
+		d->pos++;
+		return sample[r - 0xF7];
+	}
+	return 0;
+}
+
+/* Both sensors acknowledge their address during conversion. Start a
+ * fresh command or read burst, preserving the BMP280 register pointer. */
+static void dev_address(struct dev *d)
+{
+	d->got_cmd = 0;
+	d->ncmd = 0;
+	d->pos = 0;
+}
+
 static int dev_write(struct sim_i2c *b, struct dev *d, uint8_t v, uint64_t t)
 {
 	if (d->kind == SIM_I2C_AHT20)
 		return aht20_write(b, d, v, t);
-	if (d->got_cmd)
-		return 0;
-	d->got_cmd = 1;
-	switch (v) {
-	case CMD_HIGH:
-		sht40_measure(d, t, cycles_of(b, 8300000));
-		return 1;
-	case CMD_MEDIUM:
-		sht40_measure(d, t, cycles_of(b, 4500000));
-		return 1;
-	case CMD_LOW:
-		sht40_measure(d, t, cycles_of(b, 1600000));
-		return 1;
-	case CMD_RESET:
-		d->ready = 0;
-		d->busy_until = t + cycles_of(b, 1000000);
-		return 1;
-	default:
-		return 0;
-	}
+	return bmp280_write(b, d, v, t);
 }
 
-/* The next byte the device gives; its measurement is read out (and gone)
- * after the sixth. Past it, the released line reads 0xFF. */
 static uint8_t dev_read(struct dev *d, uint64_t t)
 {
 	if (d->kind == SIM_I2C_AHT20)
 		return aht20_read(d, t);
-	if (!d->ready || d->pos >= 6)
-		return 0xFF;
-	uint8_t v = d->out[d->pos++];
-	if (d->pos == 6) {
-		d->ready = 0;
-		d->reads++;
-	}
-	return v;
-}
-
-/* A read ended (the part answered a byte with NACK, or a stop or start
- * came): what was not read out is gone. */
-static void dev_end_read(struct dev *d)
-{
-	if (d->kind == SIM_I2C_SHT40 && d->pos > 0)
-		d->ready = 0;
+	return bmp280_read(d, t);
 }
 
 /* ---- timing (standard mode) -------------------------------------------------------- */
@@ -345,19 +312,12 @@ static void check(struct sim_i2c *b, int k, uint64_t from, uint64_t to)
 
 /* ---- the protocol ---------------------------------------------------------------- */
 
-static void end_read(struct sim_i2c *b)
-{
-	if (b->cur >= 0 && b->state == B_READ)
-		dev_end_read(&b->dev[b->cur]);
-}
-
 static void on_start(struct sim_i2c *b, uint64_t t)
 {
 	if (b->had_rise && b->in_tx)
 		check(b, T_SU_STA, b->t_rise, t);
 	else if (b->after_stop)
 		check(b, T_BUF, b->t_stop, t);
-	end_read(b);
 	b->state = B_ADDR;
 	b->bit = 0;
 	b->shift = 0;
@@ -375,7 +335,6 @@ static void on_stop(struct sim_i2c *b, uint64_t t)
 {
 	if (b->had_rise)
 		check(b, T_SU_STO, b->t_rise, t);
-	end_read(b);
 	b->state = B_IDLE;
 	b->cur = -1;
 	b->d_sda_low = 0;
@@ -445,7 +404,8 @@ static void on_fall(struct sim_i2c *b, uint64_t t)
 		if (b->state == B_ADDR) {
 			b->rw = b->shift & 1;
 			int k = sim_i2c_find(b, (uint8_t)(b->shift >> 1));
-			if (k >= 0 && dev_address(b, &b->dev[k], b->rw, t)) {
+			if (k >= 0) {
+				dev_address(&b->dev[k]);
 				b->cur = k;
 				ack = 1;
 			}
@@ -473,7 +433,6 @@ static void on_fall(struct sim_i2c *b, uint64_t t)
 			return;
 		}
 	} else if (b->state == B_READ && !b->acked) {
-		end_read(b);
 		b->state = B_IGNORE;
 		return;
 	}
@@ -555,12 +514,12 @@ void sim_i2c_report(const struct sim_i2c *b, FILE *out, const char *sda, const c
 	fputc('\n', out);
 	for (uint32_t i = 0; i < b->ndev; i++) {
 		const struct dev *d = &b->dev[i];
-		fprintf(out, "%-10s0x%02x: %" PRIu32 " measurement%s, %" PRIu32 " read out, %" PRIu32,
+		fprintf(out, "%-10s0x%02x: %" PRIu32 " measurement%s, %" PRIu32 " read out",
 			kind_names[d->kind], d->addr, d->measurements, d->measurements == 1 ? "" : "s",
-			d->reads, d->nacks);
+			d->reads);
 		if (d->kind == SIM_I2C_AHT20)
-			fprintf(out, " read%s while busy\n", d->nacks == 1 ? "" : "s");
-		else
-			fprintf(out, " header%s not acknowledged\n", d->nacks == 1 ? "" : "s");
+			fprintf(out, ", %" PRIu32 " read%s while busy", d->busy_reads,
+				d->busy_reads == 1 ? "" : "s");
+		fputc('\n', out);
 	}
 }

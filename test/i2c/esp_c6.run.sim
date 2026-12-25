@@ -1,0 +1,7 @@
+# gyr: sim --target esp32c6 esp.gyr
+until 1400ms
+i2c GPIO4 GPIO5
+aht20 0x38 23.5 45
+at 500ms: aht20 0x38 -10.25 80
+expect aht20 0x38 reads 2
+expect stop sleep

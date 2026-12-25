@@ -1,0 +1,21 @@
+// TWIM0, nRF52840 Product Specification, Two-Wire Interface Master.
+pub reg TWIM0_TASKS_STARTRX @0x40003000 : u32 access wo
+pub reg TWIM0_TASKS_STARTTX @0x40003008 : u32 access wo
+pub reg TWIM0_TASKS_STOP @0x40003014 : u32 access wo
+pub reg TWIM0_EVENTS_STOPPED @0x40003104 : u32
+pub reg TWIM0_EVENTS_ERROR @0x40003124 : u32
+pub reg TWIM0_SHORTS @0x40003200 : u32
+pub reg TWIM0_INTENSET @0x40003304 : u32 access w1s
+pub reg TWIM0_INTENCLR @0x40003308 : u32 access w1c
+pub reg TWIM0_ERRORSRC @0x400034C4 : u32 access w1c
+pub reg TWIM0_ENABLE @0x40003500 : u32
+pub reg TWIM0_PSEL_SCL @0x40003508 : u32
+pub reg TWIM0_PSEL_SDA @0x4000350C : u32
+pub reg TWIM0_FREQUENCY @0x40003524 : u32
+pub reg TWIM0_RXD_PTR @0x40003534 : u32
+pub reg TWIM0_RXD_MAXCNT @0x40003538 : u32
+pub reg TWIM0_RXD_AMOUNT @0x4000353C : u32 access ro
+pub reg TWIM0_TXD_PTR @0x40003544 : u32
+pub reg TWIM0_TXD_MAXCNT @0x40003548 : u32
+pub reg TWIM0_TXD_AMOUNT @0x4000354C : u32 access ro
+pub reg TWIM0_ADDRESS @0x40003588 : u32

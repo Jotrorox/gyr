@@ -1,0 +1,36 @@
+flash 4539 of 839680 bytes, ram 388 of 262128 bytes (+8 reserved), stack 240 bytes from 0x2003fff8
+   size  addr        function
+   2500  0x00027084  exec.full.run
+   1102  0x00027cba  hal.i2c.write_read.poll
+    140  0x00027b88  hal.i2c.read.poll
+    140  0x00027c14  hal.i2c.write.poll
+    104  0x00027000  (vectors)
+     80  0x00027b20  hal.i2c.irq.ready
+     72  0x00027ab0  exec.event.schedule
+     64  0x00028128  __trap
+     56  0x00027a78  hal.gpio.cnf
+     48  0x00027a48  hal.devices.nrf52840.clock_init
+     44  0x00028186  __umull
+     40  0x00027af8  exec.event.alarm
+     32  0x00028108  hal.uart.write<115200>
+     28  0x00027068  __reset
+     26  0x00027ca0  fmt.put_u16<Tx<115200>>
+     24  0x00027b70  hal.timer.tick.alarm
+     16  0x00028174  __ovf_umul32
+      4  0x0002816c  __trap_bounds
+      4  0x00028170  __trap_overflow
+      4  0x00028168  __trap_shift
+      2  0x00028184  __bad_interrupt
+   size  addr        static
+    256  0x20000008  @hal.i2c.STAGING (ram .bss)
+    104  0x20000118  @main.slots (ram .bss)
+      4  0x20000184  @exec.tq_when (ram .bss)
+      3  0x000281b4  @drivers.aht20.CALIBRATE (flash)
+      3  0x000281b8  @drivers.aht20.MEASURE (flash)
+      1  0x20000108  @exec.event.CURRENT (ram .bss)
+      1  0x20000110  @exec.event.FIRED (ram .bss)
+      1  0x2000010c  @exec.event.QUEUED (ram .bss)
+      1  0x20000180  @exec.ready (ram .bss)
+      1  0x20000188  @exec.tq_who (ram .bss)
+      1  0x20000114  @hal.i2c.irq.READY (ram .bss)
+--- exit 0

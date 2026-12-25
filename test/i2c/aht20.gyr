@@ -1,0 +1,94 @@
+// gyr: size --target rp2350
+// AHT20 + BMP280 breakout on GP4/GP5. Reopen each sensor for each
+// sample so a missing device does not keep the other from running.
+use hal.{dma, i2c, power, timer, uart}
+use hal.traits.{I2cBus, I2cError}
+use drivers.{aht20, bmp280}
+use fmt
+
+// Check both DMA directions on one channel before running the portable
+// drivers. DMA TX words include the controller's command bits.
+static var CMD: [u16; 3] = [0xAC, 0x33, 0]
+static var DATA: [u8; 7] = [0; 7]
+
+async fn check_dma(bus: &mut i2c.I2c) -> bool {
+    let (cmd, ch, sent) = await bus.write_dma(aht20.ADDR, dma.channel(DMA2), dma.buffer16(&mut CMD))
+    await timer.after(90.ms())
+    let (data, done, received) = await bus.read_dma(aht20.ADDR, ch, dma.buffer(&mut DATA))
+    var raw: [u8; 7] = [0; 7]
+    for i in 0..7 { raw[i] = data.get(i) }
+    let ok = sent.is_ok() && received.is_ok() && cmd.get(2) == 0 &&
+        raw[0] & 0x88 == 8 && aht20.crc8(&raw) == raw[6]
+    data.leak()
+    cmd.leak()
+    done.leak()
+    ok
+}
+
+async fn climate<B: I2cBus>(bus: &mut B) -> Result<aht20.Reading, aht20.Error> {
+    var sensor = aht20.new(bus)
+    await sensor.init()?
+    await sensor.trigger()?
+    await timer.after(90.ms())
+    await sensor.finish()
+}
+
+async fn pressure<B: I2cBus>(bus: &mut B, addr: u8) -> Result<bmp280.Reading, bmp280.Error> {
+    var sensor = await bmp280.open(bus, addr)?
+    await sensor.trigger()?
+    await timer.after(12.ms())
+    await sensor.finish()
+}
+
+async fn main() -> never {
+    var bus = i2c.i2c(GPIO4, GPIO5)
+    var log = fmt.logger(uart.tx(GPIO0, baud = 115200))
+    log.info("I2C0 GP4/GP5 AHT20 + BMP280")
+    // Return a stalled RP2350 to USB boot during the initial checks.
+    _ = power.bootsel_after(8000)
+    await timer.after(150.ms())
+    var status: [u8; 1] = [0]
+    if (await bus.read(aht20.ADDR, &mut status)).is_ok() {
+        log.info("AHT20 0x38 status 0x{:x}", status[0])
+        if await check_dma(&mut bus) {
+            log.info("AHT20 DMA TX/RX CRC OK")
+        } else {
+            log.warn("AHT20 DMA check failed")
+        }
+    }
+    var n: u16 = 0
+    loop {
+        n +%= 1
+        match await climate(&mut bus) {
+            Ok(r) => log.info("AHT20 #{} {} C {} %RH", n, r.celsius, r.humidity),
+            Err(e) => match e {
+                aht20.Error.Nack => log.warn("AHT20 NACK"),
+                aht20.Error.Timeout => log.warn("AHT20 timeout"),
+                aht20.Error.ArbitrationLost => log.warn("AHT20 arbitration lost"),
+                aht20.Error.Bus => log.warn("AHT20 bus error"),
+                aht20.Error.Busy => log.warn("AHT20 busy"),
+                aht20.Error.Crc => log.warn("AHT20 CRC error"),
+            },
+        }
+        var found = false
+        for addr in 0x76..0x78 {
+            match await pressure(&mut bus, addr as u8) {
+                Ok(r) => {
+                    log.info("BMP280 #{} 0x{:x} ID 0x{:x} {} C {} Pa", n, addr as u8, bmp280.ID, r.celsius, r.pressure_pa)
+                    found = true
+                }
+                Err(e) => match e {
+                    bmp280.Error.Transfer(t) => {
+                        if t != I2cError.Nack { log.warn("BMP280 0x{:x} I2C error {}", addr as u8, t as u8) }
+                    }
+                    bmp280.Error.WrongId(id) => log.warn("Unexpected device 0x{:x} ID 0x{:x}", addr as u8, id),
+                    bmp280.Error.Busy => log.warn("BMP280 busy"),
+                    bmp280.Error.Invalid => log.warn("BMP280 invalid sample or trim"),
+                },
+            }
+        }
+        if !found { log.warn("No BMP280 reading") }
+        if n == 3 { power.bootsel_cancel() }
+        await timer.after(900.ms())
+    }
+}

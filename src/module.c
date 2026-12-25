@@ -476,7 +476,7 @@ static struct module *find_module_found(struct program *p, const char *const *na
 					 names[i]);
 
 	/* `use std.bytes` names std/bytes explicitly; `use bytes`, `use hal.x`
-	 * and `use sht40` (std/drivers/sht40, as `use drivers.sht40` does) find
+	 * and `use aht20` (std/drivers/aht20, as `use drivers.aht20` does) find
 	 * the same directories when the project has no module of that name. */
 	enum { NCANDS = 5, FIRST_STD = 2 };
 	char *cands[NCANDS] = {NULL, xstrcat3(p->root, rel, ""), NULL, NULL, NULL};

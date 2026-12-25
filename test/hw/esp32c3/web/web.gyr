@@ -2,7 +2,7 @@
 // The Phase 3 web-server gate (docs/wifi.md §8): doc.pdf's web server on
 // the ESP32-C3. main joins the network with one call, wifi.join, starts
 // std.net on the Wi-Fi driver's frames, gets an address by DHCP and
-// serves port 80: 64 connections, / the page from flash, /temp the SHT40
+// serves port 80: 64 connections, / the page from flash, /temp the AHT20
 // (I2C0, SDA GPIO5, SCL GPIO6) as JSON, keep-alive, and a connection given
 // up after ten seconds without a request. The log (the address, and why
 // the join failed) is on the USB-Serial-JTAG console, which
@@ -15,7 +15,7 @@ use fmt
 use hal.{i2c, timer, usbjtag}
 use hal.arch.riscv.esp_wifi as wifi
 use net
-use sht40
+use aht20
 use std.http
 use std.http.{Get, Invalid}
 
@@ -71,14 +71,15 @@ async fn server(listener: net.TcpListener) -> never {
 
 async fn sensor() -> never {
     var bus = i2c.i2c(GPIO5, GPIO6)
-    var s = sht40.new(&mut bus)
+    var s = aht20.new(&mut bus)
     var seq: u16 = 0
     loop {
+        // The factory-calibrated AHT20 spends about 80 ms measuring.
         if let Ok(t) = await s.read_celsius() {
             seq +%= 1
             latest.set(Sample { seq: seq, temp: t })
         }
-        await timer.after(1.s())
+        await timer.after(920.ms())
     }
 }
 

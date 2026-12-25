@@ -125,7 +125,7 @@ static void test_ok(const char *dir)
 	program_resolve(&p);
 	CHECK(diag_error_count() == before);
 
-	/* main, sensor, util, hal.gpio, sht40 */
+	/* main, sensor, util, hal.gpio, aht20 */
 	CHECK(p.nmods == 5);
 	walk_program(&p, require_decl, NULL);
 	CHECK(missing == 0);
@@ -137,7 +137,7 @@ static void test_ok(const char *dir)
 		{"OFFSET", DK_CONST, "sensor", 0, 0},      /* declared after its use */
 		{"gpio", DK_MODULE, "hal.gpio", 0, 0},     /* module import */
 		{"u", DK_MODULE, "util", 0, 0},            /* use util.{self as u} */
-		{"Dev", DK_STRUCT, "sht40", 0, 0},         /* member of a module: sht40.Dev */
+		{"Dev", DK_STRUCT, "aht20", 0, 0},         /* member of a module: aht20.Dev */
 		{"Level", DK_ENUM, "main", 0, 0},
 		{"count", DK_STATIC, "main", 0, 0},
 		{"prev", DK_LOCAL, NULL, 0, 0},            /* if let */

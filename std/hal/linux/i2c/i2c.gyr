@@ -3,7 +3,8 @@
 // against the trait runs on it unchanged:
 //
 //     var bus = i2c.open("/dev/i2c-1")?
-//     var sensor = sht40.new(&mut bus)
+//     var sensor = aht20.new(&mut bus)
+//     sensor.init().block()?
 //     let t = sensor.read_celsius().block()?
 //
 // An adapter that speaks plain I2C (I2C_FUNCS has I2C_FUNC_I2C: every
@@ -23,13 +24,11 @@
 // does from its register pointer). Each ioctl waits for the bus: a Bus of
 // open's makes it on a thread of its own when an executor runs
 // (hal.linux.offload), the task awaiting it parked; a Bus of
-// open_blocking's makes it on the spot, for a driver that blocks on its
-// bus (`.block()`, as the SHT40's does) in a program that runs an executor,
-// which then waits for the transaction (docs/hal_linux.md §2.2).
+// open_blocking's makes it on the spot, making the executor wait
+// for the transaction too (docs/hal_linux.md §2.2).
 //
-// Every error is I2cError.Nack, the trait's one: the device did not
-// answer (ENXIO, EREMOTEIO, ENODEV), or the adapter cannot make the
-// transaction.
+// This adapter currently reports all ioctl failures and unsupported
+// transfers as Nack.
 
 use hal.host
 use hal.host.{Errno, Fd}

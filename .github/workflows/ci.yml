@@ -267,7 +267,7 @@ jobs:
 
   # hal.linux against the kernel's simulated devices (docs/hal_linux.md §6):
   # gpio-sim and i2c-stub loaded on an arm64 runner (linux-modules-extra
-  # has them), the GPIO test through sysfs and the SHT40 driver on
+  # has them), the GPIO test through sysfs and the AHT20 driver on
   # i2c-stub as root, the layout and the pty test natively; a skip fails.
   hal-linux:
     runs-on: ubuntu-24.04-arm

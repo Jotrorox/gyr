@@ -1,0 +1,18 @@
+// Timeout for a stalled bus. The micro executor (and .block()) uses
+// the periodic tick. The full executor needs an explicit wake even if
+// a target holds SCL low forever. Both clocks count microseconds.
+use exec.event
+use hal.timer.tick
+
+pub fn start() -> u32 {
+    tick.wanted()
+    event.now() +% 25_000
+}
+
+pub fn expired(at: u32) -> bool {
+    if event.due(at) { return true }
+    if event.exec_full() {
+        if event.prio() { event.queue(at) } else { event.schedule(at) }
+    }
+    false
+}

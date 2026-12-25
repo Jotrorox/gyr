@@ -1,0 +1,9 @@
+// gyr: check --target nrf52840 --std ../../std
+use hal.i2c
+
+fn main() -> never {
+    var _first = i2c.i2c(P0_04, P0_05)
+    // error@+1: TWIM0 already claimed, even on different pins
+    var _other = i2c.i2c(P1_01, P1_02)
+    loop {}
+}

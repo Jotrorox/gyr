@@ -1,0 +1,17 @@
+stop      until (asleep, wfi)
+time      11250000 cycles (75.000 ms), 743214 executed, 1568599 asleep (10.457 ms)
+boot      the boot ROM's start: the IMAGE_DEF at 0x100000d8, entered through the vector table at 0x10000000
+core 1    held
+stack     core 0: 276 bytes (lowest MSP 0x20081ee4)
+exception core 0: 10 taken, 0 tail-chained, nested 1 deep
+uart GPIO0 "NWR" (3 bytes at 115200 baud)
+i2c       SDA GPIO6, SCL GPIO7: 3 transactions, 1 not acknowledged; SCL at most 100.0 kHz (high 4.000 us, low 6.000 us at least)
+aht20     0x38: 0 measurements, 0 read out, 0 reads while busy
+clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
+UART0     tx "NWR" (3 bytes), rx 0 bytes
+I2C1      1 bytes written, 49 read, 3 stops, 1 aborts
+timer     TIMER0: 10694 us counted, 0 alarms fired
+timer     TIMER1: 0 us counted, 0 alarms fired
+DMA       ch2 49 transfers
+expect    2 met
+--- exit 0

@@ -2,13 +2,13 @@
 version = 1
 
 [[dep]]
+name = "aht20"
+path = "../aht20"
+
+[[dep]]
 name = "gauge"
 path = "../gauge"
 
 [[dep]]
 name = "meter"
 path = "../meter"
-
-[[dep]]
-name = "sht40"
-path = "../sht40"

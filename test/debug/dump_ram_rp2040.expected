@@ -52,7 +52,7 @@ units:
     fn tick_twice 0x20000038..0x20000064 decl 1:23:4
   ../../std/hal/devices/rp2040/manifest.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x100001b0..0x10000244
-    fn hal.devices.rp2040.clock_init 0x100001b0..0x10000244 decl 1:298:8
+    fn hal.devices.rp2040.clock_init 0x100001b0..0x10000244 decl 1:300:8
 lines:
   unit dump_ram_rp2040.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
@@ -86,27 +86,27 @@ lines:
     dir 1 ../../std/hal/devices/rp2040
     file 0 manifest.gyr (dir 1)
     file 1 manifest.gyr (dir 1)
-    0x100001b0 manifest.gyr:299:5 prologue_end
-    0x100001b6 manifest.gyr:300:5
-    0x100001ba manifest.gyr:301:11
-    0x100001c0 manifest.gyr:302:5
-    0x100001c6 manifest.gyr:303:11
-    0x100001cc manifest.gyr:304:5
-    0x100001d0 manifest.gyr:305:11
-    0x100001d6 manifest.gyr:306:5
-    0x100001de manifest.gyr:307:5
-    0x100001e2 manifest.gyr:308:11
-    0x100001ea manifest.gyr:309:5
-    0x100001f0 manifest.gyr:310:5
-    0x100001f4 manifest.gyr:311:5
-    0x100001f8 manifest.gyr:312:11
-    0x100001fe manifest.gyr:313:5
-    0x10000204 manifest.gyr:314:5
-    0x10000208 manifest.gyr:315:5
-    0x1000020c manifest.gyr:316:11
-    0x10000212 manifest.gyr:317:5
-    0x10000218 manifest.gyr:318:5
-    0x10000220 manifest.gyr:298:21
+    0x100001b0 manifest.gyr:301:5 prologue_end
+    0x100001b6 manifest.gyr:302:5
+    0x100001ba manifest.gyr:303:11
+    0x100001c0 manifest.gyr:304:5
+    0x100001c6 manifest.gyr:305:11
+    0x100001cc manifest.gyr:306:5
+    0x100001d0 manifest.gyr:307:11
+    0x100001d6 manifest.gyr:308:5
+    0x100001de manifest.gyr:309:5
+    0x100001e2 manifest.gyr:310:11
+    0x100001ea manifest.gyr:311:5
+    0x100001f0 manifest.gyr:312:5
+    0x100001f4 manifest.gyr:313:5
+    0x100001f8 manifest.gyr:314:11
+    0x100001fe manifest.gyr:315:5
+    0x10000204 manifest.gyr:316:5
+    0x10000208 manifest.gyr:317:5
+    0x1000020c manifest.gyr:318:11
+    0x10000212 manifest.gyr:319:5
+    0x10000218 manifest.gyr:320:5
+    0x10000220 manifest.gyr:300:21
     0x10000222 end
 frames:
   cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r14: cfa r13+0

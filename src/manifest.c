@@ -3139,6 +3139,7 @@ struct claims {
 	/* the module being walked when it is an engine of an accelerated
 	 * trait (hal.accel.NAME, docs/accel.md §4), else NULL */
 	const char *engine;
+	struct node *i2c[2];   /* first claim of each hardware master */
 };
 
 /* The parameters #[claim(a, b, ...)] names, into idx (at most max);
@@ -3364,6 +3365,71 @@ static void usi_call(struct claims *cl, struct node *x, const uint8_t *port,
 				 m->name);
 }
 
+/* ESP32-C6 LP I2C has a fixed pair. The block's pins parameter packs
+ * the one-based SDA and SCL numbers in the low and high byte. */
+static void lp_i2c_call(struct claims *cl, struct node *x, const uint8_t *bit)
+{
+	const struct manifest *m = cl->m;
+	for (uint32_t i = 0; m && i < m->nblocks; i++) {
+		const struct mf_block *b = &m->blocks[i];
+		if (strcmp(b->name, "LP_I2C0"))
+			continue;
+		for (uint32_t j = 0; j < b->nparams; j++)
+			if (!strcmp(b->params[j].key, "pins")) {
+				uint32_t pins = b->params[j].value;
+				unsigned sda = (pins & 255) - 1, scl = (pins >> 8 & 255) - 1;
+				if (bit[0] != sda || bit[1] != scl)
+					error_at(x->sp, "LP I2C requires GPIO%u for SDA and GPIO%u for SCL", sda, scl);
+				return;
+			}
+	}
+}
+
+/* Two valid pins need not be a valid pair, and different pairs can
+ * still route the same hardware master. Keep this check at the outer
+ * claim, like usi_call, so a #[claim] wrapper returning I2c works too. */
+static void i2c_call(struct claims *cl, struct node *x, const uint8_t *port, const uint8_t *bit)
+{
+	const struct manifest *m = cl->m;
+	const struct mf_block *master = NULL;
+	for (uint32_t k = 0; m && k < m->nblocks; k++) {
+		const struct mf_block *b = &m->blocks[k];
+		if (!strcmp(b->name, "I2C0") || !strcmp(b->name, "TWIM0")) {
+			master = b;
+			break;
+		}
+	}
+	if (!master)
+		return;
+	for (int k = 0; k < 2; k++)
+		if (pin_index(m, port[k], bit[k]) < 0) {
+			error_at(x->sp, "I2C %s must be a pin of the %s", k ? "SCL" : "SDA", m->name);
+			return;
+		}
+	int unit = 0;
+	const char *name = master->name;
+	if (!strcmp(master->model, "dwi2c")) {
+		if ((bit[0] & 1) || !(bit[1] & 1)) {
+			error_at(x->sp, "invalid I2C pair GPIO%u, GPIO%u: SDA requires an even GPIO and SCL an odd GPIO",
+				 bit[0], bit[1]);
+			return;
+		}
+		if ((bit[0] ^ bit[1]) & 2) {
+			error_at(x->sp, "GPIO%u is I2C%u SDA but GPIO%u is I2C%u SCL",
+				 bit[0], (bit[0] >> 1) & 1, bit[1], (bit[1] >> 1) & 1);
+			return;
+		}
+		unit = (bit[0] >> 1) & 1;
+		name = unit ? "I2C1" : "I2C0";
+	}
+	if (cl->i2c[unit]) {
+		error_at(x->sp, "%s already claimed, even on different pins", name);
+		note_at(cl->i2c[unit]->sp, "%s is first claimed here", name);
+	} else {
+		cl->i2c[unit] = x;
+	}
+}
+
 /* A program's pin group is its first pin and the ones after it in the same
  * port (docs/program.md §14.1): each must be a pin of the part, so a
  * group neither runs past the part's last pin (the RP2350A's GPIO29: its
@@ -3438,8 +3504,14 @@ static void claim_call(struct claims *cl, struct node *x, struct node *in_fn, co
 	struct type *rt = x->ty;
 	struct program *p = cl->p;
 	if (news && rt && rt->kind == TY_STRUCT && rt->name && !strcmp(rt->name, "I2c") &&
-	    rt->decl && rt->decl->mod && !strcmp(rt->decl->mod->name, "hal.usi"))
-		usi_call(cl, x, port, bit, got);
+	    rt->decl && rt->decl->mod) {
+		if (!strcmp(rt->decl->mod->name, "hal.usi"))
+			usi_call(cl, x, port, bit, got);
+		if (n == 2 && got == 3 && !strcmp(rt->decl->mod->name, "hal.i2c"))
+			i2c_call(cl, x, port, bit);
+		if (n == 2 && got == 3 && !strcmp(rt->decl->mod->name, "hal.lp"))
+			lp_i2c_call(cl, x, bit);
+	}
 	if (n != 1 || !news)
 		return;
 	/* A UART that claims its pin (docs/fmt.md §4): its pin and baud go
@@ -3745,7 +3817,7 @@ static void static_uses(struct claims *cl, struct node *x, int depth)
 
 static void check_claims(struct program *p, struct manifest *m)
 {
-	struct claims cl = {p, m, NULL, 0, 0, NULL, 0, 0, NULL};
+	struct claims cl = {.p = p, .m = m};
 	int idx[CLAIM_MAX];
 	uint8_t called[ACCEL_MAX];
 	accel_find_calls(p, called);

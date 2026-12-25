@@ -1,0 +1,7 @@
+# gyr: sim bmp280.gyr
+i2c PB0 PB2
+bmp280 0x77
+until 120ms
+expect bmp280 0x77 reads 1
+expect mem 0x31 0x2F
+expect stop break

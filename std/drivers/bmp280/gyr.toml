@@ -1,0 +1,14 @@
+[package]
+name = "bmp280"
+version = "0.1.0"
+tier = 0
+requires = ["hal.I2cBus"]
+
+[size]
+rp2040 = "3600 B"
+rp2350 = "3600 B"
+
+# See test/hw/rp2350/aht20.board.log for the combined breakout run.
+[hardware]
+tested_on = ["rp2350"]
+boards = []

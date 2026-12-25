@@ -1,0 +1,7 @@
+# gyr: sim --target rp2040 dma.gyr
+until 12ms
+i2c GPIO6 GPIO7
+aht20 0x38
+uart GPIO0 115200
+expect uart GPIO0 "NWR"
+expect stop sleep

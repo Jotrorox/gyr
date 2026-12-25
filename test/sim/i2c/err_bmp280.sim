@@ -1,0 +1,8 @@
+# gyr: sim idle.gyr
+i2c PB0 PB2
+bmp280 0x77
+bmp280 0x78             # // error@+0: bmp280 ADDR (0x76 or 0x77)
+bmp280                  # // error@+0: bmp280 ADDR (0x76 or 0x77)
+bmp280 0x76 20 50       # // error@+0: bmp280 ADDR (0x76 or 0x77)
+at 1ms: bmp280 0x77 1 2 # // error@+0: bmp280 uses a fixed reference sample
+expect bmp280 0x76 reads 1 # // error@+0: no bmp280 is attached at 0x76

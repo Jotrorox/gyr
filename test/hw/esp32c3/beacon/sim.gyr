@@ -9,7 +9,7 @@
 use ble
 use hal.{i2c, usbjtag}
 use sample.sample
-use sht40
+use aht20
 
 // A controller that takes every command.
 struct Stub { op: u16 }
@@ -29,7 +29,7 @@ async fn recv(s: &mut Stub, buf: &mut [u8]) -> usize {
 
 async fn main() {
     var bus = i2c.i2c(GPIO6, GPIO7)
-    var sensor = sht40.new(&mut bus)
+    var sensor = aht20.new(&mut bus)
     var log = usbjtag.tx()
     var adv = (await ble.init(Stub { op: 0 }, b"gyr-temp")).expect("ble init")
     let _ = await sample(&mut sensor, &mut adv, &mut log)

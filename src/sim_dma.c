@@ -680,6 +680,15 @@ static void dma_reset(struct cms_periph *p)
 		for (int b = 0; b < 2 && base < DMA_NDREQ; b++)
 			dreq_changed(p, (int)(base + (uint32_t)b), (int)(lv >> b & 1));
 	}
+	for (int k = 0;; k++) {
+		struct cms_periph *q = cms_find_periph(p->s, "dwi2c", k);
+		if (!q)
+			break;
+		cms_dw_on_dreq(q, dreq_changed, p);
+		uint32_t lv = cms_dw_dreq(q), base = cms_param(q, "dreq", UINT32_MAX);
+		for (int b = 0; b < 2 && base < DMA_NDREQ; b++)
+			dreq_changed(p, (int)(base + (uint32_t)b), (int)(lv >> b & 1));
+	}
 	/* and the SHA-256 block's (the RP2350, docs/sim_rp2.md §14) */
 	struct cms_periph *sha = cms_find_periph(p->s, "sha256", 0);
 	if (sha) {

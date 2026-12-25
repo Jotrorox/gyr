@@ -1,0 +1,26 @@
+// gyr: size --target rp2350
+// Address NACK before the first RX DREQ. The channel and buffer must
+// come back, then the same channel writes a command and reads 49 bytes.
+use hal.{i2c, dma, uart}
+use hal.traits.I2cError
+
+static var TX: [u16; 1] = [0x71]
+static var RX: [u8; 49] = [0; 49]
+
+async fn main() {
+    var bus = i2c.i2c(GPIO6, GPIO7)
+    var tx = uart.tx(GPIO0, baud = 115200)
+    let (buf, ch, r) = await bus.read_dma(0x55, dma.channel(DMA2), dma.buffer(&mut RX))
+    if let Err(e) = r {
+        if e == I2cError.Nack { await tx.write(78) }
+    }
+    let (cmd, ch2, w) = await bus.write_dma(0x38, ch, dma.buffer16(&mut TX))
+    if w.is_ok() && cmd.get(0) == 0x71 { await tx.write(87) }
+    let (rx, ch3, read) = await bus.read_dma(0x38, ch2, buf)
+    if read.is_ok() && rx.get(0) == 0x18 && rx.get(48) == 0xFF { await tx.write(82) }
+    rx.leak()
+    ch3.leak()
+    cmd.leak()
+    bus.leak()
+    tx.leak()
+}

@@ -1,0 +1,16 @@
+// gyr: check --target rp2040 --std ../../std
+use hal.{i2c, uart}
+
+fn main() -> never {
+    var _first = i2c.i2c(GPIO4, GPIO5)
+    var _second = i2c.i2c(GPIO6, GPIO7)
+    // error@+1: I2C0 already claimed, even on different pins
+    var _duplicate = i2c.i2c(GPIO8, GPIO9)
+    // error@+1: invalid I2C pair GPIO13, GPIO12: SDA requires an even GPIO and SCL an odd GPIO
+    var _reversed = i2c.i2c(GPIO13, GPIO12)
+    // error@+1: GPIO16 is I2C0 SDA but GPIO19 is I2C1 SCL
+    var _mixed = i2c.i2c(GPIO16, GPIO19)
+    // error@+1: GPIO4 already claimed by `_first`
+    var _tx = uart.tx(GPIO4, baud = 115200)
+    loop {}
+}

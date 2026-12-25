@@ -1,6 +1,6 @@
 // hal.linux: the hosted HAL on a Linux host (docs/hal_linux.md, Phase 4
 // task 80). hal.traits implemented over the kernel's character devices, so
-// a driver written against them (the SHT40's, which requires only
+// a driver written against them (the AHT20's, which requires only
 // hal.I2cBus) builds for linux-aarch64 unchanged:
 //
 //     hal.linux.gpio   Output and Input over /dev/gpiochipN (GPIO v2 ioctls)
@@ -63,9 +63,9 @@ pub fn ioctl(fd: &Fd, req: u64, arg: usize) -> Result<i32, Errno> {
 // A bus's transactions are written once, generic over this: the ioctl of
 // a request that waits for the bus. Offload (hal.linux.offload) runs it on
 // a thread of its own when an executor runs, the task parked meanwhile;
-// Spot makes it on the spot, so a transaction never suspends and a driver
-// that blocks on its bus (`.block()`, as the SHT40's does) may use it in a
-// program that runs an executor (docs/hal_linux.md §2.2).
+// Spot makes it on the spot, so its transaction never suspends. A task
+// awaiting a driver on this bus stalls the executor for each ioctl
+// (docs/hal_linux.md §2.2).
 pub trait Ioctl {
     async fn call(&mut self, fd: &Fd, req: u64, arg: usize) -> Result<i32, Errno>
 }

@@ -1,0 +1,12 @@
+# gyr: sim --target esp32c6 lp_faults.gyr
+# SCL stays low through the 2^20-cycle timeout at 20 MHz. Force
+# a transmitted one low on the next transfer, then release the bus.
+until 90ms
+i2c GPIO6 GPIO7
+aht20 0x38
+at 0ms: GPIO7 low
+at 55ms: GPIO7 z
+at 59ms: GPIO6 low
+at 68ms: GPIO6 z
+expect GPIO3 low at 50ms
+expect GPIO3 high at 85ms

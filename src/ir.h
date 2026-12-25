@@ -160,7 +160,7 @@ enum ir_trap {
 	X(THREAD_EXIT, "thread_exit")                                \
 	X(AES_ENC, "aes_enc") X(AES_DEC, "aes_dec") X(AES_FEEDBACK, "aes_feedback") \
 	X(CRC32C64, "crc32c64") X(FSQRT, "fsqrt") X(REACHABLE, "is_reachable") \
-	X(TEST_CASE_WIDE, "test_case_wide")
+	X(TEST_CASE_WIDE, "test_case_wide") X(DS_GROW, "ds_grow")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,

@@ -1,6 +1,6 @@
 // gyr: check --host windows-x86_64
-// Main keeps three checked stacks live. The worker needs only one.
-// Measure the commit charge while the worker is still using its array.
+// Main keeps three checked stacks live. Cross several commit boundaries
+// with pushes and with a single extend, then measure a live worker too.
 use thread
 use os.env
 
@@ -23,19 +23,24 @@ fn main() -> u8 {
     var a: [u8; >..] = []
     var b: [u8; >..] = []
     var c: [u8; >..] = []
-    for _ in 0..env.count() {
-        a.push(1)
-        b.push(2)
+    let n = 196608 + env.count()
+    for i in 0..n {
+        a.push((i & 255) as u8)
         c.push(3)
     }
+    sys_SetLastError(87)
+    b.extend(&a)
+    assert(sys_GetLastError() == 87)
+    assert(b.len() == n && b[65535] == 255 && b[n - 1] == a[n - 1])
+    // Even one eagerly committed checked stack would cost 256 MiB.
     let before = committed()
+    assert(before < 128 * 1024 * 1024)
     let t = thread.spawn(worker).unwrap()
     thread.qput(a.len())
     assert(thread.qget<u32>() as usize == a.len())
-    // One 256 MiB data stack plus room for the native thread and TLS.
-    assert(committed() < before + 384 * 1024 * 1024)
+    assert(committed() < before + 128 * 1024 * 1024)
     thread.qput(b.len() - 1)
     thread.join(t)
-    assert(a[0] + b[0] + c[0] == 6)
+    assert(a[65536] == 0 && b[65535] == 255 && c[n - 1] == 3)
     0
 }

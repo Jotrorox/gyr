@@ -1,0 +1,48 @@
+static var @ds.region: [u8; 8192] in ram
+static var @ds.top0: usize in ram = 4080
+static @str.0: [u8; 3] in flash = "abc"
+
+fn main() -> u8 main {
+bb0:
+  %0: &mut ram usize = global @ds.top0
+  %1: usize = load.ram %0
+  %2: usize = add %1, 7
+  %3: usize = and %2, -8
+  %4: usize = add %3, 4
+  intrinsic ds_grow(0, %4)
+  store.ram %0, %4
+  %5: &mut ram [u8; 8192] = global @ds.region
+  %6: &mut ram u8 = elem %5, %3
+  %7: &mut ram [u8; ..1073741824] = cast %6
+  set_len %7, 0
+  %8: &mut ram u8 = elem %7, 0
+  %9: usize = cast %8
+  %11: usize = cast %5
+  %12: usize = sub %9, %11
+  %13: usize = add %12, 3
+  intrinsic ds_grow(0, %13)
+  store.ram %0, %13
+  %15: &mut ram [u8; 3] = cast %8
+  %16: &flash [u8; 3] = global @str.0
+  %17: &flash [u8; 3] = cast %16
+  memcpy.flash %15, %17 : [u8; 3]
+  set_len %7, 3
+  %18: usize = len %7
+  %19: &mut ram u8 = elem %7, %18
+  %20: usize = cast %19
+  %22: usize = cast %5
+  %23: usize = sub %20, %22
+  %24: usize = add %23, 1
+  intrinsic ds_grow(0, %24)
+  store.ram %0, %24
+  store.ram %19, 4
+  %26: usize = add %18, 1
+  set_len %7, %26
+  %27: usize = len %7
+  check_lt 3, %27 @7:5
+  %28: &mut ram u8 = elem %7, 3
+  store.ram %0, %1
+  %30: u8 = load.ram %28
+  ret %30
+}
+--- exit 0

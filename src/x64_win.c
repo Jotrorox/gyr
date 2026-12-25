@@ -315,22 +315,97 @@ static void emit_w_exit(struct x64_ctx *C, enum x64_helper h)
 	x64_emit(C, XM_UD2);
 }
 
-/* mmap(NULL, len = rsi, …): VirtualAlloc of reserved and committed
- * read-write pages. Windows has no MAP_NORESERVE: a page the program
- * reserves is committed with it, which costs commit charge and no memory
- * until it is touched (docs/windows.md §4.5). */
-static void emit_w_mmap(struct x64_ctx *C)
+/* Only data stacks can grow into a reservation. Other mappings (including
+ * the thread block) must be writable as soon as the call returns. */
+static void emit_w_mmap(struct x64_ctx *C, enum x64_helper h)
 {
-	shim_begin(C, X64H_W_MMAP, "__gyr_w_mmap");
+	int reserve = h == X64H_W_DS_RESERVE;
+	shim_begin(C, h, reserve ? "__gyr_w_ds_reserve" : "__gyr_w_mmap");
 	uint32_t done = x64_new_label(C);
 	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
 	x64_em_mov_rr(C, X64_SZ64, X64_RDX, X64_RSI);
-	x64_em_mov_ri(C, X64_SZ32, X64_R8, W_MEM_RESERVE | W_MEM_COMMIT);
+	x64_em_mov_ri(C, X64_SZ32, X64_R8, W_MEM_RESERVE | (reserve ? 0 : W_MEM_COMMIT));
 	x64_em_mov_ri(C, X64_SZ32, X64_R9, W_PAGE_READWRITE);
 	wcall(C, "VirtualAlloc");
 	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
 	x64_em_jcc(C, X64_CC_NE, done);
 	x64_em_mov_ri(C, X64_SZ64, X64_RAX, -12);   /* -ENOMEM */
+	x64_place_label(C, done);
+	shim_end(C);
+}
+
+/* One zero-initialized end offset per stack. Main uses the space after
+ * __gyr_ds, each worker the tail of its own block. */
+uint32_t x64_win_ds_table(const struct x64_ctx *C, uint32_t thread)
+{
+	return thread ? x64_align_up(C->tls_size[thread], 8u) : 16u;
+}
+
+void x64_win_ds_grow(struct x64_ctx *C, uint32_t thread, uint32_t k, uint8_t top)
+{
+	const struct ds_stack *s = &C->ir->p->stacks->s[k];
+	int32_t off = (int32_t)(x64_win_ds_table(C, thread) + 8u * k);
+	uint32_t done = x64_new_label(C);
+	x64_em_mov_rr(C, X64_SZ64, X64_RAX, top);
+	if (thread)
+		x64_win_tls_base(C, X64_RCX);
+	else
+		x64_em_lea_sym(C, X64_RCX, C->bss_ds_base_sym, 0);
+	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_RAX, AT(X64_RCX, off));
+	x64_em_jcc(C, X64_CC_BE, done);
+	x64_em_mov_rm(C, X64_SZ64, X64_RDX, AT(X64_RCX, thread ? X64_TB_DS : 0));
+	x64_em_lea(C, X64_RCX, AT(X64_RCX, off));
+	x64_em_mov_ri(C, X64_SZ64, X64_R8, (int64_t)s->base);
+	x64_em_mov_ri(C, X64_SZ64, X64_R9, (int64_t)s->guard_at);
+	x64_em_call_sym(C, x64_need_helper(C, X64H_W_DS_GROW));
+	x64_place_label(C, done);
+}
+
+/* rax = requested top, rcx = &committed, rdx = region, [r8, r9) =
+ * stack offsets. Round up in 64 KiB steps, capped at the guard even
+ * when a bulk extend will overrun it. The original store still faults
+ * at its own source location. The first commit can start mid-page. */
+static void emit_w_ds_grow(struct x64_ctx *C)
+{
+	shim_begin(C, X64H_W_DS_GROW, "__gyr_w_ds_grow");
+	uint32_t fits = x64_new_label(C), first = x64_new_label(C);
+	uint32_t ok = x64_new_label(C), done = x64_new_label(C);
+	x64_em_mov_rr(C, X64_SZ64, X64_RDI, X64_RCX);
+	x64_em_add_imm(C, X64_RSI, X64_RAX, 65535);
+	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ64, X64_RSI, -65536);
+	x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_RSI, X64_R9);
+	x64_em_jcc(C, X64_CC_BE, fits);
+	x64_em_mov_rr(C, X64_SZ64, X64_RSI, X64_R9);
+	x64_place_label(C, fits);
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RDI, 0));
+	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
+	x64_em_jcc(C, X64_CC_E, first);
+	x64_em_mov_rr(C, X64_SZ64, X64_R8, X64_RAX);
+	x64_place_label(C, first);
+	x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_RSI, X64_R8);
+	x64_em_jcc(C, X64_CC_BE, done);
+	/* A compiler-generated allocation must preserve the application's
+	 * last error, even between a failed import and GetLastError. */
+	x64_em_alu_rr(C, X64_ALU_ADD, X64_SZ64, X64_RDX, X64_R8);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 40), X64_RDX);
+	x64_em_mov_rr(C, X64_SZ64, X64_RDX, X64_RSI);
+	x64_em_alu_rr(C, X64_ALU_SUB, X64_SZ64, X64_RDX, X64_R8);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 48), X64_RDX);
+	wcall(C, "GetLastError");
+	x64_em_mov_mr(C, X64_SZ32, AT(X64_RSP, 32), X64_RAX);
+	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_RSP, 40));
+	x64_em_mov_rm(C, X64_SZ64, X64_RDX, AT(X64_RSP, 48));
+	x64_em_mov_ri(C, X64_SZ32, X64_R8, W_MEM_COMMIT);
+	x64_em_mov_ri(C, X64_SZ32, X64_R9, W_PAGE_READWRITE);
+	wcall(C, "VirtualAlloc");
+	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
+	x64_em_jcc(C, X64_CC_NE, ok);
+	x64_em_mov_ri(C, X64_SZ32, X64_RDI, IRT_STACK);
+	x64_em_call_sym(C, x64_need_helper(C, X64H_TRAP));
+	x64_place_label(C, ok);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RDI, 0), X64_RSI);
+	x64_em_mov_rm(C, X64_SZ32, X64_RCX, AT(X64_RSP, 32));
+	wcall(C, "SetLastError");
 	x64_place_label(C, done);
 	shim_end(C);
 }
@@ -943,12 +1018,11 @@ void x64_win_thread_start(struct x64_ctx *C)
  * page; CreateThread's handle into the slot, which std.thread waits on. */
 static void emit_spawn(struct x64_ctx *C)
 {
-	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
 	uint32_t entry = x64_need_helper(C, X64H_THREAD_ENTRY);
 	struct x64_fn *fn = helper_fn(C, X64H_THREAD_SPAWN, "__gyr_thread_spawn");
 	static const uint8_t saved[5] = {X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15};
 	uint32_t found = x64_new_label(C), out = x64_new_label(C), nomem = x64_new_label(C);
-	uint32_t no_ds = x64_new_label(C), fail = x64_new_label(C);
+	uint32_t fail = x64_new_label(C);
 	fn->stack_frame = 8u + 8u + 40u + 64u;
 	x64_em_push(C, X64_RBP);
 	x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
@@ -1005,41 +1079,24 @@ static void emit_spawn(struct x64_ctx *C)
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_R12, SLOT_MAP_LEN), X64_RAX);
 	store_imm(C, X64_SZ64, AT(X64_R12, SLOT_DS), 0);
 	store_imm(C, X64_SZ64, AT(X64_R12, SLOT_DS_LEN), 0);
-	/* Keep the program-wide offsets, but don't charge each worker for
-	 * all of main's stacks. Reserve once and commit just the worker's
-	 * intervals, leaving the page-aligned guards uncommitted. */
-	x64_em_mov_rm(C, X64_SZ64, X64_RDX, AT(X64_RBX, 24));
-	x64_em_test_rr(C, X64_SZ64, X64_RDX, X64_RDX);
-	x64_em_jcc(C, X64_CC_E, no_ds);
-	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
-	x64_em_mov_ri(C, X64_SZ32, X64_R8, W_MEM_RESERVE);
-	x64_em_mov_ri(C, X64_SZ32, X64_R9, W_PAGE_READWRITE);
-	wcall(C, "VirtualAlloc");
-	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
-	x64_em_jcc(C, X64_CC_E, fail);
-	x64_em_mov_rr(C, X64_SZ64, X64_R14, X64_RAX);
-	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RBX, 24));
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_R13, X64_TB_DS), X64_R14);
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_R13, X64_TB_DS_LEN), X64_RAX);
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_R12, SLOT_DS), X64_R14);
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_R12, SLOT_DS_LEN), X64_RAX);
-	for (uint32_t k = 0; ds && k < ds->ns; k++) {
-		if (!ds->s[k].share)
-			continue;
-		uint32_t skip = x64_new_label(C);
-		x64_em_load(C, 1, 0, X64_RAX, AT(X64_RBX, 40 + (int32_t)(k / 8)));
-		x64_em_alu_ri(C, X64_ALU_AND, X64_SZ32, X64_RAX, 1 << (k % 8));
-		x64_em_jcc(C, X64_CC_E, skip);
-		x64_em_add_imm(C, X64_RCX, X64_R14, (int64_t)ds->s[k].base);
-		x64_em_mov_ri(C, X64_SZ64, X64_RDX, (int64_t)ds->s[k].share);
-		x64_em_mov_ri(C, X64_SZ32, X64_R8, W_MEM_COMMIT);
-		x64_em_mov_ri(C, X64_SZ32, X64_R9, W_PAGE_READWRITE);
-		wcall(C, "VirtualAlloc");
+	if (C->ir->nds) {
+		uint32_t no_ds = x64_new_label(C);
+		/* Keep the program-wide offsets. Each worker commits its own
+		 * pages as it grows into the reservation, just like main. */
+		x64_em_mov_rm(C, X64_SZ64, X64_RSI, AT(X64_RBX, 24));
+		x64_em_test_rr(C, X64_SZ64, X64_RSI, X64_RSI);
+		x64_em_jcc(C, X64_CC_E, no_ds);
+		x64_em_call_sym(C, x64_need_helper(C, X64H_W_DS_RESERVE));
 		x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
-		x64_em_jcc(C, X64_CC_E, fail);
-		x64_place_label(C, skip);
+		x64_em_jcc(C, X64_CC_S, fail);
+		x64_em_mov_rr(C, X64_SZ64, X64_R14, X64_RAX);
+		x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RBX, 24));
+		x64_em_mov_mr(C, X64_SZ64, AT(X64_R13, X64_TB_DS), X64_R14);
+		x64_em_mov_mr(C, X64_SZ64, AT(X64_R13, X64_TB_DS_LEN), X64_RAX);
+		x64_em_mov_mr(C, X64_SZ64, AT(X64_R12, SLOT_DS), X64_R14);
+		x64_em_mov_mr(C, X64_SZ64, AT(X64_R12, SLOT_DS_LEN), X64_RAX);
+		x64_place_label(C, no_ds);
 	}
-	x64_place_label(C, no_ds);
 	/* CreateThread(NULL, stack, entry, block, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL) */
 	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
 	x64_em_mov_rm(C, X64_SZ64, X64_RDX, AT(X64_RBX, 0));
@@ -1193,7 +1250,8 @@ void x64_win_helper(struct x64_ctx *C, enum x64_helper h)
 	case X64H_W_WRITE: emit_w_write(C); break;
 	case X64H_W_EXIT:
 	case X64H_W_EXIT_THREAD: emit_w_exit(C, h); break;
-	case X64H_W_MMAP: emit_w_mmap(C); break;
+	case X64H_W_MMAP: case X64H_W_DS_RESERVE: emit_w_mmap(C, h); break;
+	case X64H_W_DS_GROW: emit_w_ds_grow(C); break;
 	case X64H_W_MPROTECT: emit_w_mprotect(C); break;
 	case X64H_W_MUNMAP: emit_w_munmap(C); break;
 	case X64H_W_RESIDENT: emit_w_resident(C); break;

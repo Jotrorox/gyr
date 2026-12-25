@@ -1117,6 +1117,7 @@ void x64_emit_helpers(struct x64_ctx *C)
 					x64_emit_thread_helpers(C, (enum x64_helper)h);
 				break;
 			case X64H_W_WRITE: case X64H_W_EXIT: case X64H_W_EXIT_THREAD: case X64H_W_MMAP:
+			case X64H_W_DS_RESERVE: case X64H_W_DS_GROW:
 			case X64H_W_MPROTECT: case X64H_W_MUNMAP: case X64H_W_RESIDENT: case X64H_W_CLOCK:
 			case X64H_W_FAULT: case X64H_W_CTRL:
 				x64_win_helper(C, (enum x64_helper)h);
@@ -1141,12 +1142,16 @@ void x64_emit_helpers(struct x64_ctx *C)
 static void emit_mmap_rsi(struct x64_ctx *C, int noreserve)
 {
 	uint32_t ok = x64_new_label(C);
-	x64_em_mov_ri(C, X64_SZ32, X64_RDI, 0);
-	x64_em_mov_ri(C, X64_SZ32, X64_RDX, LINUX_PROT_RW);
-	x64_em_mov_ri(C, X64_SZ32, X64_R10, LINUX_MAP_PRIV_ANON | (noreserve ? LINUX_MAP_NORESERVE : 0u));
-	x64_em_mov_ri(C, X64_SZ64, X64_R8, -1);
-	x64_em_mov_ri(C, X64_SZ32, X64_R9, 0);
-	x64_em_syscall(C, X64_SYS_MMAP);
+	if (noreserve && x64_win(C)) {
+		x64_em_call_sym(C, x64_need_helper(C, X64H_W_DS_RESERVE));
+	} else {
+		x64_em_mov_ri(C, X64_SZ32, X64_RDI, 0);
+		x64_em_mov_ri(C, X64_SZ32, X64_RDX, LINUX_PROT_RW);
+		x64_em_mov_ri(C, X64_SZ32, X64_R10, LINUX_MAP_PRIV_ANON | (noreserve ? LINUX_MAP_NORESERVE : 0u));
+		x64_em_mov_ri(C, X64_SZ64, X64_R8, -1);
+		x64_em_mov_ri(C, X64_SZ32, X64_R9, 0);
+		x64_em_syscall(C, X64_SYS_MMAP);
+	}
 	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
 	x64_em_jcc(C, X64_CC_NS, ok);
 	x64_em_mov_ri(C, X64_SZ32, X64_RDI, IRT_STACK);
@@ -1170,6 +1175,8 @@ static void emit_ds_map(struct x64_ctx *C)
 	x64_em_store_sym(C, X64_SZ64, C->bss_ds_base_sym, 0, X64_RAX);
 	x64_em_mov_ri(C, X64_SZ64, X64_RAX, (int64_t)len);
 	x64_em_store_sym(C, X64_SZ64, C->bss_ds_base_sym, 8, X64_RAX);
+	if (x64_win(C))
+		return;   /* the guards stay reserved throughout */
 	for (uint32_t k = 0; ds && ds->guard && k < ds->ns; k++) {
 		x64_em_load_sym(C, X64_SZ64, X64_RDI, C->bss_ds_base_sym, 0);
 		x64_em_add_imm(C, X64_RDI, X64_RDI, (int64_t)ds->s[k].guard_at);

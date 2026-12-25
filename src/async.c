@@ -22,6 +22,7 @@
 #include "ast.h"
 #include "cores.h"
 #include "diag.h"
+#include "host.h"
 #include "intern.h"
 #include "manifest.h"
 
@@ -2684,6 +2685,13 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 		uint32_t nt = e_op(E, IR_ADD, C->usize, R(off), IMM(T->isize), sp);
 		uint32_t ga = e_global(E, ir->ds_top[k], sp);
 		uint32_t nv = e_cast(E, R(nt), u16, sp);
+		if (ir->p->host_mf && ir->p->host_mf->os == HOST_OS_WINDOWS) {
+			struct ir_insn grow = mk(IR_INTRINSIC, sp);
+			grow.aux = IRI_DS_GROW;
+			grow.a = (struct ir_opnd[]){IMM(k), R(nv)};
+			grow.n = 2;
+			put(E, &grow);
+		}
 		e_store(E, ga, R(nv), sp);
 		e_br(E, found, sp);
 		E->cur = found;

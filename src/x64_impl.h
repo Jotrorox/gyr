@@ -234,6 +234,8 @@ enum x64_helper {
 	X64H_W_EXIT,
 	X64H_W_EXIT_THREAD,
 	X64H_W_MMAP,
+	X64H_W_DS_RESERVE,
+	X64H_W_DS_GROW,
 	X64H_W_MPROTECT,
 	X64H_W_MUNMAP,
 	X64H_W_RESIDENT,
@@ -460,7 +462,7 @@ struct x64_ctx {
 	uint32_t extra_bss_len;
 	uint32_t extra_bss_base;
 
-	uint32_t bss_ds_base_sym;     /* [0] the data stacks' base, [8] their size */
+	uint32_t bss_ds_base_sym;     /* base, size, then Windows' committed ends */
 	uint32_t bss_test_case_sym;
 	uint32_t bss_test_verdict_sym;
 	uint32_t args_sym;            /* hal.host.ARGS (docs/host.md §10.1) */
@@ -679,6 +681,8 @@ void x64_export_depths(struct x64_ctx *C);    /* a library's exports' stacks (x6
 void x64_win_thunks(struct x64_ctx *C);
 /* x64_em_syscall on Windows: a call of the primitive standing for system call nr */
 void x64_win_os_call(struct x64_ctx *C, uint32_t nr);
+uint32_t x64_win_ds_table(const struct x64_ctx *C, uint32_t thread);
+void x64_win_ds_grow(struct x64_ctx *C, uint32_t thread, uint32_t k, uint8_t top);
 void x64_win_helper(struct x64_ctx *C, enum x64_helper h);
 /* _start's steps (x64_rt.c calls them where Linux has its own) */
 void x64_win_start_entry(struct x64_ctx *C);

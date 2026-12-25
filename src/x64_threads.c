@@ -83,17 +83,13 @@ void x64_thread_descs(struct x64_ctx *C)
 		uint64_t w[5] = {0, x64_align_up64(C->tls_size[k], page), init,
 				 C->ir->tds_region[k] && ds ? x64_align_up64(ds->region ? ds->region : 1u, page) : 0,
 				 k};
+		/* Each Windows worker tracks its own committed ends after its
+		 * statics. VirtualAlloc zeroes them, outside the template. */
+		if (x64_win(C) && w[3])
+			w[1] = x64_align_up64(x64_win_ds_table(C, k) + 8u * C->ir->nds, page);
 		for (int i = 0; i < 5; i++)
 			for (int b = 0; b < 8; b++)
 				d[i * 8 + b] = (uint8_t)(w[i] >> (8 * b));
-		/* The region layout is shared with main, but a worker needs
-		 * storage only for stacks whose tops its program references.
-		 * Windows uses the descriptor's last word as a commit mask. */
-		_Static_assert(IR_MAX_DS <= 64, "thread data stacks must fit the descriptor mask");
-		if (x64_win(C))
-			for (uint32_t j = 0; j < IR_MAX_DS; j++)
-				if (C->ir->tds_top[k][j])
-					d[40 + j / 8] |= (uint8_t)(1u << (j % 8));
 		if (init)
 			memcpy(d + 48, C->tls_tmpl[k], init);
 		C->tdesc_sym[k] = x64_add_rodata(C, d, 48u + init, 8u);

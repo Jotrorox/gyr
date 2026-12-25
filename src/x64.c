@@ -1989,7 +1989,7 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 	if (C.nthreads)
 		x64_thread_descs(&C);
 	if (ir->nds > 0)
-		C.bss_ds_base_sym = x64_add_bss(&C, 16u, 8u);
+		C.bss_ds_base_sym = x64_add_bss(&C, 16u + (x64_win(&C) ? 8u * ir->nds : 0u), 8u);
 	if (flags & HOST_OPT_TEST) {
 		C.bss_test_case_sym = x64_add_bss(&C, 8u, 8u);
 		C.bss_test_verdict_sym = x64_add_bss(&C, 8u, 8u);

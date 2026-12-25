@@ -2285,6 +2285,14 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			return d && d->kind == TY_INT && d->bits == 64 && (d->flags & INT_SIGNED) ? 0
 				: v->bad ? -1 : fail(v, "%s gives i64", ir_intrinsic_name(in->aux));
 		}
+		case IRI_DS_GROW:
+			if (in->n != 2 || in->dst != IR_NONE || in->a[0].kind != IRO_IMM ||
+			    (uint64_t)in->a[0].imm >= ir->nds)
+				return fail(v, "ds_grow takes a stack number and a new top and gives nothing");
+			if (in->a[1].kind == IRO_REG && (!(t = otype(v, 1)) || t->kind != TY_INT ||
+			    t->bits != 64 || (t->flags & INT_SIGNED)))
+				return v->bad ? -1 : fail(v, "ds_grow takes a usize top");
+			return 0;
 		case IRI_ROOT_CHECK:   /* --check-roots on a host (docs/host.md §13.3) */
 			if (!in->name || in->n < 2 || in->n % 2 || in->dst != IR_NONE ||
 			    in->a[1].kind != IRO_IMM)

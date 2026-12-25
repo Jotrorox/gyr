@@ -63,7 +63,7 @@ Run `gyr host list` to print all installed host manifests.
 
 Both Linux hosts use SDL 3.2+ for desktop windows and audio. Install `libSDL3.so.0` for these applications and a Vulkan loader and driver for GPU rendering. See [desktop backends](desktop.md) for Wayland and X11 setup.
 
-On Windows, each worker reserves the program's data stack layout and commits memory only for the stacks that its entry point and callees use. Unused stacks and the guard pages stay reserved. The main thread still commits the full data stack budget at startup.
+On Windows, main and each worker reserve the program's data stack layout. As arrays and async task pools grow, the runtime commits pages up to the next 64 KiB boundary or the end of the stack, whichever comes first. Each thread reuses those pages until it exits. Unused stacks and guard pages stay reserved.
 
 On both Linux targets, dynamically linked executables start and join `#[thread]` workers with `pthread_create` and `pthread_join`. The loader manages the thread pointer and reserves a thread-local word for Gyr. Workers keep their guarded Gyr stacks and can call libraries that use their own thread-local storage. Static executables use Linux `clone3` or `clone` directly.
 

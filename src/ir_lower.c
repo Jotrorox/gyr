@@ -3247,6 +3247,18 @@ static void ds_reset(struct lower *L, uint32_t from, span sp)
 			}
 }
 
+/* Windows reservations need explicit commitment before the first write.
+ * Cover the entire allocation, including bulk copies. A scope exit only
+ * resets the top and keeps the pages available for reuse. */
+static void ds_grow(struct lower *L, int k, uint32_t top, struct val end, span sp)
+{
+	if (L->p->host_mf && L->p->host_mf->os == HOST_OS_WINDOWS) {
+		struct ir_opnd o[2] = {OI(k), opnd(end)};
+		intrinsic(L, IRI_DS_GROW, NULL, NULL, o, 2, IR_NONE, sp);
+	}
+	store(L, top, end, sp);
+}
+
 /* A new growing array on stack k: its mark, its header aligned, the top
  * past the header (stored before the header is written, so the write
  * hook sees it below the top), length 0. Returns the header's address. */
@@ -3273,7 +3285,7 @@ static uint32_t ds_alloc(struct lower *L, int k, struct type *view, span sp)
 		check(L, IR_CHECK_LE, IRT_STACK, NULL, nt, &lim, sp);
 	}
 	struct val nt16 = rty(L, nt.reg) == u16 ? nt : vreg(op1(L, IR_CAST, u16, nt, sp), u16);
-	store(L, top, nt16, sp);
+	ds_grow(L, k, top, nt16, sp);
 	uint32_t r = global(L, ds_region(L, sp), sp);
 	uint32_t at = elem_addr(L, r, m, sp);
 	uint32_t h = op1(L, IR_CAST, ref_to(L, view, IRS_RAM, 1), vreg(at, NULL), sp);
@@ -3367,7 +3379,7 @@ static uint32_t ds_push_slot(struct lower *L, uint32_t h, int k, uint32_t max, s
 		check(L, IR_CHECK_LE, IRT_STACK, NULL, o2, &lim, sp);
 	}
 	struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
-	store(L, global(L, ds_top(L, k, sp), sp), o16, sp);
+	ds_grow(L, k, global(L, ds_top(L, k, sp), sp), o16, sp);
 	return a;
 }
 
@@ -3612,7 +3624,7 @@ static void ds_extend(struct lower *L, uint32_t h, int k, uint32_t max, struct n
 	struct val o = vreg(op2(L, IR_SUB, t_usize, ai, bi, sp), t_usize);
 	struct val o2 = vreg(op2(L, IR_ADD, t_usize, o, bytes, sp), t_usize);
 	struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
-	store(L, global(L, ds_top(L, k, sp), sp), o16, sp);
+	ds_grow(L, k, global(L, ds_top(L, k, sp), sp), o16, sp);
 	uint32_t src = elem_addr(L, s, vimm(0, t_usize), sp);
 	struct val si = vreg(op1(L, IR_CAST, t_usize, vreg(src, NULL), sp), t_usize);
 	copy_up(L, ai, si, bytes, rsp(rty(L, s)), sp);
@@ -3658,7 +3670,7 @@ static void ds_init(struct lower *L, uint32_t h, int k, uint32_t max, struct nod
 			check(L, IR_CHECK_LE, IRT_STACK, NULL, o2, &lim, sp);
 		}
 		struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
-		store(L, global(L, ds_top(L, k, sp), sp), o16, sp);
+		ds_grow(L, k, global(L, ds_top(L, k, sp), sp), o16, sp);
 		uint32_t dst = op1(L, IR_CAST, ref_to(L, bt, IRS_RAM, 1), vreg(a, NULL), sp);
 		uint32_t src = op1(L, IR_CAST, ref_to(L, bt, IRS_FLASH, 0),
 				   vreg(global(L, str, sp), NULL), sp);
@@ -3809,7 +3821,7 @@ static void seq_push_k(struct lower *L, uint32_t h, struct type *ev, int stack, 
 		check(L, IR_CHECK_LE, IRT_STACK, NULL, o2, &lim, sp);
 	}
 	struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
-	store(L, global(L, ds_top(L, stack, sp), sp), o16, sp);
+	ds_grow(L, stack, global(L, ds_top(L, stack, sp), sp), o16, sp);
 	uint32_t e = op1(L, IR_CAST, ref_to(L, ev, IRS_RAM, 1), vreg(a, NULL), sp);
 	seq_write(L, e, ev, k, arg, src, sp);
 	set_len(L, h, vreg(op2(L, IR_ADD, t_usize, n, vimm(sz, t_usize), sp), t_usize), sp);

@@ -30,7 +30,8 @@ static int is_ds_region(const struct ir_program *ir, const struct ir_static *g)
 static int pure_intrinsic(const struct ir_insn *in)
 {
 	switch (in->aux) {
-	case IRI_ROOT_CHECK: case IRI_SIMD: case IRI_FITS: case IRI_UNIT: case IRI_CPU: case IRI_FSQRT:
+	case IRI_DS_GROW: case IRI_ROOT_CHECK: case IRI_SIMD: case IRI_FITS:
+	case IRI_UNIT: case IRI_CPU: case IRI_FSQRT:
 	case IRI_AES_ENC: case IRI_AES_DEC: case IRI_AES_FEEDBACK:
 	case IRI_CRC32C64:
 		return 1;

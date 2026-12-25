@@ -1810,6 +1810,11 @@ static void gen_intrinsic(struct x64_cg *g, const struct ir_insn *in)
 		x64_em_call_sym(C, x64_need_helper(C, X64H_CPU));
 		store_gpr(g, &d, 0, X64_RAX);
 		return;
+	case IRI_DS_GROW: {
+		struct val top = val_of(g, &in->a[1], t_uint_bits(64));
+		x64_win_ds_grow(C, g->f->thread, (uint32_t)in->a[0].imm, load_gpr(g, &top, 0, X64_SCR0));
+		return;
+	}
 	case IRI_ROOT_CHECK:
 		if (C->check_roots)
 			gen_root_check(g, in);

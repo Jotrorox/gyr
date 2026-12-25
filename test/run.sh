@@ -795,10 +795,9 @@ alone="hw:selftest uring cache"
 if [ "$(uname -s)" = Darwin ]; then
 	alone="$alone hw:pico"
 fi
-# Windows charges main's data stacks up front. Avoid overlapping
-# the editor, the Wasm workers and the large Lua arenas.
+# Keep the large Wasm and Lua arenas from competing on Windows.
 if [ -n "$win" ]; then
-	alone="$alone gui gyr_test:wasm gyr_test:lua lua"
+	alone="$alone gyr_test:wasm gyr_test:lua lua"
 fi
 for f in $alone; do
 	awk -v f="$f" '$2 == f { print $1 }' "$q/names"

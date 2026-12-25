@@ -1,0 +1,8 @@
+// gyr: ir --verify --host windows-x86_64
+// Each header, initializer and push needs committed space before its
+// first store. Returning the array's mark needs no new commitment.
+fn main() -> u8 {
+    var xs: [u8; >..] = b"abc"
+    xs.push(4)
+    xs[3]
+}

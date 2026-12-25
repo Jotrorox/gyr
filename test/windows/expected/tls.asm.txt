@@ -1,6 +1,6 @@
-0000000140002be0 <__gyr_thread_exit>:
-140002be0:	48 83 ec 08                   	sub rsp, 0x8
-140002be4:	48 8b 0d 15 54 00 00          	mov rcx, [rip + 0x5415]
-140002beb:	65 48 8b 09                   	mov rcx, gs:[rcx]
-140002bef:	48 85 c9                      	test rcx, rcx
-140002bf2:	74 31                         	je 0x140002c25
+0000000140002ba2 <__gyr_thread_exit>:
+140002ba2:	48 83 ec 08                   	sub rsp, 0x8
+140002ba6:	48 8b 0d 53 54 00 00          	mov rcx, [rip + 0x5453]
+140002bad:	65 48 8b 09                   	mov rcx, gs:[rcx]
+140002bb1:	48 85 c9                      	test rcx, rcx
+140002bb4:	74 31                         	je 0x140002be7

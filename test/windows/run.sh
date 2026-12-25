@@ -120,14 +120,18 @@ golden probe.asm.txt "$tmp/asm"
 	awk '/<__gyr_thread_exit>:/ { on = 1 } on && n++ < 6' >"$tmp/tls"
 golden tls.asm.txt "$tmp/tls"
 
-# A worker reserves the same layout as main, committing only its stacks.
+# Main and workers commit pages as they grow. Neither a push nor a bulk
+# copy may commit the guard at the end of a reservation.
 case $(uname -s) in
 MINGW*|MSYS*|CYGWIN*)
 	ran=$((ran + 1))
 	if ! bounded 90 "$gyr" run --host "$h" --until 30s "$here/worker_stacks.gyr"; then
-		echo "FAIL Windows worker data stack commitment"
+		echo "FAIL Windows data stack commitment"
 		fail=$((fail + 1))
-	fi ;;
+	fi
+	for c in over extend; do
+		run "$c.run.txt" "$root/test/host/reserve/over" "$gyr" run --host "$h" --until 20s "$c.gyr"
+	done ;;
 esac
 
 # 3. a Gyr DLL (docs/windows.md §3.4): its summary, header and read-back

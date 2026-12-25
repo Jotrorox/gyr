@@ -2,9 +2,9 @@ host linux-aarch64 (AArch64, Linux, abi Aapcs64, image Elf64)
   link: static, dynamic
   boundary: Syscall
   loader: /lib/ld-linux-aarch64.so.1
-  libs (10): c=libc.so.6, m=libm.so.6, dl=libdl.so.2, pthread=libpthread.so.0, rt=librt.so.1, z=libz.so.1, vulkan=libvulkan.so.1, SDL3=libSDL3.so.0, secret=libsecret-1.so.0, glib=libglib-2.0.so.0
+  libs (13): c=libc.so.6, m=libm.so.6, dl=libdl.so.2, pthread=libpthread.so.0, rt=librt.so.1, z=libz.so.1, vulkan=libvulkan.so.1, SDL3=libSDL3.so.0, xcb=libxcb.so.1, wayland=libwayland-client.so.0, secret=libsecret-1.so.0, dbus=libdbus-1.so.3, glib=libglib-2.0.so.0
   gpu (1): spirv (gpu.vulkan: vulkan)
-  module libs (2): os.keychain (secret glib), win.sdl (SDL3)
+  module libs (4): os.keychain (secret glib), win.atspi (dbus), win.sdl (SDL3), win.drag (xcb wayland dl SDL3)
   memory: page 4096 B, va_bits 39, data_stack 256 MiB
   regs: tls tpidr_el0
   wake: io_uring, epoll

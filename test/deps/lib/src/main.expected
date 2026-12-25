@@ -1,3 +1,4 @@
-deps     1 package
+deps     2 packages
 gfx      lib gfx
+img      path ../img (from gfx)
 --- exit 0

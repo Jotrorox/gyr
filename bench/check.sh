@@ -54,7 +54,12 @@ all_std() {
 		std/hal/gpio/edge|std/hal/pcint|std/drivers/ws2812/src) [ "$part" != nrf52840 ] || continue ;;
 		std/hal/arch/riscv/esp_*) [ "$part" = esp32c3 ] || continue ;;
 		std/hal/lp) [ "$part" = esp32c6 ] || continue ;;
-		std/hal/i2c|std/hal/usbjtag) case $part in esp32*) ;; *) continue ;; esac ;;
+		# The synthetic RV32 parts have no I2C controller. The
+		# ATtiny85 uses USI, without the interrupt adapter.
+		std/hal/i2c) case $part in attiny85|esp32*|nrf52840|rp2040|rp2350) ;; *) continue ;; esac ;;
+		std/hal/i2c/irq) case $part in esp32*|nrf52840|rp2040|rp2350) ;; *) continue ;; esac ;;
+		std/hal/i2c/deadline) case $part in nrf52840|rp2040|rp2350) ;; *) continue ;; esac ;;
+		std/hal/usbjtag) case $part in esp32*) ;; *) continue ;; esac ;;
 		std/hal/netdev*) [ -f "std/hal/devices/$part/simnet.gyr" ] || continue ;;
 		std/hal/engines/cpu|std/hal/engines/cpu/*)
 			grep -q CPU_TIMER_HZ "std/hal/devices/$part"/*.gyr || continue ;;

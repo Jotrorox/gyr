@@ -1061,7 +1061,7 @@ lines:
   0x40010c full.gyr:28:8
   0x400120 wake.gyr:137:24 prologue_end
   0x400128 wake.gyr:137:11
-  0x40012c linux.gyr:26:27
+  0x40012c linux.gyr:27:27
   0x400134 wake.gyr:138:9
   0x400140 full.gyr:30:5
   0x40015c clock.host.gyr:32:8
@@ -1110,7 +1110,7 @@ lines:
   0x40032c start.host.gyr:40:8
   0x400330 start.host.gyr:46:13
   0x400340 wake.gyr:161:45
-  0x400348 linux.gyr:42:43
+  0x400348 linux.gyr:56:43
   0x40034c uring.gyr:233:8
   0x400368 uring.gyr:236:8
   0x400370 uring.gyr:238:32

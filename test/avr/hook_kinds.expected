@@ -4,7 +4,7 @@
    4:	fd cf       	rjmp	.-6      	;  0x0
    6:	fc cf       	rjmp	.-8      	;  0x0
    8:	fb cf       	rjmp	.-10     	;  0x0
-   a:	80 c0       	rjmp	.+256    	;  0x10c
+   a:	7e c0       	rjmp	.+252    	;  0x108
 
 0000000c <__init>:
 ; loop 0x001a..0x0020: 7 trips
@@ -22,8 +22,8 @@
 
 00000022 <main>:
 ; frame 3: 0 pushed, 3 locals (0 spilled), 0 return address
-; loop 0x00fe..0x0106 (bb13): trips unknown
-; loop 0x00fe..0x010c (bb13): trips unknown
+; loop 0x00fa..0x0102 (bb13): trips unknown
+; loop 0x00fa..0x0108 (bb13): trips unknown
 ; bb0
   22:	a9 b7       	in	r26, 0x39	; 57
   24:	a2 60       	ori	r26, 0x02	; 2
@@ -131,63 +131,62 @@
   da:	fc 01       	movw	r30, r24
   dc:	a3 e0       	ldi	r26, 0x03	; 3
   de:	a0 83       	st	Z, r26
-  e0:	60 91 65 00 	lds	r22, 0x0065	;  0x800065
+  e0:	c8 01       	movw	r24, r16
+  e2:	1e d0       	rcall	.+60     	;  0x120
   e4:	c8 01       	movw	r24, r16
-  e6:	1e d0       	rcall	.+60     	;  0x124
-  e8:	c8 01       	movw	r24, r16
-  ea:	69 e0       	ldi	r22, 0x09	; 9
-  ec:	1b d0       	rcall	.+54     	;  0x124
-  ee:	80 91 65 00 	lds	r24, 0x0065	;  0x800065
-  f2:	f8 01       	movw	r30, r16
-  f4:	32 96       	adiw	r30, 0x02	; 2
-  f6:	90 81       	ld	r25, Z
-  f8:	89 0f       	add	r24, r25
-  fa:	80 93 65 00 	sts	0x0065, r24	;  0x800065
+  e6:	69 e0       	ldi	r22, 0x09	; 9
+  e8:	1b d0       	rcall	.+54     	;  0x120
+  ea:	80 91 65 00 	lds	r24, 0x0065	;  0x800065
+  ee:	f8 01       	movw	r30, r16
+  f0:	32 96       	adiw	r30, 0x02	; 2
+  f2:	90 81       	ld	r25, Z
+  f4:	89 0f       	add	r24, r25
+  f6:	80 93 65 00 	sts	0x0065, r24	;  0x800065
 ; bb13
-  fe:	60 91 66 00 	lds	r22, 0x0066	;  0x800066
- 102:	64 30       	cpi	r22, 0x04	; 4
- 104:	e0 f3       	brcs	.-8      	;  0xfe
+  fa:	60 91 66 00 	lds	r22, 0x0066	;  0x800066
+  fe:	64 30       	cpi	r22, 0x04	; 4
+ 100:	e0 f3       	brcs	.-8      	;  0xfa
 ; bb14
- 106:	10 92 65 00 	sts	0x0065, r1	;  0x800065
- 10a:	f9 cf       	rjmp	.-14     	;  0xfe
+ 102:	10 92 65 00 	sts	0x0065, r1	;  0x800065
+ 106:	f9 cf       	rjmp	.-14     	;  0xfa
 
-0000010c <tick>:
+00000108 <tick>:
 ; frame 4: 2 pushed, 0 locals (0 spilled), 2 return address
+ 108:	af 93       	push	r26
+ 10a:	af b7       	in	r26, 0x3f	; 63
  10c:	af 93       	push	r26
- 10e:	af b7       	in	r26, 0x3f	; 63
- 110:	af 93       	push	r26
 ; bb0
- 112:	a0 91 66 00 	lds	r26, 0x0066	;  0x800066
- 116:	af 5f       	subi	r26, 0xFF	; 255
- 118:	a0 93 66 00 	sts	0x0066, r26	;  0x800066
+ 10e:	a0 91 66 00 	lds	r26, 0x0066	;  0x800066
+ 112:	af 5f       	subi	r26, 0xFF	; 255
+ 114:	a0 93 66 00 	sts	0x0066, r26	;  0x800066
+ 118:	af 91       	pop	r26
+ 11a:	af bf       	out	0x3f, r26	; 63
  11c:	af 91       	pop	r26
- 11e:	af bf       	out	0x3f, r26	; 63
- 120:	af 91       	pop	r26
- 122:	18 95       	reti
+ 11e:	18 95       	reti
 
-00000124 <poke>:
+00000120 <poke>:
 ; frame 2: 0 pushed, 0 locals (0 spilled), 2 return address
 ; bb0
- 124:	ac 01       	movw	r20, r24
- 126:	4f 5f       	subi	r20, 0xFF	; 255
- 128:	5f 4f       	sbci	r21, 0xFF	; 255
- 12a:	fa 01       	movw	r30, r20
- 12c:	60 83       	st	Z, r22
- 12e:	ac 01       	movw	r20, r24
- 130:	4e 5f       	subi	r20, 0xFE	; 254
- 132:	5f 4f       	sbci	r21, 0xFF	; 255
- 134:	fc 01       	movw	r30, r24
- 136:	70 81       	ld	r23, Z
- 138:	76 0f       	add	r23, r22
- 13a:	fa 01       	movw	r30, r20
- 13c:	70 83       	st	Z, r23
- 13e:	08 95       	ret
+ 120:	ac 01       	movw	r20, r24
+ 122:	4f 5f       	subi	r20, 0xFF	; 255
+ 124:	5f 4f       	sbci	r21, 0xFF	; 255
+ 126:	fa 01       	movw	r30, r20
+ 128:	60 83       	st	Z, r22
+ 12a:	ac 01       	movw	r20, r24
+ 12c:	4e 5f       	subi	r20, 0xFE	; 254
+ 12e:	5f 4f       	sbci	r21, 0xFF	; 255
+ 130:	fc 01       	movw	r30, r24
+ 132:	70 81       	ld	r23, Z
+ 134:	76 0f       	add	r23, r22
+ 136:	fa 01       	movw	r30, r20
+ 138:	70 83       	st	Z, r23
+ 13a:	08 95       	ret
 
 # the write hook's side table (docs/targets.md)
 version 1
-region 0x0022 0x010c 0x0067 0x025b below the stack of main
-region 0x010c 0x0124 0x0067 0x0255 below the stack of tick
-region 0x0124 0x0140 0x0067 0x0259 below the stack of poke
+region 0x0022 0x0108 0x0067 0x025b below the stack of main
+region 0x0108 0x0120 0x0067 0x0255 below the stack of tick
+region 0x0120 0x013c 0x0067 0x0259 below the stack of poke
 tail 0x00a0 0x00ae 0x0060 1 0x0061 1 0x0065 stack[len..4] after set_len
-region 0x00f8 0x010c 0x025d 0x0260 buf of main after its last use
+region 0x00f4 0x0108 0x025d 0x0260 buf of main after its last use
 --- exit 0

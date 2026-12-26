@@ -235,14 +235,17 @@ struct a64_sym {
 
 /* Instruction fixup kinds inside an emitted function. */
 enum a64_fixup_kind {
-	A64FX_B26_LABEL    = 0,
+	A64FX_B26_LABEL     = 0,
 	A64FX_BCOND19_LABEL = 1,
-	A64FX_CBZ19_LABEL  = 2,
-	A64FX_CBNZ19_LABEL = 3,
-	A64FX_B26_SYM      = 4,
-	A64FX_BL26_SYM     = 5,
-	A64FX_ADRP_ADD     = 6,
-	A64FX_ADRP_LDR_GOT = 7,
+	A64FX_CBZ19_LABEL   = 2,
+	A64FX_CBNZ19_LABEL  = 3,
+	A64FX_TBZ14_LABEL   = 4,
+	A64FX_TBNZ14_LABEL  = 5,
+	A64FX_B26_SYM       = 6,
+	A64FX_BL26_SYM      = 7,
+	A64FX_ADRP_ADD      = 8,
+	A64FX_ADRP_LDR_GOT  = 9,
+	A64FX_ADRP_MEM      = 10,
 };
 
 struct a64_fixup {
@@ -416,9 +419,11 @@ struct a64_ctx {
  * the array's register, the index's (or -1) and the offset beside it. */
 struct a64_comb {
 	uint8_t skip, root, n, be;
+	uint8_t is_store; /* root: combined byte stores of val (else combined load) */
 	uint8_t adist;   /* a load or store at [p, #k] (p + idx × es first), its address instructions skipped */
 	uint8_t addr;    /* adist of an address instruction: p + idx × es + k into its register */
 	uint32_t p;
+	uint32_t val;    /* combined store's value register */
 	int32_t idx;
 	uint32_t es;
 	int64_t k;
@@ -530,10 +535,14 @@ void a64_emit_b_lbl(struct a64_ctx *C, struct a64_fn *fn, uint32_t lbl);
 void a64_emit_bcond_lbl(struct a64_ctx *C, struct a64_fn *fn, int cond, uint32_t lbl);
 void a64_emit_cbz_lbl(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t lbl);
 void a64_emit_cbnz_lbl(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t lbl);
+void a64_emit_tbz_lbl(struct a64_ctx *C, struct a64_fn *fn, int rt, unsigned bit, uint32_t lbl);
+void a64_emit_tbnz_lbl(struct a64_ctx *C, struct a64_fn *fn, int rt, unsigned bit, uint32_t lbl);
 void a64_emit_bl_sym(struct a64_ctx *C, struct a64_fn *fn, uint32_t sym);
 void a64_emit_b_sym(struct a64_ctx *C, struct a64_fn *fn, uint32_t sym);
 void a64_emit_adrp_add(struct a64_ctx *C, struct a64_fn *fn, int rd, uint32_t sym, int64_t addend);
 void a64_emit_adrp_ldr_got(struct a64_ctx *C, struct a64_fn *fn, int rd, uint32_t got_sym);
+void a64_emit_adrp_mem(struct a64_ctx *C, struct a64_fn *fn, int rbase, uint32_t mem_insn,
+		       uint32_t scale, uint32_t sym, int64_t addend);
 
 /* Materialize any 64-bit / 32-bit immediate into rd (never uses x18). */
 void a64_emit_mov_imm(struct a64_ctx *C, struct a64_fn *fn, int sf, int rd, uint64_t val);

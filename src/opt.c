@@ -3633,6 +3633,7 @@ int pass_checks(struct ir_program *ir)
 {
 	uint32_t total = 0, removed = 0;
 	ir->nchecks = 0;
+	opt_mark_nolenw(ir);
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
 		if (!(f->flags & IRF_LOWERED))

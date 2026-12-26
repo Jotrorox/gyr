@@ -403,6 +403,10 @@ void x64_em_alu_ri(struct x64_ctx *C, enum x64_alu op, uint8_t sz, uint8_t dst, 
 {
 	if (sz < X64_SZ32)
 		sz = X64_SZ32;
+	if (op == X64_ALU_CMP && imm == 0) {
+		x64_em_test_rr(C, sz, dst, dst);
+		return;
+	}
 	if (sz == X64_SZ64 && !fits_i32(imm)) {
 		x64_em_mov_ri(C, X64_SZ64, X64_SCR4, imm);
 		x64_em_alu_rr(C, op, sz, dst, X64_SCR4);
@@ -957,7 +961,7 @@ static void debug_locs(struct x64_cg *g)
 	static const uint8_t dw[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
 	const struct ir_func *f = g->f;
 	struct x64_fn *fn = g->fn;
-	fn->fb_off = g->frame;
+	fn->fb_off = g->frame + g->saved_bytes;
 	fn->dbg_regs = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *fn->dbg_regs);
 	memset(fn->dbg_regs, 0, (f->nregs + 1) * sizeof *fn->dbg_regs);
 	for (uint32_t r = 0; r < f->nregs; r++) {
@@ -1655,6 +1659,32 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 			     in->op == IR_INTRINSIC))
 				g.foreign[in->dst] = 1;
 		}
+	/* Values of 1 or 2 bytes read only by stores of their size: their upper
+	 * bits are never observed (ported from a64.c). */
+	g.stored_only = arena_alloc(C->a, f->nregs + 1u);
+	memset(g.stored_only, 0, f->nregs + 1u);
+	for (uint32_t r = 0; r < f->nregs; r++) {
+		const struct type *t = f->regs[r].ty;
+		g.stored_only[r] = (uint8_t)(g.uses[r] && t && t->kind == TY_INT && !x64_is_endian_be(t) &&
+					     x64_reg_class(t) == X64C_GPR && x64_scalar_size(t) <= 2u &&
+					     !C->check_roots && r >= f->nparams);
+	}
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->op == IR_STORE && in->space != IRS_IO && in->a[1].kind == IRO_REG &&
+			    in->a[1].reg < f->nregs) {
+				if (in->a[0].kind == IRO_REG && in->a[0].reg < f->nregs)
+					g.stored_only[in->a[0].reg] = 0;
+				continue;
+			}
+			for (uint32_t k = 0; k < in->n; k++)
+				if (in->a[k].kind == IRO_REG && in->a[k].reg < f->nregs)
+					g.stored_only[in->a[k].reg] = 0;
+			if (in->sret != IR_NONE && in->sret < f->nregs)
+				g.stored_only[in->sret] = 0;
+		}
+	x64_bounds(&g);
 
 	/* the outgoing arguments and the call temporaries over every call */
 	uint32_t max_out = 0, max_ct = 0;
@@ -1726,23 +1756,28 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 
 	uint8_t sgpr[8];
 	int nsgpr = 0;
+	g.fp = X64_KEEPS_FP(C);
 	static const uint8_t callee[] = {X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15, X64_RBP};
 	for (size_t k = 0; k < sizeof callee; k++)
-		if (g.ra.saved_gprs & X64_BIT(callee[k]))
+		if ((g.ra.saved_gprs & X64_BIT(callee[k])) && !(callee[k] == X64_RBP && g.fp))
 			sgpr[nsgpr++] = callee[k];
-	g.save_gpr_off = x64_align_up(off, 8u);
-	off = g.save_gpr_off + (uint32_t)nsgpr * 8u;
-	g.fp = X64_KEEPS_FP(C);
+	g.saved_bytes = (uint32_t)nsgpr * 8u;
 	if (g.fp) {
-		g.frame = x64_align_up(off, 16u);
-		g.has_frame = g.frame > 0 || g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
+		g.has_frame = off > 0 || nsgpr > 0 || g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
+		uint32_t total_below = x64_align_up(off + g.saved_bytes, 16u);
+		g.frame = g.has_frame ? total_below - g.saved_bytes : 0u;
 	} else {
-		/* no rbp pushed: the frame is 8 more than a multiple of 16, so
-		 * that rsp is 16-byte aligned below it (and at every call) */
-		g.has_frame = off > 0 || g.ra.has_call;
-		g.frame = g.has_frame ? x64_align_up(off + 8u, 16u) - 8u : 0u;
+		/* No rbp pushed: rsp + 8 + saved_bytes + frame must be 16-byte aligned
+		 * when off > 0 or there is a call; leaf with off == 0 needs only push/pop. */
+		g.has_frame = off > 0 || nsgpr > 0 || g.ra.has_call;
+		if (off > 0 || g.ra.has_call) {
+			uint32_t total_below = x64_align_up(off + g.saved_bytes + 8u, 16u) - 8u;
+			g.frame = total_below - g.saved_bytes;
+		} else {
+			g.frame = 0u;
+		}
 	}
-	g.fn->stack_frame = g.frame + (g.fp && g.has_frame ? 8u : 0u) + 8u;
+	g.fn->stack_frame = g.frame + g.saved_bytes + (g.fp && g.has_frame ? 8u : 0u) + 8u;
 
 	g.blk_lbl = arena_alloc(C->a, (f->nblocks + 1) * sizeof *g.blk_lbl);
 	for (uint32_t b = 0; b < f->nblocks; b++)
@@ -1751,16 +1786,17 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	for (uint32_t k = 0; k < g.ra.npads; k++)
 		g.ra.pads[k].lbl = x64_new_label(C);
 
-	/* prologue: rbp, the frame, the callee-saved registers */
+	/* prologue: rbp (when keeping fp), push callee-saved regs, sub rsp, frame */
 	if (g.has_frame) {
-		/* each step's unwind operation (a PE's .xdata, docs/windows.md §3.2):
-		 * rbp pushed (when the image keeps a frame pointer), the frame
-		 * allocated, the registers saved from rsp */
 		struct x64_fn *fn = g.fn;
 		if (g.fp) {
 			x64_em_push(C, X64_RBP);
 			uw_note(fn, PE_UNWIND_PUSH_NONVOL, X64_RBP, 0);
 			x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+		}
+		for (int k = 0; k < nsgpr; k++) {
+			x64_em_push(C, sgpr[k]);
+			uw_note(fn, PE_UNWIND_PUSH_NONVOL, sgpr[k], 0);
 		}
 		if (g.frame >= X64_WIN_PROBE && x64_win(C)) {
 			/* Windows grows a stack only through the guard page below
@@ -1779,11 +1815,6 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		if (g.frame) {
 			x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, g.frame);
 			uw_note(fn, PE_UNWIND_ALLOC, 0, g.frame);
-		}
-		for (int k = 0; k < nsgpr; k++) {
-			x64_em_mov_mr(C, X64_SZ64, x64_mem_disp(X64_RSP, (int32_t)(g.save_gpr_off + 8u * (uint32_t)k)),
-				      sgpr[k]);
-			uw_note(fn, PE_UNWIND_SAVE_NONVOL, sgpr[k], g.save_gpr_off + 8u * (uint32_t)k);
 		}
 	}
 	x64_gen_entry(&g);
@@ -1865,15 +1896,12 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		x64_em_raw(C, (const uint8_t *)"\xc5\xf8\x77", 3);   /* vzeroupper */
 	}
 	if (g.has_frame) {
-		for (int k = 0; k < nsgpr; k++)
-			x64_em_mov_rm(C, X64_SZ64, sgpr[k],
-				      x64_mem_disp(X64_RSP, (int32_t)(g.save_gpr_off + 8u * (uint32_t)k)));
-		if (g.fp) {
-			x64_em_mov_rr(C, X64_SZ64, X64_RSP, X64_RBP);
-			x64_em_pop(C, X64_RBP);
-		} else if (g.frame) {
+		if (g.frame)
 			x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, g.frame);
-		}
+		for (int k = nsgpr - 1; k >= 0; k--)
+			x64_em_pop(C, sgpr[k]);
+		if (g.fp)
+			x64_em_pop(C, X64_RBP);
 	}
 	x64_emit(C, XM_RET);
 }
@@ -1888,6 +1916,8 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 	ir_select_variants(ir);
 	if (flags & HOST_OPT_SPEED)
 		opt_speed_run(ir);
+	else if (!ir->p || ir->p->opt != 3)
+		opt_size_run(ir);
 
 	struct a64_image *img = calloc(1, sizeof *img);
 	if (!img)

@@ -233,27 +233,37 @@ static int has(int arch, uint32_t f, int op, const struct type *v)
 	case SIMD_NOT: case SIMD_BITS: case SIMD_SELECT: case SIMD_ANY: case SIMD_ALL:
 	case SIMD_LOAD: case SIMD_STORE:
 		return 1;
-	case SIMD_NEG:   /* 0 - a; a float's sign bits in an XMM */
-		return !fl || !ymm;
+	case SIMD_NEG:   /* 0 - a; float sign bits flipped */
+		return 1;
 	case SIMD_MUL:   /* mulps/pd, pmullw, pmulld */
 		return fl || bits == 16 || (bits == 32 && (sse42 || ymm));
 	case SIMD_DIV:
 		return fl;
-	case SIMD_SHL:   /* psll* by an immediate or an XMM count (XMM only) */
-		return !fl && !ymm && bits >= 16;
+	case SIMD_SHL:   /* (v)psll* by an immediate or an XMM count */
+		return !fl && bits >= 16;
 	case SIMD_SHR:
-		return !fl && !ymm && bits >= 16 && !(sg && bits == 64);
-	case SIMD_EQ: case SIMD_NE:   /* pcmpeq*; cmpps */
-		return fl ? bits == 32 && !ymm : bits <= 32 || sse42;
-	case SIMD_LT: case SIMD_LE: case SIMD_GT: case SIMD_GE:   /* pcmpgt*, signed; cmpps */
-		return fl ? bits == 32 && !ymm : sg && (bits <= 32 || sse42);
+		return !fl && bits >= 16 && !(sg && bits == 64);
+	case SIMD_EQ: case SIMD_NE:   /* (v)pcmpeq*; (v)cmpps/pd */
+		return fl ? 1 : bits <= 32 || sse42;
+	case SIMD_LT: case SIMD_LE: case SIMD_GT: case SIMD_GE:   /* (v)pcmpgt*, signed; (v)cmpps/pd */
+		return fl ? 1 : sg && (bits <= 32 || sse42);
 	case SIMD_MIN: case SIMD_MAX:
 		if (fl)
 			return 1;
 		if (bits == 64)
 			return 0;
 		return ymm || sse42 || (bits == 8 && !sg) || (bits == 16 && sg);
-	case SIMD_COUNT:   /* psadbw of canonical mask bytes */
+	case SIMD_REDUCE_ADD:
+		return 1;
+	case SIMD_REDUCE_AND: case SIMD_REDUCE_OR: case SIMD_REDUCE_XOR:
+		return !fl;
+	case SIMD_REDUCE_MIN: case SIMD_REDUCE_MAX:
+		if (fl)
+			return 1;
+		if (bits == 64)
+			return 0;
+		return ymm || sse42 || (bits == 8 && !sg) || (bits == 16 && sg);
+	case SIMD_COUNT:   /* pmovmskb+popcnt (SSE4.2+) or psadbw (SSE2) */
 		return 1;
 	case SIMD_SUM:   /* psadbw */
 		return !fl && bits == 8 && !sg;
@@ -294,12 +304,30 @@ static int has_conv(int arch, uint32_t f, const struct type *d, const struct typ
 			return (form == 0 && ab == 16 && db == 8) || (form == 2 && ab == 16 && db == 16);
 		return 0;
 	}
-	if ((arch != SIMD_ARCH_X86_64 && arch != SIMD_ARCH_WASM32) || db != 16 || ab != 16)
+	if (arch == SIMD_ARCH_WASM32) {
+		if (db != 16 || ab != 16)
+			return 0;
+		if (dbits == 2 * abits)
+			return form == 1 && half;
+		if (2 * dbits == abits)
+			return form == 2;
 		return 0;
-	if (dbits == 2 * abits)   /* punpckl/h with zero or the sign */
-		return form == 1 && half;
-	if (2 * dbits == abits)   /* pand and packuswb, packssdw, shufps */
-		return form == 2;
+	}
+	if (arch != SIMD_ARCH_X86_64)
+		return 0;
+	if (db == 16 && ab == 16) {
+		if (dbits == 2 * abits)   /* punpckl/h with zero or the sign */
+			return form == 1 && half;
+		if (2 * dbits == abits)   /* pand and packuswb, packssdw, shufps */
+			return form == 2;
+		return 0;
+	}
+	if (!(f & (1u << SIMD_F_AVX2)))
+		return 0;
+	if (dbits == 2 * abits)   /* vpmovzx/sx: 16B->32B (form 0) or half of 32B->32B (form 1) */
+		return db == 32 && ((form == 0 && ab == 16) || (form == 1 && ab == 32 && half));
+	if (2 * dbits == abits)   /* vpack/vshufps + vpermq or vextracti128 + pack */
+		return (form == 0 && ab == 32 && db == 16) || (form == 2 && ab == 32 && db == 32);
 	return 0;
 }
 

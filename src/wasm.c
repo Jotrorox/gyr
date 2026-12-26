@@ -372,7 +372,7 @@ struct a64_image *wasm_build(struct ir_program *ir, const struct wasm_options *o
 	ir_select_variants(ir);
 	if (ir->p->opt == 2)
 		opt_speed_run(ir);
-	else if (ir->p->opt == 1)
+	else if (ir->p->opt != 3)
 		opt_size_run(ir);
 	struct w_module mod = {0}, *m = &mod;
 	m->ir = ir;

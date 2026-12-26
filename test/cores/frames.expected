@@ -1,23 +1,23 @@
-flash 1528 of 2097152 bytes, ram 60 of 270336 bytes, stack 100 bytes from 0x20042000
-core 0   flash 580 bytes, ram 0 bytes, stack 100 bytes from 0x20042000
+flash 1516 of 2097152 bytes, ram 60 of 270336 bytes, stack 100 bytes from 0x20042000
+core 0   flash 568 bytes, ram 0 bytes, stack 100 bytes from 0x20042000
 core 1   flash 468 bytes, ram 0 bytes, stack 240 bytes from 0x20041000
 shared   flash 480 bytes (startup, runtime, vectors, functions both call), ram 60 bytes (statics both use)
    size  addr        function
-    320  0x10000140  main
+    308  0x10000140  main
     256  0x10000000  __boot2
-    248  0x10000458  core1.sync.pop<Frame, 2>.poll
-    212  0x10000384  core.1
-    148  0x10000280  hal.devices.rp2040.clock_init
-    112  0x10000314  hal.devices.rp2040.core_launch
-     52  0x10000550  hal.gpio.output
+    248  0x1000044c  core1.sync.pop<Frame, 2>.poll
+    212  0x10000378  core.1
+    148  0x10000274  hal.devices.rp2040.clock_init
+    112  0x10000308  hal.devices.rp2040.core_launch
+     52  0x10000544  hal.gpio.output
      48  0x10000110  __reset
-     36  0x10000584  hal.gpio.banks_on
-     30  0x100005d0  __memcpy
-     20  0x100005a8  hal.gpio.function
-     20  0x100005bc  sync.lock
+     36  0x10000578  hal.gpio.banks_on
+     30  0x100005c4  __memcpy
+     20  0x1000059c  hal.gpio.function
+     20  0x100005b0  sync.lock
      16  0x10000100  (vectors)
-      8  0x100005f0  __core1
-      2  0x100005ee  __bad_interrupt
+      8  0x100005e4  __core1
+      2  0x100005e2  __bad_interrupt
    size  addr        static
      60  0x20000000  @frames (ram .bss)
 --- exit 0

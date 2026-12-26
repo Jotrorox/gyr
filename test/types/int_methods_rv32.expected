@@ -1,9 +1,9 @@
-test      int_methods_rv32.gyr (esp32c3, 9 tests, 1812 bytes of flash)
-ok        signs          2700 cycles
+test      int_methods_rv32.gyr (esp32c3, 9 tests, 1780 bytes of flash)
+ok        signs          2701 cycles
 ok        bounds         2523 cycles
 ok        powers         3492 cycles
 ok        divisors       4855 cycles
-ok        bits           4469 cycles
+ok        bits           4301 cycles
 ok        untyped        2653 cycles
 FAIL      pow_overflows  trap overflow at int_methods_rv32.gyr:83:12
 FAIL      abs_overflows  trap overflow at int_methods_rv32.gyr:88:12

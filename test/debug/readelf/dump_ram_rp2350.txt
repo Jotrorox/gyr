@@ -9,15 +9,14 @@ timer.gyr - 0x100000ba
 dump_ram_rp2350.gyr 18 0x20000020
 dump_ram_rp2350.gyr 18 0x20000030
 dump_ram_rp2350.gyr - 0x20000032
-dump_ram_rp2350.gyr 23 0x20000038
-dump_ram_rp2350.gyr 24 0x2000003a
+dump_ram_rp2350.gyr 24 0x20000038
+dump_ram_rp2350.gyr 24 0x2000003c
 dump_ram_rp2350.gyr 24 0x2000003e
-dump_ram_rp2350.gyr 24 0x20000040
-dump_ram_rp2350.gyr 20 0x2000004c
-dump_ram_rp2350.gyr 25 0x20000052
-dump_ram_rp2350.gyr 25 0x2000005e
-dump_ram_rp2350.gyr 23 0x20000060
-dump_ram_rp2350.gyr - 0x20000064
+dump_ram_rp2350.gyr 20 0x2000004a
+dump_ram_rp2350.gyr 25 0x20000050
+dump_ram_rp2350.gyr 25 0x20000058
+dump_ram_rp2350.gyr 23 0x2000005a
+dump_ram_rp2350.gyr - 0x2000005c
 CU manifest.gyr
 manifest.gyr 203 0x100000c4
 manifest.gyr 204 0x100000cc

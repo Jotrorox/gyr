@@ -1,10 +1,10 @@
-test      int_methods_rp2040.gyr (rp2040, 9 tests, 1992 bytes of flash)
-ok        signs          9564 cycles
+test      int_methods_rp2040.gyr (rp2040, 9 tests, 2000 bytes of flash)
+ok        signs          9616 cycles
 ok        bounds         9403 cycles
 ok        powers         11157 cycles
-ok        divisors       17082 cycles
-ok        bits           10522 cycles
-ok        untyped        8882 cycles
+ok        divisors       17130 cycles
+ok        bits           10376 cycles
+ok        untyped        8832 cycles
 FAIL      pow_overflows  trap overflow at int_methods_rp2040.gyr:83:12
 FAIL      abs_overflows  trap overflow at int_methods_rp2040.gyr:88:12
 FAIL      rem_by_zero    trap div_zero at int_methods_rp2040.gyr:93:12

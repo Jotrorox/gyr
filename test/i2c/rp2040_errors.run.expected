@@ -1,7 +1,7 @@
 stop      until
-time      6500001 cycles (52.000 ms), 6365704 executed, 0 asleep (0.000 us)
+time      6500000 cycles (52.000 ms), 6365703 executed, 0 asleep (0.000 us)
 core 1    held
-stack     core 0: 504 bytes (lowest MSP 0x20041e00)
+stack     core 0: 512 bytes (lowest MSP 0x20041df8)
 exception core 0: 54 taken, 0 tail-chained, nested 1 deep
 uart GPIO0 "TANR" (4 bytes at 115200 baud)
 i2c       SDA GPIO4, SCL GPIO5: 3 transactions, 1 not acknowledged; SCL at most 100.0 kHz (high 4.000 us, low 6.000 us at least)

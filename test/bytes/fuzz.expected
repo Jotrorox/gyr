@@ -1,21 +1,21 @@
-flash 3744 of 8192 bytes, ram 11 of 510 bytes (+2 reserved), stack 356 bytes from 0x025d
+flash 3560 of 8192 bytes, ram 11 of 510 bytes (+2 reserved), stack 356 bytes from 0x025d
    size  addr    function
-   1034  0x0024  main
-    746  0x09ee  std.bytes.next<Stream, 32>.poll
-    626  0x077c  put_frame
-    482  0x059a  verify
-    192  0x04da  sample
-    172  0x042e  rand
-     94  0x0cd8  std.bytes.from_bytes<Sample>
-     40  0x0d52  __urem2
+    996  0x0024  main
+    706  0x095e  std.bytes.next<Stream, 32>.poll
+    582  0x0718  put_frame
+    420  0x0574  verify
+    192  0x04b4  sample
+    172  0x0408  rand
+     94  0x0c20  std.bytes.from_bytes<Sample>
+     40  0x0c9a  __urem2
      36  0x0000  __init
-     30  0x0d7a  __trap
-     28  0x0d36  __urem1
-      4  0x0d98  __trap_bounds
-      4  0x0d9c  __trap_overflow
+     30  0x0cc2  __trap
+     28  0x0c7e  __urem1
+      4  0x0ce0  __trap_bounds
+      4  0x0ce4  __trap_overflow
       0  0x0000  (vectors)
    size  addr    static
-    256  0x0da0  @std.bytes.CRC8 (flash)
+    256  0x0ce8  @std.bytes.CRC8 (flash)
       4  0x0060  @rng (ram .bss)
       2  0x0066  @frames (ram .bss)
       2  0x0068  @oks (ram .bss)

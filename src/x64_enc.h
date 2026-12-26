@@ -338,6 +338,22 @@ enum x64_avx_op {
 	X64_AVX_VMAXPS,
 	X64_AVX_VMINPD,
 	X64_AVX_VMAXPD,
+	X64_AVX_VPMOVSXBW,
+	X64_AVX_VPMOVSXWD,
+	X64_AVX_VPMOVSXDQ,
+	X64_AVX_VPMOVZXBW,
+	X64_AVX_VPMOVZXWD,
+	X64_AVX_VPMOVZXDQ,
+	X64_AVX_VPACKUSWB,
+	X64_AVX_VPACKSSDW,
+	X64_AVX_VPSLLW_X,
+	X64_AVX_VPSLLD_X,
+	X64_AVX_VPSLLQ_X,
+	X64_AVX_VPSRLW_X,
+	X64_AVX_VPSRLD_X,
+	X64_AVX_VPSRLQ_X,
+	X64_AVX_VPSRAW_X,
+	X64_AVX_VPSRAD_X,
 	X64_AVX__COUNT
 };
 
@@ -446,6 +462,7 @@ size_t x64_pshufd(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
 size_t x64_shufps(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
 size_t x64_pshift_ri(uint8_t *out, enum x64_pshift op, uint8_t dst_xmm, uint8_t imm8);
 size_t x64_cmpps(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
+size_t x64_cmppd(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
 size_t x64_crc32_rr(uint8_t *out, uint8_t dst_sz, uint8_t src_sz, uint8_t dst_gpr, uint8_t src_gpr);
 size_t x64_crc32_rm(uint8_t *out, uint8_t dst_sz, uint8_t src_sz, uint8_t dst_gpr, struct x64_mem src);
 
@@ -458,6 +475,12 @@ size_t x64_avx_mr(uint8_t *out, enum x64_avx_op op, int l256, struct x64_mem dst
 size_t x64_vpmovmskb(uint8_t *out, int l256, uint8_t dst_gpr, uint8_t src_vec);
 /* vextracti128 xmm_dst, ymm_src, imm8 (AVX2): the high (1) or low (0) half. */
 size_t x64_vextracti128(uint8_t *out, uint8_t dst_xmm, uint8_t src_ymm, uint8_t imm8);
+size_t x64_vpshift_ri(uint8_t *out, enum x64_pshift op, int l256, uint8_t dst, uint8_t src, uint8_t imm8);
+size_t x64_vcmpfp(uint8_t *out, int f64, int l256, uint8_t dst, uint8_t src1, uint8_t src2, uint8_t imm8);
+size_t x64_vshufps(uint8_t *out, int l256, uint8_t dst, uint8_t src1, uint8_t src2, uint8_t imm8);
+size_t x64_vpermq(uint8_t *out, uint8_t dst_ymm, uint8_t src_ymm, uint8_t imm8);
+size_t x64_vpblendvb(uint8_t *out, int l256, uint8_t dst, uint8_t src1, uint8_t src2, uint8_t mask);
+size_t x64_vblendvps(uint8_t *out, int l256, uint8_t dst, uint8_t src1, uint8_t src2, uint8_t mask);
 /* xgetbv: edx:eax = XCR[ecx] */
 size_t x64_xgetbv(uint8_t *out);
 size_t x64_vzeroupper(uint8_t *out);

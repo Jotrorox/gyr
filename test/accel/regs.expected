@@ -1,11 +1,11 @@
-test      regs.gyr (rp2350, 8 tests, 2052 bytes of flash)
-ok        sha_words_bswap          714931 cycles
-ok        sha_words_plain          715145 cycles
-ok        sha_bytes_and_halfwords  713877 cycles
-ok        sha_not_ready            715410 cycles
-ok        sha_fields               708524 cycles
-ok        trng_boot                709270 cycles
-ok        trng_registers           709908 cycles
-ok        trng_sequence            710237 cycles
+test      regs.gyr (rp2350, 8 tests, 1660 bytes of flash)
+ok        sha_words_bswap          710640 cycles
+ok        sha_words_plain          712440 cycles
+ok        sha_bytes_and_halfwords  713172 cycles
+ok        sha_not_ready            712655 cycles
+ok        sha_fields               708422 cycles
+ok        trng_boot                708645 cycles
+ok        trng_registers           709292 cycles
+ok        trng_sequence            710186 cycles
 result    8 passed, 0 failed
 --- exit 0

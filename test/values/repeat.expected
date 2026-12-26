@@ -1,4 +1,4 @@
-test      repeat.gyr (rp2040, 1 test, 596 bytes of flash)
-ok        growing_records  10070 cycles
+test      repeat.gyr (rp2040, 1 test, 464 bytes of flash)
+ok        growing_records  9230 cycles
 result    1 passed, 0 failed
 --- exit 0

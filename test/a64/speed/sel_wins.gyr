@@ -1,0 +1,64 @@
+// gyr: build --asm
+// AArch64 selection wins: cbz/cbnz, tbz/tbnz, ubfx/sbfx/extr, adrp+ldr/str
+// for globals, 32-bit umull/smull div-by-const, byte-store combining, NEON
+// rev/zip/uzp/ext permutes, and frameless ret.
+use hal.host.{exit}
+use std.simd
+
+type W4 = simd.Simd(u32, 4)
+
+static var G: u32 = 17
+static var BUF: [u8; 8] = [0; 8]
+
+#[noinline]
+fn leaf_ret(x: u32) -> u32 {
+    if x == 0 {
+        return 1
+    }
+    if (x & 8) != 0 {
+        return x +% 3
+    }
+    return x +% 5
+}
+
+#[noinline]
+fn bitfields(x: u32, y: i32) -> u32 {
+    let a = (x >> 4) & 0xFF
+    let b = ((y << 8) >> 12) as u32
+    let c = (x >> 7) | (x << 25)
+    return a +% b +% c
+}
+
+#[noinline]
+fn div32(a: u32, b: i32) -> u32 {
+    let q1 = a / 10
+    let q2 = (b / 7) as u32
+    return q1 +% q2
+}
+
+#[noinline]
+fn store_le4(v: u32) {
+    BUF[0] = v as u8
+    BUF[1] = (v >> 8) as u8
+    BUF[2] = (v >> 16) as u8
+    BUF[3] = (v >> 24) as u8
+}
+
+#[noinline]
+fn neon_perm(a: W4, b: W4) -> u32 {
+    let r = a.shuffle([3, 2, 1, 0])
+    let z = a.shuffle([0, 0, 1, 1])
+    let e = b.shuffle([1, 2, 3, 0])
+    return r.lane(0) +% z.lane(1) +% e.lane(2)
+}
+
+fn main() {
+    let v = G
+    let a = leaf_ret(v)
+    let b = bitfields(a, -1234)
+    let c = div32(b, -42)
+    store_le4(c)
+    let p = neon_perm(W4.splat(a), W4.splat(c))
+    G = p +% BUF[0] as u32
+    exit((G & 0x7F) as i32)
+}

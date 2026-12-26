@@ -1,5 +1,5 @@
 stop      break at 0x000e
-time      110564 cycles (110.564 ms), 110564 executed, 0 asleep (0.000 us)
+time      94316 cycles (94.316 ms), 94316 executed, 0 asleep (0.000 us)
 stack     56 bytes (lowest SP 0x0227)
 mem       0x0031: 00 00 09
 expect    1 met

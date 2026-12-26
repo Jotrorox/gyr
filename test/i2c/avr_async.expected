@@ -1,18 +1,18 @@
-flash 2654 of 8192 bytes, ram 22 of 512 bytes, stack 69 bytes from 0x025f
+flash 2566 of 8192 bytes, ram 22 of 512 bytes, stack 69 bytes from 0x025f
    size  addr    function
-   1752  0x0020  exec.micro.run
-    386  0x06fc  hal.usi.run
-    164  0x087e  hal.usi.put
-     76  0x0a0c  __mul4
-     68  0x0922  hal.usi.send
-     64  0x0966  hal.usi.transfer
-     58  0x09d2  __uart_tx_104
-     44  0x09a6  hal.usi.scl_high
+   1708  0x0020  exec.micro.run
+    360  0x06d0  hal.usi.run
+    164  0x0838  hal.usi.put
+     76  0x09b4  __mul4
+     68  0x08dc  hal.usi.send
+     64  0x0920  hal.usi.transfer
+     58  0x097a  __uart_tx_104
+     26  0x0960  hal.usi.scl_high
      20  0x000c  __init
      12  0x0000  (vectors)
-      4  0x06f8  hal.timer.tick.overflow
+      4  0x06cc  hal.timer.tick.overflow
    size  addr    static
      22  0x0060  @main.slots (ram .bss)
-      3  0x0a58  @drivers.aht20.CALIBRATE (flash)
-      3  0x0a5b  @drivers.aht20.MEASURE (flash)
+      3  0x0a00  @drivers.aht20.CALIBRATE (flash)
+      3  0x0a03  @drivers.aht20.MEASURE (flash)
 --- exit 0

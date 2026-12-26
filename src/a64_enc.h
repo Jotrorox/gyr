@@ -471,6 +471,9 @@ uint32_t a64_vzip1(int arr, int rd, int rn, int rm);
 uint32_t a64_vzip2(int arr, int rd, int rn, int rm);
 uint32_t a64_vuzp1(int arr, int rd, int rn, int rm);
 uint32_t a64_vuzp2(int arr, int rd, int rn, int rm);
+uint32_t a64_vrev64(int arr, int rd, int rn);
+uint32_t a64_vrev32(int arr, int rd, int rn);
+uint32_t a64_vrev16(int arr, int rd, int rn);
 uint32_t a64_vmovi(int arr, int rd, uint8_t imm8, unsigned lsl_bits);
 
 /* Reductions. */

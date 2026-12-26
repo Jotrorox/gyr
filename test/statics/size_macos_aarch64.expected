@@ -1,6 +1,6 @@
 function                                    bytes    frame
 _start                                         20        0
-main                                          152       16
+main                                          144       16
 __gyr_trap                                    200       32
 
 static                                      bytes  section
@@ -9,7 +9,7 @@ ref.0                                           5   rodata
 ref.1                                           4   rodata
 ref.2                                           5   rodata
 
-text 372, rodata 306, data 48, bss 0, imports 2; image 33280 bytes
+text 364, rodata 306, data 48, bss 0, imports 2; image 33280 bytes
 
 macos-aarch64 image: Mach-O 64, signed ad hoc, 33280 bytes
 needed: /usr/lib/libSystem.B.dylib (loaded by /usr/lib/dyld)

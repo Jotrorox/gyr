@@ -1,7 +1,7 @@
-test      fold.gyr (rv32full, 4 tests, 1036 bytes of flash)
-ok        pointer    9178 cycles
-ok        by_name    8825 cycles
-ok        structs    10867 cycles
-ok        wide_args  8930 cycles
+test      fold.gyr (rv32full, 4 tests, 1000 bytes of flash)
+ok        pointer    9176 cycles
+ok        by_name    8823 cycles
+ok        structs    10663 cycles
+ok        wide_args  8978 cycles
 result    4 passed, 0 failed
 --- exit 0

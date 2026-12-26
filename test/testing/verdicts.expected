@@ -1,12 +1,12 @@
-test      verdicts.gyr (attiny85, 8 tests, 3047 bytes of flash)
+test      verdicts.gyr (attiny85, 8 tests, 2933 bytes of flash)
 ok        adds           40 cycles
 FAIL      asserts        assertion failed at verdicts.gyr:23:5
 FAIL      overflows      trap overflow at verdicts.gyr:13:5
 FAIL      hangs          no verdict in 20000 cycles (20 ms): a hang, or give it more with --until
-ok        reads          2120 cycles
+ok        reads          1983 cycles
 FAIL      leaves_steps   MockI2c: the test returned after 2 transactions, with steps of the script left
 FAIL      wrong_address  MockI2c: transaction 1 is not the script's next step
-ok        nack           586 cycles
+ok        nack           558 cycles
 result    3 passed, 5 failed
 --- stderr
 verdicts.gyr:23:5: error: assertion failed in test asserts

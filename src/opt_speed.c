@@ -2392,10 +2392,11 @@ static void pass_memfwd(const struct ir_program *ir, struct ir_func *f)
 		 * 0: a store's; tag 2: the length of the capacity array at
 		 * register addr, a set_len's) */
 		nk = 0;
-		/* --check-roots checks each store through a reference against the
-		 * tops and lengths in memory (docs/host.md §13.3): such a write
-		 * reads them, and lengths are written as they are */
-		int roots = ir && ir->p && ir->p->check_roots;
+		/* --check-roots (and the embedded simulator write hook when a
+		 * data stack is present) checks each store against the tops and
+		 * lengths in memory (docs/host.md §13.3, docs/stacks.md §7):
+		 * such a write reads them, and lengths/tops stay ordered. */
+		int roots = ir && ir->p && (ir->p->check_roots || (!ir->p->host_mf && ir->ds_region));
 		for (uint32_t i = bb->n; i-- > 0;) {
 			struct ir_insn *in = &bb->ins[i];
 			int dead = 0;
@@ -8252,9 +8253,12 @@ static void pass_slice_guards(struct ir_func *f)
  * use the inlined callers' bounds. Only proven checks disappear. */
 void opt_size_run(struct ir_program *ir)
 {
+	if (!ir)
+		return;
+	opt_mark_nolenw(ir);
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
-		if (!(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
+		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
 			continue;
 		pass_slice_guards(f);
 		pass_thread(ir, f);
@@ -8264,6 +8268,54 @@ void opt_size_run(struct ir_program *ir)
 		pass_copyprop(f);
 		if (pass_known(ir, f))
 			pass_copyprop(f);
+		if (pass_eqknown(ir, f))
+			pass_copyprop(f);
+		pass_dce(f);
+		pass_cse(f);
+		pass_checkdom(f);
+		opt_checks_again(ir, f);
+		pass_dce(f);
+	}
+}
+
+/* Pre-vectorization cleanup: runs before pass_vectorize on speed hosts so
+ * loops that need LICM, memfwd, promote, niche, copyprop, or opt_checks_again
+ * to become countable and clean can be vectorized, without rotating or
+ * unrolling loops. */
+void opt_pre_vectorize(struct ir_program *ir)
+{
+	if (!ir)
+		return;
+	opt_mark_nolenw(ir);
+	pass_niche_params(ir);
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
+			continue;
+		pass_slice_guards(f);
+		uint32_t niche = pass_niche(ir, f);
+		pass_thread(ir, f);
+		pass_copyprop(f);
+		pass_avail(ir, f);
+		pass_copyprop(f);
+		if (niche) {
+			pass_dce(f);
+			if (pass_niche_thread(ir, f))
+				pass_copyprop(f);
+		}
+		if (pass_known(ir, f))
+			pass_copyprop(f);
+		pass_licm(ir, f);
+		pass_memfwd(ir, f);
+		pass_copyfwd(ir, f);
+		uint32_t promoted = 0;
+		for (int round = 0; round < 8 && pass_promote(ir, f); round++)
+			pass_copyprop(f), promoted++;
+		if (promoted) {
+			pass_memfwd(ir, f);
+			pass_copyprop(f);
+		}
+		pass_copyprop(f);
 		if (pass_eqknown(ir, f))
 			pass_copyprop(f);
 		pass_dce(f);

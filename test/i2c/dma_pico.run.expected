@@ -1,7 +1,7 @@
 stop      until (asleep, wfi)
-time      1500000 cycles (12.000 ms), 45242 executed, 1313807 asleep (10.510 ms)
+time      1500000 cycles (12.000 ms), 42793 executed, 1316256 asleep (10.530 ms)
 core 1    held
-stack     core 0: 276 bytes (lowest MSP 0x20041ee4)
+stack     core 0: 268 bytes (lowest MSP 0x20041eec)
 exception core 0: 10 taken, 0 tail-chained, nested 1 deep
 uart GPIO0 "NWR" (3 bytes at 115200 baud)
 i2c       SDA GPIO6, SCL GPIO7: 3 transactions, 1 not acknowledged; SCL at most 100.0 kHz (high 4.000 us, low 6.000 us at least)

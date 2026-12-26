@@ -1,16 +1,16 @@
-flash 1192 of 839680 bytes, ram 16 of 262128 bytes (+8 reserved), stack 76 bytes from 0x2003fff8
+flash 1140 of 839680 bytes, ram 16 of 262128 bytes (+8 reserved), stack 76 bytes from 0x2003fff8
    size  addr        function
-    588  0x00027074  main
-    238  0x00027372  hal.gpio.edge.changed
+    552  0x00027074  main
+    222  0x0002734e  hal.gpio.edge.changed
      92  0x00027000  (vectors)
-     64  0x00027460  __trap
-     56  0x0002731c  hal.gpio.cnf
-     48  0x000272c0  hal.devices.nrf52840.clock_init
-     44  0x000272f0  hal.gpio.edge.poll
-     30  0x00027354  hal.pcint.event_on
+     64  0x0002742c  __trap
+     56  0x000272f8  hal.gpio.cnf
+     48  0x0002729c  hal.devices.nrf52840.clock_init
+     44  0x000272cc  hal.gpio.edge.poll
+     30  0x00027330  hal.pcint.event_on
      24  0x0002705c  __reset
-      4  0x000274a0  __trap_unreachable
-      2  0x000274a4  __bad_interrupt
+      4  0x0002746c  __trap_unreachable
+      2  0x00027470  __bad_interrupt
    size  addr        static
       1  0x2000000c  @exec.event.changes (ram .bss)
       1  0x20000008  @exec.event.round (ram .bss)

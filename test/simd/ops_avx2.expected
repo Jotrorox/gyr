@@ -1,8 +1,8 @@
 function                                    bytes    frame
-_start                                         77        0
-main                                        21916     5536
+_start                                         71        0
+main                                        17303     4384
 __gyr_trap                                    184       40
-__gyr_cpu                                     106       16
+__gyr_cpu                                      97       16
 
 static                                      bytes  section
 N                                               4     data
@@ -14,12 +14,12 @@ ops.BYTES                                      64      bss
 ops.I32S                                       64     data
 ops.F32S                                       64     data
 
-text 22283, rodata 378, data 196, bss 368, imports 0; image 24772 bytes
+text 17655, rodata 386, data 196, bss 368, imports 0; image 20676 bytes
 
-linux-x86_64 image: ELF64, static, 24772 bytes
+linux-x86_64 image: ELF64, static, 20676 bytes
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x0000597a 0x0000597a R E   0x1000
-  LOAD         0x00006000 0x0000000000406000 0x000000c4 0x00000240 RW    0x1000
+  LOAD         0x00000000 0x0000000000400000 0x00004772 0x00004772 R E   0x1000
+  LOAD         0x00005000 0x0000000000405000 0x000000c4 0x00000240 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

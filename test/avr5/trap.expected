@@ -47,5 +47,5 @@
 
 00000050 <__trap_overflow>:
   50:	80 e1       	ldi	r24, 0x10	; 16
-  52:	0c 94 17 00 	jmp	0x2e	;  0x2e
+  52:	ed cf       	rjmp	.-38     	;  0x2e
 --- exit 0

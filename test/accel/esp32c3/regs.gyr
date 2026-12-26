@@ -96,6 +96,12 @@ fn reset_values() {
     assert(AES_DATE as u32 == 0x20191210 && AES_STATE as u32 == 0)
 }
 
+#[ram]
+fn start_sha_busy() -> u32 {
+    SHA_START = 1
+    return SHA_BUSY.state
+}
+
 #[test]
 fn sha256_abc() {
     sha_on()
@@ -103,8 +109,7 @@ fn sha256_abc() {
     assert(SHA_MODE as u32 == 2)
     abc_block()
     assert(SHA_M_MEM0 as u32 == 0x80636261)
-    SHA_START = 1
-    assert(SHA_BUSY.state == 1)
+    assert(start_sha_busy() == 1)
     wait_sha()
     assert(SHA_H_MEM0 as u32 == 0xbf1678ba && SHA_H_MEM7 as u32 == 0xad1500f2)
 }

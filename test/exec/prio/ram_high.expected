@@ -14,5 +14,5 @@ priorities (NVIC), the most urgent first: an entry is preempted only by those ab
   0x40    executor high (PENDSV)              108 bytes,  152 with those above
   thread  main                                  0 bytes,  152 with those above
 worst case 152 bytes: main 0 + executor high (PENDSV) 108 + isr DMA_IRQ_0 44 (2 priorities nested)
-stack from 0x20041ff8 down to 0x20041f60; statics end at 0x200003b0, 269232 bytes spare
+stack from 0x20041ff8 down to 0x20041f60; statics end at 0x200003a8, 269240 bytes spare
 --- exit 0

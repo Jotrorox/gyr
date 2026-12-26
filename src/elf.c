@@ -199,7 +199,8 @@ static void thumb_cfi(struct dbg_func *f, const struct thumb_fn *fn, arena *a)
 			lit = (int32_t)fn->lits[m->target].value;
 		} else if (m->kind == TK_OP && m->op == CM_MOV_HI && m->rd < 8 && m->rm >= 8) {
 			moved[m->rd] = (int8_t)m->rm;
-		} else if (m->kind == TK_OP && m->op == CM_PUSH) {
+		} else if (m->kind == TK_OP &&
+			   (m->op == CM_PUSH || (m->op == CM_STM_W && m->rn == 13))) {
 			uint32_t n = (uint32_t)__builtin_popcount(m->list);
 			st.cfa += 4 * n;
 			uint32_t i = 0;
@@ -211,7 +212,8 @@ static void thumb_cfi(struct dbg_func *f, const struct thumb_fn *fn, arena *a)
 				st.at[reg] = (uint8_t)((st.cfa - 4 * i) / 4);
 				i++;
 			}
-		} else if (m->kind == TK_OP && m->op == CM_POP) {
+		} else if (m->kind == TK_OP &&
+			   (m->op == CM_POP || (m->op == CM_LDM_W && m->rn == 13))) {
 			st.cfa -= 4 * (uint32_t)__builtin_popcount(m->list);
 			for (uint32_t r = 0; r < 16; r++)
 				if (m->list & (1u << r)) {

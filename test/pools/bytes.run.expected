@@ -1,5 +1,5 @@
 stop      break at 0x0020
-time      7000 cycles (7.000 ms), 7000 executed, 0 asleep (0.000 us)
+time      6977 cycles (6.977 ms), 6977 executed, 0 asleep (0.000 us)
 stack     363 bytes (lowest SP 0x00f2)
 expect    2 met
 --- exit 0

@@ -59,15 +59,14 @@ bb3:
 bb4:
   store.ram %0, %73
   set_len %7, %71
-  %57: usize = copy %71
-  %65: u32 = cast %57
+  %65: u32 = cast %71
   %56: u32 = copy 0
   %58: usize = copy 0
   %80: usize = len %7
   %81: &mut ram [u32] = mkslice %7, 0, %80
   br bb5
 bb5:
-  %59: bool = lt %58, %57
+  %59: bool = lt %58, %71
   cbr %59, bb6, bb7
 bb6:
   %62: &ram u32 = elem %81, %58
@@ -76,7 +75,7 @@ bb6:
   %66: u32 = add %63, %65
   %56: u32 = add %56, %66
   %58: usize = add %58, 1
-  %85: bool = lt %58, %57
+  %85: bool = lt %58, %71
   cbr %85, bb6, bb7
 bb7:
   %30: u32 = copy %56
@@ -89,7 +88,7 @@ bb7:
   %79: &mut ram [u32] = mkslice %15, 0, %78
   br bb8
 bb8:
-  %33: bool = lt %32, %57
+  %33: bool = lt %32, %71
   cbr %33, bb9, bb10
 bb9:
   %36: &mut ram u32 = elem %77, %32
@@ -98,11 +97,11 @@ bb9:
   store.ram %39, %37
   %46: usize = add %68, 1
   %68: usize = copy %46
-  %49: usize = add %57, %46
+  %49: usize = add %71, %46
   %50: u32 = cast %49
   %30: u32 = add %30, %50
   %32: usize = add %32, 1
-  %84: bool = lt %32, %57
+  %84: bool = lt %32, %71
   cbr %84, bb9, bb10
 bb10:
   set_len %15, %68

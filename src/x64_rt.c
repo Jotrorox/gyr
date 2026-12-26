@@ -565,8 +565,8 @@ static void emit_cpu_helper(struct x64_ctx *C)
 	x64_place_label(C, no_aes);
 	x64_em_mov_rr(C, X64_SZ32, X64_R9, X64_RCX);
 	x64_em_mov_rr(C, X64_SZ32, X64_RAX, X64_RCX);
-	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ32, X64_RAX, (1 << 9) | (1 << 19) | (1 << 20));
-	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ32, X64_RAX, (1 << 9) | (1 << 19) | (1 << 20));
+	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ32, X64_RAX, (1 << 9) | (1 << 19) | (1 << 20) | (1 << 23));
+	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ32, X64_RAX, (1 << 9) | (1 << 19) | (1 << 20) | (1 << 23));
 	x64_em_jcc(C, X64_CC_NE, no42);
 	x64_em_alu_ri(C, X64_ALU_OR, X64_SZ32, X64_R8, 2);
 	x64_place_label(C, no42);

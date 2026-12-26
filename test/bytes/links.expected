@@ -1,16 +1,16 @@
-flash 2580 of 8192 bytes, ram 2 of 510 bytes (+2 reserved), stack 267 bytes from 0x025d
+flash 2520 of 8192 bytes, ram 2 of 510 bytes (+2 reserved), stack 267 bytes from 0x025d
    size  addr    function
-   1242  0x0022  main
-    502  0x04fc  tree_sum
-    332  0x0710  std.bytes.from_bytes<Tree>
-    286  0x08a8  std.bytes.from_bytes<Ring>
-     76  0x085c  ring_sum
-     40  0x09ec  __urem2
+   1204  0x0022  main
+    480  0x04d6  tree_sum
+    332  0x06d4  std.bytes.from_bytes<Tree>
+    286  0x086c  std.bytes.from_bytes<Ring>
+     76  0x0820  ring_sum
+     40  0x09ac  __urem2
      34  0x0000  __init
-     30  0x09c6  __trap
-     30  0x06f2  check
-      4  0x09e8  __trap_bounds
-      4  0x09e4  __trap_overflow
+     30  0x098a  __trap
+     30  0x06b6  check
+      4  0x09d4  __trap_bounds
+      4  0x09a8  __trap_overflow
       0  0x0000  (vectors)
    size  addr    static
       1  0x0060  @checks (ram .bss)

@@ -1,26 +1,26 @@
-flash 1461 of 839680 bytes, ram 0 of 262128 bytes (+8 reserved), stack 156 bytes from 0x2003fff8
+flash 1429 of 839680 bytes, ram 0 of 262128 bytes (+8 reserved), stack 160 bytes from 0x2003fff8
    size  addr        function
-    484  0x00027060  main
-    196  0x000272b0  hal.pcint.enable
-    172  0x0002741c  hal.pcint.channel
-    118  0x000274e6  hal.pcint.configure
+    464  0x00027060  main
+    200  0x0002729c  hal.pcint.enable
+    156  0x0002740c  hal.pcint.channel
+    118  0x000274c6  hal.pcint.configure
      92  0x00027000  (vectors)
-     64  0x0002755c  __trap
-     56  0x00027374  hal.gpio.cnf
-     56  0x00027278  hal.gpio.input
-     50  0x00027246  hal.devices.nrf52840.clock_init
-     40  0x000273d4  hal.gpio.sense_low
-     40  0x000273ac  hal.pcint.give_back
-     32  0x000273fc  hal.gpio.unlatch
-     30  0x000274c8  hal.pcint.event_on
+     64  0x0002753c  __trap
+     56  0x00027364  hal.gpio.cnf
+     56  0x00027264  hal.gpio.input
+     50  0x00027232  hal.devices.nrf52840.clock_init
+     40  0x000273c4  hal.gpio.sense_low
+     40  0x0002739c  hal.pcint.give_back
+     32  0x000273ec  hal.gpio.unlatch
+     30  0x000274a8  hal.pcint.event_on
       4  0x0002705c  __reset
-      4  0x0002759c  __trap_unreachable
-      2  0x000275a0  __bad_interrupt
-      2  0x00027244  pins
+      4  0x0002757c  __trap_unreachable
+      2  0x00027580  __bad_interrupt
+      2  0x00027230  pins
    size  addr        static
-      1  0x000275b0  @hal.devices.nrf52840.change (flash)
-      1  0x000275a8  @hal.devices.nrf52840.falling (flash)
-      1  0x000275b4  @hal.devices.nrf52840.low (flash)
-      1  0x000275a4  @hal.devices.nrf52840.pullup (flash)
-      1  0x000275ac  @hal.devices.nrf52840.rising (flash)
+      1  0x00027590  @hal.devices.nrf52840.change (flash)
+      1  0x00027588  @hal.devices.nrf52840.falling (flash)
+      1  0x00027594  @hal.devices.nrf52840.low (flash)
+      1  0x00027584  @hal.devices.nrf52840.pullup (flash)
+      1  0x0002758c  @hal.devices.nrf52840.rising (flash)
 --- exit 0

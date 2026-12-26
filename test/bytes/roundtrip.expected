@@ -1,13 +1,13 @@
-flash 2204 of 8192 bytes, ram 2 of 510 bytes (+2 reserved), stack 273 bytes from 0x025d
+flash 2230 of 8192 bytes, ram 2 of 510 bytes (+2 reserved), stack 273 bytes from 0x025d
    size  addr    function
-   1650  0x0022  main
-    234  0x0710  std.bytes.from_bytes<Header>
-    128  0x07fa  std.bytes.from_bytes<Reading>
-     94  0x06b2  std.bytes.from_bytes<Sample>
+   1676  0x0022  main
+    234  0x072a  std.bytes.from_bytes<Header>
+    128  0x0814  std.bytes.from_bytes<Reading>
+     94  0x06cc  std.bytes.from_bytes<Sample>
      34  0x0000  __init
-     30  0x087a  __trap
-     30  0x0694  check
-      4  0x0898  __trap_bounds
+     30  0x0894  __trap
+     30  0x06ae  check
+      4  0x08b2  __trap_bounds
       0  0x0000  (vectors)
    size  addr    static
       1  0x0060  @checks (ram .bss)

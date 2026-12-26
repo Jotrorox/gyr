@@ -7,7 +7,7 @@ sections:
    4 .debug_info      progbits       0x00000000    113
    5 .debug_str       progbits       0x00000000     41
    6 .debug_line_str  progbits       0x00000000  paths
-   7 .debug_line      progbits       0x00000000    212
+   7 .debug_line      progbits       0x00000000    206
    8 .debug_aranges   progbits       0x00000000     64
    9 .debug_rnglists  progbits       0x00000000     27
   10 .debug_frame     progbits       0x00000000     76
@@ -37,8 +37,6 @@ lines:
     file 1 elf.gyr (dir 0)
     0x1000001a elf.gyr:12:22 prologue_end
     0x10000020 elf.gyr:9:27
-    0x10000022 elf.gyr:9:37
-    0x10000024 elf.gyr:9:27
     0x10000026 elf.gyr:12:12
     0x10000028 elf.gyr:12:5
     0x1000002a end
@@ -75,5 +73,5 @@ frames:
   fde 0x10000000..0x1000001a (cie @0): undefined r1
   fde 0x1000001a..0x1000002a (cie @0): undefined r1
   fde 0x1000002a..0x100000c0 (cie @0):
-check: ok, 2 units, 2 functions, 29 rows
+check: ok, 2 units, 2 functions, 27 rows
 --- exit 0

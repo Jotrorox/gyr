@@ -1,10 +1,10 @@
-test      int_methods.gyr (atmega328p, 9 tests, 3953 bytes of flash)
+test      int_methods.gyr (atmega328p, 9 tests, 3873 bytes of flash)
 ok        signs          420 cycles
-ok        bounds         383 cycles
-ok        powers         5075 cycles
-ok        divisors       10867 cycles
-ok        bits           1664 cycles
-ok        untyped        250 cycles
+ok        bounds         382 cycles
+ok        powers         5046 cycles
+ok        divisors       10842 cycles
+ok        bits           1663 cycles
+ok        untyped        249 cycles
 FAIL      pow_overflows  trap overflow at int_methods.gyr:83:12
 FAIL      abs_overflows  trap overflow at int_methods.gyr:88:12
 FAIL      rem_by_zero    trap div_zero at int_methods.gyr:93:12

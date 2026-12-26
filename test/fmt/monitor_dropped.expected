@@ -1,4 +1,4 @@
-flash 252 of 8192 bytes, ram 0 of 512 bytes, stack 6 bytes from 0x025f
+flash 252 of 8192 bytes, ram 0 of 512 bytes, stack 8 bytes from 0x025f
 stk500v1: would write the attiny85 (signature 1E 93 0B) on dropped.sim-capture at 19200 baud: 252 bytes in 4 pages of 64, then read them back to verify
 # monitor dropped.sim-capture at 9600 baud, log table of the program (built, not written); times are the bytes' places at the baud (a capture)
 0.000000 ?     skipped 95 bytes that start no record

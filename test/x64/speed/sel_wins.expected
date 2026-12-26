@@ -1,0 +1,134 @@
+00000000004000f0 <_start>:
+  4000f0:	31 ed                         	xor ebp, ebp
+  4000f2:	e8 19 00 00 00                	call 0x400110
+  4000f7:	89 c3                         	mov ebx, eax
+  4000f9:	31 ff                         	xor edi, edi
+  4000fb:	b8 e7 00 00 00                	mov eax, 0xe7
+  400100:	0f 05                         	syscall
+  400102:	0f 0b                         	ud2
+
+0000000000400110 <main>:
+  400110:	53                            	push rbx
+  400111:	48 83 ec 10                   	sub rsp, 0x10
+  400115:	bf 0a 00 00 00                	mov edi, 0xa
+  40011a:	be 14 00 00 00                	mov esi, 0x14
+  40011f:	e8 cc 00 00 00                	call 0x4001f0
+  400124:	48 89 c6                      	mov rsi, rax
+  400127:	48 8d 1d d2 0e 00 00          	lea rbx, [rip + 0xed2]
+  40012e:	f2 0f 10 03                   	movsd xmm0, [rbx]
+  400132:	e8 c9 00 00 00                	call 0x400200
+  400137:	f2 0f 11 04 24                	movsd [rsp], xmm0
+  40013c:	f2 44 0f 10 34 24             	movsd xmm14, [rsp]
+  400142:	f2 44 0f 11 33                	movsd [rbx], xmm14
+  400147:	bf 6e 00 00 00                	mov edi, 0x6e
+  40014c:	e8 cf 00 00 00                	call 0x400220
+  400151:	48 89 c6                      	mov rsi, rax
+  400154:	f2 44 0f 10 34 24             	movsd xmm14, [rsp]
+  40015a:	66 45 0f 2e f6                	ucomisd xmm14, xmm14
+  40015f:	7a 5d                         	jp 0x4001be
+  400161:	f2 44 0f 10 3d a6 01 00 00    	movsd xmm15, [rip + 0x1a6]
+  40016a:	66 45 0f 2e f7                	ucomisd xmm14, xmm15
+  40016f:	73 40                         	jae 0x4001b1
+  400171:	66 45 0f 57 ff                	xorpd xmm15, xmm15
+  400176:	66 45 0f 2e fe                	ucomisd xmm15, xmm14
+  40017b:	73 3d                         	jae 0x4001ba
+  40017d:	f2 44 0f 10 3d 92 01 00 00    	movsd xmm15, [rip + 0x192]
+  400186:	66 45 0f 2e f7                	ucomisd xmm14, xmm15
+  40018b:	72 1d                         	jb 0x4001aa
+  40018d:	45 0f 28 ee                   	movaps xmm13, xmm14
+  400191:	f2 45 0f 5c ef                	subsd xmm13, xmm15
+  400196:	f2 49 0f 2c f5                	cvttsd2si rsi, xmm13
+  40019b:	49 bb 00 00 00 00 00 00 00 80 	movabs r11, 0x8000000000000000
+  4001a5:	4c 31 de                      	xor rsi, r11
+  4001a8:	eb 16                         	jmp 0x4001c0
+  4001aa:	f2 49 0f 2c f6                	cvttsd2si rsi, xmm14
+  4001af:	eb 0f                         	jmp 0x4001c0
+  4001b1:	48 c7 c6 ff ff ff ff          	mov rsi, 0xffffffff
+  4001b8:	eb 06                         	jmp 0x4001c0
+  4001ba:	31 f6                         	xor esi, esi
+  4001bc:	eb 02                         	jmp 0x4001c0
+  4001be:	31 f6                         	xor esi, esi
+  4001c0:	48 81 c6 dd 00 00 00          	add rsi, 0xdd
+  4001c7:	48 89 35 42 0e 00 00          	mov [rip + 0xe42], rsi
+  4001ce:	48 83 e6 7f                   	and rsi, 0x7f
+  4001d2:	89 f6                         	mov esi, esi
+  4001d4:	89 f7                         	mov edi, esi
+  4001d6:	e8 15 01 00 00                	call 0x4002f0
+  4001db:	bf 04 00 00 00                	mov edi, 0x4
+  4001e0:	e8 4b 00 00 00                	call 0x400230
+  4001e5:	48 83 c4 10                   	add rsp, 0x10
+  4001e9:	5b                            	pop rbx
+  4001ea:	c3                            	ret
+
+00000000004001f0 <add_scaled>:
+  4001f0:	b8 6e 00 00 00                	mov eax, 0x6e
+  4001f5:	c3                            	ret
+
+0000000000400200 <float_ops>:
+  400200:	0f 28 c8                      	movaps xmm1, xmm0
+  400203:	66 0f 57 0d 15 01 00 00       	xorpd xmm1, [rip + 0x115]
+  40020b:	f2 44 0f 10 3d 1c 01 00 00    	movsd xmm15, [rip + 0x11c]
+  400214:	f2 41 0f 58 cf                	addsd xmm1, xmm15
+  400219:	0f 28 c1                      	movaps xmm0, xmm1
+  40021c:	c3                            	ret
+
+0000000000400220 <zero_and_test>:
+  400220:	b8 6f 00 00 00                	mov eax, 0x6f
+  400225:	c3                            	ret
+
+0000000000400230 <__gyr_trap>:
+  400230:	89 fb                         	mov ebx, edi
+  400232:	4c 8b 24 24                   	mov r12, [rsp]
+  400236:	48 83 ec 08                   	sub rsp, 0x8
+  40023a:	41 bb 0a 00 00 00             	mov r11d, 0xa
+  400240:	89 d8                         	mov eax, ebx
+  400242:	44 39 d8                      	cmp eax, r11d
+  400245:	41 0f 43 c3                   	cmovae eax, r11d
+  400249:	4c 8d 1d e8 00 00 00          	lea r11, [rip + 0xe8]
+  400250:	41 8b 34 c3                   	mov esi, [r11 + rax*8]
+  400254:	41 8b 54 c3 04                	mov edx, [r11 + rax*8 + 0x4]
+  400259:	49 8d 34 33                   	lea rsi, [r11 + rsi]
+  40025d:	bf 02 00 00 00                	mov edi, 0x2
+  400262:	b8 01 00 00 00                	mov eax, 0x1
+  400267:	0f 05                         	syscall
+  400269:	48 8d 35 df 01 00 00          	lea rsi, [rip + 0x1df]
+  400270:	ba 0b 00 00 00                	mov edx, 0xb
+  400275:	bf 02 00 00 00                	mov edi, 0x2
+  40027a:	b8 01 00 00 00                	mov eax, 0x1
+  40027f:	0f 05                         	syscall
+  400281:	4c 8d 1d 68 fe ff ff          	lea r11, [rip - 0x198]
+  400288:	4d 89 e5                      	mov r13, r12
+  40028b:	4d 29 dd                      	sub r13, r11
+  40028e:	49 83 ed 05                   	sub r13, 0x5
+  400292:	48 83 ec 20                   	sub rsp, 0x20
+  400296:	c6 44 24 1f 0a                	mov [rsp + 0x1f], 0xa
+  40029b:	48 8d 74 24 1f                	lea rsi, [rsp + 0x1f]
+  4002a0:	44 89 e8                      	mov eax, r13d
+  4002a3:	83 e0 0f                      	and eax, 0xf
+  4002a6:	48 8d 50 30                   	lea rdx, [rax + 0x30]
+  4002aa:	4c 8d 58 57                   	lea r11, [rax + 0x57]
+  4002ae:	83 f8 0a                      	cmp eax, 0xa
+  4002b1:	41 0f 43 d3                   	cmovae edx, r11d
+  4002b5:	48 83 ee 01                   	sub rsi, 0x1
+  4002b9:	88 16                         	mov [rsi], dl
+  4002bb:	49 c1 ed 04                   	shr r13, 0x4
+  4002bf:	4d 85 ed                      	test r13, r13
+  4002c2:	75 dc                         	jne 0x4002a0
+  4002c4:	48 8d 54 24 20                	lea rdx, [rsp + 0x20]
+  4002c9:	48 29 f2                      	sub rdx, rsi
+  4002cc:	bf 02 00 00 00                	mov edi, 0x2
+  4002d1:	b8 01 00 00 00                	mov eax, 0x1
+  4002d6:	0f 05                         	syscall
+  4002d8:	48 8d bb 80 00 00 00          	lea rdi, [rbx + 0x80]
+  4002df:	b8 e7 00 00 00                	mov eax, 0xe7
+  4002e4:	0f 05                         	syscall
+  4002e6:	0f 0b                         	ud2
+
+00000000004002f0 <__gyr_exit>:
+  4002f0:	89 fb                         	mov ebx, edi
+  4002f2:	48 83 ec 08                   	sub rsp, 0x8
+  4002f6:	89 df                         	mov edi, ebx
+  4002f8:	b8 e7 00 00 00                	mov eax, 0xe7
+  4002fd:	0f 05                         	syscall
+  4002ff:	0f 0b                         	ud2
+--- exit 0

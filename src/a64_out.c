@@ -70,6 +70,10 @@ static int resolve_labels(struct a64_ctx *C, struct a64_fn *fn)
 		case A64FX_CBNZ19_LABEL:
 			range = B19_RANGE;
 			break;
+		case A64FX_TBZ14_LABEL:
+		case A64FX_TBNZ14_LABEL:
+			range = 32768;
+			break;
 		default:
 			continue;
 		}
@@ -79,8 +83,9 @@ static int resolve_labels(struct a64_ctx *C, struct a64_fn *fn)
 		int64_t off = ((int64_t)fn->label_pos[fx->target] - (int64_t)fx->word) * 4;
 		if (!in_range(off, range))
 			return link_error(C, "AArch64: a branch in %s is out of its range (%s)",
-					  fn->name, range == B26_RANGE ? "±128 MiB" : "±1 MiB");
+					  fn->name, range == B26_RANGE ? "±128 MiB" : range == B19_RANGE ? "±1 MiB" : "±32 KiB");
 		int sf = (int)((fx->aux >> 5) & 1u), rt = (int)(fx->aux & 31u);
+		unsigned bit = (fx->aux >> 5) & 63u;
 		uint32_t w;
 		switch (fx->kind) {
 		case A64FX_B26_LABEL:
@@ -92,8 +97,14 @@ static int resolve_labels(struct a64_ctx *C, struct a64_fn *fn)
 		case A64FX_CBZ19_LABEL:
 			w = a64_cbz(sf, rt, (int32_t)off);
 			break;
-		default:
+		case A64FX_CBNZ19_LABEL:
 			w = a64_cbnz(sf, rt, (int32_t)off);
+			break;
+		case A64FX_TBZ14_LABEL:
+			w = a64_tbz(rt, bit, (int32_t)off);
+			break;
+		default:
+			w = a64_tbnz(rt, bit, (int32_t)off);
 			break;
 		}
 		fn->words[fx->word] = w;
@@ -249,7 +260,8 @@ static int patch_fn(struct a64_ctx *C, struct a64_fn *fn)
 									 : a64_b((int32_t)off);
 			break;
 		case A64FX_ADRP_ADD:
-		case A64FX_ADRP_LDR_GOT: {
+		case A64FX_ADRP_LDR_GOT:
+		case A64FX_ADRP_MEM: {
 			int64_t page = (int64_t)((target & ~UINT64_C(0xfff)) - (pc & ~UINT64_C(0xfff)));
 			if (page < -ADRP_RANGE || page >= ADRP_RANGE)
 				return link_error(C, "AArch64: an address in %s is out of the range "
@@ -260,11 +272,17 @@ static int patch_fn(struct a64_ctx *C, struct a64_fn *fn)
 			fn->words[fx->word] = a64_adrp(rd, page);
 			if (fx->kind == A64FX_ADRP_ADD) {
 				fn->words[fx->word + 1u] = a64_add_imm(1, rd, rd, lo12, 0);
-			} else {
+			} else if (fx->kind == A64FX_ADRP_LDR_GOT) {
 				if (lo12 & 7u)
 					return link_error(C, "AArch64: a GOT slot used in %s is not "
 							  "8-byte aligned", fn->name);
 				fn->words[fx->word + 1u] = a64_ldr_uimm(1, rd, rd, lo12);
+			} else {
+				uint32_t scale = fx->aux >> 5;
+				if (lo12 & ((1u << scale) - 1u))
+					return link_error(C, "AArch64: an adrp memory access in %s is misaligned",
+							  fn->name);
+				fn->words[fx->word + 1u] |= ((lo12 >> scale) & 0xfffu) << 10;
 			}
 			break;
 		}

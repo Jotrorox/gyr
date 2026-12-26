@@ -1,5 +1,5 @@
 driver    aht20 0.1.0, tier 0, requires hal.I2cBus
 hardware  tested on rp2350
-attiny85  aht20.gyr: the driver's code 513 bytes, 0 bytes of RAM (the image 1429 bytes)
-attiny85  under budget: 513 of 600 bytes
+attiny85  aht20.gyr: the driver's code 479 bytes, 0 bytes of RAM (the image 1353 bytes)
+attiny85  under budget: 479 of 600 bytes
 --- exit 0

@@ -20,7 +20,7 @@ ImageOptionalHeader {
   Magic: 0x20B
   MajorLinkerVersion: 1
   MinorLinkerVersion: 0
-  SizeOfCode: 1536
+  SizeOfCode: 1024
   SizeOfInitializedData: 1536
   SizeOfUninitializedData: 0
   AddressOfEntryPoint: 0x1000
@@ -36,7 +36,7 @@ ImageOptionalHeader {
   MinorSubsystemVersion: 0
   SizeOfImage: 16384
   SizeOfHeaders: 512
-  CheckSum: 0xA0F2
+  CheckSum: 0xF7F
   Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CUI (0x3)
   Characteristics [ (0x8160)
     IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE (0x40)
@@ -107,9 +107,9 @@ Sections [
   Section {
     Number: 1
     Name: .text (2E 74 65 78 74 00 00 00)
-    VirtualSize: 0x41F
+    VirtualSize: 0x3EC
     VirtualAddress: 0x1000
-    RawDataSize: 1536
+    RawDataSize: 1024
     PointerToRawData: 0x200
     PointerToRelocations: 0x0
     PointerToLineNumbers: 0x0
@@ -124,10 +124,10 @@ Sections [
   Section {
     Number: 2
     Name: .rdata (2E 72 64 61 74 61 00 00)
-    VirtualSize: 0x380
+    VirtualSize: 0x37C
     VirtualAddress: 0x2000
     RawDataSize: 1024
-    PointerToRawData: 0x800
+    PointerToRawData: 0x600
     PointerToRelocations: 0x0
     PointerToLineNumbers: 0x0
     RelocationCount: 0
@@ -143,7 +143,7 @@ Sections [
     VirtualSize: 0xC
     VirtualAddress: 0x3000
     RawDataSize: 512
-    PointerToRawData: 0xC00
+    PointerToRawData: 0xA00
     PointerToRelocations: 0x0
     PointerToLineNumbers: 0x0
     RelocationCount: 0
@@ -156,20 +156,20 @@ Sections [
 ]
 UnwindInformation [
   RuntimeFunction {
-    StartAddress: (0x14000104C)
-    EndAddress: (0x14000118A)
+    StartAddress: (0x140001049)
+    EndAddress: (0x140001157)
     UnwindInfoAddress: (0x140002374)
     UnwindInfo {
       Version: 1
       Flags [ (0x0)
       ]
-      PrologSize: 9
+      PrologSize: 5
       FrameRegister: -
       FrameOffset: -
-      UnwindCodeCount: 3
+      UnwindCodeCount: 2
       UnwindCodes [
-        0x09: SAVE_NONVOL reg=RBX, offset=0x60
-        0x04: ALLOC_SMALL size=104
+        0x05: ALLOC_SMALL size=96
+        0x01: PUSH_NONVOL reg=RBX
       ]
     }
   }

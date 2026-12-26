@@ -48,6 +48,7 @@ all_std() {
 		std/hal/devices/*|std/hal/hosts/*|std/hal/accel) continue ;;
 		std/hal/linux*|std/hal/wasm*|std/thread*|std/os|std/os/*|std/gpu*|std/win|std/win/*) continue ;;
 		std/net/src|std/ws/reconnect|std/ws/reconnect/*) case $caps in *'tier 2'*) ;; *) continue ;; esac ;;
+		std/drivers/ssd1306/src) case $caps in *'tier 1'*|*'tier 2'*) ;; *) continue ;; esac ;;
 		std/http|std/ws|std/ipaddr|std/net/dns) case $caps in *datastacks*) ;; *) continue ;; esac ;;
 		# The nRF lacks the RP GPIO interrupt registers and the CPU
 		# timer backend that the WS2812 program would use without PIO.

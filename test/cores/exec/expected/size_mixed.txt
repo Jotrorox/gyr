@@ -1,24 +1,24 @@
-flash 2324 of 2097152 bytes, ram 108 of 270328 bytes (+8 reserved), stack 88 bytes from 0x20041ff8
-core 0   flash 1356 bytes, ram 48 bytes, stack 88 bytes from 0x20041ff8
-core 1   flash 456 bytes, ram 32 bytes, stack 36 bytes from 0x20041000
+flash 1964 of 2097152 bytes, ram 108 of 270328 bytes (+8 reserved), stack 88 bytes from 0x20041ff8
+core 0   flash 1008 bytes, ram 48 bytes, stack 88 bytes from 0x20041ff8
+core 1   flash 444 bytes, ram 32 bytes, stack 36 bytes from 0x20041000
 shared   flash 512 bytes (startup, runtime, vectors, functions both call), ram 28 bytes (statics both use)
    size  addr        function
     580  0x100001b4  exec.full.run
-    444  0x100004fc  hal.gpio.output
-    376  0x10000700  core1.exec.micro.run
+    364  0x100005a4  core1.exec.micro.run
     256  0x10000000  __boot2
     148  0x100003f8  hal.devices.rp2040.clock_init
     132  0x10000100  (vectors)
     112  0x1000048c  hal.devices.rp2040.core_launch
-     72  0x100006b8  sync.wake.woken
-     64  0x100008c0  __trap
+     96  0x100004fc  hal.gpio.output
+     72  0x1000055c  sync.wake.woken
+     64  0x10000758  __trap
      48  0x10000184  __reset
-     40  0x10000878  core1.hal.timer.tick.alarm
-     32  0x100008a0  core1.sync.wake.woken
-      8  0x1000090a  __core1
-      4  0x10000904  __trap_overflow
-      4  0x10000900  __trap_shift
-      2  0x10000908  __bad_interrupt
+     40  0x10000710  core1.hal.timer.tick.alarm
+     32  0x10000738  core1.sync.wake.woken
+      8  0x100007a2  __core1
+      4  0x1000079c  __trap_overflow
+      4  0x10000798  __trap_shift
+      2  0x100007a0  __bad_interrupt
    size  addr        static
      28  0x20000000  @samples (ram .bss)
      16  0x2000002c  @main.slots (ram .bss)

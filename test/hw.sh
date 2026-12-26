@@ -179,7 +179,7 @@ else
 fi
 expect 0 "check_temp: the simulator's log" sh "$tcheck" "$tlog"
 has "range     21.500 .. 23.000 C" "check_temp: the temperatures"
-has "period    2.082932 s measured" "check_temp: the period"
+has "period    2.082068 s measured" "check_temp: the period"
 awk '!/reading 7:/' "$tlog" >"$tmp/t_lost.log"
 expect 0 "check_temp: a lost record" sh "$tcheck" -n 9 "$tmp/t_lost.log"
 has "lost      1 record" "check_temp: says it lost one"

@@ -1,38 +1,38 @@
 stop      until (asleep, wfi)
-time      30000000 cycles (200.000 ms), 742249 executed, 20320971 asleep (135.473 ms)
+time      30000000 cycles (200.000 ms), 741267 executed, 20321953 asleep (135.479 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000098, entered through the vector table at 0x10000000
 core 1    held
-stack     core 0: 88 bytes (lowest MSP 0x20081fa0)
+stack     core 0: 80 bytes (lowest MSP 0x20081fa8)
 exception core 0: 8 taken, 0 tail-chained, nested 1 deep
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 UART0     tx "\x02\x00\x04\x00\x05\x00\x04\x06\x00\x02\x07\x00\t\x08\x00\n\x00\x02\x0b\x00" (20 bytes), rx 0 bytes
 timer     TIMER0: 135705 us counted, 8 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 profile     calls       min       max  function
-               1    588434    588434  0x10000790 hal.devices.rp2350.clock_init
-               5        37        46  0x10000840 hal.gpio.edge.poll
-               4        48      1000  0x100008a8 exec.full.timeout_wait.poll
-              15        37      1007  0x100009d8 hal.timer.after.poll
-               6        91      1058  0x10000b08 guarded.poll
-               2        47        47  0x10000d88 guarded.cancel
-               3        58        59  0x10000df0 exec.full.wait<u8>.poll
-               3        66       113  0x10000e60 exec.full.recv<u8, 4>.poll
-               2        16        16  0x10000f14 hal.gpio.banks_on
-              20        31        59  0x10000f34 exec.event.schedule
-              11        12        12  0x10000f78 exec.event.alarm
-               8        11        11  0x10000fd0 hal.timer.tick.alarm
-               2        11        11  0x1000101c exec.event.fire
-              20        10        10  0x10001058 hal.uart.write<115200>
-              12       860       864  0x1000109c __udiv64
+               1    588434    588434  0x10000740 hal.devices.rp2350.clock_init
+               5        37        46  0x100007f0 hal.gpio.edge.poll
+               4        42       996  0x10000858 exec.full.timeout_wait.poll
+              15        31      1003  0x1000097c hal.timer.after.poll
+               6        79      1045  0x10000aa0 guarded.poll
+               2        47        47  0x10000cdc guarded.cancel
+               3        58        59  0x10000d44 exec.full.wait<u8>.poll
+               3        64       117  0x10000db4 exec.full.recv<u8, 4>.poll
+               2        16        16  0x10000e70 hal.gpio.banks_on
+              20        31        59  0x10000e90 exec.event.schedule
+              11        12        12  0x10000ed4 exec.event.alarm
+               8        11        11  0x10000f2c hal.timer.tick.alarm
+               2        11        11  0x10000f78 exec.event.fire
+              20        10        10  0x10000fb4 hal.uart.write<115200>
+              12       860       864  0x10000ff8 __udiv64
 expect    1 met
-log       0.074340 info  timeout
-log       0.124351 info  timeout
-log       0.132388 info  joined 4
-log       0.133408 info  select3 2
-log       0.133668 info  select5 9
-log       0.133928 info  guard released
-log       0.135481 info  select5 2
-log       0.135741 info  guard released
-bound     stack 144 bytes (gyr stack)
+log       0.074339 info  timeout
+log       0.124350 info  timeout
+log       0.132387 info  joined 4
+log       0.133406 info  select3 2
+log       0.133666 info  select5 9
+log       0.133927 info  guard released
+log       0.135478 info  select5 2
+log       0.135738 info  guard released
+bound     stack 136 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 14 data-dependent within their range, 0 outside
 --- exit 0

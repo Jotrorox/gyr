@@ -1810,7 +1810,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	/* Run opt = "speed" or size/default IR passes when requested. */
 	if (flags & HOST_OPT_SPEED)
 		opt_speed_run(ir);
-	else if (!ir->p || ir->p->opt != 3)
+	else if (!(flags & HOST_OPT_DEBUG) && (!ir->p || ir->p->opt != 3))
 		opt_size_run(ir);
 
 	struct a64_image *img = calloc(1, sizeof *img);

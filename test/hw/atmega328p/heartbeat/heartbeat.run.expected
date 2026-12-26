@@ -1,5 +1,5 @@
 stop      until (asleep, idle)
-time      32000000 cycles (2.000 s), 388201 executed, 31611799 asleep (1.975 s)
+time      32000000 cycles (2.000 s), 388212 executed, 31611788 asleep (1.975 s)
 stack     6 bytes (lowest SP 0x08f9)
 expect    2 met
 log       0.000020 info  heartbeat: led PB5, button PB0

@@ -1,12 +1,12 @@
 elf64 x86-64 executable
-unit at 0x0: version 5, address size 8, 395 bytes
+unit at 0x0: version 5, address size 8, 412 bytes
 <c> compile_unit
     producer: "gyr"
     language: 0xc
     name: "small.gyr"
     comp_dir: "."
     low_pc: 0x4000f0
-    high_pc: +0x26e
+    high_pc: +0x280
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -33,112 +33,119 @@ unit at 0x0: version 5, address size 8, 395 bytes
       encoding: 0x7
       byte_size: 8
 <63>   base_type
-      name: "u32"
-      encoding: 0x7
-      byte_size: 4
-<6a>   structure_type
-      name: "bits(u32)"
-      byte_size: 4
-<70>     member
-        name: "en"
-        type: <63>
-        bit_size: 1
-        data_bit_offset: 0
-<7b>     member
-        name: "mode"
-        type: <63>
-        bit_size: 3
-        data_bit_offset: 1
-<86>     member
-        name: "div"
-        type: <63>
-        bit_size: 8
-        data_bit_offset: 8
-<92>   base_type
       name: "u8"
       encoding: 0x7
       byte_size: 1
-<99>   enumeration_type
+<6a>   enumeration_type
       name: "Shape.tag"
-      type: <92>
+      type: <63>
       byte_size: 1
-<a3>     enumerator
+<74>     enumerator
         name: "Dot"
         const_value: 0
-<a9>     enumerator
+<7a>     enumerator
         name: "Circle"
         const_value: 1
-<af>     enumerator
+<80>     enumerator
         name: "Rect"
         const_value: 2
-<b6>   structure_type
+<87>   structure_type
       name: "Shape"
       byte_size: 4
-<bc>     member
+<8d>     member
         name: "tag"
-        type: <99>
+        type: <6a>
         data_member_location: 0
-<c6>     member
+<97>     member
         name: "Circle"
-        type: <e2>
+        type: <b3>
         data_member_location: 2
-<d0>     member
+<a1>     member
         name: "Rect"
-        type: <f3>
+        type: <c4>
         data_member_location: 2
-<db>   base_type
+<ac>   base_type
       name: "u16"
       encoding: 0x7
       byte_size: 2
-<e2>   structure_type
+<b3>   structure_type
       name: "Shape.Circle"
       byte_size: 2
-<e8>     member
+<b9>     member
         name: "_0"
-        type: <db>
+        type: <ac>
         data_member_location: 0
-<f3>   structure_type
+<c4>   structure_type
       name: "Shape.Rect"
       byte_size: 2
-<f9>     member
+<ca>     member
         name: "w"
         type: <4f>
         data_member_location: 0
-<103>     member
+<d4>     member
         name: "h"
         type: <4f>
         data_member_location: 1
-<10e>   variable
+<df>   pointer_type
+      byte_size: 8
+      type: <87>
+<e5>   base_type
+      name: "u32"
+      encoding: 0x7
+      byte_size: 4
+<ec>   structure_type
+      name: "bits(u32)"
+      byte_size: 4
+<f2>     member
+        name: "en"
+        type: <e5>
+        bit_size: 1
+        data_bit_offset: 0
+<fd>     member
+        name: "mode"
+        type: <e5>
+        bit_size: 3
+        data_bit_offset: 1
+<108>     member
+        name: "div"
+        type: <e5>
+        bit_size: 8
+        data_bit_offset: 8
+<114>   variable
       name: "ctrl"
-      type: <6a>
+      type: <ec>
       location: addr 0x401000
-<121>   variable
+<127>   variable
       name: "shape"
-      type: <b6>
+      type: <87>
       location: addr 0x401010
-<134>   subprogram
+<13a>   subprogram
       name: "_start"
       external: yes
       low_pc: 0x4000f0
       high_pc: +0x14
       frame_base: reg6
-<14b>   subprogram
+<151>   subprogram
       name: "main"
       decl_file: file 1
       decl_line: 38
       decl_column: 4
       external: yes
       low_pc: 0x400104
-      high_pc: +0x1a2
+      high_pc: +0x1b4
       frame_base: breg6 -64
-<166>     variable
+<16c>     variable
         name: "path"
         type: <34>
         location: reg3; piece 8; reg12; piece 8
-<177>   subprogram
+<17c>     variable
+        name: "s"
+        type: <df>
+        location: reg4
+<188>   subprogram
       name: "__gyr_trap"
       external: yes
-      low_pc: 0x4002a6
+      low_pc: 0x4002b8
       high_pc: +0xb8
       frame_base: reg6
 lines:
@@ -154,36 +161,37 @@ lines:
   0x400157 small.gyr:21:22
   0x400159 small.gyr:20:13
   0x40015b small.gyr:22:9
-  0x400161 small.gyr:22:22
-  0x400165 small.gyr:22:32
-  0x400168 small.gyr:22:28
-  0x400187 small.gyr:20:13
-  0x400189 small.gyr:23:22
-  0x40018e small.gyr:23:25
-  0x400192 small.gyr:23:32
-  0x400196 small.gyr:25:5
-  0x400199 small.gyr:29:18
-  0x40019b small.gyr:30:5
-  0x4001a9 small.gyr:31:12
-  0x4001ae small.gyr:32:13
-  0x4001ba small.gyr:30:5
-  0x4001c4 small.gyr:42:8
-  0x4001da small.gyr:42:49
-  0x4001ee stdio.gyr:11:21
-  0x4001f1 stdio.gyr:12:32
-  0x4001f8 stdio.gyr:13:11
-  0x400202 stdio.gyr:14:15
-  0x400207 stdio.gyr:14:31
-  0x40021c stdio.gyr:14:15
-  0x400261 stdio.gyr:15:13
-  0x40026d stdio.gyr:15:16
-  0x400272 stdio.gyr:15:24
-  0x40027e stdio.gyr:14:9
-  0x400283 stdio.gyr:16:17
-  0x400287 stdio.gyr:17:20
-  0x400290 stdio.gyr:18:25
-  0x400297 stdio.gyr:18:29
-  0x40029b small.gyr:38:11
-  0x4002a6 end
-check: ok, 34 entries, 39 rows
+  0x400165 small.gyr:22:22
+  0x400169 small.gyr:22:32
+  0x40016c small.gyr:22:28
+  0x40018b small.gyr:20:13
+  0x40018d small.gyr:23:22
+  0x400192 small.gyr:23:25
+  0x400196 small.gyr:23:32
+  0x40019a small.gyr:25:5
+  0x40019d small.gyr:29:18
+  0x40019f small.gyr:30:5
+  0x4001ad small.gyr:31:12
+  0x4001b2 small.gyr:32:13
+  0x4001be small.gyr:30:5
+  0x4001c8 small.gyr:42:8
+  0x4001e2 small.gyr:42:49
+  0x4001f8 small.gyr:42:8
+  0x400200 stdio.gyr:11:21
+  0x400203 stdio.gyr:12:32
+  0x40020a stdio.gyr:13:11
+  0x400214 stdio.gyr:14:15
+  0x400219 stdio.gyr:14:31
+  0x40022e stdio.gyr:14:15
+  0x400273 stdio.gyr:15:13
+  0x40027f stdio.gyr:15:16
+  0x400284 stdio.gyr:15:24
+  0x400290 stdio.gyr:14:9
+  0x400295 stdio.gyr:16:17
+  0x400299 stdio.gyr:17:20
+  0x4002a2 stdio.gyr:18:25
+  0x4002a9 stdio.gyr:18:29
+  0x4002ad small.gyr:38:11
+  0x4002b8 end
+check: ok, 36 entries, 40 rows
 --- exit 0

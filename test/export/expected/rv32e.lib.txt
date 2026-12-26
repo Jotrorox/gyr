@@ -1,6 +1,6 @@
 | 00000000 <gyr_crc32>:
 | ; frame 24: 8 pushed, 16 locals (12 spilled, 0 outgoing)
-| ; loop 0x00000022..0x00000086 (bb1): trips unknown
+| ; loop 0x00000022..0x00000084 (bb1): trips unknown
 |        0: 1121         	c.addi	sp, -0x18
 |        2: ca22         	c.swsp	s0, 0x14(sp)
 |        4: c826         	c.swsp	s1, 0x10(sp)
@@ -16,7 +16,7 @@
 |       1e: 86ae         	c.mv	a3, a1
 |       20: 4601         	c.li	a2, 0x0
 | ; bb1
-|       22: 06d67263     	bgeu	a2, a3, 0x86
+|       22: 06d67163     	bgeu	a2, a3, 0x84
 | ; bb2
 |       26: 00c502b3     	add	t0, a0, a2
 |       2a: 8416         	c.mv	s0, t0
@@ -24,156 +24,153 @@
 |       30: 8f21         	c.xor	a4, s0
 |       32: 00475413     	srli	s0, a4, 0x4
 |       36: 00000497     	auipc	s1, 0x0
-|       3a: 11a48493     	addi	s1, s1, 0x11a
+|       3a: 10e48493     	addi	s1, s1, 0x10e
 |       3e: 00f77293     	andi	t0, a4, 0xf
 |       42: c016         	c.swsp	t0, 0x0(sp)
-|       44: 4282         	c.lwsp	t0, 0x0(sp)
-|       46: c216         	c.swsp	t0, 0x4(sp)
-|       48: 4312         	c.lwsp	t1, 0x4(sp)
-|       4a: 030a         	c.slli	t1, 0x2
-|       4c: 006482b3     	add	t0, s1, t1
+|       44: 4702         	c.lwsp	a4, 0x0(sp)
+|       46: c23a         	c.swsp	a4, 0x4(sp)
+|       48: 4712         	c.lwsp	a4, 0x4(sp)
+|       4a: 070a         	c.slli	a4, 0x2
+|       4c: 00e482b3     	add	t0, s1, a4
 |       50: c416         	c.swsp	t0, 0x8(sp)
-|       52: 43a2         	c.lwsp	t2, 0x8(sp)
-|       54: 0003a283     	lw	t0, 0x0(t2)
+|       52: 4722         	c.lwsp	a4, 0x8(sp)
+|       54: 00072283     	lw	t0, 0x0(a4)
 |       58: c016         	c.swsp	t0, 0x0(sp)
 |       5a: 4302         	c.lwsp	t1, 0x0(sp)
 |       5c: 00644733     	xor	a4, s0, t1
 |       60: 00475413     	srli	s0, a4, 0x4
 |       64: 00f77293     	andi	t0, a4, 0xf
 |       68: c016         	c.swsp	t0, 0x0(sp)
-|       6a: 4282         	c.lwsp	t0, 0x0(sp)
-|       6c: c216         	c.swsp	t0, 0x4(sp)
-|       6e: 4312         	c.lwsp	t1, 0x4(sp)
-|       70: 030a         	c.slli	t1, 0x2
-|       72: 006482b3     	add	t0, s1, t1
+|       6a: 4702         	c.lwsp	a4, 0x0(sp)
+|       6c: c23a         	c.swsp	a4, 0x4(sp)
+|       6e: 4712         	c.lwsp	a4, 0x4(sp)
+|       70: 070a         	c.slli	a4, 0x2
+|       72: 00e482b3     	add	t0, s1, a4
 |       76: c416         	c.swsp	t0, 0x8(sp)
-|       78: 43a2         	c.lwsp	t2, 0x8(sp)
-|       7a: 0003a483     	lw	s1, 0x0(t2)
-|       7e: 00944733     	xor	a4, s0, s1
-|       82: 0605         	c.addi	a2, 0x1
-|       84: bf79         	c.j	0x22
+|       78: 4722         	c.lwsp	a4, 0x8(sp)
+|       7a: 4304         	c.lw	s1, 0x0(a4)
+|       7c: 00944733     	xor	a4, s0, s1
+|       80: 0605         	c.addi	a2, 0x1
+|       82: b745         	c.j	0x22
 | ; bb3
-|       86: fff74713     	xori	a4, a4, -0x1
-|       8a: c398         	c.sw	a4, 0x0(a5)
-|       8c: 20000517     	auipc	a0, 0x20000
-|       90: f7850513     	addi	a0, a0, -0x88
-|       94: 4108         	c.lw	a0, 0x0(a0)
-|       96: 4452         	c.lwsp	s0, 0x14(sp)
-|       98: 44c2         	c.lwsp	s1, 0x10(sp)
-|       9a: 0161         	c.addi	sp, 0x18
-|       9c: 8082         	c.jr	ra
+|       84: fff74513     	xori	a0, a4, -0x1
+|       88: c388         	c.sw	a0, 0x0(a5)
+|       8a: 4452         	c.lwsp	s0, 0x14(sp)
+|       8c: 44c2         	c.lwsp	s1, 0x10(sp)
+|       8e: 0161         	c.addi	sp, 0x18
+|       90: 8082         	c.jr	ra
 | 
-| 0000009e <gyr_crc32_calls>:
+| 00000092 <gyr_crc32_calls>:
 | ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
 | ; bb0
-|       9e: 20000517     	auipc	a0, 0x20000
-|       a2: f6250513     	addi	a0, a0, -0x9e
-|       a6: 4108         	c.lw	a0, 0x0(a0)
-|       a8: 3e800313     	addi	t1, zero, 0x3e8
-|       ac: c1850213     	addi	tp, a0, -0x3e8
-|       b0: 00657463     	bgeu	a0, t1, 0xb8
-|       b4: 060000ef     	jal	ra, 0x114
-|       b8: 8512         	c.mv	a0, tp
+|       92: 20000517     	auipc	a0, 0x20000
+|       96: f6e50513     	addi	a0, a0, -0x92
+|       9a: 4108         	c.lw	a0, 0x0(a0)
+|       9c: 3e800313     	addi	t1, zero, 0x3e8
+|       a0: c1850213     	addi	tp, a0, -0x3e8
+|       a4: 00657463     	bgeu	a0, t1, 0xac
+|       a8: 060000ef     	jal	ra, 0x108
+|       ac: 8512         	c.mv	a0, tp
+|       ae: 8082         	c.jr	ra
+| 
+| 000000b0 <gyr_crc32_last>:
+| ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
+| ; bb0
+|       b0: 20000517     	auipc	a0, 0x20000
+|       b4: f5450513     	addi	a0, a0, -0xac
+|       b8: 4108         	c.lw	a0, 0x0(a0)
 |       ba: 8082         	c.jr	ra
 | 
-| 000000bc <gyr_crc32_last>:
+| 000000bc <gyr_add8>:
 | ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
 | ; bb0
-|       bc: 20000517     	auipc	a0, 0x20000
-|       c0: f4850513     	addi	a0, a0, -0xb8
-|       c4: 4108         	c.lw	a0, 0x0(a0)
-|       c6: 8082         	c.jr	ra
+|       bc: 952e         	c.add	a0, a1
+|       be: 0ff57513     	andi	a0, a0, 0xff
+|       c2: 8082         	c.jr	ra
 | 
-| 000000c8 <gyr_add8>:
-| ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
-| ; bb0
-|       c8: 952e         	c.add	a0, a1
-|       ca: 0ff57513     	andi	a0, a0, 0xff
-|       ce: 8082         	c.jr	ra
-| 
-| 000000d0 <gyr_split>:
+| 000000c4 <gyr_split>:
 | ; frame 8: 0 pushed, 8 locals (0 spilled, 0 outgoing)
-|       d0: 1161         	c.addi	sp, -0x8
-|       d2: 878a         	c.mv	a5, sp
+|       c4: 1161         	c.addi	sp, -0x8
+|       c6: 878a         	c.mv	a5, sp
 | ; bb0
-|       d4: 873e         	c.mv	a4, a5
-|       d6: 01051693     	slli	a3, a0, 0x10
-|       da: 82c1         	c.srli	a3, 0x10
-|       dc: 00d71023     	sh	a3, 0x0(a4)
-|       e0: 0791         	c.addi	a5, 0x4
-|       e2: 8141         	c.srli	a0, 0x10
-|       e4: c388         	c.sw	a0, 0x0(a5)
-|       e6: 4502         	c.lwsp	a0, 0x0(sp)
-|       e8: 4592         	c.lwsp	a1, 0x4(sp)
-|       ea: 0121         	c.addi	sp, 0x8
-|       ec: 8082         	c.jr	ra
+|       c8: 873e         	c.mv	a4, a5
+|       ca: 01051693     	slli	a3, a0, 0x10
+|       ce: 82c1         	c.srli	a3, 0x10
+|       d0: 00d71023     	sh	a3, 0x0(a4)
+|       d4: 0791         	c.addi	a5, 0x4
+|       d6: 8141         	c.srli	a0, 0x10
+|       d8: c388         	c.sw	a0, 0x0(a5)
+|       da: 4502         	c.lwsp	a0, 0x0(sp)
+|       dc: 4592         	c.lwsp	a1, 0x4(sp)
+|       de: 0121         	c.addi	sp, 0x8
+|       e0: 8082         	c.jr	ra
 | 
-| 000000ee <gyr_div>:
+| 000000e2 <gyr_div>:
 | ; frame 4: 4 pushed, 0 locals (0 spilled, 0 outgoing)
-|       ee: 1171         	c.addi	sp, -0x4
-|       f0: c006         	c.swsp	ra, 0x0(sp)
+|       e2: 1171         	c.addi	sp, -0x4
+|       e4: c006         	c.swsp	ra, 0x0(sp)
 | ; bb0
-|       f2: e199         	c.bnez	a1, 0xf8
-|       f4: 024000ef     	jal	ra, 0x118
-|       f8: 2015         	c.jal	0x11c
-|       fa: 4082         	c.lwsp	ra, 0x0(sp)
-|       fc: 0111         	c.addi	sp, 0x4
-|       fe: 8082         	c.jr	ra
+|       e6: e199         	c.bnez	a1, 0xec
+|       e8: 024000ef     	jal	ra, 0x10c
+|       ec: 2015         	c.jal	0x110
+|       ee: 4082         	c.lwsp	ra, 0x0(sp)
+|       f0: 0111         	c.addi	sp, 0x4
+|       f2: 8082         	c.jr	ra
 | 
-| 00000100 <__trap>:
-|      100: ffc08593     	addi	a1, ra, -0x4
-|      104: 2081         	c.jal	0x144
-|      106: 4005a2b7     	lui	t0, 0x4005a
-|      10a: 80000337     	lui	t1, 0x80000
-|      10e: 0062a023     	sw	t1, 0x0(t0)
-|      112: a001         	c.j	0x112
+| 000000f4 <__trap>:
+|       f4: ffc08593     	addi	a1, ra, -0x4
+|       f8: 2081         	c.jal	0x138
+|       fa: 4005a2b7     	lui	t0, 0x4005a
+|       fe: 80000337     	lui	t1, 0x80000
+|      102: 0062a023     	sw	t1, 0x0(t0)
+|      106: a001         	c.j	0x106
 | 
-| 00000114 <__trap_overflow>:
-|      114: 4505         	c.li	a0, 0x1
-|      116: b7ed         	c.j	0x100
+| 00000108 <__trap_overflow>:
+|      108: 4505         	c.li	a0, 0x1
+|      10a: b7ed         	c.j	0xf4
 | 
-| 00000118 <__trap_div_zero>:
-|      118: 4509         	c.li	a0, 0x2
-|      11a: b7dd         	c.j	0x100
+| 0000010c <__trap_div_zero>:
+|      10c: 4509         	c.li	a0, 0x2
+|      10e: b7dd         	c.j	0xf4
 | 
-| 0000011c <__udiv32>:
+| 00000110 <__udiv32>:
 | ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
-| ; loop 0x00000122..0x00000140: 32 trips
-|      11c: 4281         	c.li	t0, 0x0
-|      11e: 02000313     	addi	t1, zero, 0x20
-|      122: 01f55393     	srli	t2, a0, 0x1f
-|      126: 0506         	c.slli	a0, 0x1
-|      128: 0286         	c.slli	t0, 0x1
-|      12a: 0072e2b3     	or	t0, t0, t2
-|      12e: 00b2e663     	bltu	t0, a1, 0x13a
-|      132: 40b282b3     	sub	t0, t0, a1
-|      136: 00156513     	ori	a0, a0, 0x1
-|      13a: 137d         	c.addi	t1, -0x1
-|      13c: fe0313e3     	bne	t1, zero, 0x122
-|      140: 8082         	c.jr	ra
+| ; loop 0x00000116..0x00000134: 32 trips
+|      110: 4281         	c.li	t0, 0x0
+|      112: 02000313     	addi	t1, zero, 0x20
+|      116: 01f55393     	srli	t2, a0, 0x1f
+|      11a: 0506         	c.slli	a0, 0x1
+|      11c: 0286         	c.slli	t0, 0x1
+|      11e: 0072e2b3     	or	t0, t0, t2
+|      122: 00b2e663     	bltu	t0, a1, 0x12e
+|      126: 40b282b3     	sub	t0, t0, a1
+|      12a: 00156513     	ori	a0, a0, 0x1
+|      12e: 137d         	c.addi	t1, -0x1
+|      130: fe0313e3     	bne	t1, zero, 0x116
+|      134: 8082         	c.jr	ra
 | 
-| 00000142 <gyr_trap>:
-|      142: 8082         	c.jr	ra
+| 00000136 <gyr_trap>:
+|      136: 8082         	c.jr	ra
 | 
-| 00000144 <__trap_hook>:
-|      144: 00000297     	auipc	t0, 0x0
-|      148: ffe28293     	addi	t0, t0, -0x2
-|      14c: 8282         	c.jr	t0
+| 00000138 <__trap_hook>:
+|      138: 00000297     	auipc	t0, 0x0
+|      13c: ffe28293     	addi	t0, t0, -0x2
+|      140: 8282         	c.jr	t0
 | 
-| 00000150 <.data>:
-|      150:	.byte	0x00, 0x00, 0x00, 0x00
+| 00000144 <.data>:
+|      144:	.byte	0x00, 0x00, 0x00, 0x00
 | 
-| 00000150 <@TABLE>:
-|      150:	.byte	0x00, 0x00, 0x00, 0x00, 0x64, 0x10, 0xb7, 0x1d
-|      158:	.byte	0xc8, 0x20, 0x6e, 0x3b, 0xac, 0x30, 0xd9, 0x26
-|      160:	.byte	0x90, 0x41, 0xdc, 0x76, 0xf4, 0x51, 0x6b, 0x6b
-|      168:	.byte	0x58, 0x61, 0xb2, 0x4d, 0x3c, 0x71, 0x05, 0x50
-|      170:	.byte	0x20, 0x83, 0xb8, 0xed, 0x44, 0x93, 0x0f, 0xf0
-|      178:	.byte	0xe8, 0xa3, 0xd6, 0xd6, 0x8c, 0xb3, 0x61, 0xcb
-|      180:	.byte	0xb0, 0xc2, 0x64, 0x9b, 0xd4, 0xd2, 0xd3, 0x86
-|      188:	.byte	0x78, 0xe2, 0x0a, 0xa0, 0x1c, 0xf2, 0xbd, 0xbd
+| 00000144 <@TABLE>:
+|      144:	.byte	0x00, 0x00, 0x00, 0x00, 0x64, 0x10, 0xb7, 0x1d
+|      14c:	.byte	0xc8, 0x20, 0x6e, 0x3b, 0xac, 0x30, 0xd9, 0x26
+|      154:	.byte	0x90, 0x41, 0xdc, 0x76, 0xf4, 0x51, 0x6b, 0x6b
+|      15c:	.byte	0x58, 0x61, 0xb2, 0x4d, 0x3c, 0x71, 0x05, 0x50
+|      164:	.byte	0x20, 0x83, 0xb8, 0xed, 0x44, 0x93, 0x0f, 0xf0
+|      16c:	.byte	0xe8, 0xa3, 0xd6, 0xd6, 0x8c, 0xb3, 0x61, 0xcb
+|      174:	.byte	0xb0, 0xc2, 0x64, 0x9b, 0xd4, 0xd2, 0xd3, 0x86
+|      17c:	.byte	0x78, 0xe2, 0x0a, 0xa0, 0x1c, 0xf2, 0xbd, 0xbd
 | libcrc.a: crc.o for the rv32e (rv32ec, ilp32e)
-|   .text 334 .rodata 64 .data 4 .bss 4
+|   .text 322 .rodata 64 .data 4 .bss 4
 | crc.h: 6 exports
 |   gyr_crc32          fn(&[u8]) -> u32             stack 24 bytes
 |   gyr_crc32_calls    fn() -> u32                  stack 0 bytes
@@ -241,15 +238,15 @@ archive libcrc.a: 1 member, 7 symbols (its symbol table)
   gyr_div                  in crc.o
   gyr_split                in crc.o
   gyr_trap                 in crc.o
-object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1764 bytes
+object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1700 bytes
   sections:
-      1 .text                progbits   AX   size 0x14e align 4
+      1 .text                progbits   AX   size 0x142 align 4
       2 .rodata              progbits   A    size 0x40 align 4
       3 .data                progbits   AW   size 0x4 align 4
       4 .bss                 nobits     AW   size 0x4 align 4
-      5 .rela.text           rela       -    size 0xa8 align 4 of .text
-      6 .symtab              symtab     -    size 0x1d0 align 4
-      7 .strtab              strtab     -    size 0xfa align 1
+      5 .rela.text           rela       -    size 0x90 align 4 of .text
+      6 .symtab              symtab     -    size 0x1c0 align 4
+      7 .strtab              strtab     -    size 0xee align 1
       8 .shstrtab            strtab     -    size 0x3f align 1
   symbols:
       2 .text                    0x00000000 size 0     section local  .text
@@ -257,28 +254,27 @@ object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1764 bytes
       4 .data                    0x00000000 size 0     section local  .data
       5 .bss                     0x00000000 size 0     section local  .bss
       6 $x                       0x00000000 size 0     notype  local  .text
-      7 __trap                   0x00000100 size 20    func    local  .text
-      8 __trap_overflow          0x00000114 size 4     func    local  .text
-      9 __trap_div_zero          0x00000118 size 4     func    local  .text
-     10 __udiv32                 0x0000011c size 38    func    local  .text
-     11 __trap_hook              0x00000144 size 10    func    local  .text
+      7 __trap                   0x000000f4 size 20    func    local  .text
+      8 __trap_overflow          0x00000108 size 4     func    local  .text
+      9 __trap_div_zero          0x0000010c size 4     func    local  .text
+     10 __udiv32                 0x00000110 size 38    func    local  .text
+     11 __trap_hook              0x00000138 size 10    func    local  .text
      12 calls                    0x00000000 size 4     object  local  .data
      13 last                     0x00000000 size 4     object  local  .bss
      14 TABLE                    0x00000000 size 64    object  local  .rodata
      15 .Lpcrel_hi0              0x00000006 size 0     notype  local  .text
      16 .Lpcrel_hi1              0x00000014 size 0     notype  local  .text
      17 .Lpcrel_hi2              0x00000036 size 0     notype  local  .text
-     18 .Lpcrel_hi3              0x0000008c size 0     notype  local  .text
-     19 .Lpcrel_hi4              0x0000009e size 0     notype  local  .text
-     20 .Lpcrel_hi5              0x000000bc size 0     notype  local  .text
-     21 .Lpcrel_hi6              0x00000144 size 0     notype  local  .text
-     22 gyr_crc32                0x00000000 size 158   func    global .text
-     23 gyr_crc32_calls          0x0000009e size 30    func    global .text
-     24 gyr_crc32_last           0x000000bc size 12    func    global .text
-     25 gyr_add8                 0x000000c8 size 8     func    global .text
-     26 gyr_split                0x000000d0 size 30    func    global .text
-     27 gyr_div                  0x000000ee size 18    func    global .text
-     28 gyr_trap                 0x00000142 size 2     func    weak   .text
+     18 .Lpcrel_hi3              0x00000092 size 0     notype  local  .text
+     19 .Lpcrel_hi4              0x000000b0 size 0     notype  local  .text
+     20 .Lpcrel_hi5              0x00000138 size 0     notype  local  .text
+     21 gyr_crc32                0x00000000 size 146   func    global .text
+     22 gyr_crc32_calls          0x00000092 size 30    func    global .text
+     23 gyr_crc32_last           0x000000b0 size 12    func    global .text
+     24 gyr_add8                 0x000000bc size 8     func    global .text
+     25 gyr_split                0x000000c4 size 30    func    global .text
+     26 gyr_div                  0x000000e2 size 18    func    global .text
+     27 gyr_trap                 0x00000136 size 2     func    weak   .text
   relocations of .text:
     0x00000006 R_RISCV_PCREL_HI20       .data
     0x0000000a R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
@@ -286,17 +282,15 @@ object crc.o: elf32 little-endian riscv (machine 243), flags 0x9, 1764 bytes
     0x00000018 R_RISCV_PCREL_LO12_I     .Lpcrel_hi1
     0x00000036 R_RISCV_PCREL_HI20       .rodata
     0x0000003a R_RISCV_PCREL_LO12_I     .Lpcrel_hi2
-    0x0000008c R_RISCV_PCREL_HI20       .bss
-    0x00000090 R_RISCV_PCREL_LO12_I     .Lpcrel_hi3
-    0x0000009e R_RISCV_PCREL_HI20       .data
-    0x000000a2 R_RISCV_PCREL_LO12_I     .Lpcrel_hi4
-    0x000000bc R_RISCV_PCREL_HI20       .bss
-    0x000000c0 R_RISCV_PCREL_LO12_I     .Lpcrel_hi5
-    0x00000144 R_RISCV_PCREL_HI20       gyr_trap
-    0x00000148 R_RISCV_PCREL_LO12_I     .Lpcrel_hi6
+    0x00000092 R_RISCV_PCREL_HI20       .data
+    0x00000096 R_RISCV_PCREL_LO12_I     .Lpcrel_hi3
+    0x000000b0 R_RISCV_PCREL_HI20       .bss
+    0x000000b4 R_RISCV_PCREL_LO12_I     .Lpcrel_hi4
+    0x00000138 R_RISCV_PCREL_HI20       gyr_trap
+    0x0000013c R_RISCV_PCREL_LO12_I     .Lpcrel_hi5
 --- shapes.gyr: gyr build --lib
 shapes.o: shapes.o for the rv32e (rv32ec, ilp32e)
-  .text 370
+  .text 368
 shapes.h: 4 exports
   gyr_area           fn(&Box) -> u32              stack 524 bytes
   gyr_sum_list       fn(Option<&Node>) -> u32     stack 4 bytes
@@ -371,9 +365,9 @@ _Static_assert(offsetof(Node, value) == 4, "Node.value as Gyr lays it out");
 #endif
 #endif
 --- gyr link --dump shapes.o
-object shapes.o: elf32 little-endian riscv (machine 243), flags 0x9, 1236 bytes
+object shapes.o: elf32 little-endian riscv (machine 243), flags 0x9, 1232 bytes
   sections:
-      1 .text                progbits   AX   size 0x172 align 4
+      1 .text                progbits   AX   size 0x170 align 4
       2 .rela.text           rela       -    size 0x30 align 4 of .text
       3 .symtab              symtab     -    size 0x130 align 4
       4 .strtab              strtab     -    size 0xae align 1
@@ -381,23 +375,23 @@ object shapes.o: elf32 little-endian riscv (machine 243), flags 0x9, 1236 bytes
   symbols:
       2 .text                    0x00000000 size 0     section local  .text
       3 $x                       0x00000000 size 0     notype  local  .text
-      4 __ccall_host_log         0x000000b6 size 10    func    local  .text
-      5 __trap                   0x000000c0 size 20    func    local  .text
-      6 __trap_overflow          0x000000d4 size 4     func    local  .text
-      7 __mul64                  0x000000d8 size 62    func    local  .text
-      8 __mul32                  0x00000116 size 24    func    local  .text
-      9 __memcpy                 0x0000012e size 56    func    local  .text
-     10 __trap_hook              0x00000168 size 10    func    local  .text
-     11 .Lpcrel_hi0              0x000000b6 size 0     notype  local  .text
-     12 .Lpcrel_hi1              0x00000168 size 0     notype  local  .text
+      4 __ccall_host_log         0x000000b4 size 10    func    local  .text
+      5 __trap                   0x000000be size 20    func    local  .text
+      6 __trap_overflow          0x000000d2 size 4     func    local  .text
+      7 __mul64                  0x000000d6 size 62    func    local  .text
+      8 __mul32                  0x00000114 size 24    func    local  .text
+      9 __memcpy                 0x0000012c size 56    func    local  .text
+     10 __trap_hook              0x00000166 size 10    func    local  .text
+     11 .Lpcrel_hi0              0x000000b4 size 0     notype  local  .text
+     12 .Lpcrel_hi1              0x00000166 size 0     notype  local  .text
      13 gyr_area                 0x00000000 size 108   func    global .text
      14 gyr_sum_list             0x0000006c size 30    func    global .text
-     15 gyr_fill                 0x0000008a size 30    func    global .text
-     16 gyr_grow                 0x000000a8 size 14    func    global .text
-     17 gyr_trap                 0x00000166 size 2     func    weak   .text
+     15 gyr_fill                 0x0000008a size 28    func    global .text
+     16 gyr_grow                 0x000000a6 size 14    func    global .text
+     17 gyr_trap                 0x00000164 size 2     func    weak   .text
      18 host_log                 0x00000000 size 0     notype  global undefined
   relocations of .text:
-    0x000000b6 R_RISCV_PCREL_HI20       host_log
-    0x000000ba R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
-    0x00000168 R_RISCV_PCREL_HI20       gyr_trap
-    0x0000016c R_RISCV_PCREL_LO12_I     .Lpcrel_hi1
+    0x000000b4 R_RISCV_PCREL_HI20       host_log
+    0x000000b8 R_RISCV_PCREL_LO12_I     .Lpcrel_hi0
+    0x00000166 R_RISCV_PCREL_HI20       gyr_trap
+    0x0000016a R_RISCV_PCREL_LO12_I     .Lpcrel_hi1

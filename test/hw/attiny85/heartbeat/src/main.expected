@@ -1,8 +1,8 @@
 flash 702 of 8192 bytes, ram 19 of 510 bytes (+2 reserved), stack 7 bytes from 0x025d
    size  addr    function
-    546  0x001c  exec.micro.run
+    554  0x001c  exec.micro.run
      58  0x0284  __uart_tx_143
-     36  0x023e  fmt.put_u16<SoftTx<115200>>
+     28  0x0246  fmt.put_u16<SoftTx<115200>>
      26  0x026a  exec.event.ready
      16  0x000c  __init
      12  0x0000  (vectors)

@@ -1,9 +1,9 @@
 winlib.dll: a PE32+ DLL for the windows-x86_64 (Win64), exporting by name
-  text 4704 rodata 354 data 0 bss 40, 8704 bytes
+  text 4517 rodata 386 data 0 bss 40, 8192 bytes
 winlib.h: 13 exports
   gyr_crc32          fn(&[u8]) -> u32             stack 16 bytes
   gyr_calls          fn() -> u32                  stack 8 bytes
-  gyr_mix            fn(u8, i16, u32, u64, f64, f32, i32, u64) -> f64 stack 32 bytes
+  gyr_mix            fn(u8, i16, u32, u64, f64, f32, i32, u64) -> f64 stack 24 bytes
   gyr_scale          fn(f64, u32, f32) -> f32     stack 8 bytes
   gyr_split          fn(u32) -> Pair              stack 48 bytes
   gyr_join           fn(Pair) -> u32              stack 48 bytes
@@ -18,7 +18,7 @@ winlib.h: 13 exports
   a failed check ends the process as an image's does (docs/toolchain.md)
 needed: kernel32.dll
 imports: GetStdHandle, WriteFile, GetLastError, ExitProcess, VirtualAlloc, SetLastError (6, bound into the IAT)
-PE32+ IMAGE DUMP (8704 bytes)
+PE32+ IMAGE DUMP (8192 bytes)
 
 FILE HEADER VALUES
             8664 machine (x64)
@@ -36,24 +36,24 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         00006000 size of image
         00000400 size of headers
-        00005217 checksum
+        00009D79 checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
 
 SECTION HEADER #1
    .text name
-    1260 virtual size
+    11A5 virtual size
     1000 virtual address
-    1400 size of raw data
+    1200 size of raw data
      400 file pointer to raw data
 60000020 flags
 
 SECTION HEADER #2
   .rdata name
-     6E8 virtual size
+     6EC virtual size
     3000 virtual address
      800 size of raw data
-    1800 file pointer to raw data
+    1600 file pointer to raw data
 40000040 flags
 
 SECTION HEADER #3
@@ -61,7 +61,7 @@ SECTION HEADER #3
       FC virtual size
     4000 virtual address
      200 size of raw data
-    2000 file pointer to raw data
+    1E00 file pointer to raw data
 40000040 flags
 
 SECTION HEADER #4
@@ -76,7 +76,7 @@ Section contains the following imports:
 
   kernel32.dll
     00003000 Import Address Table
-    000031D0 Import Name Table
+    000031F0 Import Name Table
       [00003000]    0 GetStdHandle
       [00003008]    0 WriteFile
       [00003010]    0 GetLastError
@@ -90,48 +90,45 @@ Section contains the following exports for winlib.dll
           13 number of names
 
     ordinal hint RVA      name
-          1    0 00001A4C gyr_big
-          2    1 0000162E gyr_calls
-          3    2 0000155E gyr_crc32
-          4    3 00001F3D gyr_div
-          5    4 00001BF9 gyr_huge
-          6    5 00001CC9 gyr_huge_sum
-          7    6 00001984 gyr_join
-          8    7 000016EE gyr_mix
-          9    8 000017E0 gyr_scale
-         10    9 00001D91 gyr_span
-         11    A 000018BC gyr_split
-         12    B 00001B26 gyr_sum3
-         13    C 00001E75 gyr_sum_squares
+          1    0 00001994 gyr_big
+          2    1 00001576 gyr_calls
+          3    2 000014A6 gyr_crc32
+          4    3 00001E85 gyr_div
+          5    4 00001B41 gyr_huge
+          6    5 00001C11 gyr_huge_sum
+          7    6 000018CC gyr_join
+          8    7 00001636 gyr_mix
+          9    8 00001728 gyr_scale
+         10    9 00001CD9 gyr_span
+         11    A 00001804 gyr_split
+         12    B 00001A6E gyr_sum3
+         13    C 00001DBD gyr_sum_squares
 
 Function Table (.pdata / .xdata) (21 entries):
-  00001000 00001083 000033A8  ver=1 flags=0 prolog=0x08 codes=3
-    +0x08: SAVE_NONVOL RBX [RSP+0x0]
-    +0x04: ALLOC_SMALL 0x8
-  0000108D 000011A9 000033B4  ver=1 flags=0 prolog=0x0D codes=5
-    +0x0D: SAVE_NONVOL R12 [RSP+0x8]
-    +0x08: SAVE_NONVOL RBX [RSP+0x0]
-    +0x04: ALLOC_SMALL 0x18
-  000011C0 000011E7 000033C4  ver=1 flags=0 prolog=0x04 codes=1
+  00001000 00001072 000033C8  ver=1 flags=0 prolog=0x01 codes=1
+    +0x01: PUSH_NONVOL RBX
+  0000107C 0000116C 000033D0  ver=1 flags=0 prolog=0x03 codes=2
+    +0x03: PUSH_NONVOL R12
+    +0x01: PUSH_NONVOL RBX
+  00001183 000011AA 000033D8  ver=1 flags=0 prolog=0x04 codes=1
     +0x04: ALLOC_SMALL 0x28
-  000011E7 00001206 000033CC  ver=1 flags=0 prolog=0x04 codes=1
+  000011AA 000011C9 000033E0  ver=1 flags=0 prolog=0x04 codes=1
     +0x04: ALLOC_SMALL 0x28
-  00001206 00001272 000033D4  ver=1 flags=0 prolog=0x04 codes=1
+  000011C9 0000122F 000033E8  ver=1 flags=0 prolog=0x04 codes=1
     +0x04: ALLOC_SMALL 0x28
-  00001272 000012B1 000033DC  ver=1 flags=0 prolog=0x04 codes=1
+  0000122F 00001268 000033F0  ver=1 flags=0 prolog=0x04 codes=1
     +0x04: ALLOC_SMALL 0x28
-  00001343 000013AB 000033E4  ver=1 flags=0 prolog=0x08 codes=3
-    +0x08: SAVE_NONVOL RBX [RSP+0x0]
-    +0x04: ALLOC_SMALL 0x8
-  000013AB 0000153D 000033F0  ver=1 flags=0 prolog=0x22 codes=13
-    +0x22: SAVE_NONVOL RBP [RSP+0x48]
-    +0x1D: SAVE_NONVOL R15 [RSP+0x40]
-    +0x18: SAVE_NONVOL R14 [RSP+0x38]
-    +0x13: SAVE_NONVOL R13 [RSP+0x30]
-    +0x0E: SAVE_NONVOL R12 [RSP+0x28]
-    +0x09: SAVE_NONVOL RBX [RSP+0x20]
-    +0x04: ALLOC_SMALL 0x58
-  0000155E 0000162E 00003410  ver=1 flags=0 prolog=0x56 codes=25
+  000012E8 00001336 000033F8  ver=1 flags=0 prolog=0x01 codes=1
+    +0x01: PUSH_NONVOL RBX
+  00001336 00001488 00003400  ver=1 flags=0 prolog=0x0E codes=7
+    +0x0E: ALLOC_SMALL 0x28
+    +0x0A: PUSH_NONVOL RBP
+    +0x09: PUSH_NONVOL R15
+    +0x07: PUSH_NONVOL R14
+    +0x05: PUSH_NONVOL R13
+    +0x03: PUSH_NONVOL R12
+    +0x01: PUSH_NONVOL RBX
+  000014A6 00001576 00003414  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -146,7 +143,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  0000162E 000016EE 00003448  ver=1 flags=0 prolog=0x56 codes=25
+  00001576 00001636 0000344C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -161,7 +158,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  000016EE 000017E0 00003480  ver=1 flags=0 prolog=0x56 codes=25
+  00001636 00001728 00003484  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -176,7 +173,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  000017E0 000018BC 000034B8  ver=1 flags=0 prolog=0x56 codes=25
+  00001728 00001804 000034BC  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -191,7 +188,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  000018BC 00001984 000034F0  ver=1 flags=0 prolog=0x56 codes=25
+  00001804 000018CC 000034F4  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -206,7 +203,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001984 00001A4C 00003528  ver=1 flags=0 prolog=0x56 codes=25
+  000018CC 00001994 0000352C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -221,7 +218,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001A4C 00001B26 00003560  ver=1 flags=0 prolog=0x56 codes=25
+  00001994 00001A6E 00003564  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -236,7 +233,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001B26 00001BF9 00003598  ver=1 flags=0 prolog=0x56 codes=25
+  00001A6E 00001B41 0000359C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -251,7 +248,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001BF9 00001CC9 000035D0  ver=1 flags=0 prolog=0x56 codes=25
+  00001B41 00001C11 000035D4  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -266,7 +263,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001CC9 00001D91 00003608  ver=1 flags=0 prolog=0x56 codes=25
+  00001C11 00001CD9 0000360C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -281,7 +278,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001D91 00001E75 00003640  ver=1 flags=0 prolog=0x56 codes=25
+  00001CD9 00001DBD 00003644  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -296,7 +293,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001E75 00001F3D 00003678  ver=1 flags=0 prolog=0x56 codes=25
+  00001DBD 00001E85 0000367C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -311,7 +308,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001F3D 0000200D 000036B0  ver=1 flags=0 prolog=0x56 codes=25
+  00001E85 00001F55 000036B4  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -362,7 +359,7 @@ struct Huge {
 uint32_t gyr_crc32(const uint8_t *data, size_t data_len);
 /* winlib.gyr:48: stack 8 bytes */
 uint32_t gyr_calls(void);
-/* winlib.gyr:52: stack 32 bytes */
+/* winlib.gyr:52: stack 24 bytes */
 float gyr_mix(uint8_t a, int16_t b, uint32_t c, uint64_t d, float e, float f, int32_t g, uint64_t h);
 /* winlib.gyr:58: stack 8 bytes */
 float gyr_scale(float x, uint32_t n, float y);

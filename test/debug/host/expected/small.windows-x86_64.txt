@@ -6,7 +6,7 @@ unit at 0x0: version 5, address size 8, 517 bytes
     name: "small.gyr"
     comp_dir: "."
     low_pc: 0x140001000
-    high_pc: +0x59c
+    high_pc: +0x546
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -133,7 +133,7 @@ unit at 0x0: version 5, address size 8, 517 bytes
       name: "_start"
       external: yes
       low_pc: 0x140001000
-      high_pc: +0x4f
+      high_pc: +0x49
       frame_base: reg6
 <174>   subprogram
       name: "main"
@@ -141,8 +141,8 @@ unit at 0x0: version 5, address size 8, 517 bytes
       decl_line: 38
       decl_column: 4
       external: yes
-      low_pc: 0x14000104f
-      high_pc: +0x2b8
+      low_pc: 0x140001049
+      high_pc: +0x268
       frame_base: breg6 -144
 <190>     variable
         name: "path"
@@ -155,25 +155,25 @@ unit at 0x0: version 5, address size 8, 517 bytes
 <1ac>   subprogram
       name: "__gyr_trap"
       external: yes
-      low_pc: 0x140001307
+      low_pc: 0x1400012b1
       high_pc: +0xb0
       frame_base: reg6
 <1c3>   subprogram
       name: "__gyr_w_write"
       external: yes
-      low_pc: 0x1400013b7
+      low_pc: 0x140001361
       high_pc: +0x78
       frame_base: reg6
 <1da>   subprogram
       name: "__gyr_w_exit"
       external: yes
-      low_pc: 0x14000142f
+      low_pc: 0x1400013d9
       high_pc: +0x12
       frame_base: reg6
 <1f1>   subprogram
       name: "__gyr_fault"
       external: yes
-      low_pc: 0x140001441
+      low_pc: 0x1400013eb
       high_pc: +0x15b
       frame_base: reg6
 lines:
@@ -181,65 +181,65 @@ lines:
   file 1: "small.gyr"
   file 2: "../../../std/os/stdio/stdio.gyr"
   file 3: "../../../std/hal/hosts/windows_x86_64/imports.gyr"
-  0x14000104f small.gyr:38:4
-  0x140001076 small.gyr:39:5 prologue_end
-  0x140001089 small.gyr:40:5
-  0x140001090 small.gyr:40:13
-  0x14000109b small.gyr:41:16
-  0x1400010b3 small.gyr:21:9
-  0x1400010bd small.gyr:21:22
-  0x1400010c2 small.gyr:20:13
-  0x1400010c4 small.gyr:22:9
-  0x1400010ce small.gyr:22:22
-  0x1400010d2 small.gyr:22:32
-  0x1400010d5 small.gyr:22:28
-  0x1400010f7 small.gyr:20:13
-  0x1400010f9 small.gyr:23:22
-  0x1400010fe small.gyr:23:25
-  0x140001102 small.gyr:23:32
-  0x140001106 small.gyr:25:5
-  0x140001109 small.gyr:29:18
-  0x14000110e small.gyr:30:5
-  0x14000111f small.gyr:31:12
-  0x140001124 small.gyr:32:13
-  0x140001133 small.gyr:30:5
-  0x14000113d small.gyr:42:8
-  0x14000115a small.gyr:42:49
-  0x140001170 small.gyr:42:8
-  0x140001178 stdio.gyr:11:21
-  0x14000117e stdio.gyr:12:32
-  0x140001186 stdio.gyr:13:11
-  0x140001190 stdio.gyr:14:31
-  0x1400011a5 imports.gyr:523:20
-  0x1400011ad imports.gyr:500:31
-  0x1400011c0 imports.gyr:524:8
-  0x1400011ef imports.gyr:525:16
-  0x1400011f7 imports.gyr:490:41
-  0x140001202 imports.gyr:476:8
-  0x140001207 imports.gyr:477:30
-  0x14000120f imports.gyr:477:9
-  0x140001214 imports.gyr:479:20
-  0x140001219 imports.gyr:480:11
-  0x140001232 imports.gyr:481:12
-  0x140001253 imports.gyr:482:34
-  0x14000125a imports.gyr:482:41
-  0x14000125e imports.gyr:482:34
-  0x140001276 imports.gyr:482:13
-  0x140001278 imports.gyr:484:9
-  0x14000127c imports.gyr:480:5
-  0x14000127e imports.gyr:486:20
-  0x140001290 imports.gyr:486:19
-  0x140001294 imports.gyr:475:37
-  0x140001296 imports.gyr:527:5
-  0x14000129e imports.gyr:527:8
-  0x1400012a7 stdio.gyr:15:13
-  0x1400012b4 stdio.gyr:15:16
-  0x1400012b9 stdio.gyr:15:24
-  0x1400012c8 stdio.gyr:14:9
-  0x1400012cd stdio.gyr:16:17
-  0x1400012d1 stdio.gyr:17:20
-  0x1400012da stdio.gyr:18:25
-  0x1400012e2 stdio.gyr:18:29
-  0x1400012e6 small.gyr:38:11
-  0x140001307 end
+  0x140001049 small.gyr:38:4
+  0x14000105a small.gyr:39:5 prologue_end
+  0x14000106d small.gyr:40:5
+  0x140001074 small.gyr:40:13
+  0x14000107f small.gyr:41:16
+  0x140001097 small.gyr:21:9
+  0x1400010a0 small.gyr:21:22
+  0x1400010a2 small.gyr:20:13
+  0x1400010a4 small.gyr:22:9
+  0x1400010ae small.gyr:22:22
+  0x1400010b2 small.gyr:22:32
+  0x1400010b5 small.gyr:22:28
+  0x1400010d4 small.gyr:20:13
+  0x1400010d6 small.gyr:23:22
+  0x1400010db small.gyr:23:25
+  0x1400010df small.gyr:23:32
+  0x1400010e3 small.gyr:25:5
+  0x1400010e6 small.gyr:29:18
+  0x1400010e8 small.gyr:30:5
+  0x1400010f6 small.gyr:31:12
+  0x1400010fb small.gyr:32:13
+  0x140001107 small.gyr:30:5
+  0x140001111 small.gyr:42:8
+  0x14000112b small.gyr:42:49
+  0x140001141 small.gyr:42:8
+  0x140001149 stdio.gyr:11:21
+  0x14000114c stdio.gyr:12:32
+  0x140001154 stdio.gyr:13:11
+  0x14000115e stdio.gyr:14:31
+  0x140001173 imports.gyr:523:20
+  0x14000117b imports.gyr:500:31
+  0x14000118e imports.gyr:524:8
+  0x1400011b9 imports.gyr:525:16
+  0x1400011c1 imports.gyr:490:41
+  0x1400011cc imports.gyr:476:8
+  0x1400011d0 imports.gyr:477:30
+  0x1400011d8 imports.gyr:477:9
+  0x1400011dd imports.gyr:479:20
+  0x1400011df imports.gyr:480:11
+  0x1400011f5 imports.gyr:481:12
+  0x140001216 imports.gyr:482:34
+  0x14000121d imports.gyr:482:41
+  0x140001221 imports.gyr:482:34
+  0x140001239 imports.gyr:482:13
+  0x14000123b imports.gyr:484:9
+  0x14000123f imports.gyr:480:5
+  0x140001241 imports.gyr:486:20
+  0x140001250 imports.gyr:486:19
+  0x140001254 imports.gyr:475:37
+  0x140001256 imports.gyr:527:5
+  0x14000125e imports.gyr:527:8
+  0x140001267 stdio.gyr:15:13
+  0x140001273 stdio.gyr:15:16
+  0x140001278 stdio.gyr:15:24
+  0x140001284 stdio.gyr:14:9
+  0x140001289 stdio.gyr:16:17
+  0x14000128d stdio.gyr:17:20
+  0x140001296 stdio.gyr:18:25
+  0x14000129e stdio.gyr:18:29
+  0x1400012a2 small.gyr:38:11
+  0x1400012b1 end
 check: ok, 42 entries, 60 rows

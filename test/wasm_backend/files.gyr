@@ -60,16 +60,31 @@ fn main() -> u8 {
     assert(mmap.bytes(&map)[0] == 84)
     mmap.unmap(map).unwrap()
     var d = dir.open("inner").unwrap()
-    let ent = dir.next(&mut d, &mut buf).unwrap().unwrap()
-    assert(str.eq(&buf[0..ent.len], "copy"))
-    assert(dir.next(&mut d, &mut buf).unwrap().is_none())
+    var has_readdir = true
+    match dir.next(&mut d, &mut buf) {
+        Ok(Some(ent)) => {
+            assert(str.eq(&buf[0..ent.len], "copy"))
+            assert(dir.next(&mut d, &mut buf).unwrap().is_none())
+        }
+        Err(e) => {
+            // Node's uvwasi leaves fd_readdir unimplemented on Windows (#if !defined(_WIN32)).
+            assert(e.code == sys.ENOSYS)
+            has_readdir = false
+        }
+        Ok(None) => assert(false),
+    }
     dir.close(d).unwrap()
     file.remove("inner/copy").unwrap()
     assert(roots.system_roots(&mut buf).is_err())
     file.write_all("inner/roots", "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n").unwrap()
     assert(roots.system_roots(&mut buf).unwrap() == 3)
     assert(buf[0] == 1 && buf[1] == 2 && buf[2] == 3)
-    remove_tree()
+    if has_readdir {
+        remove_tree()
+    } else {
+        file.remove("inner/roots").unwrap()
+        dir.remove("inner").unwrap()
+    }
     // The guest mounts /data and /data/mounted name disjoint directories.
     assert(file.is_dir("/data"))
     assert(!file.is_dir("/database"))

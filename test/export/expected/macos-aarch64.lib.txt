@@ -1,5 +1,5 @@
 crc.o: a Mach-O MH_OBJECT for the macos-aarch64 (AAPCS64, Apple's variant)
-  text 488 rodata 354 data 4 bss 4, 26 relocations
+  text 476 rodata 354 data 4 bss 4, 24 relocations
 crc.h: 6 exports
   gyr_crc32          fn(&[u8]) -> u32             stack 0 bytes
   gyr_crc32_calls    fn() -> u32                  stack 1072 bytes

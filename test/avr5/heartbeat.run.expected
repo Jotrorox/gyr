@@ -1,5 +1,5 @@
 stop      until (asleep, idle)
-time      17600000 cycles (1.100 s), 229195 executed, 17370805 asleep (1.085 s)
+time      17600000 cycles (1.100 s), 229210 executed, 17370790 asleep (1.085 s)
 stack     4 bytes (lowest SP 0x08fb)
 uart PD1  "\x01\x00\x01\x00\x02\x00\x01\x00\x01\x00\x02\x00\x02\x00\x02\x00\x01\x00\x03\x00" (20 bytes at 38400 baud)
 expect    2 met

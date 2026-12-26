@@ -1,11 +1,11 @@
-flash 1712 of 8192 bytes, ram 0 of 512 bytes, stack 78 bytes from 0x025f
+flash 1714 of 8192 bytes, ram 0 of 512 bytes, stack 78 bytes from 0x025f
    size  addr    function
    1012  0x0012  main
-    360  0x0406  hal.usi.run
-    164  0x056e  hal.usi.put
-     68  0x0612  hal.usi.send
-     64  0x0656  hal.usi.transfer
-     26  0x0696  hal.usi.scl_high
+    362  0x0406  hal.usi.run
+    164  0x0570  hal.usi.put
+     68  0x0614  hal.usi.send
+     64  0x0658  hal.usi.transfer
+     26  0x0698  hal.usi.scl_high
      18  0x0000  __init
       0  0x0000  (vectors)
 --- exit 0

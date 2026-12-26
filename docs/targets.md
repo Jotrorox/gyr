@@ -37,7 +37,9 @@ Both RP2 parts support [100 kHz I2C masters](stdlib.md#i2c-masters-and-the-aht20
 - `nrf52840` is a Cortex-M4F (Armv7E-M, FPv4-SP single-precision FPU) at 64 MHz with 256 KB of RAM and 1 MB of flash. It is a Tier 2 target with hardware `fpu32`. [TWIM0](stdlib.md#i2c-masters-and-the-aht20) uses its own EasyDMA for I2C. The general DMA channel API, radio and USB remain unavailable, so `CAPS` declares `dma`, `radio` and `usb` false.
 - The manifest (`std/hal/devices/nrf52840/`) targets boards shipping Adafruit's nRF52 UF2 bootloader with the S140 SoftDevice, such as the Seeed XIAO nRF52840 and XIAO nRF52840 Sense. Images link at `0x27000`, between the SoftDevice and the bootloader at `0xF4000` (820 KB), and RAM starts at `0x20000008` above the MBR's 8 bytes. The SoftDevice is never enabled.
 - Before `main`, `clock_init` points VTOR at the image's vector table, turns on the NVMC instruction cache, and starts the 32 MHz crystal (HFXO).
-- The `nrf` HAL family (`NAME.nrf.gyr`, falling back on the Arm family's files) provides `hal.gpio` on P0 and P1 (`P0_00`..`P0_31`, `P1_00`..`P1_15`), `hal.uart` on UART0 with any pin as TXD or RXD, and the micro and full executors' clock on TIMER1 (a 1 µs count, compare 0 as the tick or alarm). Pin edges (GPIOTE) are not driven yet.
+- The `nrf` HAL family (`NAME.nrf.gyr`, falling back on the Arm family's files) provides `hal.gpio` on P0 and P1 (`P0_00`..`P0_31`, `P1_00`..`P1_15`), `hal.uart` on UART0 with any pin as TXD or RXD, and the micro and full executors' clock on TIMER1 (a 1 µs count, compare 0 as the tick or alarm).
+- For pin interrupts, call `pcint.enable(btn, edge = falling)` before `await btn.edge(falling)`. Rising, falling and either-edge detection each use one of eight GPIOTE channels. Enabling a ninth pin fails an assertion. Call `pcint.disable(btn)` to free its channel. Low-level detection uses SENSE and the PORT event and can keep interrupting while the pin stays low.
+- `hal.i2c` drives TWIM0 at 100 kHz with EasyDMA. Choose any two available pins in SDA, SCL order. On the XIAO, `i2c.i2c(P0_04, P0_05)` selects D4 and D5. Use external pull-ups for the bus.
 - `hal.power.bootsel()` reboots into the UF2 bootloader (GPREGRET `0x57`), so a program can hand the board back for the next image without a double-tap of reset.
 - On the XIAO, the RGB LED is P0.26 (red), P0.30 (green), and P0.06 (blue), each lit when driven low; D6 (P1.11) and D7 (P1.12) are the UART pins.
 
@@ -94,7 +96,7 @@ Select a host shader engine with `--shader-engine msl|spirv|cpu_lanes` or `[shad
 
 - **AVR simulator (`src/sim_avr.c`).** Cycle-accurate core with timers, GPIO, PCINT, USI, USART, sleep modes, and a micronucleus bootloader model (`--bootloader micronucleus`).
 - **Cortex-M simulator (`src/sim_cm*.c`).** Armv6-M, Armv7E-M, and Armv8-M Mainline cores with FPU, NVIC, MPU, XIP cache accounting (`--xip`), and RP2040/RP2350 peripherals including dual cores, SIO, TIMER, UART0/1, I2C0/1 with FIFO interrupts and DMA, RESETS, CLOCKS, and a cycle-accurate PIO engine (`src/sim_pio.c`). An instruction the core's architecture lacks (an FPv5 `vsel` or a load-acquire on the Cortex-M4F) is UNDEFINED.
-- **nRF52 models (`src/sim_nrf.c`).** CLOCK and POWER (the HFXO start, GPREGRET), the NVMC (cache configuration, flash page erase and programming), TIMER, TWIM0 with EasyDMA, UART0 without EasyDMA (bit-timed on its pins, so the deferred log decodes), and the GPIO ports. A reset with GPREGRET `0x57` stops the run in the UF2 bootloader, as an RP2 part's reboot stops in BOOTSEL. A register or mode a model does not implement (GPIOTE's SENSE, counter mode, the UARTE, System OFF) is an error naming it; `test/sim/nrf/` holds assembly cases for each register and refusal (`assemble.sh` rebuilds their `.hex`).
+- **nRF52 models (`src/sim_nrf.c`, `src/sim_i2c_master.c`).** CLOCK and POWER (the HFXO start, GPREGRET), the NVMC (cache configuration, flash page erase and programming), TIMER, TWIM0 with EasyDMA, UART0 without EasyDMA (bit-timed on its pins, so the deferred log decodes), the GPIO ports with SENSE, LATCH, and DETECT, and GPIOTE's events (channels and PORT). A reset with GPREGRET `0x57` stops the run in the UF2 bootloader, as an RP2 part's reboot stops in BOOTSEL. A register or mode a model does not implement (GPIOTE's task mode, counter mode, the UARTE, System OFF) is an error naming it; `test/sim/nrf/` holds assembly cases for each register and refusal (`assemble.sh` rebuilds their `.hex`).
 - **RV32 and ESP32 simulator (`src/sim_rv32*.c`, `src/sim_esp*.c`).** RV32I/E/M/A/C/Zb cores, PMP, Hazard3 and ESP32 interrupt controllers, ESP32-C3/C6 GPIO matrix, UART, I2C, SYSTIMER, USB-Serial-JTAG, LP core, mask ROM loading (`--rom`), and a virtual Ethernet device (`--net fd:N` or `--net tap:NAME`).
 
 Simulator scripts (`.sim` files) drive pins, I2C devices, UART traffic, and WS2812 frame decoding, and assert outputs and cycle counts. Pass `--vcd FILE` to write pin timelines for GTKWave or PulseView, `--profile` to check runtime cycles against `gyr timing` and `gyr stack`, or `--gdb PORT` to attach GDB.
@@ -129,8 +131,20 @@ gyr flash test/hw/rp2350/blink --programmer cmsis-dap
 # Copy UF2 to a XIAO nRF52840's bootloader drive (press reset twice: XIAO-SENSE)
 gyr flash test/hw/nrf52840/blink
 
-# Check a XIAO nRF52840 by itself: the self-test writes its record to flash,
-# reboots into the bootloader, and the script reads it back from CURRENT.UF2
+# XIAO nRF52840 with a 128×64 SSD1306-compatible OLED at 0x3C.
+# Connect SDA to D4 and SCL to D5. Double-tap RESET to mount the drive.
+# A border around GYR checks all four edges, then the timer counts from 00:00:00.
+gyr flash std/drivers/ssd1306/examples/xiao.gyr
+
+# Leave D0 and D1 unconnected and double-tap reset. Both XIAO nRF52840
+# variants can mount as XIAO-SENSE. Pick the command for your hardware.
+# Both check pin interrupts and an I2C address NACK followed by STOP.
+# The board reboots so the script can read the record from CURRENT.UF2.
+
+# Regular XIAO nRF52840 without an onboard IMU
+test/hw/nrf52840/selftest.sh -n
+
+# XIAO nRF52840 Sense also requires a successful read of the IMU's ID
 test/hw/nrf52840/selftest.sh
 
 # Flash an ATtiny85 or ATmega328P and open the deferred log monitor

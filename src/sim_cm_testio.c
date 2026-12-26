@@ -145,6 +145,7 @@ const struct cms_periph_ops *const cms_periph_kinds[] = {
 	&cms_nrftimer_ops,
 	&cms_nrfuart_ops,
 	&cms_nrfgpio_ops,
+	&cms_nrfgpiote_ops,
 	&cms_nrftwim_ops,
 	&cms_xosc_ops,
 	&cms_pll_ops,

@@ -1,0 +1,4 @@
+# gyr: sim pcint.gyr
+until 5ms
+expect P0_26 high at 4ms
+expect P0_26 toggles 1

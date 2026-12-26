@@ -1,0 +1,40 @@
+// gyr: size
+// GPIOTE has eight channels: hal.pcint gives eight pins an edge each, and
+// the ninth pin's enable is a failed assertion, which resets the part. P0.26
+// goes high after the eighth and P0.27 would after the ninth. disable frees
+// a channel, so with P0.28 low (the script, from 2 ms) the ninth pin fits.
+use hal.{gpio, pcint}
+
+fn main() -> never {
+    let done = gpio.pin(P0_26).output()
+    let past = gpio.pin(P0_27).output()
+    let free = gpio.pin(P0_28).input(pullup)
+    let c0 = gpio.pin(P0_03).input(pullup)
+    let c1 = gpio.pin(P0_04).input(pullup)
+    let c2 = gpio.pin(P0_05).input(pullup)
+    let c3 = gpio.pin(P0_06).input(pullup)
+    let c4 = gpio.pin(P0_07).input(pullup)
+    let c5 = gpio.pin(P0_08).input(pullup)
+    let c6 = gpio.pin(P0_09).input(pullup)
+    let c7 = gpio.pin(P1_10).input(pullup)
+    let c8 = gpio.pin(P0_10).input(pullup)
+    pcint.enable(c0)
+    pcint.enable(c1)
+    pcint.enable(c2)
+    pcint.enable(c3)
+    pcint.enable(c4)
+    pcint.enable(c5)
+    pcint.enable(c6)
+    pcint.enable(c7)
+    assert(GPIOTE_INTENSET as u32 & 0xFF == 0xFF && GPIOTE_CONFIG7 as u32 == 42 << 8 | 3 << 16 | 1)
+    done.set_high()
+    10.us().spin()
+    if free.is_low() { pcint.disable(c3) }
+    pcint.enable(c8)
+    assert(GPIOTE_CONFIG3 as u32 == 10 << 8 | 3 << 16 | 1)
+    past.set_high()
+    loop {}
+}
+
+#[isr(GPIOTE_IRQ)]
+fn pins() {}

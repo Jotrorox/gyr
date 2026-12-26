@@ -1,0 +1,10 @@
+stop      until
+time      320001 cycles (5.000 ms), 320001 executed, 0 asleep (0.000 us)
+stack     core 0: 296 bytes (lowest MSP 0x2003fed0)
+reset     SYSRESETREQ at 31212 (487.687 us)
+reset     SYSRESETREQ at 62424 (975.375 us)
+reset     SYSRESETREQ at 93636 (1.463 ms)
+reset     SYSRESETREQ at 124848 (1.950 ms)
+clocks    HFCLK 64 MHz from HFXO, LFCLK off
+expect    4 met
+--- exit 0

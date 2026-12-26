@@ -1,8 +1,8 @@
 /* sim_nrf.c: the nRF52 family's peripheral models on the Cortex-M
  * simulator's peripheral interface (docs/targets.md): CLOCK and POWER
  * (one window, `nrfpower`), the NVMC (its cache configuration), TIMER
- * (`nrftimer`), the UART without EasyDMA (`nrfuart`) and the GPIO ports
- * (`nrfgpio`). A manifest names them by kind in BLOCKS (docs/manifest.md
+ * (`nrftimer`), the UART without EasyDMA (`nrfuart`), the GPIO ports
+ * (`nrfgpio`) and the pin events (`nrfgpiote`). A manifest names them by kind in BLOCKS (docs/manifest.md
  * §16); nothing here names a part. The registers follow the nRF52840
  * Product Specification v1.7: a task is started by writing 1 to its
  * register, an event register reads 1 once its event happened until 0 is
@@ -114,11 +114,15 @@ static int psel_pin(uint32_t v)
 
 struct nrfgpio {
 	uint32_t out, cnf[32];
+	uint32_t latch, met;   /* LATCH; the pins that meet their SENSE */
+	int ldetect, detect;   /* DETECTMODE; the DETECT signal to GPIOTE */
 	int port, pins;
 };
 
 struct nrfuart;
 static int uart_tx_drive(struct cms_periph *p, int pin);
+static void gpio_sense(struct cms_periph *p, uint32_t clear);
+static void gpiote_levels(struct cms *s);
 
 /* What a peripheral's input reads on pin: its level, or where nothing
  * drives it the pull of its PIN_CNF (3 up: 1; down or none: 0). */
@@ -140,7 +144,8 @@ static int nrf_input(struct cms *s, int pin)
  * output, the UART's line in its place where the pin is the UART's TXD
  * (the UART takes the pin's value, the GPIO keeps its direction: the
  * Product Specification §6.33.2, "the TXD pin must be configured as an
- * output"). Called after every change of either. */
+ * output"), and TWIM0's open-drain lines. Called after every change of any
+ * of them. */
 void cms_nrf_pins(struct cms *s)
 {
 	struct cms_periph *g;
@@ -148,9 +153,9 @@ void cms_nrf_pins(struct cms *s)
 		struct nrfgpio *st = g->st;
 		for (int b = 0; b < st->pins; b++) {
 			int pin = st->port * 32 + b, lv = SIMC_Z;
+			struct cms_periph *u;
 			if (st->cnf[b] & 1) {
 				lv = st->out >> b & 1 ? SIMC_HIGH : SIMC_LOW;
-				struct cms_periph *u;
 				for (int k = 0; (u = cms_find_periph(s, "nrfuart", k)) != NULL; k++) {
 					int d = uart_tx_drive(u, pin);
 					if (d >= 0)
@@ -187,6 +192,7 @@ static void gpio_reset(struct cms_periph *p)
 {
 	struct nrfgpio *g = p->st;
 	g->out = 0;
+	g->latch = g->met = 0, g->ldetect = g->detect = 0;
 	for (int k = 0; k < 32; k++)
 		g->cnf[k] = 2;   /* input, its buffer disconnected */
 	cms_nrf_pins(p->s);
@@ -215,6 +221,49 @@ static uint32_t gpio_in(struct cms_periph *p)
 	return v;
 }
 
+/* SENSE (PIN_CNF 17:16, 2 high, 3 low, through the pin's input buffer) and
+ * the port's DETECT signal (§6.9.1). A pin that comes to meet its SENSE
+ * sets its LATCH bit, which only a store clears, and not while the pin
+ * still meets it. DETECT is the pins' or, or with DETECTMODE 1 LATCH's; its
+ * rising edge is GPIOTE's PORT event, and so is a clear (the bits `clear`)
+ * that leaves a bit of LATCH set. */
+static void gpio_sense(struct cms_periph *p, uint32_t clear)
+{
+	struct nrfgpio *g = p->st;
+	uint32_t in = gpio_in(p), met = 0;
+	for (int b = 0; b < g->pins; b++) {
+		uint32_t c = g->cnf[b], sense = c >> 16 & 3;
+		if (!(c & 2) && sense >= 2 && (in >> b & 1) == (sense == 2))
+			met |= 1u << b;
+	}
+	g->latch = (g->latch & ~clear) | (met & ~g->met) | (met & clear);
+	g->met = met;
+	int detect = g->ldetect ? g->latch != 0 : met != 0;
+	int edge = detect && (!g->detect || (g->ldetect && clear));
+	g->detect = detect;
+	struct cms_periph *e = edge ? cms_find_periph(p->s, "nrfgpiote", 0) : NULL;
+	if (e)
+		ev_set(e, e->st, 31);   /* EVENTS_PORT; struct events comes first */
+}
+
+/* What the levels of the pins do inside the part: each port's SENSE and
+ * GPIOTE's channels. */
+static void nrf_levels(struct cms *s)
+{
+	struct cms_periph *g;
+	for (int n = 0; (g = cms_find_periph(s, "nrfgpio", n)) != NULL; n++)
+		gpio_sense(g, 0);
+	gpiote_levels(s);
+}
+
+static void gpio_pin_changed(struct cms_periph *p, int pin, int level, uint64_t t)
+{
+	const struct nrfgpio *g = p->st;
+	(void)level, (void)t;
+	if (pin >= g->port * 32 && pin < g->port * 32 + g->pins)
+		gpio_sense(p, 0);
+}
+
 static int gpio_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
 {
 	struct nrfgpio *g = p->st;
@@ -227,8 +276,8 @@ static int gpio_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 	case 0x004: case 0x008: case 0x00C: *v = g->out; break;
 	case 0x010: *v = gpio_in(p); break;
 	case 0x014: case 0x018: case 0x01C: *v = gpio_dir(g); break;
-	case 0x020: *v = 0; break;   /* LATCH: no SENSE is modelled */
-	case 0x024: *v = 0; break;
+	case 0x020: *v = g->latch; break;
+	case 0x024: *v = (uint32_t)g->ldetect; break;
 	default: return unmodelled(p, o, 0);
 	}
 	*v = lane(*v, off, size);
@@ -252,10 +301,12 @@ static int gpio_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 		uint32_t k = (off - 0x200) / 4;
 		if (!(valid >> k & 1))
 			return unmodelled(p, off, 1);
-		if (v & 0x30000)
-			cms_fail(p->s, "%s_PIN_CNF%u: SENSE (0x%08" PRIx32 ") is not modelled", p->cfg->name, k, v);
+		if ((v >> 16 & 3) == 1)
+			cms_fail(p->s, "%s_PIN_CNF%u: SENSE 1 (0x%08" PRIx32 ") is reserved: 0 is off, 2 high, "
+				 "3 low", p->cfg->name, k, v);
 		g->cnf[k] = v & 0x3070F;
 		cms_nrf_pins(p->s);
+		nrf_levels(p->s);   /* the pull, the buffer or SENSE */
 		return 0;
 	}
 	switch (off) {
@@ -266,11 +317,8 @@ static int gpio_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_
 	case 0x018: gpio_set_dir(g, v & valid, 1); break;
 	case 0x01C: gpio_set_dir(g, v & valid, 0); break;
 	case 0x010: break;   /* IN: read-only */
-	case 0x020: break;   /* LATCH: w1c, nothing latched */
-	case 0x024:
-		if (v & 1)
-			cms_fail(p->s, "%s_DETECTMODE: the latched DETECT is not modelled", p->cfg->name);
-		break;
+	case 0x020: gpio_sense(p, v & valid); break;
+	case 0x024: g->ldetect = v & 1; gpio_sense(p, 0); break;
 	default: return unmodelled(p, off, 1);
 	}
 	cms_nrf_pins(p->s);
@@ -288,6 +336,128 @@ static const char *gpio_reg(struct cms_periph *p, uint32_t off)
 		return buf;
 	}
 	return off >= 4 && off <= 0x24 && !(off & 3) ? names[off / 4] : NULL;
+}
+
+/* ---- GPIOTE ---------------------------------------------------------------------------- */
+
+/* GPIOTE's eight channels in event mode (§6.10): CONFIG[n]'s pin (PSEL
+ * 12:8, PORT 13) changing in the direction POLARITY says (1 low to high, 2
+ * high to low, 3 either) raises EVENTS_IN[n]; EVENTS_PORT is the GPIO
+ * ports' (gpio_sense). Task mode is not modelled, and one pin on two
+ * channels is refused ("may result in unpredictable behavior"). */
+enum { TE_CH = 8 };
+
+struct nrfgpiote {
+	struct events e;   /* first: gpio_sense raises EVENTS_PORT through it */
+	uint32_t config[TE_CH];
+	uint8_t level[TE_CH];
+	uint32_t edges;
+};
+
+static int te_pin(uint32_t config)
+{
+	return (int)(config >> 8 & 0x3F);
+}
+
+static int gpiote_init(struct cms_periph *p)
+{
+	return ev_init(p, p->st);
+}
+
+static void gpiote_reset(struct cms_periph *p)
+{
+	struct nrfgpiote *g = p->st;
+	int irq = g->e.irq;
+	uint32_t edges = g->edges;
+	memset(g, 0, sizeof *g);
+	g->e.irq = irq, g->edges = edges;
+	ev_line(p, &g->e);
+}
+
+static void gpiote_level(struct cms_periph *p, int k)
+{
+	struct nrfgpiote *g = p->st;
+	uint32_t c = g->config[k];
+	if ((c & 3) != 1)
+		return;
+	int lv = nrf_input(p->s, te_pin(c));
+	if (lv != g->level[k] && (c >> 16 & (lv ? 1 : 2))) {
+		g->edges++;
+		ev_set(p, &g->e, k);
+	}
+	g->level[k] = (uint8_t)lv;
+}
+
+static void gpiote_levels(struct cms *s)
+{
+	struct cms_periph *p = cms_find_periph(s, "nrfgpiote", 0);
+	for (int k = 0; p && k < TE_CH; k++)
+		gpiote_level(p, k);
+}
+
+static void gpiote_pin_changed(struct cms_periph *p, int pin, int level, uint64_t t)
+{
+	const struct nrfgpiote *g = p->st;
+	(void)level, (void)t;
+	for (int k = 0; k < TE_CH; k++)
+		if (te_pin(g->config[k]) == pin)
+			gpiote_level(p, k);
+}
+
+static int gpiote_read(struct cms_periph *p, uint32_t off, unsigned size, uint32_t *v)
+{
+	struct nrfgpiote *g = p->st;
+	uint32_t o = off & ~3u;
+	if (!ev_read(&g->e, o, v)) {
+		if (o < 0x510 || o >= 0x510 + 4 * TE_CH)
+			return unmodelled(p, o, 0);
+		*v = g->config[(o - 0x510) / 4];
+	}
+	*v = lane(*v, off, size);
+	return 0;
+}
+
+static int gpiote_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t v)
+{
+	struct nrfgpiote *g = p->st;
+	(void)size;
+	off &= ~3u;
+	if (ev_write(p, &g->e, off, v))
+		return 0;
+	if (off < 0x510 || off >= 0x510 + 4 * TE_CH)
+		return unmodelled(p, off, 1);
+	int k = (int)(off - 0x510) / 4;
+	if ((v & 3) > 1)
+		cms_fail(p->s, "%s_CONFIG%d: MODE %" PRIu32 " is not modelled: 0 is off, 1 an event",
+			 p->cfg->name, k, v & 3);
+	for (int j = 0; j < TE_CH; j++)
+		if (j != k && (v & 3) && (g->config[j] & 3) && te_pin(v) == te_pin(g->config[j]))
+			cms_fail(p->s, "%s_CONFIG%d: its pin is channel %d's already; a pin takes one channel",
+				 p->cfg->name, k, j);
+	g->config[k] = v & 0x00133F03;
+	if (v & 3)
+		g->level[k] = (uint8_t)nrf_input(p->s, te_pin(v));
+	return 0;
+}
+
+static void gpiote_report(struct cms_periph *p, FILE *out)
+{
+	const struct nrfgpiote *g = p->st;
+	if (g->edges)
+		fprintf(out, "gpiote    %" PRIu32 " edge%s\n", g->edges, g->edges == 1 ? "" : "s");
+}
+
+static const char *gpiote_reg(struct cms_periph *p, uint32_t off)
+{
+	static char buf[16];
+	(void)p;
+	if (off >= 0x100 && off < 0x100 + 4 * TE_CH)
+		snprintf(buf, sizeof buf, "EVENTS_IN%u", (unsigned)(off - 0x100) / 4);
+	else if (off >= 0x510 && off < 0x510 + 4 * TE_CH)
+		snprintf(buf, sizeof buf, "CONFIG%u", (unsigned)(off - 0x510) / 4);
+	else
+		return off == 0x17C ? "EVENTS_PORT" : off == 0x304 ? "INTENSET" : off == 0x308 ? "INTENCLR" : NULL;
+	return buf;
 }
 
 /* ---- CLOCK and POWER ------------------------------------------------------------------ */
@@ -1073,6 +1243,7 @@ static const char *uart_reg(struct cms_periph *p, uint32_t off)
 	}
 }
 
+
 const struct cms_periph_ops cms_nrfpower_ops = {
 	.kind = "nrfpower", .state = sizeof(struct nrfpower), .init = power_init, .reset = power_reset,
 	.read = power_read, .write = power_write, .next = power_next, .advance = power_advance,
@@ -1102,5 +1273,10 @@ const struct cms_periph_ops cms_nrfuart_ops = {
 };
 const struct cms_periph_ops cms_nrfgpio_ops = {
 	.kind = "nrfgpio", .state = sizeof(struct nrfgpio), .init = gpio_init, .reset = gpio_reset,
-	.read = gpio_read, .write = gpio_write, .reg_name = gpio_reg,
+	.read = gpio_read, .write = gpio_write, .pin_changed = gpio_pin_changed, .reg_name = gpio_reg,
+};
+const struct cms_periph_ops cms_nrfgpiote_ops = {
+	.kind = "nrfgpiote", .state = sizeof(struct nrfgpiote), .init = gpiote_init, .reset = gpiote_reset,
+	.read = gpiote_read, .write = gpiote_write, .pin_changed = gpiote_pin_changed,
+	.report = gpiote_report, .reg_name = gpiote_reg,
 };

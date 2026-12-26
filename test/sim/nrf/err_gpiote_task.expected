@@ -1,9 +1,9 @@
-stop      error at 0x000270e6
+stop      error at 0x000271a0
 time      12 cycles (0.187 us), 12 executed, 0 asleep (0.000 us)
 stack     core 0: 0 bytes
 clocks    HFCLK 64 MHz from HFINT, LFCLK off
 expect    1 met
 --- stderr
-gyr: error: at 0x000270e6 (cycle 12): P0_DETECTMODE: the latched DETECT is not modelled
+gyr: error: at 0x000271a0 (cycle 12): a store to GPIOTE at 0x40006000: a register the simulator does not model
 1 error generated.
 --- exit 1

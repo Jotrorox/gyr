@@ -1,0 +1,13 @@
+# gyr: sim edge.gyr
+# The press at 10 ms and the one at 30 ms toggle P0.26, each within 10 µs;
+# the release at 20 ms is a change that reads high, through the pull-up.
+until 50ms
+at 10ms: P0_02 low
+at 20ms: P0_02 z
+at 30ms: P0_02 low
+expect P0_26 toggles 2
+expect P0_26 low at 10000us
+expect P0_26 high at 10010us
+expect P0_26 high at 29999us
+expect P0_26 low at 30010us
+expect stop until

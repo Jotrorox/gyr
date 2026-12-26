@@ -1,0 +1,3 @@
+# The frame alone takes 1032 bytes.
+[target]
+device = "nrf52840"

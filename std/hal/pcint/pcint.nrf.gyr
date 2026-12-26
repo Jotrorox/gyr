@@ -1,0 +1,108 @@
+// Pin interrupts on a Nordic nRF part (docs/exec.md §13): pcint.gyr's
+// interface on GPIOTE, where any pin of the two ports interrupts on
+// GPIOTE_IRQ. An edge (rising, falling or either) takes one of GPIOTE's
+// eight channels, so at most eight pins have their edges on at once: a
+// ninth enable is an assertion that fails, and disable gives a pin's
+// channel back. The low level takes no channel, but the pin's SENSE and
+// LATCH (GPIO) and the PORT event. A pin has one sense at a time: a second
+// enable replaces the first, on the same channel, as a pin may be on one
+// channel only (the Product Specification's "GPIOTE").
+//
+// A handler of the program's own (#[isr(GPIOTE_IRQ)]) clears what it takes:
+// EVENTS_INn, the lowest free channel in the order of the enables, or for a
+// low level EVENTS_PORT and then the pin's bit in Pn_LATCH.
+
+use hal.device.Edge
+use hal.gpio
+use hal.gpio.Input
+
+const CHANNELS: u8 = 8
+const PORT: u32 = 1 << 31        // PORT in INTENSET and INTENCLR
+
+fn config(n: u8) -> u32 {
+    match n {
+        0 => GPIOTE_CONFIG0 as u32,
+        1 => GPIOTE_CONFIG1 as u32,
+        2 => GPIOTE_CONFIG2 as u32,
+        3 => GPIOTE_CONFIG3 as u32,
+        4 => GPIOTE_CONFIG4 as u32,
+        5 => GPIOTE_CONFIG5 as u32,
+        6 => GPIOTE_CONFIG6 as u32,
+        _ => GPIOTE_CONFIG7 as u32,
+    }
+}
+
+// Channel n configured whole, and an event it had cleared after.
+fn configure(n: u8, v: u32) {
+    match n {
+        0 => { GPIOTE_CONFIG0 = v; GPIOTE_EVENTS_IN0 = 0 }
+        1 => { GPIOTE_CONFIG1 = v; GPIOTE_EVENTS_IN1 = 0 }
+        2 => { GPIOTE_CONFIG2 = v; GPIOTE_EVENTS_IN2 = 0 }
+        3 => { GPIOTE_CONFIG3 = v; GPIOTE_EVENTS_IN3 = 0 }
+        4 => { GPIOTE_CONFIG4 = v; GPIOTE_EVENTS_IN4 = 0 }
+        5 => { GPIOTE_CONFIG5 = v; GPIOTE_EVENTS_IN5 = 0 }
+        6 => { GPIOTE_CONFIG6 = v; GPIOTE_EVENTS_IN6 = 0 }
+        _ => { GPIOTE_CONFIG7 = v; GPIOTE_EVENTS_IN7 = 0 }
+    }
+}
+
+// CONFIG's PSEL and PORT with MODE 1, an event, for the pin.
+fn event_on(i: &Input) -> u32 { gpio.line(i) << 8 | 1 }
+
+// The channel the pin has, else the first free one (MODE 0), else CHANNELS.
+fn channel(i: &Input, free: bool) -> u8 {
+    var found = CHANNELS
+    var n: u8 = 0
+    while n < CHANNELS {
+        let c = config(n)
+        if c & 0x3F03 == event_on(i) { return n }
+        if free && c & 3 == 0 && found == CHANNELS { found = n }
+        n += 1
+    }
+    found
+}
+
+// The pin's channel, if it has one, off and free.
+fn give_back(i: &Input) {
+    let n = channel(i, false)
+    if n < CHANNELS {
+        GPIOTE_INTENCLR = 1 << (n & 7)
+        configure(n, 0)
+    }
+}
+
+// The pin's edges (or its low level) raise GPIOTE_IRQ (its handler is the
+// program's, or pin.edge's). An event latched while the source is set up is
+// cleared before its interrupt is on; a pin already low interrupts at once
+// for the low level.
+#[sense(edge, GPIOTE_IRQ)]
+pub fn enable(i: &Input, edge: Edge = change) {
+    if edge == Edge.Low {
+        give_back(i)
+        GPIOTE_INTENCLR = PORT
+        P0_DETECTMODE = 1        // PORT from LATCH
+        P1_DETECTMODE = 1
+        gpio.sense_low(i, true)
+        GPIOTE_EVENTS_PORT = 0
+        // Any pin's bit still set after this raises PORT again.
+        gpio.unlatch(i)
+        GPIOTE_INTENSET = PORT
+    } else {
+        gpio.sense_low(i, false)
+        gpio.unlatch(i)
+        let n = channel(i, true)
+        assert(n < CHANNELS)     // eight pins have their edges on already
+        GPIOTE_INTENCLR = 1 << (n & 7)
+        let polarity: u32 = if edge == Edge.Rising { 1 } else if edge == Edge.Falling { 2 } else { 3 }
+        configure(n, event_on(i) | polarity << 16)
+        GPIOTE_INTENSET = 1 << (n & 7)
+    }
+    NVIC_ISER.gpiote_irq = 1
+}
+
+// The pin no longer raises GPIOTE_IRQ, and its channel is free.
+pub fn disable(i: &Input) {
+    give_back(i)
+    gpio.sense_low(i, false)
+    gpio.unlatch(i)
+}

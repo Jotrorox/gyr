@@ -407,7 +407,7 @@ uint32_t cms_console_bytes(struct cms *s, const uint8_t **bytes, const uint64_t 
  * a reset with the UF2 bootloader's GPREGRET 0x57 stops the run in the
  * bootloader (cms_bootloader_stop); 1 when it did. */
 extern const struct cms_periph_ops cms_nrfpower_ops, cms_nrfnvmc_ops, cms_nrftimer_ops, cms_nrfuart_ops,
-	cms_nrfgpio_ops, cms_nrftwim_ops;
+	cms_nrfgpio_ops, cms_nrfgpiote_ops, cms_nrftwim_ops;
 void cms_nrf_pins(struct cms *s);
 int cms_twim_pull(struct cms *s, int pin);
 int nrf_boot_magic(struct cms *s, const char *by);

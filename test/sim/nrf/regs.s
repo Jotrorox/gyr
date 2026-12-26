@@ -4,7 +4,9 @@
 @ CLOCK: HFXO and LFRC started, stopped and the start repeated on a
 @ running crystal. POWER's registers read back. GPIO: OUT, OUTSET,
 @ OUTCLR, DIR and its set and clear, IN with a pull, LATCH, PIN_CNF as a
-@ byte and a halfword, P1's 16 pins. NVMC: a page erased and a word
+@ byte and a halfword, P1's 16 pins; SENSE, LATCH and DETECT in both
+@ modes, and GPIOTE's PORT and channel events, from P0.09's pull turned
+@ over. NVMC: a page erased and a word
 @ written at 0xf3000. TIMER1 at 1 MHz: CC0 with the CLEAR short, a
 @ capture, STOP and CLEAR, CC1 with the STOP short, SHUTDOWN. UART0 at
 @ 115200 baud: "AB" sent back to back on P0.06, then the script's seven
@@ -100,6 +102,46 @@ reset:
 	ldr r1, =0x1ffff
 	str r1, [r0, #0x4]              @ OUT: 16 pins
 	rd r0, 0x4                      @ 0xffff
+	@ ---- SENSE and GPIOTE, on P0.09
+	ldr r0, =P0
+	ldr r6, =GPIOTE
+	ldr r4, =0x3000c                @ pulled up, low sensed
+	ldr r5, =0x30004                @ pulled down, low sensed
+	str r4, [r0, #0x224]
+	ldr r1, =0x30901
+	str r1, [r6, #0x510]            @ CONFIG0: P0.09, either edge
+	movs r1, #1
+	str r1, [r6, #0x304]            @ INTENSET, the NVIC's line off
+	str r5, [r0, #0x224]            @ low: DETECT, LATCH, IN0
+	rd r6, 0x17c                    @ EVENTS_PORT 1
+	rd r6, 0x100                    @ EVENTS_IN0 1
+	str r3, [r6, #0x17c]
+	str r3, [r6, #0x100]
+	rd r0, 0x20                     @ LATCH 0x200
+	movw r1, #0x200
+	str r1, [r0, #0x20]             @ still low: stays, and no edge of DETECT
+	rd r0, 0x20                     @ 0x200
+	rd r6, 0x17c                    @ 0
+	str r2, [r0, #0x24]             @ DETECTMODE: LDETECT
+	rd r0, 0x24                     @ 1
+	movw r1, #0x200
+	str r1, [r0, #0x20]             @ still low: PORT again
+	rd r6, 0x17c                    @ 1
+	str r3, [r6, #0x17c]
+	str r4, [r0, #0x224]            @ high: LATCH stays, IN0 again
+	rd r0, 0x20                     @ 0x200
+	rd r6, 0x100                    @ 1
+	movw r1, #0x200
+	str r1, [r0, #0x20]
+	rd r0, 0x20                     @ 0
+	rd r6, 0x17c                    @ 0
+	str r3, [r6, #0x100]
+	rd r6, 0x510                    @ CONFIG0
+	rd r6, 0x304
+	str r2, [r6, #0x308]            @ INTENCLR
+	str r3, [r6, #0x510]
+	str r3, [r0, #0x24]
+	str r3, [r0, #0x224]
 	@ ---- NVMC
 	ldr r0, =NVMC
 	rd r0, 0x400

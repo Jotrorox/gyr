@@ -1,0 +1,63 @@
+// 128 x 64 SSD1306 OLED with the internal charge pump. Pass the module's
+// seven-bit address (usually ADDR, sometimes 0x3D) and an I2cBus.
+// Draw the first frame before init so no uninitialised RAM is visible.
+// Subsequent frames need only flush. See examples/xiao.gyr.
+use hal.traits.{I2cBus, I2cError}
+
+pub const ADDR: u8 = 0x3C
+pub const WIDTH: usize = 128
+pub const HEIGHT: usize = 64
+
+const PAGES: usize = HEIGHT / 8
+const PAGE_BYTES: usize = 1 + WIDTH
+
+// Keep an I2C data control byte (0x40) at the start of each 128-byte
+// page so flush sends one 129-byte write per page without copying and
+// stays within 256-byte EasyDMA staging buffers. Bit 0 is the top pixel
+// of each column of eight.
+pub struct Frame { data: [u8; PAGES * PAGE_BYTES] }
+
+pub fn frame() -> Frame {
+    var f = Frame { data: [0; PAGES * PAGE_BYTES] }
+    for p in 0..PAGES { f.data[p * PAGE_BYTES] = 0x40 }
+    f
+}
+
+pub fn clear(f: &mut Frame) {
+    for p in 0..PAGES {
+        let start = p * PAGE_BYTES + 1
+        for i in start..start + WIDTH { f.data[i] = 0 }
+    }
+}
+
+// Coordinates start at the top left. Clip drawings at the panel edges.
+pub fn pixel(f: &mut Frame, x: usize, y: usize, lit: bool) {
+    if x >= WIDTH || y >= HEIGHT { return }
+    let i = (y / 8) * PAGE_BYTES + 1 + x
+    let mask: u8 = 1 << (y & 7)
+    if lit { f.data[i] |= mask } else { f.data[i] &= ~mask }
+}
+
+const SETUP: [u8; 26] = [
+    0, 0xAE, 0xD5, 0x80, 0xA8, 63, 0xD3, 0, 0x40, // off, clock, 64 rows, origin
+    0x8D, 0x14, 0x20, 0, 0xA1, 0xC8, 0xDA, 0x12, // pump, horizontal, SEG/COM
+    0x81, 0x7F, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0x2E, // contrast, timing, normal RAM
+]
+const WINDOW: [u8; 7] = [0, 0x21, 0, 127, 0x22, 0, 7]
+const DISPLAY_ON: [u8; 2] = [0, 0xAF]
+
+pub async fn init<B: I2cBus>(bus: &mut B, addr: u8, f: &Frame) -> Result<(), I2cError> {
+    await bus.write(addr, &SETUP)?
+    await flush(bus, addr, f)?
+    await bus.write(addr, &DISPLAY_ON)
+}
+
+pub async fn flush<B: I2cBus>(bus: &mut B, addr: u8, f: &Frame) -> Result<(), I2cError> {
+    // Restore the entire window even after an interrupted transfer.
+    await bus.write(addr, &WINDOW)?
+    for p in 0..PAGES {
+        let start = p * PAGE_BYTES
+        await bus.write(addr, &f.data[start..start + PAGE_BYTES])?
+    }
+    Ok(())
+}

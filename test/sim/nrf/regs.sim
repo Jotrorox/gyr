@@ -11,5 +11,6 @@ at 4ms: P0_08 high
 uart P0_06 115200
 expect uart P0_06 "AB"
 expect stop break
-print mem 0x20000200 240
+print mem 0x20000200 256
+print mem 0x20000300 40
 expect mem 0xf3000 0x32 0x46 0x52 0x4e

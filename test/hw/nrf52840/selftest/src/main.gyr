@@ -6,14 +6,24 @@
 // reboots into the UF2 bootloader (hal.power.bootsel: GPREGRET 0x57).
 //
 //   word 0  0x4E524631 ("NRF1"), the record's mark
-//   word 1  the checks passed, one bit each (FLAG_*); all of them 0xFF
+//   word 1  the checks passed, one bit each (FLAG_*); 0xFFF on the Sense,
+//           0x7FF on the regular XIAO without the IMU
 //   word 2  a 10 ms counted delay (10.ms().spin()) in µs of TIMER1
 //   word 3  the core's cycles (SysTick) in 10 000 µs of TIMER1
 //   word 4  timer.after(100.ms()) in µs of TIMER1
 //   word 5  the SysTick interrupts taken in the atomic check
 //   word 6  an f32 result × 1000 (1.5 × 1.5 + 0.25 = 2.5: 2500)
 //   word 7  CPUID (the Cortex-M4 r0p1: 0x410FC241)
-use hal.{cpu, power, timer, traits}
+//   word 8  the interrupts of the pin checks: 4 edges, and 1 low level << 8
+//   word 9  the IMU's registers 0x0D..0x0F read at once (bits 0..23) and
+//           0x0F alone (24..31): WHO_AM_I, 0x6A
+//
+// The pin checks need no wire: an open pad (the XIAO's D0 and D1) follows
+// its own pull, which the program turns over. I2C is the XIAO nRF52840
+// Sense's own bus to its LSM6DS3TR-C (SDA P0.07, SCL P0.27, 0x6A), which
+// P1.08 powers with its pull-ups (Seeed's variant.cpp). On the regular
+// XIAO, selftest.sh -n still requires a genuine address NACK and STOP.
+use hal.{cpu, gpio, i2c, pcint, power, timer, traits}
 
 const MARK: u32 = 0x4E524631
 const FLAG_HFXO: u32 = 1          // HFCLK runs from the crystal
@@ -24,6 +34,10 @@ const FLAG_DIV: u32 = 16          // the divider's signed quotient and remainder
 const FLAG_ATOMIC: u32 = 32       // LDREX and STREX under interrupts lose no add
 const FLAG_AFTER: u32 = 64        // timer.after(100 ms) wakes after 100..101 ms
 const FLAG_VTOR: u32 = 128        // the vector table at 0x27000, its interrupts taken
+const FLAG_EDGE: u32 = 256        // GPIOTE's channels: each edge of a pin, once
+const FLAG_LEVEL: u32 = 512       // GPIOTE's PORT: a pin's low level
+const FLAG_NACK: u32 = 1024       // I2C: no device at 0x13
+const FLAG_IMU: u32 = 2048        // I2C: the IMU's WHO_AM_I
 
 // The record's page in the flash, which a store programs while the NVMC's
 // CONFIG is WEN. Gyr stores only to registers and its own memory, so the
@@ -48,9 +62,30 @@ fn ready() {
     while NVMC_READY == 0 {}
 }
 
-// The page erased, then the eight words programmed (the Product
+static edges: Atomic<u32> = Atomic.new(0)
+static levels: Atomic<u32> = Atomic.new(0)
+
+async fn count_edges(i: gpio.Input) -> never {
+    pcint.enable(i)
+    loop {
+        await i.edge()
+        edges.add(1)
+    }
+}
+
+// The low level interrupts for as long as it lasts, so the task that
+// makes it ends it within the same turn, and this one runs after.
+async fn count_level(i: gpio.Input) -> never {
+    pcint.enable(i, edge = low)
+    await i.edge(low)
+    levels.add(1)
+    pcint.disable(i)
+    loop { await timer.after(1.s()) }
+}
+
+// The page erased, then the ten words programmed (the Product
 // Specification §4.3.2: EEN for ERASEPAGE, WEN for the stores).
-fn record(w: [u32; 8]) {
+fn record(w: [u32; 10]) {
     let store = traits.dma_buffer16(&mut STORE)
     let f = store.addr() | 1
     store.leak()
@@ -59,7 +94,7 @@ fn record(w: [u32; 8]) {
     ready()
     NVMC_CONFIG = 1
     var k: u32 = 0
-    while k < 8 {
+    while k < 10 {
         _ = cpu.rom_call(f, PAGE + 4 * k, w[k], 0, 0)
         ready()
         k += 1
@@ -120,7 +155,61 @@ async fn main() -> never {
     let after_us = tick_us() - a0
     if after_us >= 100000 && after_us <= 101000 { flags |= FLAG_AFTER }
 
-    record([MARK, flags, spin_us, cycles, after_us, taken, fval, CPUID as u32])
+    // D0 pulled down and up again twice, 1 ms apart (GPIOTE keeps sensing
+    // while PIN_CNF's PULL changes): four edges.
+    spawn count_edges(gpio.pin(P0_02).input(pullup))
+    spawn count_level(gpio.pin(P0_03).input(pullup))
+    await timer.after(2.ms())
+    var k: u32 = 0
+    while k < 2 {
+        gpio.cnf(P0_02, 0x4)
+        await timer.after(1.ms())
+        gpio.cnf(P0_02, 0xC)
+        await timer.after(1.ms())
+        k += 1
+    }
+    if edges.load() == 4 && levels.load() == 0 { flags |= FLAG_EDGE }
+
+    // D1 pulled down with its SENSE on (3 << 16), and up after 100 µs.
+    let m = cpu.mask()
+    gpio.cnf(P0_03, 3 << 16 | 0x4)
+    100.us().spin()
+    gpio.cnf(P0_03, 3 << 16 | 0xC)
+    100.us().spin()
+    cpu.unmask(m)
+    await timer.after(2.ms())
+    if levels.load() == 1 && edges.load() == 4 { flags |= FLAG_LEVEL }
+
+    // The IMU powered; it answers 35 ms later at the latest.
+    let vdd = gpio.pin(P1_08).output()
+    vdd.set_high()
+    await timer.after(50.ms())
+    var bus = i2c.i2c(P0_07, P0_27)
+    match await bus.write(0x13, &[0]) {
+        Ok(_) => {}
+        // Require the hardware to report an address NACK (ANACK, bit 1)
+        // and a completed stop.
+        Err(traits.I2cError.Nack) => {
+            if (TWIM0_ERRORSRC & 2) != 0 && TWIM0_EVENTS_STOPPED == 1 { flags |= FLAG_NACK }
+        }
+        Err(_) => {}
+    }
+    var three: [u8; 3] = [0; 3]
+    var one: [u8; 1] = [0]
+    var imu = true
+    match await bus.write_read(0x6A, &[0x0D], &mut three) {
+        Ok(_) => {}
+        Err(_) => { imu = false }
+    }
+    match await bus.write_read(0x6A, &[0x0F], &mut one) {
+        Ok(_) => {}
+        Err(_) => { imu = false }
+    }
+    if imu && three[2] == 0x6A && one[0] == 0x6A { flags |= FLAG_IMU }
+    let who = three[0] as u32 | (three[1] as u32) << 8 | (three[2] as u32) << 16 | (one[0] as u32) << 24
+
+    record([MARK, flags, spin_us, cycles, after_us, taken, fval, CPUID as u32,
+        edges.load() | levels.load() << 8, who])
     power.bootsel()
     loop {}
 }

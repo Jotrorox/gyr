@@ -19,6 +19,7 @@ vectors:
 
 	.equ CLOCK, 0x40000000      @ CLOCK and POWER share the block
 	.equ UART0, 0x40002000
+	.equ GPIOTE, 0x40006000
 	.equ TIMER1, 0x40009000
 	.equ NVMC, 0x4001e000
 	.equ P0, 0x50000500         @ OUT +4 ... DETECTMODE +0x24, PIN_CNF +0x200

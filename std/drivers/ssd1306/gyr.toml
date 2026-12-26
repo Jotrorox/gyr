@@ -1,0 +1,12 @@
+[package]
+name = "ssd1306"
+version = "0.1.0"
+tier = 1
+requires = ["hal.I2cBus"]
+
+[size]
+nrf52840 = "1536 B"
+
+[hardware]
+tested_on = ["nrf52840"]
+boards = ["Seeed XIAO nRF52840"]

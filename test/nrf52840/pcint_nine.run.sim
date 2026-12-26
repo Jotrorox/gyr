@@ -1,0 +1,9 @@
+# gyr: sim pcint_nine.gyr
+# Resets until 2 ms, one per ninth pin; then the ninth pin has the channel
+# the fourth gave back, and the program stays.
+until 5ms
+at 2ms: P0_28 low
+expect P0_27 low at 1870us
+expect P0_26 high at 4ms
+expect P0_27 high at 4ms
+expect P0_27 toggles 1

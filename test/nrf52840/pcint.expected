@@ -1,0 +1,26 @@
+flash 1429 of 839680 bytes, ram 0 of 262128 bytes (+8 reserved), stack 160 bytes from 0x2003fff8
+   size  addr        function
+    464  0x00027060  main
+    200  0x0002729c  hal.pcint.enable
+    156  0x0002740c  hal.pcint.channel
+    118  0x000274c6  hal.pcint.configure
+     92  0x00027000  (vectors)
+     64  0x0002753c  __trap
+     56  0x00027364  hal.gpio.cnf
+     56  0x00027264  hal.gpio.input
+     50  0x00027232  hal.devices.nrf52840.clock_init
+     40  0x000273c4  hal.gpio.sense_low
+     40  0x0002739c  hal.pcint.give_back
+     32  0x000273ec  hal.gpio.unlatch
+     30  0x000274a8  hal.pcint.event_on
+      4  0x0002705c  __reset
+      4  0x0002757c  __trap_unreachable
+      2  0x00027580  __bad_interrupt
+      2  0x00027230  pins
+   size  addr        static
+      1  0x00027590  @hal.devices.nrf52840.change (flash)
+      1  0x00027588  @hal.devices.nrf52840.falling (flash)
+      1  0x00027594  @hal.devices.nrf52840.low (flash)
+      1  0x00027584  @hal.devices.nrf52840.pullup (flash)
+      1  0x0002758c  @hal.devices.nrf52840.rising (flash)
+--- exit 0

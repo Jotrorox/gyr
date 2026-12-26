@@ -1,0 +1,46 @@
+flash 3625 of 839680 bytes, ram 196 of 262128 bytes (+8 reserved), stack 188 bytes from 0x2003fff8
+   size  addr        function
+   1944  0x00027084  exec.full.run
+    344  0x00027bb8  hal.gpio.edge.changed
+    220  0x0002784c  hal.pcint.enable
+    172  0x000279f0  hal.pcint.channel
+    118  0x00027aba  hal.pcint.configure
+    104  0x00027000  (vectors)
+     96  0x00027b58  exec.event.remove
+     72  0x00027928  hal.gpio.toggle
+     64  0x00027dc4  __trap
+     60  0x00027d5c  exec.event.fire
+     56  0x00027970  hal.gpio.cnf
+     52  0x00027d28  hal.gpio.edge.edge_of
+     48  0x0002781c  hal.devices.nrf52840.clock_init
+     44  0x00027d98  exec.event.ready
+     40  0x00027b30  exec.event.alarm
+     40  0x000279a8  hal.gpio.sense_low
+     32  0x000279d0  hal.gpio.unlatch
+     30  0x00027a9c  hal.pcint.event_on
+     28  0x00027068  __reset
+     24  0x00027d10  hal.timer.tick.alarm
+      4  0x00027e08  __trap_overflow
+      4  0x00027e04  __trap_shift
+      4  0x00027e0c  __trap_unreachable
+      2  0x00027e10  __bad_interrupt
+   size  addr        static
+     32  0x2000002c  @hal.gpio.edge.P0_EDGES (ram .bss)
+     32  0x2000000c  @hal.gpio.edge.P1_EDGES (ram .bss)
+     24  0x2000009c  @either.slots (ram .bss)
+     24  0x20000084  @falling_edge.slots (ram .bss)
+     24  0x20000054  @main.slots (ram .bss)
+     24  0x2000006c  @rising_edge.slots (ram .bss)
+     16  0x200000b8  @exec.tq_when (ram .bss)
+      4  0x200000c8  @exec.tq_who (ram .bss)
+      1  0x20000008  @exec.event.CURRENT (ram .bss)
+      1  0x20000050  @exec.event.FIRED (ram .bss)
+      1  0x2000004c  @exec.event.QUEUED (ram .bss)
+      1  0x200000b4  @exec.ready (ram .bss)
+      1  0x00027e28  @hal.devices.nrf52840.change (flash)
+      1  0x00027e24  @hal.devices.nrf52840.falling (flash)
+      1  0x00027e1c  @hal.devices.nrf52840.low (flash)
+      1  0x00027e14  @hal.devices.nrf52840.pulldown (flash)
+      1  0x00027e18  @hal.devices.nrf52840.pullup (flash)
+      1  0x00027e20  @hal.devices.nrf52840.rising (flash)
+--- exit 0

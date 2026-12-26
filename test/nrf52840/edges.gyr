@@ -1,0 +1,45 @@
+// gyr: size
+// Pin edges on the nRF52840's full executor: four tasks, each waiting on a
+// pin of its own through GPIOTE, wake on their own pin and sense alone. A
+// rising edge of P0.02 toggles P0.28, a falling one of P1.02 (the same bit
+// of the other port) P0.29, either one of P0.03 P0.30, and the low level of
+// P1.13, sensed through the port and turned off while it is handled, P0.31.
+use hal.{gpio, pcint, timer}
+
+async fn rising_edge(i: gpio.Input, o: gpio.Output) -> never {
+    pcint.enable(i, edge = rising)
+    loop {
+        await i.edge(rising)
+        o.toggle()
+    }
+}
+
+async fn falling_edge(i: gpio.Input, o: gpio.Output) -> never {
+    pcint.enable(i, edge = falling)
+    loop {
+        await i.edge(falling)
+        o.toggle()
+    }
+}
+
+async fn either(i: gpio.Input, o: gpio.Output) -> never {
+    pcint.enable(i)
+    loop {
+        await i.edge()
+        o.toggle()
+    }
+}
+
+async fn main() -> never {
+    spawn rising_edge(gpio.pin(P0_02).input(pulldown), gpio.pin(P0_28).output())
+    spawn falling_edge(gpio.pin(P1_02).input(pullup), gpio.pin(P0_29).output())
+    spawn either(gpio.pin(P0_03).input(pullup), gpio.pin(P0_30).output())
+    let l = gpio.pin(P1_13).input(pullup)
+    let o = gpio.pin(P0_31).output()
+    pcint.enable(l, edge = low)
+    loop {
+        await l.edge(low)
+        o.toggle()
+        await timer.after(1.ms())
+    }
+}

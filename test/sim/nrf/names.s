@@ -1,5 +1,6 @@
 @ The nRF52840 registers a trace names (docs/targets.md, "Nordic nRF52"):
-@ a store to each register CLOCK, UART0 and the GPIO models name (the
+@ a store to each register CLOCK, UART0, GPIOTE and the GPIO
+@ models name (the
 @ read-only HFCLKSTAT, IN and RXD loaded), one to CLOCK's POFCON, which
 @ has no name and shows by address, and a load P0 refuses.
 	.include "nrf.inc"
@@ -47,6 +48,13 @@ reset:
 	str r3, [r0, #0x24]             @ DETECTMODE
 	movs r1, #3
 	str r1, [r0, #0x218]            @ PIN_CNF6
+	ldr r0, =GPIOTE
+	str r3, [r0, #0x100]            @ EVENTS_IN0
+	str r3, [r0, #0x17c]            @ EVENTS_PORT
+	str r3, [r0, #0x304]            @ INTENSET
+	str r3, [r0, #0x308]            @ INTENCLR
+	str r3, [r0, #0x51c]            @ CONFIG3
+	ldr r0, =P0
 	ldr r1, [r0, #0x28]             @ no name: refused
 	bkpt 0
 	.include "nrfend.inc"

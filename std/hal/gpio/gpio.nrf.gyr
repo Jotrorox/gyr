@@ -9,10 +9,11 @@
 // and touch no other pin, and IN. A pin's direction, its input buffer and
 // its pull are its PIN_CNF register (the Product Specification §6.9.2);
 // for a pin known at compile time the 48-way choice of register folds to
-// one store. Pin edges (edge(), hal.pcint) take GPIOTE, which this HAL
-// does not drive yet.
+// one store. edge waits for a pin interrupt hal.pcint turned on, on GPIOTE.
 
-use hal.device.{Pin, Pull}
+use exec.event
+use hal.device.{Edge, Pin, Pull}
+use hal.gpio.edge as changes
 
 // A claimed pin, not configured yet.
 pub affine struct Gpio { pin: Pin }
@@ -20,8 +21,9 @@ pub affine struct Gpio { pin: Pin }
 // A pin driven by the program; mask is its bit in its port's registers.
 pub affine struct Output { pin: Pin, pub mask: u32 }
 
-// A pin the program reads; bit is its number in its port.
-pub affine struct Input { pin: Pin, pub mask: u32, pub bit: u8 }
+// An input keeps its pull so sense_low can change SENSE without changing
+// the bias. bit and mask are relative to the pin's port.
+pub affine struct Input { pin: Pin, pull: u8, pub bit: u8, pub mask: u32 }
 
 #[claim(p)]
 pub fn pin(p: Pin) -> Gpio { Gpio { pin: p } }
@@ -125,6 +127,20 @@ pub fn idle_high(p: Pin) {
 // up, so an unconnected line idles high.
 pub fn input_up(p: Pin) { cnf(p, 0xC) }
 
+// The input's number over both ports, port × 32 + bit: its PSEL value.
+pub fn line(i: &Input) -> u32 { psel(i.pin) }
+
+// The low level of the pin sensed (SENSE 3) or not, for hal.pcint; and the
+// pin's bit in its port's LATCH cleared, which stays set while the pin is
+// low and sensed.
+pub fn sense_low(i: &Input, on: bool) {
+    cnf(i.pin, i.pull as u32 | (if on { 3 << 16 } else { 0 }))
+}
+
+pub fn unlatch(i: &Input) {
+    if i.pin.port == b'1' { P1_LATCH = i.mask } else { P0_LATCH = i.mask }
+}
+
 // The pin as an output, driven low (the XIAO's LEDs: lit).
 pub fn output(g: Gpio) -> Output {
     let Gpio { pin } = g
@@ -138,9 +154,10 @@ pub fn output(g: Gpio) -> Output {
 // input(pullup) reads high until something pulls it low.
 pub fn input(g: Gpio, pull: Pull = Pull.Floating) -> Input {
     let Gpio { pin } = g
-    let m = mask_of(pin)
-    cnf(pin, if pull == Pull.Up { 0xC } else if pull == Pull.Down { 0x4 } else { 0 })
-    Input { pin: pin, mask: m, bit: pin.bit }
+    // PIN_CNF.PULL (bits 3:2) keeps 1 for down and 3 for up.
+    let bias: u8 = match pull { Pull.Floating => 0, Pull.Down => 4, Pull.Up => 12 }
+    cnf(pin, bias as u32)
+    Input { pin: pin, pull: bias, bit: pin.bit, mask: mask_of(pin) }
 }
 
 // A port has no toggle register: the pin's level read back from OUT, then
@@ -162,6 +179,45 @@ pub fn is_high(i: &Input) -> bool { in_of(i.pin) & i.mask != 0 }
 
 pub fn is_low(i: &Input) -> bool { in_of(i.pin) & i.mask == 0 }
 
+// Waits for an edge of a pin whose interrupt pcint.enable turned on
+// (docs/exec.md §5, §13): GPIOTE senses either edge or, through the port,
+// the low level, so `e` may be any Edge (#[sense]); hal.pcint arms what the
+// program asked for there. Changes before the wait do not count. It is no
+// level of its own: it is copied into the task that awaits it.
+#[sense(e, GPIOTE_IRQ)]
+pub async fn edge(i: &Input, e: Edge = change) {
+    changes.wanted()
+    register(i)
+    if event.exec_full() {
+        loop {
+            await event.pending()
+            if fired(i) { return }
+            register(i)
+        }
+    }
+    loop {
+        await event.pending()
+        if event.changed() { return }
+    }
+}
+
+// The pin's waker slot, in its port's.
+fn register(i: &Input) {
+    if i.pin.port == b'1' {
+        event.register(&changes.P1_EDGES[i.bit & 31])
+    } else {
+        event.register(&changes.P0_EDGES[i.bit & 31])
+    }
+}
+
+fn fired(i: &Input) -> bool {
+    if i.pin.port == b'1' {
+        event.fired(&changes.P1_EDGES[i.bit & 31])
+    } else {
+        event.fired(&changes.P0_EDGES[i.bit & 31])
+    }
+}
+
 // The closers: the pin back as the reset leaves it (an input, its buffer
 // disconnected), unclaimed by its value.
 pub fn release(o: Output) -> Pin {
@@ -172,7 +228,7 @@ pub fn release(o: Output) -> Pin {
 }
 
 pub fn close(i: Input) -> Pin {
-    let Input { pin, mask: _, bit: _ } = i
+    let Input { pin, pull: _, bit: _, mask: _ } = i
     cnf(pin, 2)
     pin
 }

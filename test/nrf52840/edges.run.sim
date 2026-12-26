@@ -1,0 +1,19 @@
+# gyr: sim edges.gyr
+# P0.02: two rising edges. P1.02: one falling edge, and its release. P0.03:
+# a press and its release. P1.13: a pulse to low.
+until 60ms
+at 5ms: P0_02 high
+at 10ms: P0_02 low
+at 15ms: P0_02 high
+at 20ms: P1_02 low
+at 25ms: P1_02 z
+at 30ms: P0_03 low
+at 35ms: P0_03 z
+at 40ms: P1_13 low
+at 40010us: P1_13 z
+expect P0_28 toggles 2
+expect P0_29 toggles 1
+expect P0_30 toggles 2
+expect P0_31 toggles 1
+expect P0_31 high at 41ms
+expect stop sleep

@@ -226,6 +226,30 @@ wait
 grep -q "^uf2 blink.uf2: 1 block of 256 bytes, family 0xada52840 (nrf52840)" "$tmp/board4.log" 2>/dev/null ||
 	no "test/hw/nrf52840/blink.sh logged nothing"
 
+# 8d. Read the Sense's ten-word self-test record from a returned drive.
+# Stand in for flash here. Only the block at 0xE9000 is on this drive.
+info "$tmp/d8" Seeed_XIAO_nRF52840_Sense
+current=$tmp/d8/CURRENT.UF2
+dd if=/dev/zero of="$current" bs=512 count=1 2>/dev/null
+printf '\000\220\016\000' | dd of="$current" bs=1 seek=12 conv=notrunc 2>/dev/null
+printf '1FRN\377\017\000\000' | dd of="$current" bs=1 seek=32 conv=notrunc 2>/dev/null
+printf '\004\001\000\000\000\000jj' | dd of="$current" bs=1 seek=64 conv=notrunc 2>/dev/null
+selftest=$root/test/hw/nrf52840/selftest.sh
+if ! GYR=true GYR_DRIVE=$tmp/d8 sh "$selftest" -l "$tmp/sense.log" >"$tmp/out" 2>&1 ||
+	! grep -q '^pins .*4 edges, 1 low levels' "$tmp/sense.log" ||
+	! grep -q '^imu .*0x6a, 0x0f alone: 0x6a' "$tmp/sense.log"; then
+	no "the Sense's self-test record was not decoded:"
+	cat "$tmp/out"
+fi
+# A missing INFO_UF2.TXT after reboot must not excuse a missing IMU.
+rm -f "$tmp/d8/INFO_UF2.TXT"
+printf '\007' | dd of="$current" bs=1 seek=37 conv=notrunc 2>/dev/null
+if GYR=true GYR_DRIVE=$tmp/d8 sh "$selftest" -l "$tmp/failed.log" >"$tmp/out" 2>&1 ||
+	[ -f "$tmp/failed.log" ] || ! grep -q '^  imu .*FAIL' "$tmp/out"; then
+	no "the Sense's missing IMU was not reported:"
+	cat "$tmp/out"
+fi
+
 # 9. Code in SRAM (docs/thumb.md §15): a UF2 file whose #[ram] handler
 #    the startup copies into SRAM boots through the RP2040's second stage
 #    and the RP2350's IMAGE_DEF alike, and the handler runs from SRAM.

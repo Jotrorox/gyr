@@ -1,0 +1,69 @@
+// pin.edge on a Nordic nRF part (docs/exec.md §13): GPIOTE's handler
+// acknowledges what interrupted, an edge on one of its eight channels or
+// the PORT event of a pin at its low level, and records a change in the
+// executor's events, or on the full executor wakes each pin's waiter; the
+// waiting task sees it in the next round. A level interrupt (Edge.Low)
+// keeps interrupting while the pin is low, as on the other parts: a LATCH
+// bit cleared while its pin is still low stays set and raises PORT again.
+// This module binds GPIOTE_IRQ only when a program uses it, through
+// pin.edge.
+
+use exec.event
+
+// The full executor's waker slot of each pin (docs/exec.md §14.5), an array
+// for each port, indexed by the pin's bit (32 of them, so `& 31` needs no
+// bounds check, and the two-waiters check follows it).
+pub static P0_EDGES: [Atomic<u8>; 32] = [Atomic.new(0); 32]
+
+pub static P1_EDGES: [Atomic<u8>; 32] = [Atomic.new(0); 32]
+
+#[isr(GPIOTE_IRQ)]
+fn changed() {
+    // The channels in use are those whose interrupt is on (hal.pcint). An
+    // event is cleared before its waiter is woken, so an edge after that
+    // interrupts again.
+    let on = GPIOTE_INTENSET as u32
+    if on & 1 != 0 && GPIOTE_EVENTS_IN0 == 1 { GPIOTE_EVENTS_IN0 = 0; edge_of(GPIOTE_CONFIG0 as u32) }
+    if on & 2 != 0 && GPIOTE_EVENTS_IN1 == 1 { GPIOTE_EVENTS_IN1 = 0; edge_of(GPIOTE_CONFIG1 as u32) }
+    if on & 4 != 0 && GPIOTE_EVENTS_IN2 == 1 { GPIOTE_EVENTS_IN2 = 0; edge_of(GPIOTE_CONFIG2 as u32) }
+    if on & 8 != 0 && GPIOTE_EVENTS_IN3 == 1 { GPIOTE_EVENTS_IN3 = 0; edge_of(GPIOTE_CONFIG3 as u32) }
+    if on & 16 != 0 && GPIOTE_EVENTS_IN4 == 1 { GPIOTE_EVENTS_IN4 = 0; edge_of(GPIOTE_CONFIG4 as u32) }
+    if on & 32 != 0 && GPIOTE_EVENTS_IN5 == 1 { GPIOTE_EVENTS_IN5 = 0; edge_of(GPIOTE_CONFIG5 as u32) }
+    if on & 64 != 0 && GPIOTE_EVENTS_IN6 == 1 { GPIOTE_EVENTS_IN6 = 0; edge_of(GPIOTE_CONFIG6 as u32) }
+    if on & 128 != 0 && GPIOTE_EVENTS_IN7 == 1 { GPIOTE_EVENTS_IN7 = 0; edge_of(GPIOTE_CONFIG7 as u32) }
+    if on >> 31 != 0 && GPIOTE_EVENTS_PORT == 1 {
+        // PORT before LATCH: a pin still low raises PORT again
+        GPIOTE_EVENTS_PORT = 0
+        let a = P0_LATCH as u32
+        P0_LATCH = a
+        let b = P1_LATCH as u32
+        P1_LATCH = b
+        if event.exec_full() {
+            var p: u32 = 0
+            while p < 32 {
+                if (a >> p) & 1 != 0 { event.fire(&P0_EDGES[p]) }
+                if (b >> p) & 1 != 0 { event.fire(&P1_EDGES[p]) }
+                p += 1
+            }
+        }
+    }
+    if !event.exec_full() { event.change() }
+    // Read back, so that the events are gone before the handler returns and
+    // do not interrupt again (the Product Specification §3.7.4).
+    _ = GPIOTE_EVENTS_PORT
+}
+
+// The waiter of a channel's pin, CONFIG's PSEL and PORT.
+#[isr_safe]
+fn edge_of(config: u32) {
+    if !event.exec_full() { return }
+    if config >> 13 & 1 != 0 {
+        event.fire(&P1_EDGES[(config >> 8) & 31])
+    } else {
+        event.fire(&P0_EDGES[(config >> 8) & 31])
+    }
+}
+
+// A wait on a pin change: calling it is what makes a program use this
+// module and so bind the handler above. It does nothing else.
+pub fn wanted() {}

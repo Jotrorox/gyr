@@ -1,0 +1,9 @@
+stop      error at 0x00027198
+time      17 cycles (0.265 us), 17 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+expect    1 met
+--- stderr
+gyr: error: at 0x00027198 (cycle 17): GPIOTE_CONFIG1: its pin is channel 0's already; a pin takes one channel
+1 error generated.
+--- exit 1

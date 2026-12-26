@@ -22,7 +22,7 @@
 // 0x20000008).
 
 use hal.cpu
-use hal.device.{Arch, Block, Caps, Cortex, Device, Edge, Executor, Io, Memory, Param, Pin, Pull, Region, Uf2, Wake}
+use hal.device.{Arch, Block, Caps, Cortex, Device, Edge, Executor, ExtInt, Io, Memory, Param, Pin, Pull, Region, Sense, Uf2, Wake}
 
 // The family of NAME.FAMILY.gyr files the part loads (docs/manifest.md §19).
 pub const FAMILY: Str = "nrf"
@@ -222,9 +222,10 @@ pub const MEMORY: [Region; 2] = [
     Region { name: "sram", start: 0x20000000, size: 256 * 1024, access: "rwx", cost: 2, wait: 0, miss: 0, line: 0 },
 ]
 
-// The peripheral blocks by what they are (src/sim_nrf.c): CLOCK and POWER
-// share one 4 KB window (`nrfpower`); UART0, the nRF52's UART without
-// EasyDMA (it shares UARTE0's window and interrupt); TIMER1, the micro
+// The peripheral blocks by what they are (src/sim_nrf.c, src/sim_i2c_master.c):
+// CLOCK and POWER share one 4 KB window (`nrfpower`); UART0, the nRF52's UART
+// without EasyDMA (it shares UARTE0's window and interrupt); TWIM0, the I2C
+// master with EasyDMA (it shares SPI0's and TWI0's); TIMER1, the micro
 // executor's tick and the full executor's 1 µs count; the NVMC, for its
 // cache; GPIOTE; the two GPIO ports, whose registers start 0x500 into the
 // port's window (P0 at 0x50000500, P1 at 0x50000800; `port`, the pin
@@ -233,7 +234,7 @@ pub const BLOCKS: [Block; 8] = [
     Block { model: "nrfpower", name: "CLOCK", base: 0x40000000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 0 }] },
     Block { model: "nrfuart", name: "UART0", base: 0x40002000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 2 }] },
     Block { model: "nrftwim", name: "TWIM0", base: 0x40003000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 3 }] },
-    Block { model: "absent", name: "GPIOTE", base: 0x40006000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 6 }] },
+    Block { model: "nrfgpiote", name: "GPIOTE", base: 0x40006000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 6 }] },
     Block { model: "nrftimer", name: "TIMER1", base: 0x40009000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 9 }, Param { key: "cc", value: 4 }] },
     Block { model: "nrfnvmc", name: "NVMC", base: 0x4001E000, size: 0x1000, cost: 2, wait: 1, params: [] },
     Block { model: "nrfgpio", name: "P0", base: 0x50000500, size: 0x300, cost: 2, wait: 0, params: [Param { key: "port", value: 0 }, Param { key: "pins", value: 32 }] },
@@ -295,6 +296,22 @@ pub const P1_12: Pin = Pin { port: b'1', bit: 12 }
 pub const P1_13: Pin = Pin { port: b'1', bit: 13 }
 pub const P1_14: Pin = Pin { port: b'1', bit: 14 }
 pub const P1_15: Pin = Pin { port: b'1', bit: 15 }
+
+// Every pin interrupts on GPIOTE (the Product Specification's "GPIOTE"):
+// an edge of either direction or both through one of its eight channels, the
+// low level through the pin's SENSE and the PORT event (hal.pcint).
+pub const INTERRUPTS: [ExtInt; 1] = [
+    ExtInt {
+        vector: "GPIOTE_IRQ",
+        sense: Sense { low: true, change: true, falling: true, rising: true },
+        pins: [P0_00, P0_01, P0_02, P0_03, P0_04, P0_05, P0_06, P0_07,
+            P0_08, P0_09, P0_10, P0_11, P0_12, P0_13, P0_14, P0_15,
+            P0_16, P0_17, P0_18, P0_19, P0_20, P0_21, P0_22, P0_23,
+            P0_24, P0_25, P0_26, P0_27, P0_28, P0_29, P0_30, P0_31,
+            P1_00, P1_01, P1_02, P1_03, P1_04, P1_05, P1_06, P1_07,
+            P1_08, P1_09, P1_10, P1_11, P1_12, P1_13, P1_14, P1_15],
+    },
+]
 
 // The names a program uses for the facts above (docs/manifest.md §9).
 pub const pullup: Pull = Pull.Up

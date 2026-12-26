@@ -1,0 +1,35 @@
+// gyr: size
+// hal.pcint on the nRF52840, register by register: a pin's edge takes the
+// first free channel of GPIOTE, a second enable of the same pin keeps it,
+// disable gives it back, and the low level takes none but SENSE and PORT.
+// A failed assertion resets the part; P0.26 is high once all of them held.
+use hal.{gpio, pcint}
+
+fn event(slot: u32, polarity: u32) -> u32 { slot << 8 | polarity << 16 | 1 }
+
+fn main() -> never {
+    let done = gpio.pin(P0_26).output()
+    let a = gpio.pin(P0_02).input(pullup)
+    let b = gpio.pin(P1_03).input(pullup)
+    assert(a.bit == 2 && a.mask == 4 && b.bit == 3 && b.mask == 8)
+    pcint.enable(a, edge = falling)
+    pcint.enable(b, edge = rising)
+    assert(GPIOTE_CONFIG0 as u32 == event(2, 2) && GPIOTE_CONFIG1 as u32 == event(35, 1))
+    assert(GPIOTE_INTENSET as u32 == 3 && NVIC_ISER.gpiote_irq == 1)
+    pcint.enable(a)
+    assert(GPIOTE_CONFIG0 as u32 == event(2, 3) && GPIOTE_CONFIG2 as u32 == 0)
+    // the low level gives the channel back, and an edge takes it again
+    pcint.enable(a, edge = low)
+    assert(GPIOTE_CONFIG0 as u32 == 0 && GPIOTE_INTENSET as u32 == 1 << 31 | 2)
+    assert(P0_PIN_CNF2 as u32 == 0x3000C && P0_DETECTMODE as u32 == 1)
+    pcint.enable(a, edge = rising)
+    assert(GPIOTE_CONFIG0 as u32 == event(2, 1) && P0_PIN_CNF2 as u32 == 0xC)
+    pcint.disable(b)
+    assert(GPIOTE_CONFIG1 as u32 == 0 && GPIOTE_INTENSET as u32 == 1 << 31 | 1)
+    pcint.disable(a)
+    done.set_high()
+    loop {}
+}
+
+#[isr(GPIOTE_IRQ)]
+fn pins() {}

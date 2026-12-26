@@ -1,0 +1,15 @@
+// gyr: size
+// Pin edges on the nRF52840 (hal.pcint, pin.edge, docs/exec.md §13) in a
+// plain fn main: test/rp2040/edge.gyr on GPIOTE. P0.26 (the XIAO's red
+// LED) toggles when P0.02 (D0) reads low after a change.
+use hal.{gpio, pcint}
+
+fn main() -> never {
+    let btn = gpio.pin(P0_02).input(pullup)
+    pcint.enable(btn)
+    let led = gpio.pin(P0_26).output()
+    loop {
+        btn.edge().block()
+        if btn.is_low() { led.toggle() }
+    }
+}

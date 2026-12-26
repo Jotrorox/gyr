@@ -1,6 +1,6 @@
 stop      until (asleep, wfi)
-time      14400000 cycles (90.000 ms), 24162 executed, 14375838 asleep (89.848 ms)
-core 1    1065556 executed, 5853695 asleep (36.585 ms), asleep
+time      14400000 cycles (90.000 ms), 22252 executed, 14377748 asleep (89.860 ms)
+core 1    1065782 executed, 5853795 asleep (36.586 ms), asleep
 stack     core 0: 32 bytes (lowest sp 0x4087e5e0)
 stack     core 1: 208 bytes (lowest sp 0x50003f20)
 trap      core 1: 89 taken, nested 1 deep

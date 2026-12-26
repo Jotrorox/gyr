@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      192000000 cycles (1.200 s), 1034916 executed, 190963514 asleep (1.193 s)
+time      192000000 cycles (1.200 s), 1001433 executed, 190996997 asleep (1.193 s)
 stack     core 0: 352 bytes (lowest sp 0x3fcde5a0)
 trap      core 0: 4 taken, nested 1 deep
 i2c       SDA GPIO4, SCL GPIO5: 14 transactions, 0 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
@@ -10,6 +10,6 @@ I2C0      master: 24 bytes written, 39 read, 0 not acknowledged
 SYSTIMER  unit 0 at 19200000, 4 alarms
 SYSTEM    cpu 160000000 Hz, apb 80000000 Hz
 expect    2 met
-log       0.026763 info  BMP280 25.082 C 100653 Pa
-log       1.040451 info  BMP280 25.082 C 100653 Pa
+log       0.026652 info  BMP280 25.082 C 100653 Pa
+log       1.040245 info  BMP280 25.082 C 100653 Pa
 --- exit 0

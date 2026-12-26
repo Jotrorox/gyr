@@ -34,6 +34,20 @@ static int wide(const struct type *v)
 	return v->len * (v->a->bits / 8) == 32;
 }
 
+static uint32_t simd_feats(const struct x64_cg *g)
+{
+	const struct program *p = g->C->ir ? g->C->ir->p : NULL;
+	uint32_t f = (p ? simd_baseline(p) : 0) | g->f->feats;
+	if (f & (1u << SIMD_F_AVX2))
+		f |= 1u << SIMD_F_SSE42;
+	return f;
+}
+
+static uint8_t alloc_vreg(struct x64_cg *g, struct ir_opnd o)
+{
+	return o.kind == IRO_REG ? x64_v_dst(g, o.reg, X64_NO_REG) : X64_NO_REG;
+}
+
 static void unsupported(struct x64_cg *g, const struct ir_insn *in, const struct type *v)
 {
 	char buf[64];
@@ -256,18 +270,28 @@ static void gen_splat(struct x64_cg *g, const struct ir_insn *in, const struct t
 }
 
 /* Comparisons: integers by pcmpeq/pcmpgt (lt and le swap, ne, le and ge
- * invert), f32 by cmpps. */
+ * invert), floats by (v)cmpps / (v)cmppd. */
 static void gen_cmp(struct x64_cg *g, const struct ir_insn *in, const struct type *v, int op)
 {
 	uint8_t buf[16];
-	if (is_fl(v)) {   /* cmpps: eq 0, lt 1, le 2, neq 4 (xmm only) */
+	if (is_fl(v)) {   /* cmpps/pd: eq 0, lt 1, le 2, neq 4 */
 		int imm = op == SIMD_EQ ? 0 : op == SIMD_NE ? 4 : (op == SIMD_LT || op == SIMD_GT) ? 1 : 2;
 		int swap = op == SIMD_GT || op == SIMD_GE;
+		int f64 = v->a->bits == 64;
+		if (wide(v)) {
+			uint8_t ra = x64_v_src(g, in->a[swap ? 1 : 0], X64_FSCR0);
+			uint8_t rb = x64_v_src(g, in->a[swap ? 0 : 1], X64_FSCR1);
+			uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+			raw(g, buf, x64_vcmpfp(buf, f64, 1, rd, ra, rb, (uint8_t)imm));
+			x64_v_put(g, in->dst, rd);
+			return;
+		}
 		uint8_t rb = x64_v_src(g, in->a[swap ? 0 : 1], X64_FSCR1);
 		uint8_t ra = x64_v_src(g, in->a[swap ? 1 : 0], X64_FSCR0);
 		if (ra != X64_FSCR0)
 			x64_xmov_rr(g->C, 2, X64_FSCR0, ra);
-		raw(g, buf, x64_cmpps(buf, X64_FSCR0, rb, (uint8_t)imm));
+		raw(g, buf, f64 ? x64_cmppd(buf, X64_FSCR0, rb, (uint8_t)imm)
+			: x64_cmpps(buf, X64_FSCR0, rb, (uint8_t)imm));
 		x64_v_put(g, in->dst, X64_FSCR0);
 		return;
 	}
@@ -282,11 +306,70 @@ static void gen_cmp(struct x64_cg *g, const struct ir_insn *in, const struct typ
 	}
 }
 
-/* select: b ^ ((a ^ b) & m) in xmm14, the operands read in turn. */
+/* select: vpblendvb/vblendvps on AVX2, pblendvb/blendvps on SSE4.1 when xmm0
+ * is free/mask, else b ^ ((a ^ b) & m) in xmm14. */
 static void gen_select(struct x64_cg *g, const struct ir_insn *in, const struct type *v)
 {
 	uint8_t buf[16];
 	int w = wide(v);
+	uint32_t feats = simd_feats(g);
+	int fl32 = is_fl(v) && v->a->bits == 32;
+	uint8_t r_m = alloc_vreg(g, in->a[0]);
+	uint8_t r_a = alloc_vreg(g, in->a[1]);
+	uint8_t r_b = alloc_vreg(g, in->a[2]);
+	uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+	if ((feats & (1u << SIMD_F_AVX2)) && (r_m != X64_NO_REG || r_a != X64_NO_REG || r_b != X64_NO_REG)) {
+		uint8_t rm, ra, rb;
+		if (r_m != X64_NO_REG) {
+			rm = r_m;
+			rb = x64_v_src(g, in->a[2], X64_FSCR0);
+			ra = x64_v_src(g, in->a[1], X64_FSCR1);
+		} else if (r_a != X64_NO_REG) {
+			ra = r_a;
+			rb = x64_v_src(g, in->a[2], X64_FSCR0);
+			rm = x64_v_src(g, in->a[0], X64_FSCR1);
+		} else {
+			rb = r_b;
+			ra = x64_v_src(g, in->a[1], X64_FSCR0);
+			rm = x64_v_src(g, in->a[0], X64_FSCR1);
+		}
+		raw(g, buf, fl32 ? x64_vblendvps(buf, w, rd, rb, ra, rm)
+			: x64_vpblendvb(buf, w, rd, rb, ra, rm));
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
+	if (!w && (feats & (1u << SIMD_F_SSE42)) && (r_m == X64_XMM0 || rd == X64_XMM0)) {
+		uint8_t rb = x64_v_src(g, in->a[2], X64_FSCR0);
+		uint8_t ra = x64_v_src(g, in->a[1], X64_FSCR1);
+		if (r_m != X64_XMM0) {   /* rd == XMM0: load mask into xmm0 after reading ra/rb */
+			if (rb == X64_XMM0) {
+				x64_xmov_rr(g->C, 2, X64_FSCR0, rb);
+				rb = X64_FSCR0;
+			}
+			if (ra == X64_XMM0) {
+				x64_xmov_rr(g->C, 2, X64_FSCR1, ra);
+				ra = X64_FSCR1;
+			}
+			uint8_t rm = x64_v_src(g, in->a[0], X64_XMM0);
+			if (rm != X64_XMM0)
+				x64_xmov_rr(g->C, 2, X64_XMM0, rm);
+			if (rb != X64_FSCR0)
+				x64_xmov_rr(g->C, 2, X64_FSCR0, rb);
+			x64_em_sse_rr(g->C, fl32 ? X64_SSE_BLENDVPS : X64_SSE_PBLENDVB, X64_FSCR0, ra);
+			x64_v_put(g, in->dst, X64_FSCR0);
+			return;
+		}
+		/* r_m == XMM0: mask is already in xmm0 */
+		if (rd == ra && rd != rb) {
+			x64_xmov_rr(g->C, 2, X64_FSCR1, ra);
+			ra = X64_FSCR1;
+		}
+		uint8_t out = rd == X64_XMM0 ? X64_FSCR0 : rd;
+		x64_xmov_rr(g->C, 2, out, rb);
+		x64_em_sse_rr(g->C, fl32 ? X64_SSE_BLENDVPS : X64_SSE_PBLENDVB, out, ra);
+		x64_v_put(g, in->dst, out);
+		return;
+	}
 	uint8_t ra = x64_v_src(g, in->a[1], X64_FSCR0);
 	if (ra != X64_FSCR0)
 		x64_xmov_rr(g->C, w ? 3 : 2, X64_FSCR0, ra);
@@ -314,6 +397,26 @@ static void gen_shift(struct x64_cg *g, const struct ir_insn *in, const struct t
 	uint8_t buf[16];
 	uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
 	uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+	if (wide(v)) {
+		if (in->a[1].kind == IRO_IMM) {
+			int op = left ? (b == 16 ? X64_PSLLW : b == 32 ? X64_PSLLD : X64_PSLLQ)
+				: sg ? (b == 16 ? X64_PSRAW : X64_PSRAD)
+				: (b == 16 ? X64_PSRLW : b == 32 ? X64_PSRLD : X64_PSRLQ);
+			raw(g, buf, x64_vpshift_ri(buf, (enum x64_pshift)op, 1, rd, ra, (uint8_t)in->a[1].imm));
+		} else {
+			uint8_t rn = x64_x_src(g, in->a[1], X64_SZ32, X64_SCR0);
+			struct x64_mi *mv = x64_emit(g->C, XM_MOVD_XR);
+			mv->sz = X64_SZ32;
+			mv->rd = X64_FSCR1;
+			mv->rs = rn;
+			int op = left ? (b == 16 ? X64_AVX_VPSLLW_X : b == 32 ? X64_AVX_VPSLLD_X : X64_AVX_VPSLLQ_X)
+				: sg ? (b == 16 ? X64_AVX_VPSRAW_X : X64_AVX_VPSRAD_X)
+				: (b == 16 ? X64_AVX_VPSRLW_X : b == 32 ? X64_AVX_VPSRLD_X : X64_AVX_VPSRLQ_X);
+			raw(g, buf, x64_avx_rr(buf, (enum x64_avx_op)op, 1, rd, ra, X64_FSCR1));
+		}
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
 	x64_xmov_rr(g->C, 2, rd, ra);
 	if (in->a[1].kind == IRO_IMM) {
 		int op = left ? (b == 16 ? X64_PSLLW : b == 32 ? X64_PSLLD : X64_PSLLQ)
@@ -334,10 +437,83 @@ static void gen_shift(struct x64_cg *g, const struct ir_insn *in, const struct t
 	x64_v_put(g, in->dst, rd);
 }
 
-/* sum of u8 lanes: psadbw against zero, then the halves added. */
+/* Horizontal reduction via shuffle-halving tree, staying in XMM/YMM registers. */
+static void gen_reduce(struct x64_cg *g, const struct ir_insn *in, const struct type *v, int op)
+{
+	uint8_t buf[16];
+	int cop = op == SIMD_REDUCE_ADD ? SIMD_ADD : op == SIMD_REDUCE_AND ? SIMD_AND
+		: op == SIMD_REDUCE_OR ? SIMD_OR : op == SIMD_REDUCE_XOR ? SIMD_XOR
+		: op == SIMD_REDUCE_MIN ? SIMD_MIN : SIMD_MAX;
+	int b = v->a->bits, fl = is_fl(v), sg = !fl && (v->a->flags & INT_SIGNED);
+	uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+	if (wide(v)) {
+		raw(g, buf, x64_vextracti128(buf, X64_FSCR1, ra, 1));
+		raw(g, buf, x64_avx_rr(buf, (enum x64_avx_op)avx_of(cop, v), 0, X64_FSCR0, ra, X64_FSCR1));
+	} else {
+		x64_xmov_rr(g->C, 2, X64_FSCR0, ra);
+	}
+	enum x64_sse_op sse = (enum x64_sse_op)sse_of(cop, v);
+	/* 16B -> 8B */
+	raw(g, buf, x64_pshufd(buf, X64_FSCR1, X64_FSCR0, 0xee));
+	x64_em_sse_rr(g->C, sse, X64_FSCR0, X64_FSCR1);
+	if (b <= 32) {   /* 8B -> 4B */
+		raw(g, buf, x64_pshufd(buf, X64_FSCR1, X64_FSCR0, 0x55));
+		x64_em_sse_rr(g->C, sse, X64_FSCR0, X64_FSCR1);
+	}
+	if (b <= 16) {   /* 4B -> 2B */
+		x64_xmov_rr(g->C, 2, X64_FSCR1, X64_FSCR0);
+		raw(g, buf, x64_pshift_ri(buf, X64_PSRLDQ, X64_FSCR1, 2));
+		x64_em_sse_rr(g->C, sse, X64_FSCR0, X64_FSCR1);
+	}
+	if (b == 8) {   /* 2B -> 1B */
+		x64_xmov_rr(g->C, 2, X64_FSCR1, X64_FSCR0);
+		raw(g, buf, x64_pshift_ri(buf, X64_PSRLDQ, X64_FSCR1, 1));
+		x64_em_sse_rr(g->C, sse, X64_FSCR0, X64_FSCR1);
+	}
+	if (fl) {
+		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+		x64_xmov_rr(g->C, b == 64 ? 1 : 0, rd, X64_FSCR0);
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
+	uint8_t sz = b == 64 ? X64_SZ64 : X64_SZ32;
+	uint8_t rd = x64_x_dst(g, in->dst, X64_SCR0);
+	struct x64_mi *mv = x64_emit(g->C, XM_MOVD_RX);
+	mv->sz = sz;
+	mv->rd = rd;
+	mv->rs = X64_FSCR0;
+	if (b < 32) {
+		uint8_t ssz = b == 8 ? X64_SZ8 : X64_SZ16;
+		if (sg)
+			x64_em_movsx(g->C, X64_SZ32, ssz, rd, rd);
+		else
+			x64_em_movzx(g->C, X64_SZ32, ssz, rd, rd);
+	}
+	x64_x_put(g, in->dst, sz, rd);
+}
+
+/* sum of u8 lanes: psadbw against zero, then the halves added.
+ * count of a mask: pmovmskb + popcnt on SSE4.2+, else psadbw. */
 static void gen_sum(struct x64_cg *g, const struct ir_insn *in, const struct type *v)
 {
 	uint8_t buf[16];
+	int count = in->k == SIMD_COUNT;
+	if (count && (simd_feats(g) & (1u << SIMD_F_SSE42))) {
+		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+		uint8_t rd = x64_x_dst(g, in->dst, X64_SCR0);
+		if (wide(v))
+			raw(g, buf, x64_vpmovmskb(buf, 1, rd, ra));
+		else
+			raw(g, buf, x64_pmovmskb(buf, rd, ra));
+		raw(g, buf, x64_popcnt_rr(buf, X64_SZ32, rd, rd));
+		int bits = v->a->bits;
+		if (bits > 8) {
+			uint8_t shift = bits == 16 ? 1 : bits == 32 ? 2 : 3;
+			x64_em_shift_ri(g->C, X64_SH_SHR, X64_SZ32, rd, shift);
+		}
+		x64_x_put(g, in->dst, X64_SZ32, rd);
+		return;
+	}
 	uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
 	zero(g, v, X64_FSCR1);
 	if (wide(v)) {
@@ -352,7 +528,6 @@ static void gen_sum(struct x64_cg *g, const struct ir_insn *in, const struct typ
 	x64_em_sse_rr(g->C, X64_SSE_PADDQ, X64_FSCR0, X64_FSCR1);
 	uint8_t rd = x64_x_dst(g, in->dst, X64_SCR0);
 	struct x64_mi *mv = x64_emit(g->C, XM_MOVD_RX);
-	int count = in->k == SIMD_COUNT;
 	mv->sz = count ? X64_SZ32 : X64_SZ64;
 	mv->rd = rd;
 	mv->rs = X64_FSCR0;
@@ -644,12 +819,16 @@ static void gen_part_mem(struct x64_cg *g, const struct ir_insn *in, int op)
 	}
 }
 
-/* simd.convert (§4.2, §5.4) on XMM registers: a move (the same bits);
- * widening a half (form 1: the low or high lanes from lane off) by
- * punpckl/h with zero, or with itself and an arithmetic shift, or with
- * pcmpgtd's sign mask (32 to 64 bits); narrowing two (form 2) to their
- * low halves, made exact for packuswb or packssdw by shifting the high
- * half out, or by shufps (64 to 32 bits). xmm14, xmm15 the scratch. */
+static enum x64_avx_op avx_widen_op(int sb, int sg)
+{
+	if (sb == 8)
+		return sg ? X64_AVX_VPMOVSXBW : X64_AVX_VPMOVZXBW;
+	if (sb == 16)
+		return sg ? X64_AVX_VPMOVSXWD : X64_AVX_VPMOVZXWD;
+	return sg ? X64_AVX_VPMOVSXDQ : X64_AVX_VPMOVZXDQ;
+}
+
+/* simd.convert (§4.2, §5.4) on XMM and AVX2 YMM registers. */
 static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct type *a)
 {
 	uint8_t buf[16];
@@ -658,7 +837,7 @@ static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct
 	if (d->a->bits == sb) {
 		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
 		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
-		x64_xmov_rr(g->C, 2, rd, ra);
+		x64_xmov_rr(g->C, x64_xkind(d), rd, ra);
 		x64_v_put(g, in->dst, rd);
 		return;
 	}
@@ -667,6 +846,19 @@ static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct
 		int sh = in->n == 3 ? (int)in->a[2].imm : 0;
 		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
 		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+		if (wide(d)) {   /* AVX2: 16B->32B or half of 32B->32B via vpmovzx/vpmovsx */
+			uint8_t src = ra;
+			if (hi) {
+				raw(g, buf, x64_vextracti128(buf, X64_FSCR1, ra, 1));
+				src = X64_FSCR1;
+			}
+			raw(g, buf, x64_avx_rr(buf, avx_widen_op(sb, sg), 1, rd, 0, src));
+			if (sh)
+				raw(g, buf, x64_vpshift_ri(buf, sb == 8 ? X64_PSLLW : sb == 16 ? X64_PSLLD
+							   : X64_PSLLQ, 1, rd, rd, (uint8_t)sh));
+			x64_v_put(g, in->dst, rd);
+			return;
+		}
 		int lo_op = sb == 8 ? X64_SSE_PUNPCKLBW : sb == 16 ? X64_SSE_PUNPCKLWD : X64_SSE_PUNPCKLDQ;
 		int hi_op = sb == 8 ? X64_SSE_PUNPCKHBW : sb == 16 ? X64_SSE_PUNPCKHWD : X64_SSE_PUNPCKHDQ;
 		int op = hi ? hi_op : lo_op;
@@ -687,7 +879,62 @@ static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct
 		x64_v_put(g, in->dst, rd);
 		return;
 	}
-	/* narrowing: a's and b's lanes, each to its low half */
+	/* narrowing */
+	if (wide(a) && !wide(d)) {   /* AVX2 form 0: 32B -> 16B */
+		int sh = in->n == 2 && in->a[1].kind == IRO_IMM ? (int)in->a[1].imm : 0;
+		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+		if (ra != X64_FSCR0)
+			x64_xmov_rr(g->C, 3, X64_FSCR0, ra);
+		if (sh)
+			raw(g, buf, x64_vpshift_ri(buf, sb == 16 ? X64_PSRLW : sb == 32 ? X64_PSRLD : X64_PSRLQ,
+						   1, X64_FSCR0, X64_FSCR0, (uint8_t)sh));
+		if (sb != 64) {
+			int l = sb == 16 ? X64_PSLLW : X64_PSLLD;
+			int r = sb == 16 ? X64_PSRLW : X64_PSRAD;
+			raw(g, buf, x64_vpshift_ri(buf, (enum x64_pshift)l, 1, X64_FSCR0, X64_FSCR0, (uint8_t)(sb / 2)));
+			raw(g, buf, x64_vpshift_ri(buf, (enum x64_pshift)r, 1, X64_FSCR0, X64_FSCR0, (uint8_t)(sb / 2)));
+		}
+		raw(g, buf, x64_vextracti128(buf, X64_FSCR1, X64_FSCR0, 1));
+		if (sb == 64)
+			raw(g, buf, x64_vshufps(buf, 0, X64_FSCR0, X64_FSCR0, X64_FSCR1, 0x88));
+		else
+			raw(g, buf, x64_avx_rr(buf, sb == 16 ? X64_AVX_VPACKUSWB : X64_AVX_VPACKSSDW, 0,
+					       X64_FSCR0, X64_FSCR0, X64_FSCR1));
+		x64_v_put(g, in->dst, X64_FSCR0);
+		return;
+	}
+	if (wide(a) && wide(d)) {   /* AVX2 form 2: two 32B -> 32B */
+		int sh = in->n == 3 ? (int)in->a[2].imm : 0;
+		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+		if (ra != X64_FSCR0)
+			x64_xmov_rr(g->C, 3, X64_FSCR0, ra);
+		uint8_t rb = x64_v_src(g, in->a[1], X64_FSCR1);
+		if (rb != X64_FSCR1)
+			x64_xmov_rr(g->C, 3, X64_FSCR1, rb);
+		if (sh)
+			for (int k = 0; k < 2; k++) {
+				uint8_t x = k ? X64_FSCR1 : X64_FSCR0;
+				raw(g, buf, x64_vpshift_ri(buf, sb == 16 ? X64_PSRLW : sb == 32 ? X64_PSRLD
+							   : X64_PSRLQ, 1, x, x, (uint8_t)sh));
+			}
+		if (sb == 64) {
+			raw(g, buf, x64_vshufps(buf, 1, X64_FSCR0, X64_FSCR0, X64_FSCR1, 0x88));
+		} else {
+			int l = sb == 16 ? X64_PSLLW : X64_PSLLD;
+			int r = sb == 16 ? X64_PSRLW : X64_PSRAD;
+			for (int k = 0; k < 2; k++) {
+				uint8_t x = k ? X64_FSCR1 : X64_FSCR0;
+				raw(g, buf, x64_vpshift_ri(buf, (enum x64_pshift)l, 1, x, x, (uint8_t)(sb / 2)));
+				raw(g, buf, x64_vpshift_ri(buf, (enum x64_pshift)r, 1, x, x, (uint8_t)(sb / 2)));
+			}
+			raw(g, buf, x64_avx_rr(buf, sb == 16 ? X64_AVX_VPACKUSWB : X64_AVX_VPACKSSDW, 1,
+					       X64_FSCR0, X64_FSCR0, X64_FSCR1));
+		}
+		raw(g, buf, x64_vpermq(buf, X64_FSCR0, X64_FSCR0, 0xd8));
+		x64_v_put(g, in->dst, X64_FSCR0);
+		return;
+	}
+	/* SSE2 narrowing: two 16B -> 16B */
 	uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
 	if (ra != X64_FSCR0)
 		x64_xmov_rr(g->C, 2, X64_FSCR0, ra);
@@ -713,14 +960,27 @@ static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct
 	x64_v_put(g, in->dst, X64_FSCR0);
 }
 
-/* simd.addw (§4.2): x's half widened into xmm15 as convert does it, then
- * added to the accumulator. */
+/* simd.addw (§4.2): x's half widened into xmm15/ymm15, then added to the
+ * accumulator. */
 static void gen_addw(struct x64_cg *g, const struct ir_insn *in, const struct type *v)
 {
 	uint8_t buf[16];
 	const struct type *x = ty_of(g, in->a[1].reg);
 	int sb = x->a->bits, sg = (x->a->flags & INT_SIGNED) != 0;
 	int hi = in->n == 3 && in->a[2].imm != 0;
+	if (wide(v)) {
+		uint8_t rx = x64_v_src(g, in->a[1], X64_FSCR1);
+		if (hi) {
+			raw(g, buf, x64_vextracti128(buf, X64_FSCR1, rx, 1));
+			rx = X64_FSCR1;
+		}
+		raw(g, buf, x64_avx_rr(buf, avx_widen_op(sb, sg), 1, X64_FSCR1, 0, rx));
+		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+		raw(g, buf, x64_avx_rr(buf, (enum x64_avx_op)avx_of(SIMD_ADD, v), 1, rd, ra, X64_FSCR1));
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
 	int lo_op = sb == 8 ? X64_SSE_PUNPCKLBW : sb == 16 ? X64_SSE_PUNPCKLWD : X64_SSE_PUNPCKLDQ;
 	int hi_op = sb == 8 ? X64_SSE_PUNPCKHBW : sb == 16 ? X64_SSE_PUNPCKHWD : X64_SSE_PUNPCKHDQ;
 	uint8_t rx = x64_v_src(g, in->a[1], X64_FSCR1);
@@ -761,7 +1021,8 @@ void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 		return;
 	case SIMD_ADD: case SIMD_MUL: case SIMD_AND: case SIMD_OR: case SIMD_XOR: case SIMD_MIN:
 	case SIMD_MAX:
-		bin(g, in, v, sse_of(op, v), avx_of(op, v), !is_fl(v) || op != SIMD_MIN, 0);
+		bin(g, in, v, sse_of(op, v), avx_of(op, v),
+		    !is_fl(v) || (op != SIMD_MIN && op != SIMD_MAX), 0);
 		return;
 	case SIMD_SUB: case SIMD_DIV:
 		bin(g, in, v, sse_of(op, v), avx_of(op, v), 0, 0);
@@ -777,12 +1038,19 @@ void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 	}
 	case SIMD_NEG: {
 		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR1);
-		if (is_fl(v)) {   /* the sign bits flipped (xmm only) */
-			x64_xmov_rr(g->C, 2, X64_FSCR0, ra);
-			ones(g, v, X64_FSCR1);
-			raw(g, buf, x64_pshift_ri(buf, v->a->bits == 32 ? X64_PSLLD : X64_PSLLQ, X64_FSCR1,
-						  (uint8_t)(v->a->bits - 1)));
-			x64_em_sse_rr(g->C, X64_SSE_PXOR, X64_FSCR0, X64_FSCR1);
+		if (is_fl(v)) {   /* the sign bits flipped */
+			if (wide(v)) {
+				ones(g, v, X64_FSCR0);
+				raw(g, buf, x64_vpshift_ri(buf, v->a->bits == 32 ? X64_PSLLD : X64_PSLLQ, 1,
+							   X64_FSCR0, X64_FSCR0, (uint8_t)(v->a->bits - 1)));
+				raw(g, buf, x64_avx_rr(buf, X64_AVX_VPXOR, 1, X64_FSCR0, ra, X64_FSCR0));
+			} else {
+				x64_xmov_rr(g->C, 2, X64_FSCR0, ra);
+				ones(g, v, X64_FSCR1);
+				raw(g, buf, x64_pshift_ri(buf, v->a->bits == 32 ? X64_PSLLD : X64_PSLLQ, X64_FSCR1,
+							  (uint8_t)(v->a->bits - 1)));
+				x64_em_sse_rr(g->C, X64_SSE_PXOR, X64_FSCR0, X64_FSCR1);
+			}
 		} else {   /* 0 - a */
 			if (ra == X64_FSCR0) {
 				x64_xmov_rr(g->C, x64_xkind(v), X64_FSCR1, ra);
@@ -806,6 +1074,10 @@ void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 		return;
 	case SIMD_SELECT:
 		gen_select(g, in, v);
+		return;
+	case SIMD_REDUCE_ADD: case SIMD_REDUCE_AND: case SIMD_REDUCE_OR: case SIMD_REDUCE_XOR:
+	case SIMD_REDUCE_MIN: case SIMD_REDUCE_MAX:
+		gen_reduce(g, in, v, op);
 		return;
 	case SIMD_SUM: case SIMD_COUNT:
 		gen_sum(g, in, v);

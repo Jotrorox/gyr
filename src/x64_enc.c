@@ -1503,6 +1503,17 @@ size_t x64_cmpps(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8)
 	return n;
 }
 
+size_t x64_cmppd(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8)
+{
+	if (!out || !valid_reg(dst_xmm) || !valid_reg(src_xmm))
+		return 0;
+	uint8_t rex = make_rex(0, (dst_xmm >> 3) & 1, 0, (src_xmm >> 3) & 1, 0);
+	size_t n = emit_sse_hdr(out, 0x66u, 1u, 0xc2u, rex);
+	emit_modrm_reg(out, &n, dst_xmm, src_xmm);
+	put_u8(out, &n, imm8);
+	return n;
+}
+
 size_t x64_crc32_rr(uint8_t *out, uint8_t dst_sz, uint8_t src_sz, uint8_t dst_gpr, uint8_t src_gpr)
 {
 	if (!out || !valid_reg(dst_gpr) || !valid_reg(src_gpr))
@@ -1620,6 +1631,22 @@ static const struct avx_desc avx_tab[X64_AVX__COUNT] = {
 	[X64_AVX_VMAXPS]       = { "vmaxps",       0, 1, 0x5f, 0x00, 1, 0 },
 	[X64_AVX_VMINPD]       = { "vminpd",       1, 1, 0x5d, 0x00, 1, 0 },
 	[X64_AVX_VMAXPD]       = { "vmaxpd",       1, 1, 0x5f, 0x00, 1, 0 },
+	[X64_AVX_VPMOVSXBW]    = { "vpmovsxbw",    1, 2, 0x20, 0x00, 0, 0 },
+	[X64_AVX_VPMOVSXWD]    = { "vpmovsxwd",    1, 2, 0x23, 0x00, 0, 0 },
+	[X64_AVX_VPMOVSXDQ]    = { "vpmovsxdq",    1, 2, 0x25, 0x00, 0, 0 },
+	[X64_AVX_VPMOVZXBW]    = { "vpmovzxbw",    1, 2, 0x30, 0x00, 0, 0 },
+	[X64_AVX_VPMOVZXWD]    = { "vpmovzxwd",    1, 2, 0x33, 0x00, 0, 0 },
+	[X64_AVX_VPMOVZXDQ]    = { "vpmovzxdq",    1, 2, 0x35, 0x00, 0, 0 },
+	[X64_AVX_VPACKUSWB]    = { "vpackuswb",    1, 1, 0x67, 0x00, 1, 0 },
+	[X64_AVX_VPACKSSDW]    = { "vpackssdw",    1, 1, 0x6b, 0x00, 1, 0 },
+	[X64_AVX_VPSLLW_X]     = { "vpsllw",       1, 1, 0xf1, 0x00, 1, 0 },
+	[X64_AVX_VPSLLD_X]     = { "vpslld",       1, 1, 0xf2, 0x00, 1, 0 },
+	[X64_AVX_VPSLLQ_X]     = { "vpsllq",       1, 1, 0xf3, 0x00, 1, 0 },
+	[X64_AVX_VPSRLW_X]     = { "vpsrlw",       1, 1, 0xd1, 0x00, 1, 0 },
+	[X64_AVX_VPSRLD_X]     = { "vpsrld",       1, 1, 0xd2, 0x00, 1, 0 },
+	[X64_AVX_VPSRLQ_X]     = { "vpsrlq",       1, 1, 0xd3, 0x00, 1, 0 },
+	[X64_AVX_VPSRAW_X]     = { "vpsraw",       1, 1, 0xe1, 0x00, 1, 0 },
+	[X64_AVX_VPSRAD_X]     = { "vpsrad",       1, 1, 0xe2, 0x00, 1, 0 },
 };
 
 size_t x64_avx_rr(uint8_t *out, enum x64_avx_op op, int l256, uint8_t dst, uint8_t src1, uint8_t src2)
@@ -1696,6 +1723,79 @@ size_t x64_vextracti128(uint8_t *out, uint8_t dst_xmm, uint8_t src_ymm, uint8_t 
 	put_u8(out, &n, 0x39u);
 	emit_modrm_reg(out, &n, src_ymm, dst_xmm);
 	put_u8(out, &n, imm8);
+	return n;
+}
+
+size_t x64_vpshift_ri(uint8_t *out, enum x64_pshift op, int l256, uint8_t dst, uint8_t src, uint8_t imm8)
+{
+	if (!out || (unsigned)op >= X64_PSHIFT__COUNT || !valid_reg(dst) || !valid_reg(src))
+		return 0;
+	const struct pshift_desc *d = &pshift_tab[op];
+	size_t n = 0;
+	emit_vex(out, &n, 1, 1, l256, 0, 0, dst, 0, (src >> 3) & 1);
+	put_u8(out, &n, d->opc);
+	emit_modrm_reg(out, &n, d->ext, src);
+	put_u8(out, &n, imm8);
+	return n;
+}
+
+size_t x64_vcmpfp(uint8_t *out, int f64, int l256, uint8_t dst, uint8_t src1, uint8_t src2, uint8_t imm8)
+{
+	if (!out || !valid_reg(dst) || !valid_reg(src1) || !valid_reg(src2))
+		return 0;
+	size_t n = 0;
+	emit_vex(out, &n, 1, f64 ? 1 : 0, l256, 0, dst, src1, 0, (src2 >> 3) & 1);
+	put_u8(out, &n, 0xc2u);
+	emit_modrm_reg(out, &n, dst, src2);
+	put_u8(out, &n, imm8);
+	return n;
+}
+
+size_t x64_vshufps(uint8_t *out, int l256, uint8_t dst, uint8_t src1, uint8_t src2, uint8_t imm8)
+{
+	if (!out || !valid_reg(dst) || !valid_reg(src1) || !valid_reg(src2))
+		return 0;
+	size_t n = 0;
+	emit_vex(out, &n, 1, 0, l256, 0, dst, src1, 0, (src2 >> 3) & 1);
+	put_u8(out, &n, 0xc6u);
+	emit_modrm_reg(out, &n, dst, src2);
+	put_u8(out, &n, imm8);
+	return n;
+}
+
+size_t x64_vpermq(uint8_t *out, uint8_t dst_ymm, uint8_t src_ymm, uint8_t imm8)
+{
+	if (!out || !valid_reg(dst_ymm) || !valid_reg(src_ymm))
+		return 0;
+	size_t n = 0;
+	emit_vex(out, &n, 3, 1, 1, 1, dst_ymm, 0, 0, (src_ymm >> 3) & 1);
+	put_u8(out, &n, 0x00u);
+	emit_modrm_reg(out, &n, dst_ymm, src_ymm);
+	put_u8(out, &n, imm8);
+	return n;
+}
+
+size_t x64_vpblendvb(uint8_t *out, int l256, uint8_t dst, uint8_t src1, uint8_t src2, uint8_t mask)
+{
+	if (!out || !valid_reg(dst) || !valid_reg(src1) || !valid_reg(src2) || !valid_reg(mask))
+		return 0;
+	size_t n = 0;
+	emit_vex(out, &n, 3, 1, l256, 0, dst, src1, 0, (src2 >> 3) & 1);
+	put_u8(out, &n, 0x4cu);
+	emit_modrm_reg(out, &n, dst, src2);
+	put_u8(out, &n, (uint8_t)(mask << 4));
+	return n;
+}
+
+size_t x64_vblendvps(uint8_t *out, int l256, uint8_t dst, uint8_t src1, uint8_t src2, uint8_t mask)
+{
+	if (!out || !valid_reg(dst) || !valid_reg(src1) || !valid_reg(src2) || !valid_reg(mask))
+		return 0;
+	size_t n = 0;
+	emit_vex(out, &n, 3, 1, l256, 0, dst, src1, 0, (src2 >> 3) & 1);
+	put_u8(out, &n, 0x4au);
+	emit_modrm_reg(out, &n, dst, src2);
+	put_u8(out, &n, (uint8_t)(mask << 4));
 	return n;
 }
 
@@ -1998,6 +2098,75 @@ static size_t dis_vex(const uint8_t *code, size_t len, char *buf, size_t n)
 		snprintf(buf, n, "vextracti128 %s, ymm%u, 0x%x", rm, reg & 15u, code[pos]);
 		return pos + 1;
 	}
+	if (map == 3 && pp == 1 && opc == 0x00u && l256 && rex_w) {   /* vpermq ymm, ymm, imm8 */
+		uint8_t reg = 0;
+		char rm[96];
+		if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, 0, X64_SZ64, 1, 1,
+			      &reg, rm, sizeof rm) < 0 || pos >= len)
+			return 0;
+		snprintf(buf, n, "vpermq ymm%u, %s, 0x%x", reg & 15u, rm, code[pos]);
+		return pos + 1;
+	}
+	if (map == 3 && pp == 1 && (opc == 0x4cu || opc == 0x4au)) {   /* vpblendvb / vblendvps */
+		uint8_t reg = 0;
+		char rm[96], rstr[16], vstr[16], mstr[16];
+		if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, 0, X64_SZ64, 1, l256,
+			      &reg, rm, sizeof rm) < 0 || pos >= len)
+			return 0;
+		uint8_t mask = (uint8_t)(code[pos++] >> 4);
+		fmt_vec(rstr, sizeof rstr, reg, l256);
+		fmt_vec(vstr, sizeof vstr, nds, l256);
+		fmt_vec(mstr, sizeof mstr, mask, l256);
+		snprintf(buf, n, "%s %s, %s, %s, %s", opc == 0x4cu ? "vpblendvb" : "vblendvps",
+			 rstr, vstr, rm, mstr);
+		return pos;
+	}
+	if (map == 1 && (pp == 0 || pp == 1) && opc == 0xc2u) {   /* vcmpps / vcmppd */
+		uint8_t reg = 0;
+		char rm[96], rstr[16], vstr[16];
+		if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, 0, X64_SZ64, 1, l256,
+			      &reg, rm, sizeof rm) < 0 || pos >= len)
+			return 0;
+		uint8_t imm = code[pos++];
+		fmt_vec(rstr, sizeof rstr, reg, l256);
+		fmt_vec(vstr, sizeof vstr, nds, l256);
+		static const char *const pred[8] = {"eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"};
+		if (imm < 8u)
+			snprintf(buf, n, "vcmp%s%s %s, %s, %s", pred[imm], pp ? "pd" : "ps", rstr, vstr, rm);
+		else
+			snprintf(buf, n, "vcmp%s %s, %s, %s, 0x%x", pp ? "pd" : "ps", rstr, vstr, rm, (unsigned)imm);
+		return pos;
+	}
+	if (map == 1 && pp == 0 && opc == 0xc6u) {   /* vshufps */
+		uint8_t reg = 0;
+		char rm[96], rstr[16], vstr[16];
+		if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, 0, X64_SZ64, 1, l256,
+			      &reg, rm, sizeof rm) < 0 || pos >= len)
+			return 0;
+		uint8_t imm = code[pos++];
+		fmt_vec(rstr, sizeof rstr, reg, l256);
+		fmt_vec(vstr, sizeof vstr, nds, l256);
+		snprintf(buf, n, "vshufps %s, %s, %s, 0x%x", rstr, vstr, rm, (unsigned)imm);
+		return pos;
+	}
+	if (map == 1 && pp == 1 && opc >= 0x71u && opc <= 0x73u && pos < len && (code[pos] >> 6) == 3) {
+		uint8_t reg = 0;
+		char rm[96], vstr[16];
+		if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, 0, X64_SZ64, 1, l256,
+			      &reg, rm, sizeof rm) < 0 || pos >= len)
+			return 0;
+		uint8_t imm = code[pos++];
+		const char *mn = "vpshift";
+		for (unsigned i = 0; i < X64_PSHIFT__COUNT; i++) {
+			if (pshift_tab[i].opc == opc && pshift_tab[i].ext == (reg & 7u)) {
+				mn = pshift_tab[i].name;
+				break;
+			}
+		}
+		fmt_vec(vstr, sizeof vstr, nds, l256);
+		snprintf(buf, n, "v%s %s, %s, 0x%x", mn, vstr, rm, (unsigned)imm);
+		return pos;
+	}
 
 	for (unsigned i = 0; i < X64_AVX__COUNT; i++) {
 		const struct avx_desc *d = &avx_tab[i];
@@ -2006,7 +2175,9 @@ static size_t dis_vex(const uint8_t *code, size_t len, char *buf, size_t n)
 		if (d->opc == opc || (d->store_opc && d->store_opc == opc)) {
 			int is_store = (d->store_opc && d->store_opc == opc);
 			int src_ymm = l256;
-			if (i >= X64_AVX_VPBROADCASTB && i <= X64_AVX_VBROADCASTSD)
+			if ((i >= X64_AVX_VPBROADCASTB && i <= X64_AVX_VBROADCASTSD) ||
+			    (i >= X64_AVX_VPMOVSXBW && i <= X64_AVX_VPMOVZXDQ) ||
+			    (i >= X64_AVX_VPSLLW_X && i <= X64_AVX_VPSRAD_X))
 				src_ymm = 0;
 			uint8_t reg = 0;
 			char rm[96], rstr[16], vstr[16];
@@ -2338,8 +2509,8 @@ size_t x64_disasm(const uint8_t *code, size_t len, uint64_t pc, char *buf, size_
 			snprintf(buf, n, "pmovmskb %s, %s", dis_gpr(reg, X64_SZ32, has_rex), rm);
 			return pos;
 		}
-		/* PSHUFD / CMPPS / SHUFPS */
-		if ((pfx_66 && op2 == 0x70u) || (!mand && (op2 == 0xc2u || op2 == 0xc6u))) {
+		/* PSHUFD / CMPPS / CMPPD / SHUFPS */
+		if ((pfx_66 && (op2 == 0x70u || op2 == 0xc2u)) || (!mand && (op2 == 0xc2u || op2 == 0xc6u))) {
 			if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, has_rex,
 				      X64_SZ64, 1, 0, &reg, rm, sizeof rm) < 0 || pos >= len)
 				return 1;
@@ -2347,11 +2518,11 @@ size_t x64_disasm(const uint8_t *code, size_t len, uint64_t pc, char *buf, size_
 			char xstr[16];
 			fmt_vec(xstr, sizeof xstr, reg, 0);
 			static const char *const pred[8] = {"eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"};
-			if (op2 == 0xc2u && imm < 8u)   /* as llvm-objdump names it: cmpltps */
-				snprintf(buf, n, "cmp%sps %s, %s", pred[imm], xstr, rm);
+			if (op2 == 0xc2u && imm < 8u)   /* as llvm-objdump names it: cmpltps / cmpltpd */
+				snprintf(buf, n, "cmp%s%s %s, %s", pred[imm], pfx_66 ? "pd" : "ps", xstr, rm);
 			else
 				snprintf(buf, n, "%s %s, %s, 0x%x", op2 == 0x70u ? "pshufd" : op2 == 0xc6u
-					 ? "shufps" : "cmpps", xstr, rm, (unsigned)imm);
+					 ? "shufps" : pfx_66 ? "cmppd" : "cmpps", xstr, rm, (unsigned)imm);
 			return pos;
 		}
 		/* Packed shifts imm8 */

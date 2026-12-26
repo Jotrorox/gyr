@@ -8,42 +8,37 @@
   (export "main" (func 0))
   (export "grow" (func 1))
   (func (;0;) (type 0) ;; main
-    (local i32 i32)
     block
-      memory.size
-      i32.const 2
-      i32.ne
-      local.tee 0
-      br_if 0
-      i32.const 1
-      call 1
-      i32.const 2
-      i32.ne
-      local.set 0
-    end
-    block
-      local.get 0
-      i32.eqz
-      br_if 0
+      block
+        memory.size
+        i32.const 2
+        i32.ne
+        br_if 0
+        i32.const 1
+        call 1
+        i32.const 2
+        i32.eq
+        br_if 1
+      end
       i32.const 1
       return
     end
     block
-      i32.const 1
-      call 1
-      i32.const -1
-      i32.ne
-      local.tee 1
-      br_if 0
-      memory.size
-      i32.const 3
-      i32.ne
-      local.set 1
+      block
+        i32.const 1
+        call 1
+        i32.const -1
+        i32.ne
+        br_if 0
+        memory.size
+        i32.const 3
+        i32.eq
+        br_if 1
+      end
+      i32.const 2
+      return
     end
-    i32.const 2
     i32.const 0
-    local.get 1
-    select
   )
   (func (;1;) (type 1) ;; grow
     local.get 0

@@ -1,6 +1,6 @@
-test      roundtrip.gyr (rp2040, 3 tests, 1374 bytes of flash)
-ok        crc        10179 cycles
+test      roundtrip.gyr (rp2040, 3 tests, 1350 bytes of flash)
+ok        crc        10226 cycles
 ok        callbacks  10567 cycles
-ok        structs    11583 cycles
+ok        structs    11475 cycles
 result    3 passed, 0 failed
 --- exit 0

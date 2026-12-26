@@ -521,9 +521,9 @@ struct x64_cg {
 	uint32_t *psave;
 	uint32_t *slot_off;
 	uint32_t spill_base;
-	uint32_t save_gpr_off;
+	uint32_t saved_bytes;     /* 8 * number of pushed callee-saved GPRs */
 	uint32_t frame;
-	int has_frame;            /* sub rsp, frame (after push rbp; mov rbp, rsp when fp) */
+	int has_frame;            /* push/sub/pop/add frame */
 	int fp;                   /* rbp is the frame pointer (X64_KEEPS_FP) */
 
 	uint32_t *blk_lbl;
@@ -533,6 +533,8 @@ struct x64_cg {
 	uint32_t epi_lbl;
 	uint32_t *uses;
 	uint8_t *foreign;   /* per register: it may come from C with its upper bits not cleared */
+	uint64_t *ub;       /* per register: unsigned upper bound (x64_bounds) */
+	uint8_t *stored_only; /* per register: 1- or 2-byte value read only by stores of its size */
 	uint32_t cur_block;
 	int skip_next;
 	const struct ir_insn *fwd_in;   /* its result goes straight to fwd_dst (the copy after it) */
@@ -633,6 +635,7 @@ uint32_t x64_insn_scratch(const struct x64_ctx *C, const struct ir_func *f, cons
 /* ---- x64_sel.c ------------------------------------------------------------ */
 
 void x64_gen_entry(struct x64_cg *g);
+void x64_bounds(struct x64_cg *g);
 void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i);
 /* What x64_simd.c reads and writes values through. */
 void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in);

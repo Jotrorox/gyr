@@ -1,4 +1,4 @@
-test      endian_literals.gyr (rp2040, 1 test, 508 bytes of flash)
-ok        stored  9262 cycles
+test      endian_literals.gyr (rp2040, 1 test, 472 bytes of flash)
+ok        stored  8996 cycles
 result    1 passed, 0 failed
 --- exit 0

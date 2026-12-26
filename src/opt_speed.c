@@ -2392,10 +2392,11 @@ static void pass_memfwd(const struct ir_program *ir, struct ir_func *f)
 		 * 0: a store's; tag 2: the length of the capacity array at
 		 * register addr, a set_len's) */
 		nk = 0;
-		/* --check-roots checks each store through a reference against the
-		 * tops and lengths in memory (docs/host.md §13.3): such a write
-		 * reads them, and lengths are written as they are */
-		int roots = ir && ir->p && ir->p->check_roots;
+		/* --check-roots (and the embedded simulator write hook when a
+		 * data stack is present) checks each store against the tops and
+		 * lengths in memory (docs/host.md §13.3, docs/stacks.md §7):
+		 * such a write reads them, and lengths/tops stay ordered. */
+		int roots = ir && ir->p && (ir->p->check_roots || (!ir->p->host_mf && ir->ds_region));
 		for (uint32_t i = bb->n; i-- > 0;) {
 			struct ir_insn *in = &bb->ins[i];
 			int dead = 0;
@@ -4765,22 +4766,31 @@ static void pass_avail(struct ir_program *ir, struct ir_func *f)
 	uint64_t *in_s = arena_alloc(&tmp, (size_t)nb * cw * sizeof *in_s);
 	uint64_t *out_s = arena_alloc(&tmp, (size_t)nb * cw * sizeof *out_s);
 	uint64_t *av = arena_alloc(&tmp, cw * sizeof *av);
+	int avr = ir && ir->p && !ir->p->host_mf && (!ir->p->family || strcmp(ir->p->family, "avr") == 0);
+	uint64_t *all_ones = arena_alloc(&tmp, cw * sizeof *all_ones);
+	memset(all_ones, 0xFF, cw * sizeof *all_ones);
 #define AVAIL_KILLS(IN, MASKOP)                                                                   \
 	do {                                                                                      \
 		const struct ir_insn *in_ = (IN);                                                 \
-		if (in_->dst != IR_NONE && in_->dst < nr)                                         \
-			for (uint32_t l = rhead[in_->dst]; l != IR_NONE; l = rnext[l]) {          \
-				const uint64_t *m = gmask + (size_t)rgrp[l] * cw;                 \
-				for (uint32_t w = 0; w < cw; w++)                                 \
-					MASKOP;                                                   \
-			}                                                                         \
-		if (writes_memory(in_) || opt_len_writer(in_))                                    \
-			for (uint32_t q = 0; q < nmem; q++)                                       \
-				if (avail_mem_killed(f, &R, in_, gk[memg[q]], gk[memg[q]]->a[0].reg)) { \
-					const uint64_t *m = gmask + (size_t)memg[q] * cw;         \
+		if (avr && (in_->op == IR_CALL || in_->op == IR_INTRINSIC)) {                      \
+			const uint64_t *m = all_ones;                                             \
+			for (uint32_t w = 0; w < cw; w++)                                         \
+				MASKOP;                                                           \
+		} else {                                                                          \
+			if (in_->dst != IR_NONE && in_->dst < nr)                                 \
+				for (uint32_t l = rhead[in_->dst]; l != IR_NONE; l = rnext[l]) {  \
+					const uint64_t *m = gmask + (size_t)rgrp[l] * cw;         \
 					for (uint32_t w = 0; w < cw; w++)                         \
 						MASKOP;                                           \
 				}                                                                 \
+			if (writes_memory(in_) || opt_len_writer(in_))                            \
+				for (uint32_t q = 0; q < nmem; q++)                               \
+					if (avail_mem_killed(f, &R, in_, gk[memg[q]], gk[memg[q]]->a[0].reg)) { \
+						const uint64_t *m = gmask + (size_t)memg[q] * cw; \
+						for (uint32_t w = 0; w < cw; w++)                 \
+							MASKOP;                                   \
+					}                                                         \
+		}                                                                                 \
 	} while (0)
 	for (uint32_t b = 0; b < nb; b++) {
 		uint64_t *G = gen + (size_t)b * cw, *K = kill + (size_t)b * cw;
@@ -5648,7 +5658,7 @@ static int same_value(const struct ir_func *f, const struct ir_insn *a, const st
  * (the same operation on the same operands, none written between) goes,
  * and its readers read the earlier one's result: both results written
  * only there, the later one read only in this block. */
-static void pass_cse(struct ir_func *f)
+static void pass_cse(struct ir_func *f, int no_cross_call)
 {
 	uint32_t nr = f->nregs;
 	if (!nr)
@@ -5710,7 +5720,8 @@ static void pass_cse(struct ir_func *f)
 				    (insn_is_cse(e) || len_of_slice(f, e) || caplen || nread[e->dst] || wide))
 					break;
 				/* an operand written here: what is before computed another value */
-				int w = caplen && opt_len_writer(e);
+				int w = (no_cross_call && (e->op == IR_CALL || e->op == IR_INTRINSIC)) ||
+					(caplen && opt_len_writer(e));
 				for (uint32_t k = 0; k < in->n; k++)
 					if (in->a[k].kind == IRO_REG && e->dst == in->a[k].reg)
 						w = 1;
@@ -8252,9 +8263,13 @@ static void pass_slice_guards(struct ir_func *f)
  * use the inlined callers' bounds. Only proven checks disappear. */
 void opt_size_run(struct ir_program *ir)
 {
+	if (!ir)
+		return;
+	opt_mark_nolenw(ir);
+	int avr = ir->p && !ir->p->host_mf && (!ir->p->family || strcmp(ir->p->family, "avr") == 0);
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
-		if (!(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
+		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
 			continue;
 		pass_slice_guards(f);
 		pass_thread(ir, f);
@@ -8267,7 +8282,55 @@ void opt_size_run(struct ir_program *ir)
 		if (pass_eqknown(ir, f))
 			pass_copyprop(f);
 		pass_dce(f);
-		pass_cse(f);
+		pass_cse(f, avr);
+		pass_checkdom(f);
+		opt_checks_again(ir, f);
+		pass_dce(f);
+	}
+}
+
+/* Pre-vectorization cleanup: runs before pass_vectorize on speed hosts so
+ * loops that need LICM, memfwd, promote, niche, copyprop, or opt_checks_again
+ * to become countable and clean can be vectorized, without rotating or
+ * unrolling loops. */
+void opt_pre_vectorize(struct ir_program *ir)
+{
+	if (!ir)
+		return;
+	opt_mark_nolenw(ir);
+	pass_niche_params(ir);
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
+			continue;
+		pass_slice_guards(f);
+		uint32_t niche = pass_niche(ir, f);
+		pass_thread(ir, f);
+		pass_copyprop(f);
+		pass_avail(ir, f);
+		pass_copyprop(f);
+		if (niche) {
+			pass_dce(f);
+			if (pass_niche_thread(ir, f))
+				pass_copyprop(f);
+		}
+		if (pass_known(ir, f))
+			pass_copyprop(f);
+		pass_licm(ir, f);
+		pass_memfwd(ir, f);
+		pass_copyfwd(ir, f);
+		uint32_t promoted = 0;
+		for (int round = 0; round < 8 && pass_promote(ir, f); round++)
+			pass_copyprop(f), promoted++;
+		if (promoted) {
+			pass_memfwd(ir, f);
+			pass_copyprop(f);
+		}
+		pass_copyprop(f);
+		if (pass_eqknown(ir, f))
+			pass_copyprop(f);
+		pass_dce(f);
+		pass_cse(f, 0);
 		pass_checkdom(f);
 		opt_checks_again(ir, f);
 		pass_dce(f);
@@ -8329,13 +8392,13 @@ void opt_speed_run(struct ir_program *ir)
 		if (pass_linear(f))
 			pass_copyprop(f);
 		pass_dce(f);
-		pass_cse(f);
+		pass_cse(f, 0);
 		pass_checkdom(f);
 		pass_selfcmp(ir, f);
 		pass_divrem(ir, f);
 		opt_checks_again(ir, f);
 		if (pass_version(ir, f))
-			pass_cse(f), pass_dce(f);
+			pass_cse(f, 0), pass_dce(f);
 		if (pass_slicebase(ir, f))
 			pass_avail(ir, f), pass_copyprop(f), pass_licm(ir, f);
 		if (pass_widen(ir, f))

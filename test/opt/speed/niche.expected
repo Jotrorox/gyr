@@ -51,6 +51,7 @@ fn chain(%0 c: usize, %1 p: i64) -> i64 {
   var %30 n: &ram Node
   var %51 c: &mut ram Option<&Node>
   var %57 c: usize
+  var %64 c: usize
   slot $0 _: Option<&Node>
   slot $1 _: Option<&Node>
   slot $2 _: Option<&Node>

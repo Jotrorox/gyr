@@ -1,16 +1,17 @@
-flash 3027 of 4194304 bytes, ram 0 of 393200 bytes (+16 reserved), stack 160 bytes from 0x3fcde700
+flash 2751 of 4194304 bytes, ram 0 of 393200 bytes (+16 reserved), stack 160 bytes from 0x3fcde700
    size  addr        function
-   1392  0x4200002c  main
-    608  0x42000614  hal.i2c.read
-    494  0x42000874  hal.i2c.write
-    172  0x42000a62  hal.i2c.run
-    120  0x4200059c  hal.devices.esp32c3.clock_init
-     80  0x42000b0e  hal.usbjtag.write
-     72  0x42000b9c  __trap
-     62  0x42000b5e  hal.i2c.op
+   1310  0x4200002c  main
+    514  0x420005c2  hal.i2c.read
+    392  0x420007c4  hal.i2c.write
+    148  0x4200094c  hal.i2c.run
+    120  0x4200054a  hal.devices.esp32c3.clock_init
+     74  0x420009e0  hal.usbjtag.write
+     72  0x42000a86  __trap
+     62  0x42000a2a  hal.i2c.op
+     30  0x42000a68  __fill
      12  0x42000020  __reset
-      4  0x42000be8  __trap_bounds
-      4  0x42000be4  __trap_overflow
+      4  0x42000ace  __trap_bounds
+      4  0x42000ad2  __trap_overflow
    size  addr        static
       3  0x3c010020  @aht20.CALIBRATE (flash)
       3  0x3c010024  @aht20.MEASURE (flash)

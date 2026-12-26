@@ -1,6 +1,6 @@
 // gyr: build --sim --asm
-// ../compress.gyr with opt = "speed" (gyr.toml): no compressed form, every
-// instruction 4 bytes; the same instructions otherwise.
+// ../compress.gyr with opt = "speed" (gyr.toml): keeps compressed RVC forms
+// while skipping size-only call-overhead trades.
 // compress.run.sim checks the same sum.
 static var data: [u8; 16] = [0x4d, 0x6f, 0x74, 0x65, 0x20, 0x6f, 0x6e, 0x20, 0x61, 0x6e, 0x20, 0x41, 0x54, 0x74, 0x69, 0x6e]
 static var sum: u32 = 0

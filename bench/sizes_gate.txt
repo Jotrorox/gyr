@@ -23,13 +23,13 @@ only, the blink the RP2040's (whose registers the part has).
 | | program | ATtiny85 | RP2040 | RP2350 | RISC-V | RV32E | line | RISC-V line | measured by | enforced by |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
 | `blink` | Blink: the LED on GPIO25 every 500 ms, flashed by copy (`test/hw/rp2350/blink`, `test/hw/rp2040/blink`) | 26 (`bench/blink.gyr`; Phase 1's line, 120) | 500 | **268** | 304 | 256 | 400 | 400 | `gyr size test/hw/rp2350/blink` | `test/rp2350/run.sh` |
-| `echo` | UART echo with ring buffer, on the full executor, the parts' default (`test/hw/echo`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | 1076 | **864** | 824 | 812 | 900 | 824 | `gyr size test/hw/echo --target rp2350` | `test/rp2350/run.sh` |
-| `echo_micro` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | 1008 | 820 | 816 | 812 | — | — | `gyr size test/hw/echo --target rp2350 --exec micro` | — |
-| `three` | 3 cooperative tasks + 2 ISRs, on the full executor (`test/exec/full/three/three.gyr`) | — (line 400, micro executor) | 2412 | **2200** | 2512 | 2752 | 3072 | 3072 | `gyr size --target rp2350 three.gyr` in `test/exec/full/three` | `test/exec/full/run.sh` |
-| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.gyr`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1680, core 1 840, shared 428; on the RP2040: core 0 1692, core 1 828, shared 636; on the Hazard3 cores: core 0 1824, core 1 1022, shared 406 | — | 3156 | **2948** | 3252 | - | 4096 | 4096 | `gyr size std/drivers/ws2812/examples/two_cores.gyr` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
-| `rehearsal` | the gate's first rehearsal `test/rp2040/gate` (one core, the micro executor, a data stack, a log) | — | 1876 | 1560 | - | - | 4096 | - | `gyr size test/rp2040/gate --target rp2350` | `test/rp2350/run.sh` |
-| `rehearsal_full` | the rehearsal on the full executor | — | 2176 | 1876 | - | - | 4096 | - | `gyr size test/rp2040/gate --target rp2350 --exec full` | `test/rp2350/run.sh` |
-| `two_cores` | the rehearsal on two cores (`test/rp2350/two_cores`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the `Spsc` ring core 0 fills; line per core in `gyr size` | — | 3036 | **2824** | - | - | 4096 | - | `gyr size test/rp2350/two_cores --target rp2350` | `test/rp2350/run.sh` |
+| `echo` | UART echo with ring buffer, on the full executor, the parts' default (`test/hw/echo`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | 1068 | **860** | 804 | 800 | 900 | 824 | `gyr size test/hw/echo --target rp2350` | `test/rp2350/run.sh` |
+| `echo_micro` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | 1020 | 828 | 800 | 800 | — | — | `gyr size test/hw/echo --target rp2350 --exec micro` | — |
+| `three` | 3 cooperative tasks + 2 ISRs, on the full executor (`test/exec/full/three/three.gyr`) | — (line 400, micro executor) | 2348 | **2144** | 2332 | 2568 | 3072 | 3072 | `gyr size --target rp2350 three.gyr` in `test/exec/full/three` | `test/exec/full/run.sh` |
+| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.gyr`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1596, core 1 812, shared 428; on the RP2040: core 0 1604, core 1 816, shared 636; on the Hazard3 cores: core 0 1666, core 1 932, shared 402 | — | 3056 | **2836** | 3000 | - | 4096 | 4096 | `gyr size std/drivers/ws2812/examples/two_cores.gyr` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
+| `rehearsal` | the gate's first rehearsal `test/rp2040/gate` (one core, the micro executor, a data stack, a log) | — | 1840 | 1544 | - | - | 4096 | - | `gyr size test/rp2040/gate --target rp2350` | `test/rp2350/run.sh` |
+| `rehearsal_full` | the rehearsal on the full executor | — | 2144 | 1852 | - | - | 4096 | - | `gyr size test/rp2040/gate --target rp2350 --exec full` | `test/rp2350/run.sh` |
+| `two_cores` | the rehearsal on two cores (`test/rp2350/two_cores`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the `Spsc` ring core 0 fills; line per core in `gyr size` | — | 2948 | **2724** | - | - | 4096 | - | `gyr size test/rp2350/two_cores --target rp2350` | `test/rp2350/run.sh` |
 
 Where the Hazard3 cores' image is larger than the M33s' (one line a row):
 
@@ -54,11 +54,11 @@ each difference are in `bench/sizes.txt`.
 
 | program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio | AArch64 | clang | ratio | x86-64 | clang | ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 264 | 276 | 0.96 | 248 | 264 | 0.94 | 352 | 352 | 1.00 | 252 | 266 | 0.95 | 256 | 270 | 0.95 | 174 | 112 | 1.55 | 196 | 77 | 2.55 |
-| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 268 | 296 | 0.91 | 260 | 274 | 0.95 | 384 | 376 | 1.02 | 264 | 276 | 0.96 | 268 | 280 | 0.96 | 144 | 96 | 1.50 | 156 | 67 | 2.33 |
-| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 386 | 394 | 0.98 | 398 | 438 | 0.91 | 574 | 598 | 0.96 | 398 | 442 | 0.90 | 418 | 434 | 0.96 | 340 | 211 | 1.61 | 339 | 163 | 2.08 |
-| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 320 | 340 | 0.94 | 348 | 324 | 1.07 | 456 | 432 | 1.06 | 348 | 328 | 1.06 | 356 | 332 | 1.07 | 128 | 24 | 5.33 | 125 | 18 | 6.94 |
-| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 308 | 308 | 1.00 | 304 | 312 | 0.97 | 440 | 428 | 1.03 | 308 | 314 | 0.98 | 312 | 318 | 0.98 | 426 | 336 | 1.27 | 430 | 282 | 1.52 |
+| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 264 | 276 | 0.96 | 248 | 264 | 0.94 | 248 | 352 | 0.70 | 252 | 266 | 0.95 | 256 | 270 | 0.95 | 174 | 112 | 1.55 | 172 | 77 | 2.23 |
+| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 268 | 296 | 0.91 | 260 | 274 | 0.95 | 260 | 376 | 0.69 | 264 | 276 | 0.96 | 268 | 280 | 0.96 | 144 | 96 | 1.50 | 126 | 67 | 1.88 |
+| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 386 | 394 | 0.98 | 394 | 438 | 0.90 | 398 | 598 | 0.67 | 398 | 442 | 0.90 | 418 | 434 | 0.96 | 340 | 211 | 1.61 | 286 | 163 | 1.75 |
+| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 320 | 340 | 0.94 | 324 | 324 | 1.00 | 348 | 432 | 0.81 | 328 | 328 | 1.00 | 332 | 332 | 1.00 | 128 | 24 | 5.33 | 113 | 18 | 6.28 |
+| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 308 | 308 | 1.00 | 304 | 312 | 0.97 | 304 | 428 | 0.71 | 308 | 314 | 0.98 | 312 | 318 | 0.98 | 418 | 336 | 1.24 | 399 | 282 | 1.41 |
 
 ## The ESP32-C3
 
@@ -77,8 +77,8 @@ held to `bench/gates.txt`'s `c3_beacon` line; the others are recorded.
 |---|---|---:|---:|---|
 | `c3_blink` | Blink: the SuperMini's LED (GPIO8) every 500 ms on the executor | 1368 | 66976 | `gyr size --target esp32c3 blink.gyr` |
 | `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `gyr size --target esp32c3 echo.gyr` |
-| `c3_sensor` | log_temp: the AHT20 driver on I2C0, the log on the USB-Serial-JTAG console | 3027 | 68624 | `gyr size --target esp32c3 aht20.gyr` |
-| `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3433 | 69040 | `gyr size --target esp32c3 --exec full three.gyr` |
+| `c3_sensor` | log_temp: the AHT20 driver on I2C0, the log on the USB-Serial-JTAG console | 2751 | 68352 | `gyr size --target esp32c3 aht20.gyr` |
+| `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3177 | 68784 | `gyr size --target esp32c3 --exec full three.gyr` |
 | `c3_beacon` | The BLE beacon (Phase 3 gate): the AHT20, a Sample advertised over Espressif's controller and COBS-framed on the console; Gyr's bytes beside the blob | 10361 | 395376 | `gyr size` of `test/hw/esp32c3/beacon`, its `gyr code` line |
 
 The beacon's 10361 bytes are 5643 of the program (the executor, drivers.ble,
@@ -116,7 +116,7 @@ signature of task 82).
 
 | | program | image | file | line | measured by |
 |---|---|---:|---:|---:|---|
-| `host_linux_aarch64` | hello as a static ELF for Linux on AArch64 | 349 | 349 | 1024 | `gyr size --host linux-aarch64 bench/host/hello.gyr` |
+| `host_linux_aarch64` | hello as a static ELF for Linux on AArch64 | 333 | 333 | 1024 | `gyr size --host linux-aarch64 bench/host/hello.gyr` |
 | `host_linux_x86_64` | hello as a static ELF for Linux on x86-64 | 336 | 336 | 1024 | `gyr size --host linux-x86_64 bench/host/hello.gyr` |
 | `host_macos_aarch64` | hello as a Mach-O for macOS on Apple silicon, signed ad hoc | 16768 | 16768 | 20480 | `gyr size --host macos-aarch64 bench/host/hello.gyr` |
 

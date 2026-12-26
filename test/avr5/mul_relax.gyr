@@ -1,0 +1,31 @@
+// gyr: build --sim --asm
+// Avr5 hardware mul/muls and call/jmp -> rcall/rjmp relaxation on a >8 KiB
+// Avr5 part (big5, 16 KiB flash). mul_relax.run.sim checks the products.
+static var a8: u8 = 13
+static var b8: u8 = 17
+static var s8a: i8 = -7
+static var s8b: i8 = 9
+static var a16: u16 = 300
+static var b16: u16 = 211
+static var out: [u16; 3] = [0; 3]
+
+#[noinline]
+fn mul_u8(x: u8, y: u8) -> u8 {
+    return x *% y
+}
+
+#[noinline]
+fn mul_i8_checked(x: i8, y: i8) -> i8 {
+    return x * y
+}
+
+#[noinline]
+fn mul_u16(x: u16, y: u16) -> u16 {
+    return x *% y
+}
+
+fn main() {
+    out[0] = mul_u8(a8, b8) as u16
+    out[1] = (mul_i8_checked(s8a, s8b) as i16) as u16
+    out[2] = mul_u16(a16, b16)
+}

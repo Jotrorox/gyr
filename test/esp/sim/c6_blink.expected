@@ -1,18 +1,18 @@
-flash 1368 of 4194304 bytes, ram 32 of 524272 bytes (+16 reserved), stack 112 bytes from 0x4087e600
+flash 1112 of 4194304 bytes, ram 32 of 524272 bytes (+16 reserved), stack 112 bytes from 0x4087e600
 core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
 core lp   no program (no core lp { } block): loaded by hp via PMU into lp_sram, 16384 bytes, 20000000 Hz, tier 0, the micro executor
    size  addr        function
-    472  0x42000092  exec.full.run
-    162  0x42000302  exec.event.alarm
-    118  0x42000500  __irq
+    424  0x42000092  exec.full.run
+    142  0x420002d2  exec.event.alarm
+    118  0x42000400  __irq
     114  0x42000020  __reset
-    108  0x4200026a  hal.devices.esp32c6.clock_init
-     76  0x420003ea  __trap
-     54  0x420003a4  hal.devices.esp32c6.systimer_ticks
-     44  0x420002d6  exec.event.due
-     16  0x420003da  hal.timer.tick.alarm
-      4  0x4200043a  __trap_overflow
-      4  0x42000436  __trap_shift
+    108  0x4200023a  hal.devices.esp32c6.clock_init
+     76  0x420003a6  __trap
+     54  0x42000360  hal.devices.esp32c6.systimer_ticks
+     44  0x420002a6  exec.event.due
+     16  0x42000396  hal.timer.tick.alarm
+      4  0x420003f6  __trap_overflow
+      4  0x420003f2  __trap_shift
    size  addr        static
       8  0x4080000c  @main.slots (ram .bss)
       4  0x40800018  @exec.tq_when (ram .bss)

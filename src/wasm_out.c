@@ -161,15 +161,33 @@ static void float_text(FILE *out, uint64_t n, int wide)
 			fprintf(out, "nan:0x%" PRIx64, mantissa);
 		else
 			fputs("inf", out);
-	} else if (wide) {
-		double v;
-		memcpy(&v, &n, sizeof v);
-		fprintf(out, "%a", v);
 	} else {
-		uint32_t bits = (uint32_t)n;
-		float v;
-		memcpy(&v, &bits, sizeof v);
-		fprintf(out, "%a", (double)v);
+		double v;
+		if (wide) {
+			memcpy(&v, &n, sizeof v);
+		} else {
+			uint32_t bits = (uint32_t)n;
+			float fv;
+			memcpy(&fv, &bits, sizeof fv);
+			v = (double)fv;
+		}
+		/* Normalize %a across libc implementations (MSVC pads trailing zeros). */
+		char buf[64];
+		snprintf(buf, sizeof buf, "%a", v);
+		char *dot = strchr(buf, '.');
+		char *p = dot ? strchr(dot, 'p') : NULL;
+		if (!p && dot)
+			p = strchr(dot, 'P');
+		if (dot && p) {
+			char *end = p;
+			while (end > dot + 1 && end[-1] == '0')
+				end--;
+			if (end == dot + 1 && end[-1] == '.')
+				end = dot;
+			if (end != p)
+				memmove(end, p, strlen(p) + 1);
+		}
+		fputs(buf, out);
 	}
 }
 

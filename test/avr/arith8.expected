@@ -1,21 +1,21 @@
-flash 2373 of 8192 bytes, ram 7 of 510 bytes (+2 reserved), stack 7 bytes from 0x025d
+flash 2361 of 8192 bytes, ram 7 of 510 bytes (+2 reserved), stack 7 bytes from 0x025d
    size  addr    function
-   2020  0x002e  main
-     56  0x0908  __smul1
+   2008  0x002e  main
+     56  0x08fc  __smul1
      46  0x0000  __init
-     42  0x08b6  __div1
-     40  0x08e0  __rem1
-     38  0x0830  __mul1
-     30  0x0856  __trap
-     30  0x0812  check
-     28  0x0892  __urem1
-     26  0x0878  __udiv1
-      4  0x0874  __trap_div_zero
-      4  0x08ae  __trap_overflow
-      4  0x08b2  __trap_shift
+     42  0x08aa  __div1
+     40  0x08d4  __rem1
+     38  0x0824  __mul1
+     30  0x084a  __trap
+     30  0x0806  check
+     28  0x0886  __urem1
+     26  0x086c  __udiv1
+      4  0x0868  __trap_div_zero
+      4  0x08a2  __trap_overflow
+      4  0x08a6  __trap_shift
       0  0x0000  (vectors)
    size  addr    static
-      5  0x0940  (.data image) (flash)
+      5  0x0934  (.data image) (flash)
       1  0x0060  @A (ram .data)
       1  0x0061  @B (ram .data)
       1  0x0063  @C (ram .data)

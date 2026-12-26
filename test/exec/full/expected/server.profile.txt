@@ -1,29 +1,29 @@
 stop      until (asleep, wfi)
-time      87500000 cycles (700.000 ms), 1213883 executed, 86123326 asleep (688.986 ms)
+time      87500000 cycles (700.000 ms), 1228055 executed, 86109154 asleep (688.873 ms)
 core 1    held
-stack     core 0: 72 bytes (lowest MSP 0x20041fb0)
+stack     core 0: 80 bytes (lowest MSP 0x20041fa8)
 exception core 0: 141 taken, 0 tail-chained, nested 1 deep
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 UART0     tx "\x01\x00\x002\x00\x00\x00\x02\x00\x002\x00?\xb3\x9c<\x01\x00\x01d\x00\x00\x00\x02\x00\x01d\x00$\xeb\xa0\xa7\x03\x00c" (35 bytes), rx 0 bytes
 timer     698622 us counted, 141 alarms fired
 profile     calls       min       max  function
-               1      5637      5637  0x100008d8 hal.devices.rp2040.clock_init
-            5178        56       217  0x10000986 exec.event.schedule
-             244        12        12  0x10000a6c exec.event.alarm
-             368        26        64  0x10000a88 exec.event.remove
-             141        11        11  0x10000ae8 hal.timer.tick.alarm
-              35        10        10  0x10000afc hal.uart.write<115200>
-             101        17        17  0x10000b0c exec.event.ready
-             100       293       299  0x10000b6c __urem32
-             101        45        45  0x10000b8e __mul64
-             101       858       872  0x10000ba4 __udiv64
-             101        25        25  0x10000bd0 __umull
+               1      5637      5637  0x100008b0 hal.devices.rp2040.clock_init
+            5156        60       208  0x1000095a exec.event.schedule
+             244        12        12  0x10000a2c exec.event.alarm
+             368        28        59  0x10000a48 exec.event.remove
+             141        11        11  0x10000a94 hal.timer.tick.alarm
+              35        10        10  0x10000aa8 hal.uart.write<115200>
+             101        17        17  0x10000ab8 exec.event.ready
+             100       293       299  0x10000b18 __urem32
+             101        45        45  0x10000b3a __mul64
+             101       858       872  0x10000b50 __udiv64
+             101        25        25  0x10000b7c __umull
 expect    1 met
-log       0.002119 info  wave 0: spawned 50 busy 0
-log       0.202184 info  wave 0: 50 done, order 1016902463
-log       0.202965 info  wave 1: spawned 100 busy 0
-log       0.402963 info  wave 1: 100 done, order 2812341028
-log       0.403744 info  joined 99
-bound     stack 104 bytes (gyr stack)
+log       0.002118 info  wave 0: spawned 50 busy 0
+log       0.202183 info  wave 0: 50 done, order 1016902463
+log       0.202964 info  wave 1: spawned 100 busy 0
+log       0.402960 info  wave 1: 100 done, order 2812341028
+log       0.403741 info  joined 99
+bound     stack 116 bytes (gyr stack)
 timing    2 exact as computed, 0 differ; 9 data-dependent within their range, 0 outside
 --- exit 0

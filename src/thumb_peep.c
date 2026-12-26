@@ -272,7 +272,9 @@ static int is_transfer(const struct thumb_mi *m)
 {
 	if (m->kind == TK_B || m->kind == TK_BL || m->kind == TK_FARCALL)
 		return 1;
-	return m->kind == TK_OP && (m->op == CM_BX || m->op == CM_BLX || (m->op == CM_POP && (m->list & 0x8000)));
+	return m->kind == TK_OP &&
+	       (m->op == CM_BX || m->op == CM_BLX ||
+		((m->op == CM_POP || m->op == CM_LDM_W) && (m->list & 0x8000)));
 }
 
 /* Nothing falls through m. */
@@ -282,7 +284,8 @@ static int is_barrier(const struct thumb_mi *m)
 		return m->cond == C_AL && !(m->flags & TB_CB);
 	if (m->kind == TK_BL)
 		return m->site != 0;   /* a trap stub's BL does not return */
-	return m->kind == TK_OP && (m->op == CM_BX || (m->op == CM_POP && (m->list & 0x8000)));
+	return m->kind == TK_OP &&
+	       (m->op == CM_BX || ((m->op == CM_POP || m->op == CM_LDM_W) && (m->list & 0x8000)));
 }
 
 /* ---- the facts of one function --------------------------------------------------------- */
@@ -1389,7 +1392,9 @@ static int reg_free(const struct peep *P, int r, struct kv val)
 	int sites = 0, named = 0;
 	for (uint32_t i = 0; i < P->n; i++) {
 		const struct thumb_mi *m = &P->mi[i];
-		if (m->kind == TK_OP && (m->op == CM_PUSH || m->op == CM_POP) && m->pro)
+		if (m->kind == TK_OP &&
+		    (m->op == CM_PUSH || m->op == CM_POP || m->op == CM_STM_W || m->op == CM_LDM_W) &&
+		    m->pro)
 			continue;
 		struct kv w;
 		uint32_t len = m->rd == r ? site(P, i, &w) : 0;
@@ -1690,7 +1695,9 @@ static void peep_fn(struct thumb *T, struct thumb_fn *fn, const uint32_t *clob, 
 	P.ret_use = B(RSP) | B(RLR) | (abi->ret >= 1 || abi->retagg ? B(R0) : 0) | (abi->ret >= 2 ? B(R1) : 0) |
 		    (P.no_saves ? 0 : 0x0ff0u);
 	for (uint32_t i = 0; i < fn->nmi; i++)
-		if (fn->mi[i].kind == TK_OP && fn->mi[i].op == CM_PUSH && fn->mi[i].pro == 1)
+		if (fn->mi[i].kind == TK_OP &&
+		    (fn->mi[i].op == CM_PUSH || (fn->mi[i].op == CM_STM_W && fn->mi[i].rn == RSP)) &&
+		    fn->mi[i].pro == 1)
 			P.pushed |= fn->mi[i].list;
 	uint32_t snap_n = 0, snap_bytes = 0;
 	struct thumb_mi *snap = NULL;

@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: the worst-case stack (80 bytes, gyr stack) and the statics (15328 bytes) do not fit the 16368 bytes of SRAM below the reserved bytes
+gyr: error: the worst-case stack (80 bytes, gyr stack) and the statics (15428 bytes) do not fit the 16368 bytes of SRAM below the reserved bytes
 1 error generated.
 --- exit 1

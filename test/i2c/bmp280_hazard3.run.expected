@@ -1,8 +1,8 @@
 stop      until (asleep, wfi)
-time      217500000 cycles (1.450 s), 822634 executed, 207735535 asleep (1.384 s)
+time      217500000 cycles (1.450 s), 789889 executed, 207768335 asleep (1.385 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000058 of a RISC-V image, entered at 0x10000000
 core 1    held
-stack     core 0: 416 bytes (lowest sp 0x20081e60)
+stack     core 0: 400 bytes (lowest sp 0x20081e70)
 trap      core 0: 28 taken, nested 1 deep
 i2c       SDA GPIO4, SCL GPIO5: 23 transactions, 5 not acknowledged; SCL at most 100.0 kHz (high 4.000 us, low 6.000 us at least)
 bmp280    0x77: 2 measurements, 2 read out
@@ -12,9 +12,9 @@ I2C0      12 bytes written, 64 read, 15 stops, 5 aborts
 timer     TIMER0: 1385668 us counted, 6 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 expect    2 met
-log       0.064351 info  I2C0 GP4/GP5 AHT20 + BMP280
-log       0.214667 warn  AHT20 NACK
-log       0.231554 info  BMP280 #1 0x77 ID 0x58 25.082 C 100653 Pa
-log       1.131685 warn  AHT20 NACK
-log       1.148383 info  BMP280 #2 0x77 ID 0x58 25.082 C 100653 Pa
+log       0.064350 info  I2C0 GP4/GP5 AHT20 + BMP280
+log       0.214659 warn  AHT20 NACK
+log       0.231438 info  BMP280 #1 0x77 ID 0x58 25.082 C 100653 Pa
+log       1.131568 warn  AHT20 NACK
+log       1.148185 info  BMP280 #2 0x77 ID 0x58 25.082 C 100653 Pa
 --- exit 0

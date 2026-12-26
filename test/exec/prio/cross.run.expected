@@ -1,7 +1,7 @@
 stop      until (asleep, wfi)
-time      625000 cycles (5.000 ms), 29091 executed, 457638 asleep (3.661 ms)
+time      625000 cycles (5.000 ms), 27912 executed, 458817 asleep (3.670 ms)
 core 1    held
-stack     core 0: 136 bytes (lowest MSP 0x20041f70)
+stack     core 0: 140 bytes (lowest MSP 0x20041f6c)
 exception core 0: 12 taken, 4 tail-chained, nested 1 deep
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 timer     3829 us counted, 2 alarms fired

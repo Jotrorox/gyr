@@ -1,0 +1,15 @@
+// gyr: build --target rv32full --sim --asm
+// RV32M inline 64-bit multiply via mulhu + mul (no __mul64 helper call).
+// mul64.run.sim checks the 64-bit product.
+static var a: u64 = 0x0000_0001_2345_6789
+static var b: u64 = 0x0000_0002_0000_0003
+static var out: u64 = 0
+
+#[noinline]
+fn mul64(x: u64, y: u64) -> u64 {
+    return x *% y
+}
+
+fn main() {
+    out = mul64(a, b)
+}

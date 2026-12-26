@@ -1,5 +1,5 @@
-test      atmega328p.gyr (atmega328p, 2 tests, 188 bytes of flash)
-ok        passes   35 cycles
+test      atmega328p.gyr (atmega328p, 2 tests, 180 bytes of flash)
+ok        passes   34 cycles
 FAIL      divides  trap div_zero at atmega328p.gyr:14:13
 result    1 passed, 1 failed
 --- stderr

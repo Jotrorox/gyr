@@ -2527,6 +2527,33 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 
 static void gen_muldiv(struct cg *g, const struct ir_insn *in);
 
+/* 64-bit wrapping multiply on RV32M: lo = mul(a0, b0), hi = mulhu(a0, b0) +
+ * a0*b1 + a1*b0. Keeps a0/b0 live until cross products finish. */
+static void mul64_rv32m(struct cg *g, const struct val *d, const struct val *a, const struct val *b)
+{
+	int a0 = rw(g, a, 0, T0);
+	int b0 = rw(g, b, 0, T1);
+	int lo = d->kind == V_REG && d->r[0] != a0 && d->r[0] != b0 &&
+		 (a->kind != V_REG || d->r[0] != a->r[1]) &&
+		 (b->kind != V_REG || d->r[0] != b->r[1]) ? d->r[0] : X_TP;
+	int hi = d->kind == V_REG && d->r[1] != a0 && d->r[1] != b0 && d->r[1] != lo &&
+		 (a->kind != V_REG || d->r[1] != a->r[1]) &&
+		 (b->kind != V_REG || d->r[1] != b->r[1]) ? d->r[1] : T2;
+	OP(RV_MULHU, hi, a0, b0, 0);
+	OP(RV_MUL, lo, a0, b0, 0);
+	if (b->kind != V_IMM || (uint32_t)(b->imm >> 32) != 0) {
+		int b1 = rw(g, b, 1, XG);
+		OP(RV_MUL, XG, a0, b1, 0);
+		OP(RV_ADD, hi, hi, XG, 0);
+	}
+	if (a->kind != V_IMM || (uint32_t)(a->imm >> 32) != 0) {
+		int a1 = rw(g, a, 1, XG);
+		OP(RV_MUL, XG, a1, b0, 0);
+		OP(RV_ADD, hi, hi, XG, 0);
+	}
+	put2(g, d, lo, hi);
+}
+
 static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 {
 	struct thumb *T = g->T;
@@ -2645,15 +2672,19 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		int k = log2_exact((uint64_t)s);
 		if (d.kind == V_NONE)
 			return;
-		if (k >= 0 || (d.n == 1 && R->m)) {
+		if (k >= 0 || R->m) {
 			gen_cast(g, &d, &x, xt ? xt : dt, dt);
 			if (k > 0) {
 				shift_imm(g, 1, 0, &d, &d, (uint32_t)k, dt);
 			} else if (k < 0) {
-				struct val sv = val_imm((uint64_t)s, 1);
-				int r = bin32(g, IR_MUL, &d, &d, &sv);
-				norm(g, r, dt);
-				put(g, &d, 0, r);
+				struct val sv = val_imm((uint64_t)s, d.n);
+				if (d.n == 1) {
+					int r = bin32(g, IR_MUL, &d, &d, &sv);
+					norm(g, r, dt);
+					put(g, &d, 0, r);
+				} else {
+					mul64_rv32m(g, &d, &d, &sv);
+				}
 			}
 			return;
 		}
@@ -2808,6 +2839,10 @@ static void gen_muldiv(struct cg *g, const struct ir_insn *in)
 			shift_imm(g, 1, 0, &d, &b, (uint32_t)log2_exact(a.imm), t);
 			return;
 		}
+	}
+	if (in->op == IR_MUL && n > 4 && R->m) {
+		mul64_rv32m(g, &d, &a, &b);
+		return;
 	}
 	if (n <= 4 && R->m) {
 		if (in->op == IR_MUL) {

@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      140800000 cycles (2.200 s), 120583 executed, 140679417 asleep (2.198 s)
+time      140800000 cycles (2.200 s), 120597 executed, 140679403 asleep (2.198 s)
 stack     core 0: 48 bytes (lowest MSP 0x2003ffc8)
 exception core 0: 4 taken, 0 tail-chained, nested 1 deep
 clocks    HFCLK 64 MHz from HFXO, LFCLK off

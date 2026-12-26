@@ -1,5 +1,5 @@
 stop      until
-time      3200000 cycles (50.000 ms), 3200000 executed, 0 asleep (0.000 us)
+time      3200001 cycles (50.000 ms), 3200001 executed, 0 asleep (0.000 us)
 stack     core 0: 64 bytes (lowest MSP 0x2003ffb8)
 exception core 0: 3 taken, 0 tail-chained, nested 1 deep
 clocks    HFCLK 64 MHz from HFXO, LFCLK off

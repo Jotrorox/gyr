@@ -59,14 +59,13 @@ bb3:
 bb4:
   store.ram %0, %108
   set_len %7, %106
-  %27: usize = copy %106
   %26: i64 = copy 0
   %28: usize = copy 0
   %109: usize = len %7
   %110: &mut ram [Big] = mkslice %7, 0, %109
   br bb5
 bb5:
-  %29: bool = lt %28, %27
+  %29: bool = lt %28, %106
   cbr %29, bb6, bb7
 bb6:
   %30: &mut ram Big = elem %110, %28
@@ -79,7 +78,7 @@ bb6:
   check_add %26, %37 : i64 @26:22
   %26: i64 = add %26, %37
   %28: usize = add %28, 1
-  %114: bool = lt %28, %27
+  %114: bool = lt %28, %106
   cbr %114, bb6, bb7
 bb7:
   %39: u64 = copy 0

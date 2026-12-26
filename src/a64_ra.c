@@ -1534,9 +1534,10 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 				if (p > iend[r])
 					iend[r] = p;
 			}
-			if (comb && (comb[p].root || comb[p].adist)) {   /* a combined load or an access at a distance reads these here */
-				uint32_t rr[2] = { comb[p].p, comb[p].idx >= 0 ? (uint32_t)comb[p].idx : UINT32_MAX };
-				for (uint32_t k = 0; k < 2; k++)
+			if (comb && (comb[p].root || comb[p].adist)) {   /* a combined load/store or an access at a distance reads these here */
+				uint32_t rr[3] = { comb[p].p, comb[p].idx >= 0 ? (uint32_t)comb[p].idx : UINT32_MAX,
+						   comb[p].root && comb[p].is_store ? comb[p].val : UINT32_MAX };
+				for (uint32_t k = 0; k < 3; k++)
 					if (rr[k] < nr && p > iend[rr[k]] && istart[rr[k]] != UINT32_MAX)
 						iend[rr[k]] = p;
 			}
@@ -1725,6 +1726,8 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 					rr[nrr++] = comb[p].p;
 					if (comb[p].idx >= 0)
 						rr[nrr++] = (uint32_t)comb[p].idx;
+					if (comb[p].root && comb[p].is_store && comb[p].val < nr)
+						rr[nrr++] = comb[p].val;
 				}
 				uint32_t d = in->dst != IR_NONE && in->dst < nr ? in->dst : UINT32_MAX;
 				int reads_d = 0;

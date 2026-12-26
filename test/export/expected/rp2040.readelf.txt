@@ -137,11 +137,11 @@ Symbol table '.symtab' contains 31 entries:
      1: 00000000     0 FILE    LOCAL  DEFAULT  ABS shapes.gyr
      2: 00000000     0 SECTION LOCAL  DEFAULT    1 .text
      3: 00000000     0 NOTYPE  LOCAL  DEFAULT    1 $t
-     4: 0000004a     0 NOTYPE  LOCAL  DEFAULT    1 $t
-     5: 00000066     0 NOTYPE  LOCAL  DEFAULT    1 $t
-     6: 00000082     0 NOTYPE  LOCAL  DEFAULT    1 $t
-     7: 00000090     0 NOTYPE  LOCAL  DEFAULT    1 $t
-     8: 000000a6     0 NOTYPE  LOCAL  DEFAULT    1 $d
+     4: 0000004c     0 NOTYPE  LOCAL  DEFAULT    1 $t
+     5: 00000068     0 NOTYPE  LOCAL  DEFAULT    1 $t
+     6: 00000084     0 NOTYPE  LOCAL  DEFAULT    1 $t
+     7: 00000092     0 NOTYPE  LOCAL  DEFAULT    1 $t
+     8: 000000a8     0 NOTYPE  LOCAL  DEFAULT    1 $d
      9: 000000ac     0 NOTYPE  LOCAL  DEFAULT    1 $t
     10: 000000c4     0 NOTYPE  LOCAL  DEFAULT    1 $d
     11: 000000cc     0 NOTYPE  LOCAL  DEFAULT    1 $t
@@ -151,17 +151,17 @@ Symbol table '.symtab' contains 31 entries:
     15: 00000100     0 NOTYPE  LOCAL  DEFAULT    1 $t
     16: 00000104     0 NOTYPE  LOCAL  DEFAULT    1 $d
     17: 00000108     0 NOTYPE  LOCAL  DEFAULT    1 $t
-    18: 00000091    28 FUNC    LOCAL  DEFAULT    1 __ccall_host_log
+    18: 00000093    26 FUNC    LOCAL  DEFAULT    1 __ccall_host_log
     19: 000000ad    32 FUNC    LOCAL  DEFAULT    1 __trap
     20: 000000cd     4 FUNC    LOCAL  DEFAULT    1 __trap_overflow
     21: 000000d1    16 FUNC    LOCAL  DEFAULT    1 __ovf_umul32
     22: 000000e1    30 FUNC    LOCAL  DEFAULT    1 __memcpy
     23: 00000101     8 FUNC    LOCAL  DEFAULT    1 __trap_hook
     24: 00000109    44 FUNC    LOCAL  DEFAULT    1 __umull
-    25: 00000001    74 FUNC    GLOBAL DEFAULT    1 gyr_area
-    26: 0000004b    28 FUNC    GLOBAL DEFAULT    1 gyr_sum_list
-    27: 00000067    28 FUNC    GLOBAL DEFAULT    1 gyr_fill
-    28: 00000083    14 FUNC    GLOBAL DEFAULT    1 gyr_grow
+    25: 00000001    76 FUNC    GLOBAL DEFAULT    1 gyr_area
+    26: 0000004d    28 FUNC    GLOBAL DEFAULT    1 gyr_sum_list
+    27: 00000069    28 FUNC    GLOBAL DEFAULT    1 gyr_fill
+    28: 00000085    14 FUNC    GLOBAL DEFAULT    1 gyr_grow
     29: 000000ff     2 FUNC    WEAK   DEFAULT    1 gyr_trap
     30: 00000000     0 NOTYPE  GLOBAL DEFAULT  UND host_log
 --- nm

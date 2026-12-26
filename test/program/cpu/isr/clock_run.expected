@@ -1,23 +1,23 @@
-flash 5374 of 32768 bytes, ram 378 of 2046 bytes (+2 reserved), stack 120 bytes from 0x08fd
+flash 5162 of 32768 bytes, ram 378 of 2046 bytes (+2 reserved), stack 120 bytes from 0x08fd
    size  addr    function
-   2256  0x0054  exec.micro.run
-   1070  0x0924  hal.engines.cpu.tick0.fired
-    282  0x0e0a  hal.engines.cpu.due
-    224  0x0f24  hal.engines.cpu.plan
-    196  0x10e8  __mul8
-    188  0x1004  __smul8
-    160  0x11ac  __div8
-    142  0x0d52  hal.engines.cpu.can_go
-    128  0x1252  __udiv8
+   2126  0x0054  exec.micro.run
+   1040  0x08a2  hal.engines.cpu.tick0.fired
+    278  0x0d54  hal.engines.cpu.due
+    206  0x0e6a  hal.engines.cpu.plan
+    196  0x1018  __mul8
+    186  0x0f38  __smul8
+    158  0x10dc  __div8
+    128  0x117e  __udiv8
+    120  0x0cb2  hal.engines.cpu.can_go
      48  0x0000  (vectors)
-     42  0x0de0  hal.engines.cpu.set_compare<0>
+     42  0x0d2a  hal.engines.cpu.set_compare<0>
      36  0x0030  __init
-     34  0x10c0  __trap
-      6  0x124c  __trap_bounds
-      6  0x10e2  __trap_overflow
+     34  0x0ff2  __trap
+      4  0x117a  __trap_bounds
+      4  0x1014  __trap_overflow
    size  addr    static
-    552  0x12d2  @uart_tx.image (flash)
+    552  0x11fe  @uart_tx.image (flash)
     372  0x0100  @hal.engines.cpu.ISR (ram .bss)
       6  0x0274  @main.slots (ram .bss)
-      4  0x14fa  @str.0 (flash)
+      4  0x1426  @str.0 (flash)
 --- exit 0

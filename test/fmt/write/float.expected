@@ -1,6 +1,6 @@
-test      float.gyr (rp2350, 3 tests, 17532 bytes of flash)
-ok        simple_values       1060875 cycles
-ok        bits_of_every_kind  752082 cycles
-ok        in_a_sentence       779887 cycles
+test      float.gyr (rp2350, 3 tests, 17200 bytes of flash)
+ok        simple_values       1045106 cycles
+ok        bits_of_every_kind  748892 cycles
+ok        in_a_sentence       776359 cycles
 result    3 passed, 0 failed
 --- exit 0

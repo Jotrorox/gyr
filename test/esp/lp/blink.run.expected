@@ -1,6 +1,6 @@
 stop      until (asleep, wfi)
-time      3360000 cycles (21.000 ms), 11967 executed, 3348033 asleep (20.925 ms)
-core 1    4688 executed, 3312834 asleep (20.705 ms), asleep
+time      3360000 cycles (21.000 ms), 11416 executed, 3348584 asleep (20.928 ms)
+core 1    4688 executed, 3313383 asleep (20.708 ms), asleep
 stack     core 0: 32 bytes (lowest sp 0x4087e5e0)
 stack     core 1: 80 bytes (lowest sp 0x50003fa0)
 trap      core 1: 20 taken, nested 1 deep
@@ -84,13 +84,13 @@ z?
 0@
 0A
 $end
-#6718750
+#6375625
 0$
-#6778750
+#6435625
 1$
-#6948750
+#6605625
 1A
-#7479375
+#7135000
 1@
 #105882500
 0A

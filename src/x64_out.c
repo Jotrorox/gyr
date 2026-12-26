@@ -77,6 +77,8 @@ static size_t encode_mi1(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 	case XM_MOV_RR:
 		return x64_mov_rr(buf, m->sz, m->rd, m->rs);
 	case XM_MOV_RI:
+		if (m->imm == 0)
+			return x64_alu_rr(buf, X64_ALU_XOR, X64_SZ32, m->rd, m->rd);
 		if (m->sz != X64_SZ64 || (m->imm >= 0 && m->imm <= (int64_t)UINT32_MAX))
 			return x64_mov_ri32(buf, X64_SZ32, m->rd, (int32_t)(uint32_t)m->imm);
 		if (fits_i32(m->imm))

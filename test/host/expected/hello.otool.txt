@@ -26,7 +26,7 @@ Section
   sectname __text
    segname __TEXT
       addr 0x0000000100000390
-      size 0x00000000000000a0
+      size 0x000000000000009c
     offset 912
      align 2^2 (4)
     reloff 0
@@ -130,7 +130,7 @@ Load command 7
 Load command 8
      cmd LC_UUID
  cmdsize 24
-    uuid 8D020B08-6AF6-589F-B7A6-E58B02E214E8
+    uuid 98F6E415-4E29-5AC7-8F8B-DF9ADD01CA7C
 Load command 9
       cmd LC_BUILD_VERSION
   cmdsize 24

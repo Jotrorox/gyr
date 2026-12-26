@@ -1,19 +1,19 @@
 C objects: 1 linked from 1 file
-  libcrc.a  2002 bytes  sha256 bb2a6725e51884761520bdf08792c4b8e770089318e1598679c7ceaf69b27fc7
+  libcrc.a  1938 bytes  sha256 499a9602cb6e0b4b8720e356f0b1026636ae41b48b2b5ab2606fadad2c86203c
 regions:
-  flash 0x10000000     400 bytes  align 4
+  flash 0x10000000     388 bytes  align 4
   data  0x20000000       4 bytes  align 4
   bss   0x20000004       4 bytes  align 4
 libcrc.a(crc.o)
-  flash 0x10000000     334  .text
-  flash 0x10000150      64  .rodata
+  flash 0x10000000     322  .text
+  flash 0x10000144      64  .rodata
   data  0x20000000       4  .data
   bss   0x20000004       4  .bss
 symbols:
-  0x100000c8  gyr_add8  libcrc.a(crc.o)
+  0x100000bc  gyr_add8  libcrc.a(crc.o)
   0x10000000  gyr_crc32  libcrc.a(crc.o)
-  0x1000009e  gyr_crc32_calls  libcrc.a(crc.o)
-  0x100000bc  gyr_crc32_last  libcrc.a(crc.o)
-  0x100000ee  gyr_div  libcrc.a(crc.o)
-  0x100000d0  gyr_split  libcrc.a(crc.o)
-  0x10000142  gyr_trap  libcrc.a(crc.o) (weak)
+  0x10000092  gyr_crc32_calls  libcrc.a(crc.o)
+  0x100000b0  gyr_crc32_last  libcrc.a(crc.o)
+  0x100000e2  gyr_div  libcrc.a(crc.o)
+  0x100000c4  gyr_split  libcrc.a(crc.o)
+  0x10000136  gyr_trap  libcrc.a(crc.o) (weak)

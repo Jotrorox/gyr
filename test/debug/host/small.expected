@@ -6,7 +6,7 @@ unit at 0x0: version 5, address size 8, 412 bytes
     name: "small.gyr"
     comp_dir: "."
     low_pc: 0x4000f0
-    high_pc: +0x2b3
+    high_pc: +0x280
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -123,7 +123,7 @@ unit at 0x0: version 5, address size 8, 412 bytes
       name: "_start"
       external: yes
       low_pc: 0x4000f0
-      high_pc: +0x1a
+      high_pc: +0x14
       frame_base: reg6
 <151>   subprogram
       name: "main"
@@ -131,8 +131,8 @@ unit at 0x0: version 5, address size 8, 412 bytes
       decl_line: 38
       decl_column: 4
       external: yes
-      low_pc: 0x40010a
-      high_pc: +0x1e1
+      low_pc: 0x400104
+      high_pc: +0x1b4
       frame_base: breg6 -64
 <16c>     variable
         name: "path"
@@ -145,53 +145,53 @@ unit at 0x0: version 5, address size 8, 412 bytes
 <188>   subprogram
       name: "__gyr_trap"
       external: yes
-      low_pc: 0x4002eb
+      low_pc: 0x4002b8
       high_pc: +0xb8
       frame_base: reg6
 lines:
   file 0: "small.gyr"
   file 1: "small.gyr"
   file 2: "../../../std/os/stdio/stdio.gyr"
-  0x40010a small.gyr:38:4
-  0x400121 small.gyr:39:5 prologue_end
-  0x400134 small.gyr:40:5
-  0x40013b small.gyr:40:13
-  0x400146 small.gyr:41:16
-  0x40015e small.gyr:21:9
-  0x400168 small.gyr:21:22
-  0x40016d small.gyr:20:13
-  0x40016f small.gyr:22:9
-  0x400179 small.gyr:22:22
-  0x40017d small.gyr:22:32
-  0x400180 small.gyr:22:28
-  0x4001a2 small.gyr:20:13
-  0x4001a4 small.gyr:23:22
-  0x4001a9 small.gyr:23:25
-  0x4001ad small.gyr:23:32
-  0x4001b1 small.gyr:25:5
-  0x4001b4 small.gyr:29:18
-  0x4001b9 small.gyr:30:5
-  0x4001ca small.gyr:31:12
-  0x4001cf small.gyr:32:13
-  0x4001de small.gyr:30:5
-  0x4001e8 small.gyr:42:8
-  0x400205 small.gyr:42:49
-  0x40021b small.gyr:42:8
-  0x400223 stdio.gyr:11:21
-  0x400229 stdio.gyr:12:32
-  0x400230 stdio.gyr:13:11
-  0x40023a stdio.gyr:14:15
-  0x40023f stdio.gyr:14:31
-  0x400254 stdio.gyr:14:15
-  0x400299 stdio.gyr:15:13
-  0x4002a6 stdio.gyr:15:16
-  0x4002ab stdio.gyr:15:24
-  0x4002ba stdio.gyr:14:9
-  0x4002bf stdio.gyr:16:17
-  0x4002c3 stdio.gyr:17:20
-  0x4002cc stdio.gyr:18:25
-  0x4002d3 stdio.gyr:18:29
-  0x4002d7 small.gyr:38:11
-  0x4002eb end
+  0x400104 small.gyr:38:4
+  0x400111 small.gyr:39:5 prologue_end
+  0x400124 small.gyr:40:5
+  0x40012b small.gyr:40:13
+  0x400136 small.gyr:41:16
+  0x40014e small.gyr:21:9
+  0x400157 small.gyr:21:22
+  0x400159 small.gyr:20:13
+  0x40015b small.gyr:22:9
+  0x400165 small.gyr:22:22
+  0x400169 small.gyr:22:32
+  0x40016c small.gyr:22:28
+  0x40018b small.gyr:20:13
+  0x40018d small.gyr:23:22
+  0x400192 small.gyr:23:25
+  0x400196 small.gyr:23:32
+  0x40019a small.gyr:25:5
+  0x40019d small.gyr:29:18
+  0x40019f small.gyr:30:5
+  0x4001ad small.gyr:31:12
+  0x4001b2 small.gyr:32:13
+  0x4001be small.gyr:30:5
+  0x4001c8 small.gyr:42:8
+  0x4001e2 small.gyr:42:49
+  0x4001f8 small.gyr:42:8
+  0x400200 stdio.gyr:11:21
+  0x400203 stdio.gyr:12:32
+  0x40020a stdio.gyr:13:11
+  0x400214 stdio.gyr:14:15
+  0x400219 stdio.gyr:14:31
+  0x40022e stdio.gyr:14:15
+  0x400273 stdio.gyr:15:13
+  0x40027f stdio.gyr:15:16
+  0x400284 stdio.gyr:15:24
+  0x400290 stdio.gyr:14:9
+  0x400295 stdio.gyr:16:17
+  0x400299 stdio.gyr:17:20
+  0x4002a2 stdio.gyr:18:25
+  0x4002a9 stdio.gyr:18:29
+  0x4002ad small.gyr:38:11
+  0x4002b8 end
 check: ok, 36 entries, 40 rows
 --- exit 0

@@ -17,7 +17,6 @@
  * the walks are explicit stacks and worklists. */
 
 #include "opt.h"
-#include "opt_speed.h"
 #include "rv32.h"
 #include "manifest.h"
 #include "ast.h"
@@ -2677,8 +2676,6 @@ int pass_inline(struct ir_program *ir)
 	if (ir->p && (ir->p->opt == 2 ||
 	    (target_is_host && ir->ds_region && ir->ninlined && ir->p->opt != 3)))
 		return pass_checks(ir);
-	if (rv_size(ir))
-		opt_size_run(ir);
 	return 0;
 }
 

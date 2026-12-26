@@ -1,27 +1,27 @@
-flash 524 of 4194304 bytes, ram 112 of 532472 bytes (+8 reserved), stack 44 bytes from 0x20081ff8
-ramtext 80 bytes of code in SRAM at 0x20000020, in both figures: its image in flash at 0x100001bc
+flash 516 of 4194304 bytes, ram 104 of 532472 bytes (+8 reserved), stack 40 bytes from 0x20081ff8
+ramtext 72 bytes of code in SRAM at 0x20000020, in both figures: its image in flash at 0x100001bc
 elf32 arm executable, entry 0x10000059, flags 0x05000200
 sections:
    1 .text            progbits   ax  0x10000000    420
    2 .data            progbits   aw  0x20000000     24
-   3 .ramtext         progbits   ax  0x20000020     80
+   3 .ramtext         progbits   ax  0x20000020     72
    4 .bss             nobits     aw  0x20000018      8
    5 .ARM.attributes  attributes     0x00000000     34
    6 .debug_abbrev    progbits       0x00000000     39
    7 .debug_info      progbits       0x00000000    202
    8 .debug_str       progbits       0x00000000     88
    9 .debug_line_str  progbits       0x00000000  paths
-  10 .debug_line      progbits       0x00000000    369
+  10 .debug_line      progbits       0x00000000    366
   11 .debug_aranges   progbits       0x00000000    112
   12 .debug_rnglists  progbits       0x00000000     40
-  13 .debug_frame     progbits       0x00000000    188
+  13 .debug_frame     progbits       0x00000000    176
   14 .symtab          symtab         0x00000000    496
   15 .strtab          strtab         0x00000000    166
   16 .shstrtab        strtab         0x00000000    178
 segments:
   load vma 0x10000000 lma 0x10000000 file 420 mem 420 r-x
   load vma 0x20000000 lma 0x100001a4 file 24 mem 24 rw-
-  load vma 0x20000020 lma 0x100001bc file 80 mem 80 r-x
+  load vma 0x20000020 lma 0x100001bc file 72 mem 72 r-x
   load vma 0x20000018 lma 0x20000018 file 0 mem 8 rw-
 symbols:
   0x10000000     88 object global __vectors
@@ -35,18 +35,18 @@ symbols:
   0x20000018      4 object global out
   0x2000001c      4 object global ticks
   0x20000021     24 func   global alarm
-  0x20000039     44 func   global tick_twice
-  0x20000065     12 func   global __trap_bounds_ram
+  0x20000039     36 func   global tick_twice
+  0x2000005d     12 func   global __trap_bounds_ram
   mapping: $d 0x10000000, $t 0x10000058, $d 0x10000080, $t 0x10000094, $d 0x100000ba, $t 0x100000c4,
   $d 0x10000146, $t 0x10000154, $d 0x1000016c, $t 0x10000174, $d 0x10000198, $t 0x100001a0,
-  $t 0x20000020, $d 0x20000032, $t 0x20000038, $t 0x20000064, $d 0x2000006a
+  $t 0x20000020, $d 0x20000032, $t 0x20000038, $t 0x2000005c, $d 0x20000062
 attributes: aeabi, length 33, file tag 1 length 23: 5="8-M.MAIN" 6=17 7=77 8=0 9=3
 units:
   dump_ram_rp2350.gyr (dir ., producer gyr, language 0x000c)
-    ranges 0x10000094..0x100000c4 0x20000020..0x20000064
+    ranges 0x10000094..0x100000c4 0x20000020..0x2000005c
     fn main 0x10000094..0x100000c4 decl 1:28:4
     fn alarm 0x20000020..0x20000038 decl 1:18:4
-    fn tick_twice 0x20000038..0x20000064 decl 1:23:4
+    fn tick_twice 0x20000038..0x2000005c decl 1:23:4
   ../../std/hal/devices/rp2350/manifest.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x100000c4..0x10000154
     fn hal.devices.rp2350.clock_init 0x100000c4..0x10000154 decl 1:202:8
@@ -71,15 +71,14 @@ lines:
     0x20000020 dump_ram_rp2350.gyr:18:14 prologue_end
     0x20000030 dump_ram_rp2350.gyr:18:12
     0x20000032 end
-    0x20000038 dump_ram_rp2350.gyr:23:4
-    0x2000003a dump_ram_rp2350.gyr:24:18 prologue_end
-    0x2000003e dump_ram_rp2350.gyr:24:24
-    0x20000040 dump_ram_rp2350.gyr:24:18
-    0x2000004c dump_ram_rp2350.gyr:20:26
-    0x20000052 dump_ram_rp2350.gyr:25:10
-    0x2000005e dump_ram_rp2350.gyr:25:5
-    0x20000060 dump_ram_rp2350.gyr:23:30
-    0x20000064 end
+    0x20000038 dump_ram_rp2350.gyr:24:18 prologue_end
+    0x2000003c dump_ram_rp2350.gyr:24:24
+    0x2000003e dump_ram_rp2350.gyr:24:18
+    0x2000004a dump_ram_rp2350.gyr:20:26
+    0x20000050 dump_ram_rp2350.gyr:25:10
+    0x20000058 dump_ram_rp2350.gyr:25:5
+    0x2000005a dump_ram_rp2350.gyr:23:30
+    0x2000005c end
   unit ../../std/hal/devices/rp2350/manifest.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
@@ -130,9 +129,9 @@ frames:
   fde 0x20000020..0x20000038 (cie @0):
   fde 0x100000c4..0x10000154 (cie @0):
   fde 0x10000154..0x10000174 (cie @0):
-  fde 0x20000038..0x20000064 (cie @0): @0x2000003a cfa 4 r4@cfa-4 @0x20000062 cfa 0 restore r4
+  fde 0x20000038..0x2000005c (cie @0):
   fde 0x10000174..0x100001a0 (cie @0):
-  fde 0x20000064..0x20000070 (cie @0):
+  fde 0x2000005c..0x20000068 (cie @0):
   fde 0x100001a0..0x100001a2 (cie @0):
-check: ok, 3 units, 5 functions, 50 rows
+check: ok, 3 units, 5 functions, 49 rows
 --- exit 0

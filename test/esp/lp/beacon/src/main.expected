@@ -1,22 +1,23 @@
-flash 5589 of 4194304 bytes, ram 40 of 524272 bytes (+16 reserved), stack 192 bytes from 0x4087e600
+flash 5189 of 4194304 bytes, ram 40 of 524272 bytes (+16 reserved), stack 192 bytes from 0x4087e600
 core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
-core lp   image 3319 bytes at 0x50000000 (code 3312), statics 64, stack 240 from 0x50003f70, shared 128: 3767 of lp_sram's 16384 bytes; loaded by hp via PMU, 20000000 Hz, tier 0, the micro executor
+core lp   image 3175 bytes at 0x50000000 (code 3168), statics 64, stack 256 from 0x50003f70, shared 128: 3639 of lp_sram's 16384 bytes; loaded by hp via PMU, 20000000 Hz, tier 0, the micro executor
    size  addr        function
-   1132  0x420000ce  exec.full.run
+    918  0x420000ce  exec.full.run
     174  0x42000020  __reset
-    162  0x420005fc  exec.event.alarm
-    118  0x42000800  __irq
-    108  0x4200053a  hal.devices.esp32c6.clock_init
-     80  0x420006e4  hal.usbjtag.write
-     76  0x42000734  __trap
-     54  0x4200069e  hal.devices.esp32c6.systimer_ticks
-     44  0x420005d0  exec.event.due
-     42  0x420005a6  fmt.put_u16<Tx>
-     16  0x420006d4  hal.timer.tick.alarm
-      4  0x42000784  __trap_overflow
-      4  0x42000780  __trap_shift
+    142  0x42000526  exec.event.alarm
+    118  0x42000700  __irq
+    108  0x42000464  hal.devices.esp32c6.clock_init
+     76  0x42000644  __trap
+     74  0x420005fa  hal.usbjtag.write
+     56  0x42000694  __memcpy
+     54  0x420005b4  hal.devices.esp32c6.systimer_ticks
+     44  0x420004fa  exec.event.due
+     42  0x420004d0  fmt.put_u16<Tx>
+     16  0x420005ea  hal.timer.tick.alarm
+      4  0x420006cc  __trap_overflow
+      4  0x42000690  __trap_shift
    size  addr        static
-   3328  0x420008f4  @core.lp.image (flash)
+   3184  0x420007f4  @core.lp.image (flash)
     120  0x50003f88  @samples (ram .bss)
      16  0x4080000c  @main.slots (ram .bss)
       4  0x40800020  @exec.tq_when (ram .bss)
@@ -25,6 +26,6 @@ core lp   image 3319 bytes at 0x50000000 (code 3312), statics 64, stack 240 from
       1  0x40800004  @exec.event.QUEUED (ram .bss)
       1  0x4080001c  @exec.ready (ram .bss)
       1  0x40800024  @exec.tq_who (ram .bss)
-      1  0x420008f0  @hal.devices.esp32c6.CORE_LP (flash)
-      1  0x420015f4  @hal.devices.esp32c6.LP_RTC_TIMER (flash)
+      1  0x420007f0  @hal.devices.esp32c6.CORE_LP (flash)
+      1  0x42001464  @hal.devices.esp32c6.LP_RTC_TIMER (flash)
 --- exit 0

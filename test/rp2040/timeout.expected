@@ -1,16 +1,16 @@
-flash 1348 of 2097152 bytes, ram 56 of 270328 bytes (+8 reserved), stack 36 bytes from 0x20041ff8
+flash 1304 of 2097152 bytes, ram 56 of 270328 bytes (+8 reserved), stack 36 bytes from 0x20041ff8
    size  addr        function
-    604  0x10000194  exec.micro.run
+    560  0x10000194  exec.micro.run
     256  0x10000000  __boot2
-    148  0x100003f0  hal.devices.rp2040.clock_init
+    148  0x100003c4  hal.devices.rp2040.clock_init
     120  0x10000100  (vectors)
-     64  0x100004fc  __trap
-     48  0x100004a8  hal.gpio.edge.changed
-     36  0x10000484  hal.gpio.banks_on
-     36  0x100004d8  hal.timer.tick.alarm
+     64  0x100004d0  __trap
+     48  0x1000047c  hal.gpio.edge.changed
+     36  0x10000458  hal.gpio.banks_on
+     36  0x100004ac  hal.timer.tick.alarm
      28  0x10000178  __reset
-      4  0x1000053c  __trap_overflow
-      2  0x10000540  __bad_interrupt
+      4  0x10000510  __trap_overflow
+      2  0x10000514  __bad_interrupt
    size  addr        static
      36  0x20000014  @main.slots (ram .bss)
       1  0x20000004  @exec.event.changes (ram .bss)

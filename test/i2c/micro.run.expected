@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      175000000 cycles (1.400 s), 869344 executed, 173993329 asleep (1.391 s)
+time      175000000 cycles (1.400 s), 799392 executed, 174063281 asleep (1.392 s)
 core 1    held
 stack     core 0: 240 bytes (lowest MSP 0x20041f08)
 exception core 0: 1616 taken, 0 tail-chained, nested 1 deep
@@ -10,6 +10,6 @@ UART0     tx "\x02\x00\x80\x17\x00-\x02\x00\xc0\xf5\x00P" (12 bytes), rx 0 bytes
 I2C0      6 bytes written, 1499 read, 217 stops, 0 aborts
 timer     1398837 us counted, 1398 alarms fired
 expect    2 met
-log       0.183821 info  AHT20 23.500 C 45.000 %RH
-log       1.265501 info  AHT20 -10.250 C 80.000 %RH
+log       0.183784 info  AHT20 23.500 C 45.000 %RH
+log       1.265467 info  AHT20 -10.250 C 80.000 %RH
 --- exit 0

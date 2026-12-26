@@ -12,6 +12,7 @@
 #include "fmt.h"
 #include "comptime.h"
 #include "opt.h"
+#include "opt_speed.h"
 #include "diag.h"
 
 #include <assert.h>
@@ -155,7 +156,7 @@ static int arith_inline(const struct ir_func *f, const struct ir_insn *in, int *
 }
 
 /* The helper an instruction calls, as kind and width, or -1. */
-static int helper_of(const struct ir_func *f, const struct ir_insn *in, uint32_t *w)
+static int helper_of(const struct avr *A, const struct ir_func *f, const struct ir_insn *in, uint32_t *w)
 {
 	int k, swap;
 	switch (in->op) {
@@ -163,8 +164,11 @@ static int helper_of(const struct ir_func *f, const struct ir_insn *in, uint32_t
 		if (arith_inline(f, in, &k, &swap))
 			return -1;
 		*w = avr_scalar_size(avr_rty(f, in->dst));
-		if (in->op == IR_MUL)
+		if (in->op == IR_MUL) {
+			if (A->avr5 && (*w == 1 || *w == 2))
+				return -1;
 			return H_MUL;
+		}
 		if (is_signed(avr_rty(f, in->dst)))
 			return in->op == IR_DIV ? H_DIV : H_REM;
 		return in->op == IR_DIV ? H_UDIV : H_UREM;
@@ -175,11 +179,16 @@ static int helper_of(const struct ir_func *f, const struct ir_insn *in, uint32_t
 		if (!t)
 			return -1;  /* both immediate: folded by lowering */
 		*w = avr_scalar_size(t);
+		if (A->avr5 && *w == 1)
+			return -1;
 		return is_signed(t) ? H_SMUL : H_MUL;
 	}
 	case IR_INTRINSIC:
 		if (in->aux == IRI_UNIT) {
 			*w = avr_scalar_size(avr_rty(f, in->dst));
+			int64_t s = ir_unit_scale(in->name);
+			if (log2_exact((uint64_t)s) >= 0 || (A->avr5 && (*w == 1 || *w == 2)))
+				return -1;
 			return H_MUL;
 		}
 		if (in->aux == IRI_SPIN && in->n == 1 && in->a[0].kind == IRO_REG) {
@@ -210,7 +219,7 @@ int avr_calllike(struct avr *A, const struct ir_func *f, const struct ir_insn *i
 		return 1;
 	}
 	uint32_t w;
-	int h = helper_of(f, in, &w);
+	int h = helper_of(A, f, in, &w);
 	if (h < 0)
 		return 0;
 	if (h == H_UART) {
@@ -237,7 +246,7 @@ static uint32_t uart_cycles_of(struct avr *A, const struct ir_insn *in)
 uint32_t avr_clobbers(struct avr *A, const struct ir_func *f, const struct ir_insn *in)
 {
 	uint32_t w;
-	if (in->op == IR_INTRINSIC && helper_of(f, in, &w) == H_UART) {
+	if (in->op == IR_INTRINSIC && helper_of(A, f, in, &w) == H_UART) {
 		uint32_t c = uart_cycles_of(A, in);
 		return c ? avr_uart_clobbers(c) : MASK_CALL_USED;
 	}
@@ -286,6 +295,9 @@ void avr_op(struct avr *A, int op, int d, int r, int k)
 		break;
 	case AVR_MOVW:
 		assert(!(d & 1) && !(r & 1));
+		break;
+	case AVR_MULS:
+		assert(d >= 16 && d <= 31 && r >= 16 && r <= 31);
 		break;
 	default:
 		assert(d >= 0 && d <= 31 && r >= 0 && r <= 31);
@@ -550,6 +562,7 @@ struct cg {
 	int fused;
 	uint8_t fbit, fset;
 	uint32_t open_mark;      /* 1 + the side-table mark whose range is open, or 0 */
+	uint32_t open_mark_slot; /* slot index when the open mark is on a frame slot */
 	uint32_t cur_block;
 	span sp;                 /* the instruction being generated */
 	/* Bit tests (docs/avr.md §6.1): per block, the cbr that tests one
@@ -1718,6 +1731,7 @@ static void gen_set_len(struct cg *g, const struct ir_insn *in)
 	} else if (def && def->op == IR_ADDR) {
 		base = g->slot_off[def->k];
 		frame = 1;
+		g->open_mark_slot = def->k;
 		name = g->f->slots[def->k].name ? g->f->slots[def->k].name : "a slot";
 	} else {
 		return;
@@ -1755,6 +1769,45 @@ static void close_mark(struct cg *g)
 		avr_mi(g->A, MI_MARK)->target = 2 * (g->open_mark - 1) + 1;
 		g->open_mark = 0;
 	}
+}
+
+/* Could a RAM store write into the capacity array whose tail mark is open
+ * (e.g. a push writing arr[len] immediately before set_len(arr, len + 1)
+ * after branch threading merged push into the same block)? */
+static int store_hits_mark(struct cg *g, const struct ir_insn *in)
+{
+	if (!g->open_mark || in->op != IR_STORE || in->space != IRS_RAM)
+		return 0;
+	if (in->a[0].kind != IRO_REG)
+		return 1;
+	const struct avr_mark *mk = &g->A->marks[g->open_mark - 1];
+	uint32_t r = in->a[0].reg;
+	for (int hop = 0; hop < 8; hop++) {
+		const struct ir_insn *def = NULL;
+		uint32_t ndefs = 0;
+		for (uint32_t b = 0; b < g->f->nblocks; b++)
+			for (uint32_t i = 0; i < g->f->blocks[b].n; i++)
+				if (g->f->blocks[b].ins[i].dst == r) {
+					def = &g->f->blocks[b].ins[i];
+					ndefs++;
+				}
+		if (ndefs != 1 || !def)
+			return 1;
+		if (def->op == IR_GLOBAL && def->glob && def->glob->id < g->A->nids &&
+		    g->A->static_of_id[def->glob->id] != UINT32_MAX) {
+			uint32_t sym = g->A->static_sym[g->A->static_of_id[def->glob->id]];
+			return !mk->frame && mk->sym == sym;
+		}
+		if (def->op == IR_ADDR)
+			return mk->frame && def->k == g->open_mark_slot;
+		if ((def->op == IR_ELEM || def->op == IR_FIELD || def->op == IR_PAYLOAD ||
+		     def->op == IR_COPY) && def->n && def->a[0].kind == IRO_REG) {
+			r = def->a[0].reg;
+			continue;
+		}
+		return 1;
+	}
+	return 1;
 }
 
 static void gen_get_tag(struct cg *g, const struct ir_insn *in)
@@ -2039,6 +2092,80 @@ static uint64_t type_mask(uint32_t n)
 	return n >= 8 ? ~0ull : (1ull << (8 * n)) - 1;
 }
 
+/* Hardware 8x8 -> 16 multiply overflow check on Avr5: leaves SR_Z == 1 iff
+ * no overflow, and restores r1 = 0. */
+static void mul_ovf1_avr5(struct cg *g, const struct ov *a, const struct ov *b, int sgn)
+{
+	struct avr *A = g->A;
+	int ra = rd(g, a, 0, R_XL);
+	int rb = rd(g, b, 0, R_XH);
+	if (sgn) {
+		if (ra < 16) {
+			mov(A, R_XL, ra);
+			ra = R_XL;
+		}
+		if (rb < 16) {
+			mov(A, R_XH, rb);
+			rb = R_XH;
+		}
+		avr_op(A, AVR_MULS, ra, rb, 0);
+		avr_op(A, AVR_MOV, R_XL, R_ZERO, 0);
+		avr_op(A, AVR_EOR, R_ZERO, R_ZERO, 0);
+		avr_op(A, AVR_ADD, R_TMP, R_TMP, 0);
+		avr_op(A, AVR_SBC, R_TMP, R_TMP, 0);
+		avr_op(A, AVR_CP, R_XL, R_TMP, 0);
+	} else {
+		avr_op(A, AVR_MUL, ra, rb, 0);
+		avr_op(A, AVR_MOV, R_TMP, R_ZERO, 0);
+		avr_op(A, AVR_EOR, R_ZERO, R_ZERO, 0);
+		avr_op(A, AVR_AND, R_TMP, R_TMP, 0);
+	}
+}
+
+/* Hardware 1- or 2-byte wrapping multiply on Avr5 via AVR_MUL. */
+static void mul_avr5(struct cg *g, const struct ov *d, const struct ov *a, const struct ov *b, uint32_t w)
+{
+	struct avr *A = g->A;
+	if (w == 1) {
+		int ra = rd(g, a, 0, R_XL);
+		int rb = rd(g, b, 0, R_XH);
+		avr_op(A, AVR_MUL, ra, rb, 0);
+		avr_op(A, AVR_EOR, R_ZERO, R_ZERO, 0);
+		wdone(g, d, 0, R_TMP);
+		return;
+	}
+	int a0 = rd(g, a, 0, R_XL);
+	int b0 = rd(g, b, 0, R_XH);
+	if (a0 == R_ZERO || b0 == R_ZERO) {
+		mov(A, R_ZL, R_ZERO);
+		mov(A, R_ZH, R_ZERO);
+	} else {
+		avr_op(A, AVR_MUL, a0, b0, 0);
+		avr_op(A, AVR_MOVW, R_ZL, R_TMP, 0);
+	}
+	int need_b1 = a0 != R_ZERO && (b->kind != OV_IMM || imm_byte(b, 1));
+	int need_a1 = b0 != R_ZERO && (a->kind != OV_IMM || imm_byte(a, 1));
+	if (need_b1) {
+		int b1 = rd(g, b, 1, R_XH);
+		avr_op(A, AVR_MUL, a0, b1, 0);
+		avr_op(A, AVR_ADD, R_ZH, R_TMP, 0);
+	}
+	if (need_a1) {
+		if (b0 == R_XH && need_b1)
+			b0 = rd(g, b, 0, R_XH);
+		int a1 = rd(g, a, 1, R_XL);
+		avr_op(A, AVR_MUL, a1, b0, 0);
+		avr_op(A, AVR_ADD, R_ZH, R_TMP, 0);
+	}
+	avr_op(A, AVR_EOR, R_ZERO, R_ZERO, 0);
+	if (d->kind == OV_REG && (d->reg & 1)) {
+		mov(A, d->reg, R_ZL);
+		mov(A, d->reg + 1, R_ZH);
+	} else {
+		from_ptr(g, d, R_ZL);
+	}
+}
+
 static void gen_check(struct cg *g, const struct ir_insn *in)
 {
 	struct avr *A = g->A;
@@ -2054,9 +2181,15 @@ static void gen_check(struct cg *g, const struct ir_insn *in)
 		break;
 	}
 	case IR_CHECK_MUL: {
-		uint32_t w;
-		int h = helper_of(g->f, in, &w);
 		struct ov ops[2] = {ov_of(g, &in->a[0], n), ov_of(g, &in->a[1], n)};
+		if (A->avr5 && n == 1) {
+			mul_ovf1_avr5(g, &ops[0], &ops[1], sgn);
+			struct cc ok = {SR_Z, 1};
+			trap_unless(g, ok, in->aux);
+			break;
+		}
+		uint32_t w;
+		int h = helper_of(A, g->f, in, &w);
 		call_helper(g, avr_helper(A, h, w), ops, 2, w, NULL);
 		struct cc ok = {SR_T, 0};
 		trap_unless(g, ok, in->aux);
@@ -2514,6 +2647,10 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 			return;
 		}
 		struct ov ops[2] = {d, ov_imm((uint64_t)s, d.n)};
+		if (A->avr5 && (d.n == 1 || d.n == 2)) {
+			mul_avr5(g, &d, &ops[0], &ops[1], d.n);
+			return;
+		}
 		call_helper(g, avr_helper(A, H_MUL, d.n), ops, 2, d.n, &d);
 		return;
 	}
@@ -2559,8 +2696,13 @@ static void gen_muldiv(struct cg *g, const struct ir_insn *in)
 		}
 		return;
 	}
+	if (g->A->avr5 && in->op == IR_MUL && (d.n == 1 || d.n == 2)) {
+		struct ov a = ov_of(g, &in->a[0], d.n), b = ov_of(g, &in->a[1], d.n);
+		mul_avr5(g, &d, &a, &b, d.n);
+		return;
+	}
 	uint32_t w;
-	int h = helper_of(g->f, in, &w);
+	int h = helper_of(g->A, g->f, in, &w);
 	struct ov ops[2] = {ov_of(g, &in->a[0], w), ov_of(g, &in->a[1], w)};
 	call_helper(g, avr_helper(g->A, h, w), ops, 2, w, &d);
 }
@@ -2698,6 +2840,7 @@ static void gen_insn(struct cg *g, uint32_t b, uint32_t i)
 	}
 	uint32_t am;
 	if (in->op == IR_SET_LEN || in->op == IR_MEMCPY || in->op == IR_FILL ||
+	    store_hits_mark(g, in) ||
 	    (ir_op_flags(in->op) & IR_TERM) || avr_calllike(A, g->f, in, &am))
 		close_mark(g);
 	struct type *dt = in->dst != IR_NONE ? avr_rty(g->f, in->dst) : NULL;
@@ -2811,9 +2954,19 @@ static void gen_insn(struct cg *g, uint32_t b, uint32_t i)
 		break;
 	}
 	case IR_OVF_MUL: {
+		struct type *t = opnd_type(g, &in->a[0], opnd_type(g, &in->a[1], NULL));
+		uint32_t n = t ? avr_scalar_size(t) : 1;
+		struct ov d = dst_ov(g, in);
+		if (A->avr5 && t && n == 1) {
+			struct ov a = ov_of(g, &in->a[0], 1), c = ov_of(g, &in->a[1], 1);
+			mul_ovf1_avr5(g, &a, &c, is_signed(t));
+			struct cc cc = {SR_Z, 0};
+			set_bool(g, &d, cc);
+			break;
+		}
 		uint32_t w;
-		int h = helper_of(g->f, in, &w);
-		struct ov ops[2] = {ov_of(g, &in->a[0], w), ov_of(g, &in->a[1], w)}, d = dst_ov(g, in);
+		int h = helper_of(A, g->f, in, &w);
+		struct ov ops[2] = {ov_of(g, &in->a[0], w), ov_of(g, &in->a[1], w)};
 		call_helper(g, avr_helper(A, h, w), ops, 2, w, NULL);
 		int r = wd(&d, 0, R_XL);
 		mov(A, r, R_ZERO);
@@ -3015,6 +3168,9 @@ static uint32_t mi_writes(const struct avr_mi *m)
 	case AVR_LD: case AVR_LPMZ:
 		w = REGBIT(m->d);
 		break;
+	case AVR_MUL: case AVR_MULS:
+		w = REGBIT(R_TMP) | REGBIT(R_ZERO);
+		break;
 	default:
 		break;
 	}
@@ -3063,8 +3219,10 @@ static int mi_reads_zero(const struct avr_mi *m)
 	case AVR_EOR:
 		return m->r == R_ZERO && m->d != R_ZERO;
 	case AVR_LDI: case AVR_LDS: case AVR_LDD: case AVR_LD: case AVR_IN: case AVR_POP:
-	case AVR_LPMZ:
+	case AVR_LPMZ: case AVR_MULS:
 		return 0;
+	case AVR_MUL:
+		return m->d == R_ZERO || m->r == R_ZERO;
 	default:
 		return m->d == R_ZERO;
 	}
@@ -4919,6 +5077,8 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 	A.a = &img->a;
 	A.ramend = m->sram.start + m->sram.size - 1;
 	img->opt = opt >= 0 ? (enum avr_opt)opt : m->sram.size > (1u << 20) ? AVR_OPT_SPEED : AVR_OPT_SIZE;
+	if (img->opt != AVR_OPT_DEBUG)
+		opt_size_run(ir);
 	img->sram_end = A.ramend + 1;
 	img->reserved = m->reserved;
 	img->micronucleus = (uint8_t)(p->micronucleus != 0);
@@ -4936,8 +5096,10 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 	A.wdtcr = m->sys.watchdog ? m->sys.watchdog->addr : 0;
 	A.mcusr = m->sys.reset_flags ? m->sys.reset_flags->addr : 0;
 	/* Above 8 KiB the PC does not wrap and rjmp/rcall reach 4 KiB: calls
-	 * and jumps from part to part are call and jmp (docs/avr.md §6.3). */
+	 * and jumps from part to part start as call and jmp (relaxed to
+	 * rcall/rjmp when within reach in avr_link). */
 	A.long_jumps = m->flash.size > 8192;
+	A.avr5 = avr5;
 	A.sym_bad = A.trap_main = A.on_trap = A.reboot_sym = UINT32_MAX;
 	for (int i = 0; i < IRT__COUNT; i++)
 		A.trap_sym[i] = UINT32_MAX;

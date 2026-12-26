@@ -329,11 +329,12 @@ corpus() {   # corpus HOST
 			echo "the program: $why" >>"$simreasons"
 			continue
 		fi
-		if [ "$bk" = x86-64 ] && [ "$f" = ./thumb/v8m/f32.run.sim ]; then
-			# r[3], -inf - -inf: SSE's default NaN is 0xffc00000, the FPU's 0x7fc00000
+		case "$bk:$f" in
+		x86-64:./thumb/v8m/f32.run.sim | x86-64:./thumb/v7em/f32.run.sim | x86-64:./thumb/v7em/fmath.run.sim)
+			# default NaN (-inf - -inf or sqrt(-3.5)): SSE's is 0xffc00000, the FPU's 0x7fc00000
 			echo "the default NaN's sign: x86-64's SSE gives 0xffc00000, the part's FPU 0x7fc00000" >>"$simreasons"
-			continue
-		fi
+			continue ;;
+		esac
 		exp=${f%.sim}.expected
 		if [ -f "$exp" ] && [ "$(tail -n 1 "$exp")" != '--- exit 0' ]; then
 			echo "the case expects the simulator to refuse or fail" >>"$simreasons"

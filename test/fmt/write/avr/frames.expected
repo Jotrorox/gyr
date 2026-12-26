@@ -1,5 +1,5 @@
 stop      until
-time      80001 cycles (5.000 ms), 80001 executed, 0 asleep (0.000 us)
+time      80000 cycles (5.000 ms), 80000 executed, 0 asleep (0.000 us)
 stack     17 bytes (lowest SP 0x08ec)
-log       0.000029 frame 3 bytes: 41 00 42
+log       0.000027 frame 3 bytes: 41 00 42
 --- exit 0

@@ -1,6 +1,6 @@
-test      fallback_rp2350.gyr (rp2350, 3 tests, 3868 bytes of flash)
-ok        clamps_and_sums  710244 cycles
-ok        lanes            712138 cycles
-ok        bytes            723705 cycles
+test      fallback_rp2350.gyr (rp2350, 3 tests, 2992 bytes of flash)
+ok        clamps_and_sums  709754 cycles
+ok        lanes            711397 cycles
+ok        bytes            718910 cycles
 result    3 passed, 0 failed
 --- exit 0

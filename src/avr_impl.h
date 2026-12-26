@@ -119,6 +119,7 @@ struct avr {
 	uint32_t trap_sym[IRT__COUNT];   /* trap stubs, UINT32_MAX until used */
 	uint32_t trap_main;     /* __trap */
 	int long_jumps;         /* the part is larger than rjmp's reach: jmp/call between parts */
+	int avr5;               /* Avr5 core: has hardware mul/muls */
 	uint32_t reboot_sym;    /* __reboot (docs/hw.md §5), UINT32_MAX until used */
 	uint8_t *io_written;    /* per data address below io_end: some IR function
 				 * stores to it (what __reboot puts back) */

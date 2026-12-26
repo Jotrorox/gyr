@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      3328000 cycles (52.000 ms), 39846 executed, 3288154 asleep (51.377 ms)
+time      3328000 cycles (52.000 ms), 39163 executed, 3288837 asleep (51.388 ms)
 stack     core 0: 176 bytes (lowest MSP 0x2003ff48)
 exception core 0: 5 taken, 0 tail-chained, nested 1 deep
 uart P1_11 "BOCTR" (5 bytes at 115200 baud)

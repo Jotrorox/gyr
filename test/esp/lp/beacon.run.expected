@@ -1,33 +1,33 @@
 stop      until (asleep, powered down)
-time      20000000000 cycles (125.000 s), 45967 executed, 383996785 asleep (2.399 s), 19615957248 off (122.599 s)
-core 1    30556452 executed, 19755517897 asleep (123.471 s), asleep
+time      20000000000 cycles (125.000 s), 48422 executed, 383997177 asleep (2.399 s), 19615954401 off (122.599 s)
+core 1    30559847 executed, 19755491734 asleep (123.471 s), asleep
 stack     core 0: 160 bytes (lowest sp 0x4087e560)
-stack     core 1: 160 bytes (lowest sp 0x50003ed0)
+stack     core 1: 176 bytes (lowest sp 0x50003ec0)
 trap      core 0: 12 taken, nested 1 deep
 trap      core 1: 124999 taken, nested 1 deep
-sleep     core 0 powered down by PMU at 31213 (195.081 us), woken by the LP core's request at 8030562013 (50.191 s)
-sleep     core 0 powered down by PMU at 8222569326 (51.391 s), woken by the LP core's request at 17631522013 (110.197 s)
-sleep     core 0 powered down by PMU at 17823526239 (111.397 s)
+sleep     core 0 powered down by PMU at 30798 (192.487 us), woken by the LP core's request at 8030562900 (50.191 s)
+sleep     core 0 powered down by PMU at 8222571493 (51.391 s), woken by the LP core's request at 17631522900 (110.197 s)
+sleep     core 0 powered down by PMU at 17823529108 (111.397 s)
 i2c       SDA GPIO6, SCL GPIO7: 27 transactions, 0 not acknowledged; SCL at most 100.0 kHz (high 5.000 us, low 5.000 us at least)
 aht20     0x38: 13 measurements, 13 read out, 0 reads while busy
-SYSTIMER  unit 0 at 217647376, 12 alarms
+SYSTIMER  unit 0 at 217647089, 12 alarms
 USB_DEVICE tx "\x02\x00\x01\x00\x00\x00\x80\x15\x01\x00\x01\x00\x80\x15\x01\x00\x02\x00\x80\x15\x01\x00\x03\x00@\x16\x01\x00\x04\x00@\x16\x01\x00\x05\x00@\x16\x01\x00\x06\x00@\x16\x01\x00\x07\x00@\x16\x01\x00\x08\x00@\x16\x01\x00\t\x00@\x16\x01\x00\n\x00@\x16\x01\x00\x0b\x00@\x16" (74 bytes), rx 0 bytes
 GPIO      out 0x00000000, enable 0x00000000, in 0x00020000
 PMU       3 sleeps of the HP core, the LP core started 1 time, 2 requests from it
 LP_TIMER  target 0 fired 0 times, target 1 124999; at 17000000 counts
 LP_I2C0   master: 66 bytes written, 92 read, 0 not acknowledged
 expect    1 met
-log       0.000032 info  first boot: the LP core samples
-log       50.191026 info  sample 0: 21.500 C
-log       50.391038 info  sample 1: 21.500 C
-log       50.591042 info  sample 2: 21.500 C
-log       50.791046 info  sample 3: 22.250 C
-log       50.991051 info  sample 4: 22.250 C
-log       51.191054 info  sample 5: 22.250 C
-log       110.197014 info  sample 6: 22.250 C
-log       110.397018 info  sample 7: 22.250 C
-log       110.597023 info  sample 8: 22.250 C
-log       110.797027 info  sample 9: 22.250 C
-log       110.997030 info  sample 10: 22.250 C
-log       111.197034 info  sample 11: 22.250 C
+log       0.000031 info  first boot: the LP core samples
+log       50.191028 info  sample 0: 21.500 C
+log       50.391042 info  sample 1: 21.500 C
+log       50.591049 info  sample 2: 21.500 C
+log       50.791055 info  sample 3: 22.250 C
+log       50.991061 info  sample 4: 22.250 C
+log       51.191066 info  sample 5: 22.250 C
+log       110.197022 info  sample 6: 22.250 C
+log       110.397028 info  sample 7: 22.250 C
+log       110.597034 info  sample 8: 22.250 C
+log       110.797040 info  sample 9: 22.250 C
+log       110.997046 info  sample 10: 22.250 C
+log       111.197052 info  sample 11: 22.250 C
 --- exit 0

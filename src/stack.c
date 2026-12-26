@@ -264,7 +264,14 @@ static void decode_thumb(const struct stack_image *img, const struct stack_fn *f
 		t->kind = TI_SEQ;
 		if (unaligned(fn, a))
 			t->lo1 = t->cyc, t->hi1 = t->cyc + 1;
-		if ((in.op == CM_LDM_W && (in.list & 0x8000)) || (in.op == CM_LDR_W && in.rd == 15)) {
+		if (in.op == CM_LDM_W && (in.list & 0x8000)) {
+			if (in.rn == 13 && (in.flags & CMF_W) && !(in.flags & CMF_DB)) {
+				t->kind = TI_RET;
+			} else {
+				t->kind = TI_OPAQUE;
+				t->opaque = "a load of pc";
+			}
+		} else if (in.op == CM_LDR_W && in.rd == 15) {
 			t->kind = TI_OPAQUE;
 			t->opaque = "a load of pc";
 		}

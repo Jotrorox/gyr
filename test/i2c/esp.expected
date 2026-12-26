@@ -1,27 +1,29 @@
-flash 5735 of 4194304 bytes, ram 124 of 393200 bytes (+16 reserved), stack 272 bytes from 0x3fcde700
+flash 5223 of 4194304 bytes, ram 124 of 393200 bytes (+16 reserved), stack 272 bytes from 0x3fcde700
    size  addr        function
-   2704  0x420000b8  exec.full.run
-   1192  0x42000f2e  hal.i2c.irq.write_read.poll
-    334  0x420013ee  hal.i2c.irq.run.poll
-    162  0x42000c9a  exec.event.alarm
-    160  0x42000dc4  hal.i2c.irq.read.poll
-    160  0x42000e64  hal.i2c.irq.write.poll
+   2464  0x420000b8  exec.full.run
+    962  0x42000dee  hal.i2c.irq.write_read.poll
+    278  0x420011c8  hal.i2c.irq.run.poll
     152  0x42000020  __reset
-    126  0x42001600  __irq
-    120  0x42000b48  hal.devices.esp32c3.clock_init
-    102  0x42000bec  exec.event.schedule
-     72  0x4200157a  __trap
-     72  0x42000c52  hal.gpio.matrix
-     66  0x42000d72  hal.i2c.irq.ready
-     62  0x4200153c  hal.i2c.op
-     54  0x42000d3c  hal.devices.esp32c3.systimer_ticks
-     44  0x42000bc0  exec.event.due
-     42  0x42000f04  fmt.put_u16<Tx<115200>>
-     24  0x420013d6  hal.uart.write<115200>
-     16  0x42000db4  hal.timer.tick.alarm
-      4  0x420015ca  __trap_bounds
-      4  0x420015c6  __trap_overflow
-      4  0x420015c2  __trap_shift
+    144  0x42000ca8  hal.i2c.irq.read.poll
+    144  0x42000d38  hal.i2c.irq.write.poll
+    142  0x42000b92  exec.event.alarm
+    126  0x42001400  __irq
+    120  0x42000a58  hal.devices.esp32c3.clock_init
+     82  0x42000afc  exec.event.schedule
+     72  0x4200131c  __trap
+     68  0x42000b4e  hal.gpio.matrix
+     66  0x42000c56  hal.i2c.irq.ready
+     62  0x420012de  hal.i2c.op
+     56  0x42001386  __memcpy
+     54  0x42000c20  hal.devices.esp32c3.systimer_ticks
+     44  0x42000ad0  exec.event.due
+     38  0x42000dc8  fmt.put_u16<Tx<115200>>
+     30  0x42001368  __fill
+     24  0x420011b0  hal.uart.write<115200>
+     16  0x42000c98  hal.timer.tick.alarm
+      4  0x420013c2  __trap_bounds
+      4  0x420013be  __trap_overflow
+      4  0x42001364  __trap_shift
    size  addr        static
      92  0x3fc80014  @main.slots (ram .bss)
       4  0x3fc80074  @exec.tq_when (ram .bss)

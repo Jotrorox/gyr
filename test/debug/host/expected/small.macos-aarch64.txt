@@ -6,7 +6,7 @@ unit at 0x0: version 5, address size 8, 412 bytes
     name: "small.gyr"
     comp_dir: "."
     low_pc: 0x100000430
-    high_pc: +0x2d4
+    high_pc: +0x2c4
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -132,7 +132,7 @@ unit at 0x0: version 5, address size 8, 412 bytes
       decl_column: 4
       external: yes
       low_pc: 0x100000448
-      high_pc: +0x1f4
+      high_pc: +0x1e4
       frame_base: breg29 +0
 <16c>     variable
         name: "path"
@@ -145,7 +145,7 @@ unit at 0x0: version 5, address size 8, 412 bytes
 <188>   subprogram
       name: "__gyr_trap"
       external: yes
-      low_pc: 0x10000063c
+      low_pc: 0x10000062c
       high_pc: +0xc8
       frame_base: reg29
 lines:
@@ -158,44 +158,44 @@ lines:
   0x10000047c small.gyr:40:13
   0x100000494 small.gyr:41:16
   0x1000004ac small.gyr:21:9
-  0x1000004b8 small.gyr:21:22
-  0x1000004bc small.gyr:20:13
-  0x1000004c0 small.gyr:22:9
-  0x1000004cc small.gyr:22:22
-  0x1000004d0 small.gyr:22:32
-  0x1000004d4 small.gyr:22:28
-  0x1000004e8 small.gyr:20:13
-  0x1000004ec small.gyr:23:22
-  0x1000004f0 small.gyr:23:25
-  0x1000004f4 small.gyr:23:32
-  0x1000004f8 small.gyr:25:5
-  0x1000004fc small.gyr:29:18
-  0x100000500 small.gyr:30:5
-  0x100000510 small.gyr:31:12
-  0x100000518 small.gyr:32:13
-  0x100000520 small.gyr:30:5
-  0x10000052c small.gyr:42:8
-  0x100000540 small.gyr:42:49
-  0x10000055c small.gyr:42:8
-  0x100000560 stdio.gyr:11:21
-  0x100000564 stdio.gyr:12:5
-  0x100000568 stdio.gyr:12:32
-  0x10000056c stdio.gyr:13:11
-  0x100000574 stdio.gyr:14:15
-  0x100000578 stdio.gyr:14:31
-  0x100000584 stdio.gyr:14:15
-  0x1000005d4 stdio.gyr:15:13
-  0x1000005e0 stdio.gyr:15:16
-  0x1000005e4 stdio.gyr:15:24
-  0x1000005ec stdio.gyr:14:9
-  0x1000005f0 stdio.gyr:16:17
-  0x1000005f4 stdio.gyr:17:20
-  0x1000005fc stdio.gyr:18:25
-  0x100000604 stdio.gyr:18:29
-  0x100000608 small.gyr:38:11
-  0x10000061c small.gyr:22:28
-  0x100000624 small.gyr:32:13
-  0x10000062c small.gyr:42:8
-  0x100000634 stdio.gyr:15:24
-  0x10000063c end
+  0x1000004b4 small.gyr:21:22
+  0x1000004b8 small.gyr:20:13
+  0x1000004bc small.gyr:22:9
+  0x1000004c8 small.gyr:22:22
+  0x1000004cc small.gyr:22:32
+  0x1000004d0 small.gyr:22:28
+  0x1000004e4 small.gyr:20:13
+  0x1000004e8 small.gyr:23:22
+  0x1000004ec small.gyr:23:25
+  0x1000004f0 small.gyr:23:32
+  0x1000004f4 small.gyr:25:5
+  0x1000004f8 small.gyr:29:18
+  0x1000004fc small.gyr:30:5
+  0x10000050c small.gyr:31:12
+  0x100000514 small.gyr:32:13
+  0x10000051c small.gyr:30:5
+  0x100000528 small.gyr:42:8
+  0x10000053c small.gyr:42:49
+  0x100000550 small.gyr:42:8
+  0x100000554 stdio.gyr:11:21
+  0x100000558 stdio.gyr:12:5
+  0x10000055c stdio.gyr:12:32
+  0x100000560 stdio.gyr:13:11
+  0x100000568 stdio.gyr:14:15
+  0x10000056c stdio.gyr:14:31
+  0x100000578 stdio.gyr:14:15
+  0x1000005c8 stdio.gyr:15:13
+  0x1000005d0 stdio.gyr:15:16
+  0x1000005d4 stdio.gyr:15:24
+  0x1000005dc stdio.gyr:14:9
+  0x1000005e0 stdio.gyr:16:17
+  0x1000005e4 stdio.gyr:17:20
+  0x1000005ec stdio.gyr:18:25
+  0x1000005f4 stdio.gyr:18:29
+  0x1000005f8 small.gyr:38:11
+  0x10000060c small.gyr:22:28
+  0x100000614 small.gyr:32:13
+  0x10000061c small.gyr:42:8
+  0x100000624 stdio.gyr:15:24
+  0x10000062c end
 check: ok, 36 entries, 45 rows

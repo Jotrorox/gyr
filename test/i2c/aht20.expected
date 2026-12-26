@@ -1,50 +1,50 @@
-flash 15351 of 4194304 bytes, ram 248 of 532472 bytes (+8 reserved), stack 472 bytes from 0x20081ff8
+flash 14655 of 4194304 bytes, ram 248 of 532472 bytes (+8 reserved), stack 484 bytes from 0x20081ff8
    size  addr        function
-   4200  0x10001fe4  pressure<I2c>.poll
-   4084  0x10000878  check_dma.poll
-   1912  0x1000186c  climate<I2c>.poll
-   1784  0x10003138  hal.i2c.write_read.poll
-   1564  0x1000011c  exec.full.run
+   4084  0x10001ee0  pressure<I2c>.poll
+   4002  0x100007fe  check_dma.poll
+   1856  0x100017a0  climate<I2c>.poll
+   1480  0x10002fc0  hal.i2c.write_read.poll
+   1468  0x1000011c  exec.full.run
     216  0x10000000  (vectors)
-    152  0x10003880  hal.i2c.finish
-    144  0x10000738  hal.devices.rp2350.clock_init
-    144  0x100007e8  hal.i2c.read.poll
-    144  0x100039dc  hal.i2c.write.poll
-    136  0x1000306c  hal.i2c.reset
-     78  0x10003ac2  __ovf_smul64
-     68  0x100030f4  exec.event.schedule
-     60  0x10003990  exec.event.fire
-     58  0x10003b56  __ovf_umul64
-     52  0x10003830  drivers.aht20.crc8
-     48  0x10003b26  __div64
+    160  0x100035d8  hal.i2c.finish
+    144  0x100006d8  hal.devices.rp2350.clock_init
+    136  0x10002ef4  hal.i2c.reset
+    118  0x10000788  hal.i2c.read.poll
+    118  0x1000373c  hal.i2c.write.poll
+     78  0x1000380a  __ovf_smul64
+     68  0x10002f7c  exec.event.schedule
+     60  0x100036f0  exec.event.fire
+     58  0x10003888  __ovf_umul64
+     52  0x10003588  drivers.aht20.crc8
+     48  0x10003858  __div64
      48  0x100000ec  __reset
-     48  0x10003918  hal.dma.irq.finished
-     44  0x10003a6c  __trap
-     44  0x10003bbc  __umull
-     42  0x10003b90  __udiv64
-     32  0x100007c8  hal.devices.rp2350.system_reset
-     32  0x1000304c  hal.gpio.banks_on
-     30  0x10003aa4  __memcpy
-     28  0x10003864  exec.event.alarm
-     28  0x10003960  hal.i2c.irq.ready1
-     24  0x10003948  hal.i2c.irq.ready0
-     22  0x10003b10  __mul64
+     48  0x10003678  hal.dma.irq.finished
+     46  0x100037b2  __trap
+     44  0x10003904  __umull
+     42  0x100038c2  __udiv64
+     32  0x10000768  hal.devices.rp2350.system_reset
+     32  0x10002ed4  hal.gpio.banks_on
+     30  0x100037ec  __memcpy
+     28  0x100035bc  exec.event.alarm
+     28  0x100036c0  hal.i2c.irq.ready1
+     24  0x100036a8  hal.i2c.irq.ready0
+     22  0x100038ee  __mul64
      20  0x100000d8  __image_def
-     20  0x1000397c  hal.timer.tick.alarm
-     16  0x100039cc  hal.uart.write<115200>
-      4  0x10003a9c  __trap_bounds
-      4  0x10003aa0  __trap_overflow
-      4  0x10003a98  __trap_shift
-      2  0x10003bba  __bad_interrupt
+     20  0x100036dc  hal.timer.tick.alarm
+     16  0x1000372c  hal.uart.write<115200>
+      4  0x100037e4  __trap_bounds
+      4  0x100037e8  __trap_overflow
+      4  0x100037e0  __trap_shift
+      2  0x100038ec  __bad_interrupt
    size  addr        static
     188  0x20000030  @main.slots (ram .bss)
      16  0x20000020  @hal.dma.irq.DONE (ram .bss)
-      8  0x10003be8  (.data image) (flash)
+      8  0x10003930  (.data image) (flash)
       7  0x20000008  @DATA (ram .bss)
       6  0x20000000  @CMD (ram .data)
       4  0x200000f0  @exec.tq_when (ram .bss)
-      3  0x10003bf0  @drivers.aht20.CALIBRATE (flash)
-      3  0x10003bf4  @drivers.aht20.MEASURE (flash)
+      3  0x10003938  @drivers.aht20.CALIBRATE (flash)
+      3  0x1000393c  @drivers.aht20.MEASURE (flash)
       2  0x2000001c  @hal.i2c.irq.READY (ram .bss)
       1  0x20000010  @exec.event.CURRENT (ram .bss)
       1  0x20000018  @exec.event.FIRED (ram .bss)

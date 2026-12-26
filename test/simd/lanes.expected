@@ -1,10 +1,10 @@
-test      lanes.gyr (rp2350, 7 tests, 8680 bytes of flash)
-ok        clamps_and_sums  710499 cycles
-ok        lanes            712345 cycles
-ok        bytes            729440 cycles
-ok        signed           719475 cycles
-ok        wide             713599 cycles
-ok        floats           714910 cycles
-ok        gathers          709020 cycles
+test      lanes.gyr (rp2350, 7 tests, 6388 bytes of flash)
+ok        clamps_and_sums  710009 cycles
+ok        lanes            711604 cycles
+ok        bytes            722050 cycles
+ok        signed           714996 cycles
+ok        wide             711858 cycles
+ok        floats           713787 cycles
+ok        gathers          708972 cycles
 result    7 passed, 0 failed
 --- exit 0

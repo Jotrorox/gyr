@@ -51,11 +51,11 @@
 |       58:	1c6d      	adds	r5, r5, #1
 |       5a:	e7df      	b.n	0x1c
 | ; bb3
-|       5c:	2000      	movs	r0, #0
-|       5e:	43c0      	mvns	r0, r0
-|       60:	4042      	eors	r2, r0
-|       62:	601a      	str	r2, [r3, #0]
-|       64:	6818      	ldr	r0, [r3, #0]
+|       5c:	2100      	movs	r1, #0
+|       5e:	43c9      	mvns	r1, r1
+|       60:	4610      	mov	r0, r2
+|       62:	4048      	eors	r0, r1
+|       64:	6018      	str	r0, [r3, #0]
 |       66:	bc70      	pop	{r4, r5, r6}
 |       68:	46a0      	mov	r8, r4
 |       6a:	46a9      	mov	r9, r5
@@ -369,17 +369,17 @@ object shapes.o: elf32 little-endian arm (machine 40), flags 0x5000200, 1440 byt
       6 .shstrtab            strtab     -    size 0x3b align 1
   symbols:
       2 .text                    0x00000000 size 0     section local  .text
-     18 __ccall_host_log         0x00000091 size 28    func    local  .text
+     18 __ccall_host_log         0x00000093 size 26    func    local  .text
      19 __trap                   0x000000ad size 32    func    local  .text
      20 __trap_overflow          0x000000cd size 4     func    local  .text
      21 __ovf_umul32             0x000000d1 size 16    func    local  .text
      22 __memcpy                 0x000000e1 size 30    func    local  .text
      23 __trap_hook              0x00000101 size 8     func    local  .text
      24 __umull                  0x00000109 size 44    func    local  .text
-     25 gyr_area                 0x00000001 size 74    func    global .text
-     26 gyr_sum_list             0x0000004b size 28    func    global .text
-     27 gyr_fill                 0x00000067 size 28    func    global .text
-     28 gyr_grow                 0x00000083 size 14    func    global .text
+     25 gyr_area                 0x00000001 size 76    func    global .text
+     26 gyr_sum_list             0x0000004d size 28    func    global .text
+     27 gyr_fill                 0x00000069 size 28    func    global .text
+     28 gyr_grow                 0x00000085 size 14    func    global .text
      29 gyr_trap                 0x000000ff size 2     func    weak   .text
      30 host_log                 0x00000000 size 0     notype  global undefined
   relocations of .text:

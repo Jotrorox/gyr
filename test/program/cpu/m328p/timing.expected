@@ -2,8 +2,8 @@ cycles on the atmega328p at 16000000 Hz, from a function's first instruction to 
      best   worst  function
         -       -  __init               does not return
         -       -  main                 does not return
-      169       -  hal.engines.cpu.push_block<0, 0, 0>[flash] unbounded: calls hal.engines.cpu.kick<0>[flash], which is unbounded
-       34       -  hal.engines.cpu.kick<0>[flash] unbounded: the loop at 0x01d0 (bb1) has no constant trip count
+      145       -  hal.engines.cpu.push_block<0, 0, 0>[flash] unbounded: calls hal.engines.cpu.kick<0>[flash], which is unbounded
+       26       -  hal.engines.cpu.kick<0>[flash] unbounded: the loop at 0x01b6 (bb1) has no constant trip count
         -       -  __trap               does not return
         -       -  __trap_overflow      does not return
         -       -  __trap_bounds        does not return

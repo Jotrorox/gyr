@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      180000000 cycles (1.200 s), 776639 executed, 170287086 asleep (1.135 s)
+time      180000000 cycles (1.200 s), 766091 executed, 170297634 asleep (1.135 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x100000d8, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 376 bytes (lowest MSP 0x20081e80)
@@ -12,6 +12,6 @@ I2C0      10 bytes written, 39 read, 8 stops, 0 aborts
 timer     TIMER0: 1135708 us counted, 6 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 expect    2 met
-log       0.091014 info  BMP280 25.082 C 100653 Pa
-log       1.104632 info  BMP280 25.082 C 100653 Pa
+log       0.090982 info  BMP280 25.082 C 100653 Pa
+log       1.104582 info  BMP280 25.082 C 100653 Pa
 --- exit 0

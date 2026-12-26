@@ -52,8 +52,7 @@ bb4:
   %37: &mut ram usize = global @ds.top0
   %3: &mut ram u32 = global @N
   %4: u32 = load.ram %3
-  %42: usize = add %19, 4
-  store.ram %37, %42
+  store.ram %37, %20
   %43: &mut ram [u8; 268484608] = global @ds.region
   %44: &mut ram u8 = elem %43, %19
   %45: &mut ram [u32; ..268435456] = cast %44
@@ -105,8 +104,7 @@ bb11:
   %6: u32 = add %2, %5
   %7: &mut ram u32 = global @N
   %8: u32 = load.ram %7
-  %76: usize = add %19, 4
-  store.ram %71, %76
+  store.ram %71, %20
   %77: &mut ram [u8; 268484608] = global @ds.region
   %78: &mut ram u8 = elem %77, %19
   %79: &mut ram [u32; ..268435456] = cast %78

@@ -201,6 +201,8 @@ static struct thumb_mi *t2_op(struct cg *g, int op, int rd, int rn, int rm, int 
 	i.op = (uint8_t)op;
 	i.rd = (uint8_t)rd, i.rn = (uint8_t)rn, i.rm = (uint8_t)rm, i.ra = (uint8_t)ra;
 	g->written |= TBIT(rd);
+	if (op == CM_UMULL || op == CM_SMULL || op == CM_UMLAL || op == CM_SMLAL)
+		g->written |= TBIT(ra);
 	return thumb_t2(g->T, &i);
 }
 
@@ -3002,6 +3004,71 @@ static void gen_atomic(struct cg *g, const struct ir_insn *in)
 	g->taken = mark;
 }
 
+/* A register (r0..r11) holding word w of v for Thumb-2 ops: its own if
+ * V_REG/V_HIGH, else a scratch/borrowed low register. Unborrow via t2_unget. */
+static int t2_get(struct cg *g, const struct val *v, int w, uint32_t avoid)
+{
+	if (v->kind == V_REG || v->kind == V_HIGH)
+		return v->r[w] | 0x200;
+	int r = pick_or_borrow(g, avoid);
+	get_into(g, v, w, r & 0xFF, 0);
+	return r;
+}
+
+static void t2_unget(struct cg *g, int r)
+{
+	if (!(r & 0x200))
+		unborrow(g, r);
+}
+
+/* Inline 64-bit wrapping multiply on ARMv8-M Main: umull + up to two mla. */
+static void mul64_v8m(struct cg *g, const struct val *d, const struct val *a, const struct val *b)
+{
+	int need_b1 = b->kind != V_IMM || (uint32_t)(b->imm >> 32) != 0;
+	int need_a1 = a->kind != V_IMM || (uint32_t)(a->imm >> 32) != 0;
+	uint32_t dmask = (d->kind == V_REG || d->kind == V_HIGH) ? (TBIT(d->r[0]) | TBIT(d->r[1])) : 0;
+	int a0 = t2_get(g, a, 0, dmask);
+	int ra0 = a0 & 0xFF;
+	int b0 = t2_get(g, b, 0, dmask | TBIT(ra0));
+	int rb0 = b0 & 0xFF;
+	uint32_t keep = 0;
+	if (need_b1) {
+		keep |= TBIT(ra0);
+		if (b->kind == V_REG || b->kind == V_HIGH)
+			keep |= TBIT(b->r[1]);
+	}
+	if (need_a1) {
+		keep |= TBIT(rb0);
+		if (a->kind == V_REG || a->kind == V_HIGH)
+			keep |= TBIT(a->r[1]);
+	}
+	int lo = (d->kind == V_REG || d->kind == V_HIGH) && !(keep & TBIT(d->r[0]))
+		? (d->r[0] | 0x200)
+		: pick_or_borrow(g, dmask | keep | TBIT(ra0) | TBIT(rb0));
+	int rlo = lo & 0xFF;
+	int hi = (d->kind == V_REG || d->kind == V_HIGH) && d->r[1] != rlo && !(keep & TBIT(d->r[1]))
+		? (d->r[1] | 0x200)
+		: pick_or_borrow(g, dmask | keep | TBIT(ra0) | TBIT(rb0) | TBIT(rlo));
+	int rhi = hi & 0xFF;
+	t2_op(g, CM_UMULL, rlo, ra0, rb0, rhi);
+	if (need_b1) {
+		int b1 = t2_get(g, b, 1, keep | TBIT(rlo) | TBIT(rhi));
+		t2_op(g, CM_MLA, rhi, ra0, b1 & 0xFF, rhi);
+		t2_unget(g, b1);
+	}
+	if (need_a1) {
+		int a1 = t2_get(g, a, 1, keep | TBIT(rlo) | TBIT(rhi));
+		t2_op(g, CM_MLA, rhi, a1 & 0xFF, rb0, rhi);
+		t2_unget(g, a1);
+	}
+	put(g, d, 0, rlo);
+	put(g, d, 1, rhi);
+	t2_unget(g, hi);
+	t2_unget(g, lo);
+	t2_unget(g, b0);
+	t2_unget(g, a0);
+}
+
 static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 {
 	struct thumb *T = g->T;
@@ -3193,6 +3260,13 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 			g->taken = mark;
 			return;
 		}
+		if (T->v8m) {
+			struct val sv = val_imm((uint64_t)s, 2);
+			uint32_t mark = g->taken;
+			mul64_v8m(g, &d, &d, &sv);
+			g->taken = mark;
+			return;
+		}
 		struct val ops[2] = {d, val_imm((uint64_t)s, 2)};
 		uint32_t w[2] = {2, 2};
 		call_helper(g, TH_MUL64, ops, w, 2);
@@ -3326,6 +3400,11 @@ static void gen_muldiv(struct cg *g, const struct ir_insn *in)
 			g->taken = mark;
 			return;
 		}
+		if (g->T->v8m) {
+			mul64_v8m(g, &d, &a, &b);
+			g->taken = mark;
+			return;
+		}
 		struct val ops[2] = {a, b};
 		uint32_t w[2] = {2, 2};
 		call_helper(g, TH_MUL64, ops, w, 2);
@@ -3452,6 +3531,84 @@ static int bit_test(struct cg *g, uint32_t b, uint32_t i)
 	return (int)(j + 1 - i);
 }
 
+/* Thumb-2 UBFX/SBFX bitfield extraction:
+ *   1. (x >> lsb) & ((1 << w) - 1)  ->  ubfx rd, x, #lsb, #w
+ *   2. (x << shl_k) >> shr_k        ->  sbfx/ubfx rd, x, #(shr_k-shl_k), #(32-shr_k)
+ * Returns 1 when it consumed instruction i and i+1, else 0. */
+static int fold_bfx(struct cg *g, uint32_t b, uint32_t i)
+{
+	if (!g->T->v8m)
+		return 0;
+	const struct ir_block *bl = &g->f->blocks[b];
+	const struct ir_insn *in = &bl->ins[i];
+	if (i + 1 >= bl->n || in->dst == IR_NONE || g->uses[in->dst] != 1)
+		return 0;
+	if (in->a[1].kind != IRO_IMM)
+		return 0;
+	const struct ir_insn *nx = &bl->ins[i + 1];
+	struct type *dt = rty(g, in->dst);
+	if (!dt || ssize(dt) > 4 || dt->kind == TY_FLOAT)
+		return 0;
+	if (nx->dst == IR_NONE)
+		return 0;
+	struct type *nt = rty(g, nx->dst);
+	if (!nt || ssize(nt) > 4 || nt->kind == TY_FLOAT)
+		return 0;
+	int op = 0;
+	uint32_t lsb = 0, w = 0;
+	if (in->op == IR_SHR && nx->op == IR_AND) {
+		uint32_t sh = (uint32_t)in->a[1].imm;
+		const struct ir_opnd *mo = NULL;
+		if (nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst && nx->a[1].kind == IRO_IMM)
+			mo = &nx->a[1];
+		else if (nx->a[1].kind == IRO_REG && nx->a[1].reg == in->dst && nx->a[0].kind == IRO_IMM)
+			mo = &nx->a[0];
+		if (!mo)
+			return 0;
+		uint64_t mask = (uint64_t)mo->imm & 0xffffffffull;
+		if (!mask || (mask & (mask + 1)))
+			return 0;
+		w = (uint32_t)__builtin_popcountll(mask);
+		if (sh >= 32 || w == 0 || sh + w > 32)
+			return 0;
+		/* If nt is signed and narrower than 32 bits, a mask reaching its
+		 * sign bit would need sign-extension; skip narrow signed targets. */
+		if (ssize(nt) < 4 && thumb_is_signed(nt) && w >= 8 * ssize(nt))
+			return 0;
+		op = CM_UBFX;
+		lsb = sh;
+	} else if (in->op == IR_SHL && nx->op == IR_SHR &&
+		   nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst && nx->a[1].kind == IRO_IMM) {
+		if (ssize(dt) != 4 || ssize(nt) != 4)
+			return 0;
+		uint32_t shl_k = (uint32_t)in->a[1].imm, shr_k = (uint32_t)nx->a[1].imm;
+		if (shl_k >= 32 || shr_k >= 32 || shr_k < shl_k)
+			return 0;
+		lsb = shr_k - shl_k;
+		w = 32 - shr_k;
+		op = thumb_is_signed(nt) ? CM_SBFX : CM_UBFX;
+	} else {
+		return 0;
+	}
+	struct val d = dst_val(g, nx);
+	if (d.kind == V_NONE)
+		return 1;
+	struct val a = val_of(g, &in->a[0], dt);
+	int ra = (a.kind == V_REG || a.kind == V_HIGH) ? a.r[0] : get(g, &a, 0, 0);
+	int rd = (d.kind == V_REG || d.kind == V_HIGH) ? d.r[0] : dreg(g, &d, 0, ra);
+	struct cm_insn ci;
+	memset(&ci, 0, sizeof ci);
+	ci.op = (uint8_t)op;
+	ci.rd = (uint8_t)rd;
+	ci.rn = (uint8_t)ra;
+	ci.shn = (uint8_t)lsb;
+	ci.width = (uint8_t)w;
+	g->written |= TBIT(rd);
+	thumb_t2(g->T, &ci);
+	put(g, &d, 0, rd);
+	return 1;
+}
+
 void thumb_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 {
 	struct thumb *T = g->T;
@@ -3472,6 +3629,8 @@ void thumb_gen_insn(struct cg *g, uint32_t b, uint32_t i)
 	uint32_t pending = g->pa_reg;
 	g->check_fused = 0;
 	if ((in->op == IR_SHR || in->op == IR_AND) && (g->skip_next = bit_test(g, b, i)) != 0)
+		return;
+	if ((in->op == IR_SHR || in->op == IR_SHL) && (g->skip_next = fold_bfx(g, b, i)) != 0)
 		return;
 	switch (in->op) {
 	case IR_COPY: {

@@ -1,2 +1,2 @@
-flash 22662
+flash 21814
 net      ram 21731 bytes: 3235 + 16 connections x 1156; task net.run<Loopback<4096>> 4168 bytes, its device's included

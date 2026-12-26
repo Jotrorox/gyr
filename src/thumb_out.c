@@ -76,7 +76,7 @@ static int barrier(const struct thumb_mi *m)
 {
 	if (m->kind == TK_B && m->cond == C_AL)
 		return 1;
-	if (m->kind == TK_OP && m->op == CM_POP && (m->list & 0x8000))
+	if (m->kind == TK_OP && (m->op == CM_POP || m->op == CM_LDM_W) && (m->list & 0x8000))
 		return 1;
 	if (m->kind == TK_OP && m->op == CM_BX)
 		return 1;
@@ -443,6 +443,19 @@ static int encode_t2(const struct cm_insn *i, uint16_t *hw)
 		unsigned p = (i->flags & CMF_P) != 0, up = (i->flags & CMF_U) != 0, w = (i->flags & CMF_W) != 0;
 		hw[0] = (uint16_t)(0xE840 | p << 8 | up << 7 | w << 5 | (i->op == CM_LDRD ? 0x10 : 0) | rn);
 		hw[1] = (uint16_t)(rd << 12 | ra << 8 | u / 4);
+		return 2;
+	}
+	case CM_LDM_W: case CM_STM_W: {
+		unsigned db = (i->flags & CMF_DB) != 0, w = (i->flags & CMF_W) != 0;
+		unsigned l = i->op == CM_LDM_W;
+		uint16_t list = i->list;
+		int n = __builtin_popcount(list);
+		if (rn == 15 || n < 2 || (list & 0x2000) || (w && (list & (1u << rn))))
+			return 0;
+		if (l ? (list & 0xC000) == 0xC000 : (list & 0x8000) != 0)
+			return 0;
+		hw[0] = (uint16_t)(0xE800 | (db ? 2u : 1u) << 7 | w << 5 | l << 4 | rn);
+		hw[1] = list;
 		return 2;
 	}
 	/* the FPU: S registers d, n, m as Vd:D, Vn:N, Vm:M */
@@ -1135,7 +1148,8 @@ int thumb_link(struct thumb *T)
 		if (fn->kind == THF_HELPER || fn->kind == THF_RUNTIME) {
 			fn->pushed = 0;
 			for (uint32_t k = 0; k < fn->nmi; k++)
-				if (fn->mi[k].kind == TK_OP && fn->mi[k].op == CM_PUSH)
+				if (fn->mi[k].kind == TK_OP &&
+				    (fn->mi[k].op == CM_PUSH || (fn->mi[k].op == CM_STM_W && fn->mi[k].rn == RSP)))
 					fn->pushed += 4u * (uint32_t)__builtin_popcount(fn->mi[k].list);
 		}
 		uint32_t nc = 0, nb = 0, nl = 0;

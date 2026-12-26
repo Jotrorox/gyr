@@ -1,15 +1,15 @@
 stop      until (asleep, wfi)
-time      175000000 cycles (1.400 s), 568757 executed, 174294157 asleep (1.394 s)
+time      175000000 cycles (1.400 s), 493914 executed, 174368577 asleep (1.394 s)
 core 1    held
-stack     core 0: 248 bytes (lowest MSP 0x20041f00)
+stack     core 0: 220 bytes (lowest MSP 0x20041f1c)
 exception core 0: 227 taken, 0 tail-chained, nested 1 deep
 i2c       SDA GPIO4, SCL GPIO5: 217 transactions, 0 not acknowledged; SCL at most 100.0 kHz (high 4.000 us, low 6.000 us at least)
 aht20     0x38: 2 measurements, 2 read out, 212 reads while busy
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 UART0     tx "\x02\x00\x80\x17\x00-\x02\x00\xc0\xf5\x00P" (12 bytes), rx 0 bytes
 I2C0      6 bytes written, 1499 read, 217 stops, 0 aborts
-timer     1398839 us counted, 10 alarms fired
+timer     1398835 us counted, 10 alarms fired
 expect    2 met
-log       0.183025 info  AHT20 23.500 C 45.000 %RH
-log       1.264529 info  AHT20 -10.250 C 80.000 %RH
+log       0.182964 info  AHT20 23.500 C 45.000 %RH
+log       1.264413 info  AHT20 -10.250 C 80.000 %RH
 --- exit 0

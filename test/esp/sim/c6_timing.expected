@@ -5,10 +5,10 @@ code in SRAM (#[ram]) takes these cycles; from XIP flash each 32-byte line it re
      best   worst  function
       103       -  __reset              unbounded: goes on in exec.full.run, which is unbounded
         0       -  exec.full.run        unbounded: its control flow has a cycle that is not a loop
-       33     705  hal.devices.esp32c6.clock_init bounded (XIP miss cost 672: 4 lines)
+       33     873  hal.devices.esp32c6.clock_init bounded (XIP miss cost 840: 5 lines)
        47       -  exec.event.due       unbounded: calls hal.devices.esp32c6.systimer_ticks, which is unbounded
       135       -  exec.event.alarm     unbounded: calls hal.devices.esp32c6.systimer_ticks, which is unbounded
-       24       -  hal.devices.esp32c6.systimer_ticks unbounded: the loop at 0x420003b0 (bb1) has no constant trip count
+       24       -  hal.devices.esp32c6.systimer_ticks unbounded: the loop at 0x4200036c (bb1) has no constant trip count
         8     344  hal.timer.tick.alarm bounded (XIP miss cost 336: 2 lines)
         -       -  __trap               does not return
         -       -  __trap_shift         does not return

@@ -10,6 +10,7 @@
 #include "guard.h"
 #include "cabi.h"
 #include "opt.h"
+#include "opt_speed.h"
 #include "stack.h"
 
 #include <assert.h>
@@ -351,11 +352,10 @@ int rv_calllike(struct thumb *T, const struct ir_func *f, const struct ir_insn *
 	case IR_CALL:
 		return 1;
 	case IR_MUL: {
-		uint32_t n = opsize(f, in);
 		if ((in->a[1].kind == IRO_IMM && is_pow2(in->a[1].imm)) ||
 		    (in->a[0].kind == IRO_IMM && is_pow2(in->a[0].imm)))
 			return 0;
-		return n > 4 || !R->m;
+		return !R->m;
 	}
 	case IR_DIV: case IR_REM: {
 		struct type *t = in->dst != IR_NONE ? f->regs[in->dst].ty : NULL;
@@ -393,7 +393,7 @@ int rv_calllike(struct thumb *T, const struct ir_func *f, const struct ir_insn *
 			return 1;
 		if (in->aux == IRI_UNIT) {
 			int64_t s = ir_unit_scale(in->name);
-			return !is_pow2(s) && (opsize(f, in) > 4 || !R->m);
+			return !is_pow2(s) && !R->m;
 		}
 		return 0;
 	default:
@@ -1261,9 +1261,11 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 	R.masked = rv->isa.masked;
 	R.timing = !strcmp(rv->timing, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
 	img->opt = opt >= 0 ? opt : 0;
-	R.size_opt = opt == 0;
-	R.compress = (uint8_t)(R.c && img->opt == 0);
+	R.size_opt = img->opt == 0;
+	R.compress = (uint8_t)(R.c && img->opt != 2);
 	img->rv_compressed = R.compress;
+	if (img->opt != 2)
+		opt_size_run(ir);
 	/* the registers values live in (docs/rv32.md §5): a0-a7 and t3-t6
 	 * caller-saved, s0-s11 callee-saved; on RV32E a0-a5, s0, s1 */
 	R.saved = XBIT(X_S0) | XBIT(X_S1);

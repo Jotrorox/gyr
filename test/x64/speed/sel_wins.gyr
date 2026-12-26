@@ -1,0 +1,38 @@
+// gyr: build --asm
+// x86-64 selection wins: 3-operand lea, xor r32,r32, test reg,reg, .rodata
+// float constants and negation, push/pop callee-saved regs, and bounds/widen
+// pruning.
+use hal.host.{exit}
+
+static var ACC: u64 = 0
+static var FACC: f64 = 1.5
+
+#[noinline]
+fn add_scaled(a: u64, b: u64) -> u64 {
+    let s = a +% b
+    let t = s +% (b << 2)
+    return t
+}
+
+#[noinline]
+fn float_ops(x: f64) -> f64 {
+    let y = -x
+    return y + 3.25
+}
+
+#[noinline]
+fn zero_and_test(x: u32) -> u32 {
+    if x == 0 {
+        return 0
+    }
+    return x +% 1
+}
+
+fn main() {
+    let a = add_scaled(10, 20)
+    let f = float_ops(FACC)
+    FACC = f
+    let z = zero_and_test(a as u32)
+    ACC = a +% z as u64 +% (f as u64)
+    exit((ACC & 0x7F) as i32)
+}

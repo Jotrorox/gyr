@@ -314,7 +314,8 @@ void opt_mark_nolenw(struct ir_program *ir)
 					continue;
 				if ((in->op == IR_SET_LEN || in->op == IR_MEMCPY || in->op == IR_FILL) && in->n &&
 				    in->a[0].kind == IRO_REG && in->a[0].reg < R.nr &&
-				    (R.kind[in->a[0].reg] == AR_SLOT || R.kind[in->a[0].reg] == AR_FRESH))
+				    (R.kind[in->a[0].reg] == AR_SLOT || R.kind[in->a[0].reg] == AR_FRESH ||
+				     writes_no_length(&R, in)))
 					continue;
 				ok = 0;
 			}

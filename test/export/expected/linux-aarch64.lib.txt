@@ -1,5 +1,5 @@
 crc.o: an ELF64 ET_REL object for the linux-aarch64 (AAPCS64)
-  text 472 rodata 354 data 4 bss 4, 18 relocations
+  text 460 rodata 354 data 4 bss 4, 16 relocations
 crc.h: 6 exports
   gyr_crc32          fn(&[u8]) -> u32             stack 0 bytes
   gyr_crc32_calls    fn() -> u32                  stack 48 bytes

@@ -1,8 +1,8 @@
 stop      until (asleep, wfi)
-time      217500000 cycles (1.450 s), 792407 executed, 207767856 asleep (1.385 s)
+time      217500000 cycles (1.450 s), 787828 executed, 207772435 asleep (1.385 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x100000d8, entered through the vector table at 0x10000000
 core 1    held
-stack     core 0: 396 bytes (lowest MSP 0x20081e6c)
+stack     core 0: 384 bytes (lowest MSP 0x20081e78)
 exception core 0: 29 taken, 0 tail-chained, nested 1 deep
 i2c       SDA GPIO4, SCL GPIO5: 13 transactions, 4 not acknowledged; SCL at most 100.0 kHz (high 4.000 us, low 6.000 us at least)
 aht20     0x38: 3 measurements, 3 read out, 0 reads while busy
@@ -14,10 +14,10 @@ timer     TIMER1: 0 us counted, 0 alarms fired
 DMA       ch2 7 transfers
 expect    2 met
 log       0.064335 info  I2C0 GP4/GP5 AHT20 + BMP280
-log       0.214604 info  AHT20 0x38 status 0x18
+log       0.214599 info  AHT20 0x38 status 0x18
 log       0.305848 info  AHT20 DMA TX/RX CRC OK
-log       0.397274 info  AHT20 #1 23.500 C 45.000 %RH
-log       0.397968 warn  No BMP280 reading
-log       1.388926 info  AHT20 #2 -10.250 C 80.000 %RH
-log       1.389621 warn  No BMP280 reading
+log       0.397275 info  AHT20 #1 23.500 C 45.000 %RH
+log       0.397969 warn  No BMP280 reading
+log       1.388924 info  AHT20 #2 -10.250 C 80.000 %RH
+log       1.389618 warn  No BMP280 reading
 --- exit 0

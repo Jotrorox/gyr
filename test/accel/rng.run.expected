@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      10225200 cycles (68.168 ms), 786550 executed, 502539 asleep (3.350 ms)
+time      10225200 cycles (68.168 ms), 786596 executed, 502439 asleep (3.349 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000010, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 0 bytes

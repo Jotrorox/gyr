@@ -1,0 +1,36 @@
+// gyr: build --sim --asm --target rp2350
+// ARMv8-M Main wins: push.w/pop.w for r8..r11, inline 64-bit umull/mla,
+// and ubfx/sbfx bitfield extracts. v8m_wins.run.sim checks the results.
+static var x64: u64 = 0x0000_0001_2345_6789
+static var y64: u64 = 0x0000_0002_0000_0003
+static var bits_in: u32 = 0xABCD_1234
+static var sbits_in: i32 = 0x1234_F000
+static var out64: u64 = 0
+static var out32: [u32; 2] = [0; 2]
+
+#[noinline]
+fn mul64(a: u64, b: u64) -> u64 {
+    return a *% b
+}
+
+#[noinline]
+fn bfx(u: u32, s: i32) -> u32 {
+    let a = (u >> 8) & 0xFFF
+    let b = ((s << 16) >> 20) as u32
+    return a +% b
+}
+
+#[noinline]
+fn wide_live(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let t0 = bfx(a, b as i32)
+    let t1 = bfx(c, d as i32)
+    let t2 = bfx(a +% b, (c +% d) as i32)
+    let t3 = bfx(a ^ c, (b ^ d) as i32)
+    return t0 +% t1 +% t2 +% t3 +% a +% b +% c +% d
+}
+
+fn main() {
+    out64 = mul64(x64, y64)
+    out32[0] = bfx(bits_in, sbits_in)
+    out32[1] = wide_live(1, 2, 3, 4)
+}

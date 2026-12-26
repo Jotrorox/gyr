@@ -1,12 +1,11 @@
 stop      break at 0x1000001c
-time      142392 cycles (1.139 ms), 8815 executed, 0 asleep (0.000 us)
-stack     core 0: 48 bytes (lowest sp 0x20041fc0)
+time      142313 cycles (1.138 ms), 9178 executed, 0 asleep (0.000 us)
+stack     core 0: 64 bytes (lowest sp 0x20041fb0)
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
-timer     8 us counted, 0 alarms fired
+timer     10 us counted, 0 alarms fired
 expect    1 met
 --- stderr
-gyr: error: at 0x10000026 (cycle 7910): store to 0x20041fc0 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
-gyr: error: at 0x1000002c (cycle 7960): store to 0x20041fc4 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
-gyr: error: at 0x10000096 (cycle 8709): store to 0x20041fc0 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
-3 errors generated.
+gyr: error: at 0x10000030 (cycle 7914): store to 0x20041fc0 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
+gyr: error: at 0x10000034 (cycle 7964): store to 0x20041fc4 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
+2 errors generated.
 --- exit 1

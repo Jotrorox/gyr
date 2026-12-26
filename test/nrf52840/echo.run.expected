@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      1920000 cycles (30.000 ms), 26362 executed, 1893638 asleep (29.588 ms)
+time      1920000 cycles (30.000 ms), 26298 executed, 1893702 asleep (29.589 ms)
 stack     core 0: 48 bytes (lowest MSP 0x2003ffd0)
 exception core 0: 8 taken, 0 tail-chained, nested 1 deep
 uart P1_11 "Gyr\nring" (8 bytes at 115200 baud)

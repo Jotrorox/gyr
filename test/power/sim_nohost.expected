@@ -1,10 +1,10 @@
 stop      until (asleep, powered down)
-time      560000000 cycles (3.500 s), 5709613 executed, 0 asleep (0.000 us), 554283942 off (3.464 s)
+time      560000000 cycles (3.500 s), 5589354 executed, 0 asleep (0.000 us), 554405713 off (3.465 s)
 stack     core 0: 48 bytes (lowest sp 0x3fcde6d0)
-sleep     core 0 powered down by RTC_CNTL at 1108430 (6.927 ms), woken by the RTC timer at 161100800 (1.006 s)
-sleep     core 0 powered down by RTC_CNTL at 162637124 (1.016 s), woken by the RTC timer at 322635734 (2.016 s)
-sleep     core 0 powered down by RTC_CNTL at 324171386 (2.026 s), woken by the RTC timer at 484170667 (3.026 s)
-sleep     core 0 powered down by RTC_CNTL at 485706319 (3.035 s)
+sleep     core 0 powered down by RTC_CNTL at 1106473 (6.915 ms), woken by the RTC timer at 161100800 (1.006 s)
+sleep     core 0 powered down by RTC_CNTL at 162597186 (1.016 s), woken by the RTC timer at 322596267 (2.016 s)
+sleep     core 0 powered down by RTC_CNTL at 324091981 (2.025 s), woken by the RTC timer at 484090667 (3.025 s)
+sleep     core 0 powered down by RTC_CNTL at 485586381 (3.034 s)
 GPIO      out 0x00000000, enable 0x00000000, in 0x003fffff
 RTC_CNTL  4 deep sleeps, the RTC timer at 525000 counts
 TIMG0     4 slow-clock calibrations, the last 273066 crystal cycles

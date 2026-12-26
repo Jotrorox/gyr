@@ -1,8 +1,8 @@
 stop      until (asleep, wfi)
-time      18000000 cycles (120.000 ms), 741536 executed, 8308916 asleep (55.392 ms)
+time      18000000 cycles (120.000 ms), 738932 executed, 8310914 asleep (55.406 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000060 of a RISC-V image, entered at 0x10000000
 core 1    held
-stack     core 0: 288 bytes (lowest sp 0x20081ee0)
+stack     core 0: 304 bytes (lowest sp 0x20081ed0)
 trap      core 0: 6 taken, nested 1 deep
 uart GPIO0 "TNBR" (4 bytes at 115200 baud)
 i2c       SDA GPIO4, SCL GPIO5: 2 transactions, 0 not acknowledged; SCL at most 100.0 kHz (high 4.000 us, low 6.000 us at least)
@@ -10,7 +10,7 @@ aht20     0x38: 0 measurements, 0 read out, 0 reads while busy
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 UART0     tx "TNBR" (4 bytes), rx 0 bytes
 I2C0      1 bytes written, 1 read, 2 stops, 1 aborts
-timer     TIMER0: 55612 us counted, 2 alarms fired
+timer     TIMER0: 55608 us counted, 2 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 DMA       ch3 1 transfer
 expect    2 met

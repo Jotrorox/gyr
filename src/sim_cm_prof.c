@@ -217,7 +217,7 @@ static void prof_step(struct cms *s, struct cm_core *c, int call, int ret, uint3
 void cms_prof_insn(struct cms *s, struct cm_core *c, const struct cm_insn *i, uint32_t next, int extra)
 {
 	int call = i->op == CM_BL ? 2 : i->op == CM_BLX;
-	int ret = i->op == CM_BX || (i->op == CM_POP && (i->list & 0x8000)) ||
+	int ret = i->op == CM_BX || ((i->op == CM_POP || i->op == CM_LDM_W) && (i->list & 0x8000)) ||
 		  ((i->op == CM_MOV_HI || i->op == CM_ADD_HI) && i->rd == 15);
 	prof_step(s, c, call, ret, next, extra);
 }

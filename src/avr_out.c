@@ -89,6 +89,18 @@ static void cpse_over_one(struct avr_fn *fn)
 	}
 }
 
+static void relax_offsets(struct avr_fn *fn)
+{
+	uint32_t addr = 0;
+	for (uint32_t i = 0; i < fn->nmi; i++) {
+		struct avr_mi *m = &fn->mi[i];
+		m->addr = addr;
+		m->words = (uint8_t)mi_words(m);
+		addr += 2 * m->words;
+	}
+	fn->size = addr;
+}
+
 static void relax(struct avr *A, struct avr_fn *fn)
 {
 	skip_over_one(fn);
@@ -105,14 +117,7 @@ static void relax(struct avr *A, struct avr_fn *fn)
 	}
 	for (int changed = 1; changed;) {
 		changed = 0;
-		uint32_t addr = 0;
-		for (uint32_t i = 0; i < fn->nmi; i++) {
-			struct avr_mi *m = &fn->mi[i];
-			m->addr = addr;
-			m->words = (uint8_t)mi_words(m);
-			addr += 2 * m->words;
-		}
-		fn->size = addr;
+		relax_offsets(fn);
 		for (uint32_t i = 0; i < fn->nmi; i++) {
 			struct avr_mi *m = &fn->mi[i];
 			if (m->kind != MI_BR || m->words != 1)
@@ -157,6 +162,8 @@ static int enc_op(const struct avr_mi *m, int rel, uint16_t *w)
 	case AVR_CPC: w[0] = rr(0x0400, d, r); break;
 	case AVR_CPSE: w[0] = rr(0x1000, d, r); break;
 	case AVR_MOVW: w[0] = (uint16_t)(0x0100 | ((d / 2) << 4) | (r / 2)); break;
+	case AVR_MUL: w[0] = rr(0x9C00, d, r); break;
+	case AVR_MULS: w[0] = (uint16_t)(0x0200 | ((d - 16) << 4) | (r - 16)); break;
 	case AVR_CPI: w[0] = ri(0x3000, d, k); break;
 	case AVR_SBCI: w[0] = ri(0x4000, d, k); break;
 	case AVR_SUBI: w[0] = ri(0x5000, d, k); break;
@@ -232,10 +239,13 @@ static void check_word(const struct avr_fn *fn, const struct avr_mi *m, uint32_t
 {
 	struct avr_insn d;
 	int len = avr_decode(w[0], n > 1 ? w[1] : 0, &d);
-	int ok = len == n && d.op == m->op && (avr_avr25(d.op) || d.op == AVR_JMP || d.op == AVR_CALL);
+	int ok = len == n && d.op == m->op &&
+		 (avr_avr25(d.op) || d.op == AVR_JMP || d.op == AVR_CALL ||
+		  d.op == AVR_MUL || d.op == AVR_MULS);
 	switch (m->op) {
 	case AVR_ADD: case AVR_ADC: case AVR_SUB: case AVR_SBC: case AVR_AND: case AVR_EOR:
 	case AVR_OR: case AVR_MOV: case AVR_CP: case AVR_CPC: case AVR_CPSE: case AVR_MOVW:
+	case AVR_MUL: case AVR_MULS:
 		ok = ok && d.d == m->d && d.r == m->r;
 		break;
 	case AVR_CPI: case AVR_SBCI: case AVR_SUBI: case AVR_ORI: case AVR_ANDI: case AVR_LDI:
@@ -582,6 +592,54 @@ int avr_link(struct avr *A)
 	for (uint32_t i = 0; i < img->nfns; i++) {
 		img->fns[i].addr = addr;
 		addr += img->fns[i].size;
+	}
+	/* On >8 KiB Avr5 parts, relax inter-part call/jmp to 1-word rcall/rjmp
+	 * whenever the target is within ±2048 words. Keep vectors (fixed 2-word
+	 * slots) and trap-site calls (emit_trap subtracts 2 words from the
+	 * return address) as 2-word jmp/call. Distances only shrink, so this
+	 * converges monotonically. */
+	if (A->long_jumps) {
+		for (int shrunk = 1; shrunk;) {
+			shrunk = 0;
+			for (uint32_t i = 0; i < img->nfns; i++) {
+				struct avr_fn *fn = &img->fns[i];
+				if (fn->kind == AVRF_VECTORS)
+					continue;
+				int fn_shrunk = 0;
+				for (uint32_t k = 0; k < fn->nmi; k++) {
+					struct avr_mi *m = &fn->mi[k];
+					if (!m->lng || (m->kind != MI_RCALL && !(m->kind == MI_RJMP && m->sym)))
+						continue;
+					if (m->kind == MI_RCALL && m->site)
+						continue;
+					if (m->kind == MI_RCALL && (m->target == A->trap_main || m->target == A->sym_bad))
+						continue;
+					int is_trap = 0;
+					for (int r = 0; m->kind == MI_RCALL && r < IRT__COUNT; r++)
+						if (m->target == A->trap_sym[r])
+							is_trap = 1;
+					if (is_trap)
+						continue;
+					uint32_t pc = fn->addr + m->addr;
+					uint32_t t = sym_val(A, m->target);
+					long rel = ((long)t - (long)pc - 2) / 2;
+					if (rel >= -2048 && rel <= 2047) {
+						m->lng = 0;
+						fn_shrunk = 1;
+						shrunk = 1;
+					}
+				}
+				if (fn_shrunk)
+					relax_offsets(fn);
+			}
+			if (shrunk) {
+				addr = 0;
+				for (uint32_t i = 0; i < img->nfns; i++) {
+					img->fns[i].addr = addr;
+					addr += img->fns[i].size;
+				}
+			}
+		}
 	}
 	img->code_end = addr;
 	img->data_load = addr;

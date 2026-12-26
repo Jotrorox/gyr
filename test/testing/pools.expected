@@ -1,5 +1,5 @@
-test      pools.gyr (attiny85, 4 tests, 1704 bytes of flash)
-ok        checked_form_is_none  233 cycles
+test      pools.gyr (attiny85, 4 tests, 1660 bytes of flash)
+ok        checked_form_is_none  230 cycles
 FAIL      stale_dereference     trap stale at pools.gyr:22:12
 FAIL      double_free           trap stale at pools.gyr:29:5
 FAIL      full_pool             trap bounds at pools.gyr:36:5

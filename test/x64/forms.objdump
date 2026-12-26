@@ -325,53 +325,82 @@ Disassembly of section .text:
      505: 66 44 0f 6a d3               	punpckhdq	xmm10, xmm3     # xmm10 = xmm10[2],xmm3[2],xmm10[3],xmm3[3]
      50a: 66 45 0f 67 f7               	packuswb	xmm14, xmm15
      50f: 66 0f 6b c1                  	packssdw	xmm0, xmm1
-     513: 45 0f c6 f7 88               	shufps	xmm14, xmm15, 0x88      # xmm14 = xmm14[0,2],xmm15[0,2]
-     518: 0f c6 c1 e4                  	shufps	xmm0, xmm1, 0xe4        # xmm0 = xmm0[0,1],xmm1[2,3]
-     51c: c5 fa 58 c1                  	vaddss	xmm0, xmm0, xmm1
-     520: c4 41 33 59 cc               	vmulsd	xmm9, xmm9, xmm12
-     525: c5 fa 10 21                  	vmovss	xmm4, dword ptr [rcx]
-     529: c4 c1 7a 10 60 04            	vmovss	xmm4, dword ptr [r8 + 0x4]
-     52f: c5 7b 11 54 24 10            	vmovsd	qword ptr [rsp + 0x10], xmm10
-     535: c5 ea 10 d3                  	vmovss	xmm2, xmm2, xmm3        # xmm2 = xmm3[0],xmm2[1,2,3]
-     539: c5 f8 28 ec                  	vmovaps	xmm5, xmm4
-     53d: c5 7a 6f 5e 20               	vmovdqu	xmm11, xmmword ptr [rsi + 0x20]
-     542: c5 f8 2e ca                  	vucomiss	xmm1, xmm2
-     546: c4 c1 62 5a d8               	vcvtss2sd	xmm3, xmm3, xmm8
-     54b: c4 41 09 ef f6               	vpxor	xmm14, xmm14, xmm14
-     550: c4 c2 71 40 c9               	vpmulld	xmm1, xmm1, xmm9
-     555: c5 f9 6e c0                  	vmovd	xmm0, eax
-     559: c4 41 f9 6e ca               	vmovq	xmm9, r10
-     55e: c4 c1 f9 7e db               	vmovq	r11, xmm3
-     563: c4 41 ba 2a c1               	vcvtsi2ss	xmm8, xmm8, r9
-     568: c5 fb 2c d6                  	vcvttsd2si	edx, xmm6
-     56c: c5 f9 70 c1 e4               	vpshufd	xmm0, xmm1, 0xe4        # xmm0 = xmm1[0,1,2,3]
-     571: c4 c1 19 71 e4 08            	vpsraw	xmm12, xmm12, 0x8
-     577: c4 41 08 c6 f7 88            	vshufps	xmm14, xmm14, xmm15, 0x88 # xmm14 = xmm14[0,2],xmm15[0,2]
-     57d: c5 05 f6 f0                  	vpsadbw	ymm14, ymm15, ymm0
-     581: c5 ed d5 cb                  	vpmullw	ymm1, ymm2, ymm3
-     585: c5 ed da cb                  	vpminub	ymm1, ymm2, ymm3
-     589: c5 ed de cb                  	vpmaxub	ymm1, ymm2, ymm3
-     58d: c5 ed ea cb                  	vpminsw	ymm1, ymm2, ymm3
-     591: c5 ed ee cb                  	vpmaxsw	ymm1, ymm2, ymm3
-     595: c4 e2 6d 38 cb               	vpminsb	ymm1, ymm2, ymm3
-     59a: c4 e2 6d 3c cb               	vpmaxsb	ymm1, ymm2, ymm3
-     59f: c4 e2 6d 3a cb               	vpminuw	ymm1, ymm2, ymm3
-     5a4: c4 e2 6d 3e cb               	vpmaxuw	ymm1, ymm2, ymm3
-     5a9: c4 e2 6d 39 cb               	vpminsd	ymm1, ymm2, ymm3
-     5ae: c4 e2 6d 3d cb               	vpmaxsd	ymm1, ymm2, ymm3
-     5b3: c4 e2 6d 3b cb               	vpminud	ymm1, ymm2, ymm3
-     5b8: c4 e2 6d 3f cb               	vpmaxud	ymm1, ymm2, ymm3
-     5bd: c5 ec 5d cb                  	vminps	ymm1, ymm2, ymm3
-     5c1: c5 ec 5f cb                  	vmaxps	ymm1, ymm2, ymm3
-     5c5: c5 ed 5d cb                  	vminpd	ymm1, ymm2, ymm3
-     5c9: c5 ed 5f cb                  	vmaxpd	ymm1, ymm2, ymm3
-     5cd: c4 43 7d 39 f7 01            	vextracti128	xmm15, ymm14, 0x1
-     5d3: c4 e3 7d 39 d1 00            	vextracti128	xmm1, ymm2, 0x0
-     5d9: 0f 01 d0                     	xgetbv
-     5dc: 66 41 0f 73 ff 0f            	pslldq	xmm15, 0xf              # xmm15 = zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,xmm15[0]
-     5e2: 66 41 0f 73 de 01            	psrldq	xmm14, 0x1              # xmm14 = xmm14[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],zero
-     5e8: 66 45 0f 38 db f7            	aesimc	xmm14, xmm15
-     5ee: 66 45 0f 38 dc f7            	aesenc	xmm14, xmm15
-     5f4: 66 45 0f 38 dd f7            	aesenclast	xmm14, xmm15
-     5fa: 66 45 0f 38 de f7            	aesdec	xmm14, xmm15
-     600: 66 45 0f 38 df f7            	aesdeclast	xmm14, xmm15
+     513: 66 0f c2 c1 01               	cmpltpd	xmm0, xmm1
+     518: c5 f4 c2 c2 01               	vcmpltps	ymm0, ymm1, ymm2
+     51d: c4 41 35 c2 c2 02            	vcmplepd	ymm8, ymm9, ymm10
+     523: c5 fd 71 f1 03               	vpsllw	ymm0, ymm1, 0x3
+     528: c4 c1 3d 72 d1 05            	vpsrld	ymm8, ymm9, 0x5
+     52e: c4 c1 6d 72 e2 07            	vpsrad	ymm2, ymm10, 0x7
+     534: c5 a5 73 f3 09               	vpsllq	ymm11, ymm3, 0x9
+     539: c4 e2 7d 20 c1               	vpmovsxbw	ymm0, xmm1
+     53e: c4 42 7d 23 c1               	vpmovsxwd	ymm8, xmm9
+     543: c4 c2 7d 25 d2               	vpmovsxdq	ymm2, xmm10
+     548: c4 e2 7d 30 dc               	vpmovzxbw	ymm3, xmm4      # ymm3 = xmm4[0],zero,xmm4[1],zero,xmm4[2],zero,xmm4[3],zero,xmm4[4],zero,xmm4[5],zero,xmm4[6],zero,xmm4[7],zero,xmm4[8],zero,xmm4[9],zero,xmm4[10],zero,xmm4[11],zero,xmm4[12],zero,xmm4[13],zero,xmm4[14],zero,xmm4[15],zero
+     54d: c4 c2 7d 33 eb               	vpmovzxwd	ymm5, xmm11     # ymm5 = xmm11[0],zero,xmm11[1],zero,xmm11[2],zero,xmm11[3],zero,xmm11[4],zero,xmm11[5],zero,xmm11[6],zero,xmm11[7],zero
+     552: c4 62 7d 35 e6               	vpmovzxdq	ymm12, xmm6     # ymm12 = xmm6[0],zero,xmm6[1],zero,xmm6[2],zero,xmm6[3],zero
+     557: c5 f5 67 c2                  	vpackuswb	ymm0, ymm1, ymm2
+     55b: c4 41 35 6b c2               	vpackssdw	ymm8, ymm9, ymm10
+     560: c4 c1 75 f1 c7               	vpsllw	ymm0, ymm1, xmm15
+     565: c4 c1 65 f2 d7               	vpslld	ymm2, ymm3, xmm15
+     56a: c4 c1 55 f3 e7               	vpsllq	ymm4, ymm5, xmm15
+     56f: c4 c1 45 d1 f7               	vpsrlw	ymm6, ymm7, xmm15
+     574: c4 41 35 d2 c7               	vpsrld	ymm8, ymm9, xmm15
+     579: c4 41 25 d3 d7               	vpsrlq	ymm10, ymm11, xmm15
+     57e: c4 c1 3d e1 c7               	vpsraw	ymm0, ymm8, xmm15
+     583: c4 c1 35 e2 cf               	vpsrad	ymm1, ymm9, xmm15
+     588: c5 f4 c6 c2 88               	vshufps	ymm0, ymm1, ymm2, 0x88  # ymm0 = ymm1[0,2],ymm2[0,2],ymm1[4,6],ymm2[4,6]
+     58d: c4 e3 fd 00 c1 d8            	vpermq	ymm0, ymm1, 0xd8        # ymm0 = ymm1[0,2,1,3]
+     593: c4 43 fd 00 f6 d8            	vpermq	ymm14, ymm14, 0xd8      # ymm14 = ymm14[0,2,1,3]
+     599: c4 e3 75 4c c2 30            	vpblendvb	ymm0, ymm1, ymm2, ymm3
+     59f: c4 43 31 4c c2 b0            	vpblendvb	xmm8, xmm9, xmm10, xmm11
+     5a5: c4 e3 55 4a e6 70            	vblendvps	ymm4, ymm5, ymm6, ymm7
+     5ab: 45 0f c6 f7 88               	shufps	xmm14, xmm15, 0x88      # xmm14 = xmm14[0,2],xmm15[0,2]
+     5b0: 0f c6 c1 e4                  	shufps	xmm0, xmm1, 0xe4        # xmm0 = xmm0[0,1],xmm1[2,3]
+     5b4: c5 fa 58 c1                  	vaddss	xmm0, xmm0, xmm1
+     5b8: c4 41 33 59 cc               	vmulsd	xmm9, xmm9, xmm12
+     5bd: c5 fa 10 21                  	vmovss	xmm4, dword ptr [rcx]
+     5c1: c4 c1 7a 10 60 04            	vmovss	xmm4, dword ptr [r8 + 0x4]
+     5c7: c5 7b 11 54 24 10            	vmovsd	qword ptr [rsp + 0x10], xmm10
+     5cd: c5 ea 10 d3                  	vmovss	xmm2, xmm2, xmm3        # xmm2 = xmm3[0],xmm2[1,2,3]
+     5d1: c5 f8 28 ec                  	vmovaps	xmm5, xmm4
+     5d5: c5 7a 6f 5e 20               	vmovdqu	xmm11, xmmword ptr [rsi + 0x20]
+     5da: c5 f8 2e ca                  	vucomiss	xmm1, xmm2
+     5de: c4 c1 62 5a d8               	vcvtss2sd	xmm3, xmm3, xmm8
+     5e3: c4 41 09 ef f6               	vpxor	xmm14, xmm14, xmm14
+     5e8: c4 c2 71 40 c9               	vpmulld	xmm1, xmm1, xmm9
+     5ed: c5 f9 6e c0                  	vmovd	xmm0, eax
+     5f1: c4 41 f9 6e ca               	vmovq	xmm9, r10
+     5f6: c4 c1 f9 7e db               	vmovq	r11, xmm3
+     5fb: c4 41 ba 2a c1               	vcvtsi2ss	xmm8, xmm8, r9
+     600: c5 fb 2c d6                  	vcvttsd2si	edx, xmm6
+     604: c5 f9 70 c1 e4               	vpshufd	xmm0, xmm1, 0xe4        # xmm0 = xmm1[0,1,2,3]
+     609: c4 c1 19 71 e4 08            	vpsraw	xmm12, xmm12, 0x8
+     60f: c4 41 08 c6 f7 88            	vshufps	xmm14, xmm14, xmm15, 0x88 # xmm14 = xmm14[0,2],xmm15[0,2]
+     615: c5 05 f6 f0                  	vpsadbw	ymm14, ymm15, ymm0
+     619: c5 ed d5 cb                  	vpmullw	ymm1, ymm2, ymm3
+     61d: c5 ed da cb                  	vpminub	ymm1, ymm2, ymm3
+     621: c5 ed de cb                  	vpmaxub	ymm1, ymm2, ymm3
+     625: c5 ed ea cb                  	vpminsw	ymm1, ymm2, ymm3
+     629: c5 ed ee cb                  	vpmaxsw	ymm1, ymm2, ymm3
+     62d: c4 e2 6d 38 cb               	vpminsb	ymm1, ymm2, ymm3
+     632: c4 e2 6d 3c cb               	vpmaxsb	ymm1, ymm2, ymm3
+     637: c4 e2 6d 3a cb               	vpminuw	ymm1, ymm2, ymm3
+     63c: c4 e2 6d 3e cb               	vpmaxuw	ymm1, ymm2, ymm3
+     641: c4 e2 6d 39 cb               	vpminsd	ymm1, ymm2, ymm3
+     646: c4 e2 6d 3d cb               	vpmaxsd	ymm1, ymm2, ymm3
+     64b: c4 e2 6d 3b cb               	vpminud	ymm1, ymm2, ymm3
+     650: c4 e2 6d 3f cb               	vpmaxud	ymm1, ymm2, ymm3
+     655: c5 ec 5d cb                  	vminps	ymm1, ymm2, ymm3
+     659: c5 ec 5f cb                  	vmaxps	ymm1, ymm2, ymm3
+     65d: c5 ed 5d cb                  	vminpd	ymm1, ymm2, ymm3
+     661: c5 ed 5f cb                  	vmaxpd	ymm1, ymm2, ymm3
+     665: c4 43 7d 39 f7 01            	vextracti128	xmm15, ymm14, 0x1
+     66b: c4 e3 7d 39 d1 00            	vextracti128	xmm1, ymm2, 0x0
+     671: 0f 01 d0                     	xgetbv
+     674: 66 41 0f 73 ff 0f            	pslldq	xmm15, 0xf              # xmm15 = zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,xmm15[0]
+     67a: 66 41 0f 73 de 01            	psrldq	xmm14, 0x1              # xmm14 = xmm14[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],zero
+     680: 66 45 0f 38 db f7            	aesimc	xmm14, xmm15
+     686: 66 45 0f 38 dc f7            	aesenc	xmm14, xmm15
+     68c: 66 45 0f 38 dd f7            	aesenclast	xmm14, xmm15
+     692: 66 45 0f 38 de f7            	aesdec	xmm14, xmm15
+     698: 66 45 0f 38 df f7            	aesdeclast	xmm14, xmm15

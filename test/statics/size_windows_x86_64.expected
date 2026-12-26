@@ -1,6 +1,6 @@
 function                                    bytes    frame
-_start                                         76        0
-main                                          152        8
+_start                                         73        0
+main                                          121        8
 __gyr_trap                                    176       40
 __gyr_w_write                                 120      136
 __gyr_w_exit                                   18       55
@@ -12,7 +12,7 @@ ref.0                                           5   rodata
 ref.1                                           4   rodata
 ref.2                                           5   rodata
 
-text 889, rodata 336, data 48, bss 0, imports 8; image 4096 bytes
+text 855, rodata 336, data 48, bss 0, imports 8; image 4096 bytes
 
 windows-x86_64 image: PE32+ executable, 4096 bytes
 needed: kernel32.dll
@@ -35,13 +35,13 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         00005000 size of image
         00000400 size of headers
-        00006CFF checksum
+        00004CFC checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
 
 SECTION HEADER #1
    .text name
-     379 virtual size
+     357 virtual size
     1000 virtual address
      400 size of raw data
      400 file pointer to raw data

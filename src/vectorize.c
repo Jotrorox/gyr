@@ -27,6 +27,7 @@
 #include "vectorize.h"
 #include "arena.h"
 #include "opt.h"
+#include "opt_speed.h"
 #include "simd.h"
 #include "types_impl.h"
 
@@ -2090,6 +2091,7 @@ int pass_vectorize(struct ir_program *ir)
 	struct vstats st = {0, 0, 0, 0};
 	if (!ir->p || !ir->p->host_mf || ir->p->opt != 2 || simd_target_arch(ir->p) == SIMD_ARCH_NONE)
 		return 0;   /* a host at opt = "speed" only, and silent elsewhere (as the stage simd is) */
+	opt_pre_vectorize(ir);
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
 		if ((f->flags & IRF_LOWERED) && !(f->flags & IRF_EXTERN) && f->nblocks)

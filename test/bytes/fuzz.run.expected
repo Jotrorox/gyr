@@ -1,5 +1,5 @@
 stop      break at 0x0020
-time      401521 cycles (401.521 ms), 401521 executed, 0 asleep (0.000 us)
+time      377082 cycles (377.082 ms), 377082 executed, 0 asleep (0.000 us)
 stack     354 bytes (lowest SP 0x00fb)
 mem       0x0066: 25 00 27 00
 expect    4 met

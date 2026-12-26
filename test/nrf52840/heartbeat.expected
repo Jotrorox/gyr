@@ -1,18 +1,18 @@
-flash 1304 of 839680 bytes, ram 48 of 262128 bytes (+8 reserved), stack 56 bytes from 0x2003fff8
+flash 1268 of 839680 bytes, ram 48 of 262128 bytes (+8 reserved), stack 64 bytes from 0x2003fff8
    size  addr        function
-    796  0x00027084  exec.full.run
+    780  0x00027084  exec.full.run
     104  0x00027000  (vectors)
-     96  0x00027434  exec.event.remove
-     64  0x000274cc  __trap
-     60  0x000273d0  hal.gpio.cnf
-     48  0x000273a0  hal.devices.nrf52840.clock_init
-     40  0x0002740c  exec.event.alarm
-     32  0x000274ac  hal.uart.write<115200>
+     76  0x00027424  exec.event.remove
+     64  0x000274a8  __trap
+     60  0x000273c0  hal.gpio.cnf
+     48  0x00027390  hal.devices.nrf52840.clock_init
+     40  0x000273fc  exec.event.alarm
+     32  0x00027488  hal.uart.write<115200>
      28  0x00027068  __reset
-     24  0x00027494  hal.timer.tick.alarm
-      4  0x00027510  __trap_overflow
-      4  0x0002750c  __trap_shift
-      2  0x00027514  __bad_interrupt
+     24  0x00027470  hal.timer.tick.alarm
+      4  0x000274ec  __trap_overflow
+      4  0x000274e8  __trap_shift
+      2  0x000274f0  __bad_interrupt
    size  addr        static
       8  0x2000002c  @exec.tq_when (ram .bss)
       8  0x20000018  @main.slots (ram .bss)

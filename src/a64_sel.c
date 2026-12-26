@@ -1767,11 +1767,57 @@ static int fold_shift(struct a64_cg *g, const struct ir_block *bl, uint32_t i, c
 		return 0;
 	int left = in->op == IR_SHL, sgn = a64_is_signed(dt);
 	const struct ir_insn *nx = &bl->ins[i + 1u];
-	/* the rotate: shl x, k; shr x, W - k; or (either order, unsigned) */
+	/* ubfx / sbfx: (x >> lsb) & ((1 << w) - 1), or (x << shl_k) >> shr_k */
+	if (!left && !narrow && nx->op == IR_AND && nx->n == 2 && nx->dst != IR_NONE && rty(g, nx->dst) == dt) {
+		int at0 = nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst;
+		int at1 = nx->a[1].kind == IRO_REG && nx->a[1].reg == in->dst;
+		const struct ir_opnd *mo = at0 ? &nx->a[1] : at1 ? &nx->a[0] : NULL;
+		if (at0 != at1 && mo && mo->kind == IRO_IMM) {
+			uint64_t m = sf ? (uint64_t)mo->imm : ((uint64_t)mo->imm & 0xFFFFFFFFULL);
+			if (m != 0 && (m & (m + 1u)) == 0) {
+				unsigned width = (unsigned)__builtin_popcountll(m);
+				if (width >= 1u && sh + width <= wbits) {
+					struct val d = dst_val(g, nx);
+					if (d.kind != V_NONE) {
+						struct val sv = val_of(g, &in->a[0], dt);
+						int rs = load_gpr(g, &sv, 0, A64_SCR0);
+						int rd = dst_gpr(&d, 0, A64_SCR0);
+						EMIT(g, a64_ubfx(sf, rd, rs, sh, width));
+						store_gpr(g, &d, 0, rd);
+					}
+					g->skip_next = 1;
+					return 1;
+				}
+			}
+		}
+	}
+	if (left && !narrow && nx->op == IR_SHR && nx->n == 2 && nx->dst != IR_NONE && rty(g, nx->dst) == dt &&
+	    nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst && nx->a[1].kind == IRO_IMM) {
+		int64_t shr_i = nx->a[1].imm;
+		if (shr_i >= (int64_t)sh && (uint64_t)shr_i < wbits) {
+			unsigned shr_k = (unsigned)shr_i;
+			unsigned lsb = shr_k - sh;
+			unsigned width = wbits - shr_k;
+			if (width >= 1u && lsb + width <= wbits) {
+				struct val d = dst_val(g, nx);
+				if (d.kind != V_NONE) {
+					struct val sv = val_of(g, &in->a[0], dt);
+					int rs = load_gpr(g, &sv, 0, A64_SCR0);
+					int rd = dst_gpr(&d, 0, A64_SCR0);
+					EMIT(g, sgn ? a64_sbfx(sf, rd, rs, lsb, width)
+						    : a64_ubfx(sf, rd, rs, lsb, width));
+					store_gpr(g, &d, 0, rd);
+				}
+				g->skip_next = 1;
+				return 1;
+			}
+		}
+	}
+	/* rotate or funnel shift (extr): shl hi, k; shr lo, W - k; or (either order, unsigned) */
 	if (!sgn && !narrow && i + 2u < bl->n && (nx->op == IR_SHL || nx->op == IR_SHR) && nx->op != in->op &&
-	    nx->a[0].kind == IRO_REG && nx->a[0].reg == in->a[0].reg && nx->a[1].kind == IRO_IMM &&
+	    nx->a[0].kind == IRO_REG && nx->a[0].reg != in->dst && nx->a[1].kind == IRO_IMM &&
 	    nx->a[1].imm == (int64_t)(wbits - sh) && nx->dst != IR_NONE && nx->dst != in->a[0].reg &&
-	    g->uses[nx->dst] == 1 && rty(g, nx->dst) == dt) {
+	    nx->dst != nx->a[0].reg && g->uses[nx->dst] == 1 && rty(g, nx->dst) == dt) {
 		const struct ir_insn *o = &bl->ins[i + 2u];
 		if ((o->op == IR_OR || o->op == IR_XOR || o->op == IR_ADD) && o->n == 2 &&
 		    o->a[0].kind == IRO_REG && o->a[1].kind == IRO_REG && o->dst != IR_NONE &&
@@ -1779,8 +1825,9 @@ static int fold_shift(struct a64_cg *g, const struct ir_block *bl, uint32_t i, c
 		    ((o->a[0].reg == in->dst && o->a[1].reg == nx->dst) ||
 		     (o->a[0].reg == nx->dst && o->a[1].reg == in->dst))) {
 			unsigned rot = left ? wbits - sh : sh;
+			int same = nx->a[0].reg == in->a[0].reg;
 			/* read once by the and, or or xor after it: its rotated operand */
-			const struct ir_insn *u = i + 3u < bl->n ? &bl->ins[i + 3u] : NULL;
+			const struct ir_insn *u = same && i + 3u < bl->n ? &bl->ins[i + 3u] : NULL;
 			if (u && (u->op == IR_AND || u->op == IR_OR || u->op == IR_XOR) && u->n == 2 &&
 			    g->uses[o->dst] == 1 && u->dst != IR_NONE && rty(g, u->dst) == dt &&
 			    ((u->a[0].kind == IRO_REG && u->a[0].reg == o->dst) !=
@@ -1808,11 +1855,23 @@ static int fold_shift(struct a64_cg *g, const struct ir_block *bl, uint32_t i, c
 			}
 			struct val d = dst_val(g, o);
 			if (d.kind != V_NONE) {
-				struct val a = val_of(g, &in->a[0], dt);
-				int ra = load_gpr(g, &a, 0, A64_SCR0);
-				int rd = dst_gpr(&d, 0, A64_SCR0);
-				EMIT(g, a64_ror_imm(sf, rd, ra, rot));
-				store_gpr(g, &d, 0, rd);
+				if (same) {
+					struct val a = val_of(g, &in->a[0], dt);
+					int ra = load_gpr(g, &a, 0, A64_SCR0);
+					int rd = dst_gpr(&d, 0, A64_SCR0);
+					EMIT(g, a64_ror_imm(sf, rd, ra, rot));
+					store_gpr(g, &d, 0, rd);
+				} else {
+					/* (hi << (W - rot)) | (lo >> rot) -> extr rd, hi, lo, #rot */
+					const struct ir_opnd *hi_op = left ? &in->a[0] : &nx->a[0];
+					const struct ir_opnd *lo_op = left ? &nx->a[0] : &in->a[0];
+					struct val hv = val_of(g, hi_op, dt), lv = val_of(g, lo_op, dt);
+					int rhi = load_gpr(g, &hv, 0, A64_SCR0);
+					int rlo = load_gpr(g, &lv, 0, A64_SCR1);
+					int rd = dst_gpr(&d, 0, A64_SCR0);
+					EMIT(g, a64_extr(sf, rd, rhi, rlo, rot));
+					store_gpr(g, &d, 0, rd);
+				}
 			}
 			g->skip_next = 2;
 			return 1;
@@ -2200,6 +2259,211 @@ void a64_combine(struct a64_cg *g)
 			c->k = k0;
 		}
 	}
+	/* Combined byte stores (parity with x64_ra.c): 2, 4 or 8 consecutive byte
+	 * stores of one value's shifted bytes (LE or BE) into one u8 array ->
+	 * one strh/str (+ rev16/rev for BE). Skipped under --check-roots. */
+	if (!g->C->check_roots) {
+		uint32_t bpos = 1, tot_all = 1;
+		for (uint32_t k = 0; k < f->nblocks; k++)
+			tot_all += f->blocks[k].n;
+		for (uint32_t b = 0; b < f->nblocks; bpos += f->blocks[b].n, b++) {
+			const struct ir_block *bl = &f->blocks[b];
+			for (uint32_t ri = bl->n; ri-- > 0;) {
+				const struct ir_insn *st0 = &bl->ins[ri];
+				if (st0->op != IR_STORE || st0->space == IRS_IO ||
+				    st0->a[0].kind != IRO_REG || st0->a[1].kind != IRO_REG)
+					continue;
+				if (g->comb && (g->comb[bpos + ri].skip || g->comb[bpos + ri].root))
+					continue;
+				struct type *st0t = rty(g, st0->a[1].reg);
+				if (!st0t || st0t->kind != TY_INT || a64_scalar_size(st0t) != 1)
+					continue;
+				uint32_t skip[64], nskip = 0, need[64], nneed = 0;
+				uint32_t nst = 0, v = IR_NONE, base_r = IR_NONE;
+				int32_t idx_r = -1;
+				int64_t cc[8];
+				uint32_t sh[8];
+				uint32_t lo = ri, deep = ri;
+				int ok = 1;
+				for (uint32_t q = ri + 1u; q-- > 0;) {
+					const struct ir_insn *in = &bl->ins[q];
+					if (g->comb && (g->comb[bpos + q].skip || g->comb[bpos + q].root)) {
+						lo = q + 1u;
+						break;
+					}
+					int needed = 0;
+					for (uint32_t k = 0; k < nneed && !needed; k++)
+						needed = in->dst != IR_NONE && in->dst == need[k];
+					if (in->op == IR_STORE && in->space != IRS_IO &&
+					    in->a[0].kind == IRO_REG && in->a[1].kind == IRO_REG &&
+					    rty(g, in->a[1].reg) && rty(g, in->a[1].reg)->kind == TY_INT &&
+					    a64_scalar_size(rty(g, in->a[1].reg)) == 1 && nst < 8u) {
+						uint32_t e = in->a[0].reg, w = in->a[1].reg;
+						int de = def_before(bl, q, e), dw = def_before(bl, q, w);
+						if (de < 0 || dw < 0 || g->uses[e] != 1 || g->uses[w] != 1) {
+							lo = q + 1u;
+							break;
+						}
+						const struct ir_insn *el = &bl->ins[de], *ca = &bl->ins[dw];
+						uint32_t es_off = 0;
+						if (el->op != IR_ELEM || el->a[0].kind != IRO_REG ||
+						    elem_layout(g, &el->a[0], &es_off) != 1 || es_off != 0) {
+							lo = q + 1u;
+							break;
+						}
+						if (ca->op != IR_CAST || ca->a[0].kind != IRO_REG) {
+							lo = q + 1u;
+							break;
+						}
+						uint32_t vv = ca->a[0].reg, k8 = 0;
+						int ds = def_before(bl, (uint32_t)dw, vv);
+						if (ds >= 0 && bl->ins[ds].op == IR_SHR && g->uses[vv] == 1 &&
+						    bl->ins[ds].a[0].kind == IRO_REG && bl->ins[ds].a[1].kind == IRO_IMM &&
+						    bl->ins[ds].a[1].imm >= 0 && bl->ins[ds].a[1].imm < 64 &&
+						    (bl->ins[ds].a[1].imm & 7) == 0 && nskip + 4u < 64u && nneed + 4u < 64u) {
+							k8 = (uint32_t)bl->ins[ds].a[1].imm;
+							skip[nskip++] = (uint32_t)ds;
+							need[nneed++] = vv;
+							if ((uint32_t)ds < deep)
+								deep = (uint32_t)ds;
+							vv = bl->ins[ds].a[0].reg;
+						}
+						int32_t ix = -1;
+						int64_t cval = 0;
+						if (el->a[1].kind == IRO_IMM) {
+							cval = el->a[1].imm;
+						} else if (el->a[1].kind == IRO_REG) {
+							uint32_t r = el->a[1].reg;
+							int lim = de;
+							for (int hop = 0; hop < 2; hop++) {
+								int da = def_before(bl, (uint32_t)lim, r);
+								if (da < 0)
+									break;
+								const struct ir_insn *ad = &bl->ins[da];
+								if (ad->op != IR_ADD || ad->a[0].kind != IRO_REG ||
+								    ad->a[1].kind != IRO_IMM)
+									break;
+								if (hop == 0 && g->uses[r] == 1 && nskip + 4u < 64u && nneed + 4u < 64u) {
+									skip[nskip++] = (uint32_t)da;
+									need[nneed++] = r;
+								}
+								cval += ad->a[1].imm;
+								lim = da;
+								if ((uint32_t)da < deep)
+									deep = (uint32_t)da;
+								r = ad->a[0].reg;
+							}
+							ix = (int32_t)r;
+						} else {
+							lo = q + 1u;
+							break;
+						}
+						if (nst == 0) {
+							v = vv;
+							base_r = el->a[0].reg;
+							idx_r = ix;
+						} else if (vv != v || el->a[0].reg != base_r || ix != idx_r) {
+							lo = q + 1u;
+							break;
+						}
+						if (nskip + 4u >= 64u || nneed + 4u >= 64u) {
+							ok = 0;
+							break;
+						}
+						cc[nst] = cval;
+						sh[nst] = k8;
+						nst++;
+						if (q != ri)
+							skip[nskip++] = q;
+						skip[nskip++] = (uint32_t)dw;
+						skip[nskip++] = (uint32_t)de;
+						need[nneed++] = w;
+						need[nneed++] = e;
+						if ((uint32_t)dw < deep)
+							deep = (uint32_t)dw;
+						if ((uint32_t)de < deep)
+							deep = (uint32_t)de;
+						lo = q;
+						if (nst == 8u)
+							break;
+						continue;
+					}
+					if (needed)
+						continue;
+					int op = in->op;
+					if (op == IR_STORE || op == IR_LOAD || op == IR_CALL || op == IR_INTRINSIC ||
+					    op == IR_MEMCPY || op == IR_FILL || op == IR_SET_LEN || op == IR_SET_TAG ||
+					    op == IR_FIELD_RMW || op == IR_ISR_ENTER || op == IR_TRAP ||
+					    (op >= IR_CHECK_ADD && op <= IR_CHECK_LE)) {
+						lo = q + 1u;
+						break;
+					}
+					if (in->dst != IR_NONE && nst &&
+					    (in->dst == v || in->dst == base_r ||
+					     (idx_r >= 0 && in->dst == (uint32_t)idx_r))) {
+						lo = q + 1u;
+						break;
+					}
+				}
+				if (!ok || (nst != 2u && nst != 4u && nst != 8u) || v >= f->nregs || base_r >= f->nregs)
+					continue;
+				struct type *vt = rty(g, v);
+				if (!vt || a64_is_float(vt) || a64_reg_class(vt) != A64C_GPR ||
+				    a64_is_endian_be(vt) || a64_scalar_size(vt) < nst)
+					continue;
+				int64_t c0 = cc[0];
+				for (uint32_t k = 1; k < nst; k++)
+					if (cc[k] < c0)
+						c0 = cc[k];
+				int le = 1, be = 1;
+				uint32_t seen = 0;
+				for (uint32_t k = 0; k < nst; k++) {
+					int64_t j = cc[k] - c0;
+					if (j < 0 || j >= (int64_t)nst || ((seen >> j) & 1u)) {
+						le = be = 0;
+						break;
+					}
+					seen |= 1u << j;
+					le &= sh[k] == 8u * (uint32_t)j;
+					be &= sh[k] == 8u * (nst - 1u - (uint32_t)j);
+				}
+				if ((!le && !be) || c0 < 0 || c0 > INT32_MAX / 2)
+					continue;
+				uint32_t from = lo < deep ? lo : deep, vfrom = lo;
+				for (uint32_t q = 0; q < nskip; q++) {
+					if (skip[q] < from)
+						from = skip[q];
+					if ((bl->ins[skip[q]].op == IR_SHR || bl->ins[skip[q]].op == IR_CAST) &&
+					    skip[q] < vfrom)
+						vfrom = skip[q];
+				}
+				for (uint32_t q = from; q <= ri && ok; q++) {
+					const struct ir_insn *in = &bl->ins[q];
+					if (in->dst != IR_NONE &&
+					    (in->dst == base_r || (idx_r >= 0 && in->dst == (uint32_t)idx_r) ||
+					     (in->dst == v && q >= vfrom)))
+						ok = 0;
+				}
+				if (!ok)
+					continue;
+				if (!g->comb) {
+					g->comb = arena_alloc(g->C->a, (tot_all + 1) * sizeof *g->comb);
+					memset(g->comb, 0, (tot_all + 1) * sizeof *g->comb);
+				}
+				for (uint32_t q = 0; q < nskip; q++)
+					g->comb[bpos + skip[q]].skip = 1;
+				struct a64_comb *c = &g->comb[bpos + ri];
+				c->root = 1;
+				c->is_store = 1;
+				c->n = (uint8_t)nst;
+				c->be = (uint8_t)(!le);
+				c->p = base_r;
+				c->val = v;
+				c->idx = idx_r;
+				c->k = c0;
+			}
+		}
+	}
 	/* Addresses as chains (docs/host.md §17): an access whose address is
 	 * a field's, a payload's or an element's of an address its block
 	 * computes for it alone (and so on, ACHAIN_MAX deep): one base
@@ -2426,9 +2690,55 @@ static void gen_access_at(struct a64_cg *g, const struct ir_insn *in, const stru
 		unsupported(g, "an access at a distance from its address");
 }
 
-/* The combined load at its root (a64_combine). */
+static int tbz_safe(const struct a64_cg *g)
+{
+	if (!g->f->nblocks)
+		return 0;
+	uint32_t last = g->f->nblocks - 1u;
+	return g->ra.pos[last] + g->f->blocks[last].n <= 1024u;
+}
+
+/* The combined load or store at its root (a64_combine). */
 static void gen_combined(struct a64_cg *g, const struct ir_insn *in, const struct a64_comb *c)
 {
+	if (c->is_store) {
+		struct val vv = val_reg(g, c->val);
+		int rv = load_gpr(g, &vv, 0, A64_SCR2);
+		uint32_t n = c->n;
+		if (c->be) {
+			EMIT(g, n == 8 ? a64_rev(1, A64_SCR2, rv) : n == 4 ? a64_rev(0, A64_SCR2, rv)
+									   : a64_rev16(0, A64_SCR2, rv));
+			rv = A64_SCR2;
+		}
+		struct val pv = val_reg(g, c->p);
+		int rp = load_gpr(g, &pv, 0, A64_SCR0);
+		int base = rp;
+		int64_t k = c->k;
+		if (c->idx >= 0 && k != 0) {
+			struct val iv = val_reg(g, (uint32_t)c->idx);
+			int ri = load_gpr(g, &iv, 0, A64_SCR1);
+			EMIT(g, a64_add_reg(1, A64_SCR0, rp, ri, A64_LSL, 0));
+			base = A64_SCR0;
+		}
+		if (c->idx >= 0 && k == 0) {
+			struct val iv = val_reg(g, (uint32_t)c->idx);
+			int ri = load_gpr(g, &iv, 0, A64_SCR1);
+			EMIT(g, n == 8 ? a64_str_reg(1, rv, rp, ri, A64_UXTX, 0) : n == 4 ? a64_str_reg(0, rv, rp, ri, A64_UXTX, 0)
+									 : a64_strh_reg(rv, rp, ri, A64_UXTX, 0));
+		} else if (k % (int64_t)n == 0 && k / (int64_t)n < 4096) {
+			uint32_t o = (uint32_t)k;
+			EMIT(g, n == 8 ? a64_str_uimm(1, rv, base, o) : n == 4 ? a64_str_uimm(0, rv, base, o)
+									 : a64_strh_uimm(rv, base, o));
+		} else if (k < 256) {
+			EMIT(g, n == 8 ? a64_stur(1, rv, base, (int32_t)k) : n == 4 ? a64_stur(0, rv, base, (int32_t)k)
+									 : a64_sturh(rv, base, (int32_t)k));
+		} else {
+			a64_emit_add_imm(g->C, g->fn, A64_SCR0, base, k, A64_SCR1);
+			EMIT(g, n == 8 ? a64_str_uimm(1, rv, A64_SCR0, 0) : n == 4 ? a64_str_uimm(0, rv, A64_SCR0, 0)
+									 : a64_strh_uimm(rv, A64_SCR0, 0));
+		}
+		return;
+	}
 	struct val d = dst_val(g, in);
 	if (d.kind == V_NONE)
 		return;
@@ -2546,6 +2856,70 @@ static void magic_s(int64_t d, int64_t *mag, unsigned *s)
 	*s = p - 64u;
 }
 
+/* 32-bit unsigned reciprocal of d >= 3 for dividends below 2^k (k <= 32):
+ * least s with m = ceil(2^(32+s) / d), m*d - 2^(32+s) <= 2^(32+s-k).
+ * *m is the low 32 bits, *hi is bit 32. */
+static void magic_u32(uint32_t d, unsigned k, uint32_t *m, int *hi, unsigned *s)
+{
+	for (unsigned sh = 0; sh <= 32; sh++) {
+		uint64_t q, r;
+		if (sh < 32u) {
+			uint64_t num = UINT64_C(1) << (32u + sh);
+			q = num / d;
+			r = num % d;
+		} else {
+			uint64_t num = (UINT64_C(0) - (uint64_t)d);
+			q = num / d + 1u;
+			r = num % d;
+		}
+		uint64_t e = r ? (uint64_t)d - r : 0;
+		if (r)
+			q++;
+		unsigned slack = 32u + sh - k;
+		if (slack >= 32u || e <= (UINT64_C(1) << slack)) {
+			*m = (uint32_t)q;
+			*hi = (q >> 32) != 0;
+			*s = sh;
+			return;
+		}
+	}
+	*m = 0;
+	*hi = 1;
+	*s = 32;
+}
+
+/* 32-bit signed reciprocal of d (|d| >= 2) (Hacker's Delight §10-4). */
+static void magic_s32(int32_t d, int32_t *mag, unsigned *s)
+{
+	const uint32_t two31 = UINT32_C(1) << 31;
+	uint32_t ad = d < 0 ? 0u - (uint32_t)d : (uint32_t)d;
+	uint32_t t = two31 + ((uint32_t)d >> 31);
+	uint32_t anc = t - 1u - t % ad;
+	unsigned p = 31;
+	uint32_t q1 = two31 / anc, r1 = two31 - q1 * anc;
+	uint32_t q2 = two31 / ad, r2 = two31 - q2 * ad;
+	uint32_t delta;
+	do {
+		p++;
+		q1 *= 2u;
+		r1 *= 2u;
+		if (r1 >= anc) {
+			q1++;
+			r1 -= anc;
+		}
+		q2 *= 2u;
+		r2 *= 2u;
+		if (r2 >= ad) {
+			q2++;
+			r2 -= ad;
+		}
+		delta = ad - r2;
+	} while (q1 < delta || (q1 == delta && r1 == 0));
+	uint32_t mm = q2 + 1u;
+	*mag = (int32_t)(d < 0 ? 0u - mm : mm);
+	*s = p - 32u;
+}
+
 /* The constants gen_div_const makes in a register for a division (rem 0)
  * or remainder (rem 1) of a dt by cv: its multiplier, and a remainder's
  * divisor; how many (0: a power of two, or not by a constant). So a loop
@@ -2558,16 +2932,34 @@ uint32_t a64_div_consts(const struct type *dt, int rem, uint64_t cv, uint64_t ou
 		uint64_t dv = sf ? cv : (cv & 0xFFFFFFFFULL);
 		if (dv < 3 || !(dv & (dv - 1u)))
 			return 0;
+		if (!sf) {
+			uint32_t m;
+			int hi;
+			unsigned s;
+			magic_u32((uint32_t)dv, 32u, &m, &hi, &s);
+			if (hi && !(dv & 1u)) {
+				unsigned z = (unsigned)__builtin_ctz((uint32_t)dv);
+				uint32_t m2;
+				int hi2;
+				unsigned s2;
+				magic_u32((uint32_t)(dv >> z), 32u - z, &m2, &hi2, &s2);
+				if (!hi2)
+					m = m2;
+			}
+			out[0] = (uint64_t)m;
+			out[1] = dv;
+			return rem ? 2u : 1u;
+		}
 		uint64_t m;
 		int hi;
 		unsigned s;
-		magic_u(dv, sf ? 64u : 32u, &m, &hi, &s);
+		magic_u(dv, 64u, &m, &hi, &s);
 		if (hi && !(dv & 1u)) {
 			unsigned z = (unsigned)__builtin_ctzll(dv);
 			uint64_t m2;
 			int hi2;
 			unsigned s2;
-			magic_u(dv >> z, (sf ? 64u : 32u) - z, &m2, &hi2, &s2);
+			magic_u(dv >> z, 64u - z, &m2, &hi2, &s2);
 			if (!hi2)
 				m = m2;
 		}
@@ -2580,6 +2972,14 @@ uint32_t a64_div_consts(const struct type *dt, int rem, uint64_t cv, uint64_t ou
 		return 0;
 	if (dv > 0 && log2_exact((uint64_t)dv) > 0)
 		return 0;
+	if (!sf) {
+		int32_t mag;
+		unsigned s;
+		magic_s32((int32_t)dv, &mag, &s);
+		out[0] = (uint64_t)(uint32_t)mag;
+		out[1] = (uint64_t)(uint32_t)(int32_t)dv;
+		return rem ? 2u : 1u;
+	}
 	int64_t mag;
 	unsigned s;
 	magic_s(dv, &mag, &s);
@@ -2589,9 +2989,8 @@ uint32_t a64_div_consts(const struct type *dt, int rem, uint64_t cv, uint64_t ou
 }
 
 /* a / c or a % c, c a constant that is not a power of two (unsigned) or
- * not 0, 1 or −1 (signed), as a multiply by its reciprocal: umulh or
- * smulh and shifts, the remainder by msub. 1 when emitted. Uses SCR0 (the
- * dividend extended to 64 bits), SCR1 and SCR2. */
+ * not 0, 1 or -1 (signed), as a multiply by its reciprocal: umull/smull
+ * for 32-bit, umulh/smulh for 64-bit, the remainder by msub. 1 when emitted. */
 static int gen_div_const(struct a64_cg *g, const struct ir_insn *in, const struct type *dt,
 			 const struct val *d, const struct val *a, uint64_t cv)
 {
@@ -2603,22 +3002,61 @@ static int gen_div_const(struct a64_cg *g, const struct ir_insn *in, const struc
 		uint64_t dv = sf ? cv : (cv & 0xFFFFFFFFULL);
 		if (dv < 3 || !(dv & (dv - 1u)))
 			return 0;
-		int n = ra;
-		if (!sf) {   /* the dividend as 64 bits */
-			EMIT(g, a64_mov_reg(0, A64_SCR0, ra));
-			n = A64_SCR0;
+		if (!sf) {   /* 32-bit unsigned via umull */
+			uint32_t m;
+			int hi;
+			unsigned s, pre = 0;
+			magic_u32((uint32_t)dv, 32u, &m, &hi, &s);
+			if (hi && !(dv & 1u)) {
+				unsigned z = (unsigned)__builtin_ctz((uint32_t)dv);
+				uint32_t m2;
+				int hi2;
+				unsigned s2;
+				magic_u32((uint32_t)(dv >> z), 32u - z, &m2, &hi2, &s2);
+				if (!hi2) {
+					m = m2;
+					hi = 0;
+					s = s2;
+					pre = z;
+				}
+			}
+			int q = rem ? A64_SCR2 : rd;
+			if (!hi) {
+				int nn = ra;
+				if (pre) {
+					EMIT(g, a64_lsr_imm(0, A64_SCR2, ra, pre));
+					nn = A64_SCR2;
+				}
+				int rm = const_reg(g, (uint64_t)m, A64_SCR1);
+				EMIT(g, a64_umull(A64_SCR2, nn, rm));
+				EMIT(g, a64_lsr_imm(1, q, A64_SCR2, 32u + s));
+			} else {
+				int rm = const_reg(g, (uint64_t)m, A64_SCR1);
+				EMIT(g, a64_umull(A64_SCR2, ra, rm));
+				EMIT(g, a64_lsr_imm(1, A64_SCR2, A64_SCR2, 32u));
+				EMIT(g, a64_sub_reg(0, A64_SCR1, ra, A64_SCR2, A64_LSL, 0));
+				EMIT(g, a64_add_reg(0, A64_SCR2, A64_SCR2, A64_SCR1, A64_LSR, 1));
+				if (s > 1u)
+					EMIT(g, a64_lsr_imm(0, q, A64_SCR2, s - 1u));
+				else if (q != A64_SCR2)
+					EMIT(g, a64_mov_reg(0, q, A64_SCR2));
+			}
+			if (rem)
+				EMIT(g, a64_msub(0, rd, A64_SCR2, const_reg(g, dv, A64_SCR1), ra));
+			store_gpr(g, d, 0, rd);
+			return 1;
 		}
+		int n = ra;
 		uint64_t m;
 		int hi;
 		unsigned s, pre = 0;
-		magic_u(dv, sf ? 64u : 32u, &m, &hi, &s);
+		magic_u(dv, 64u, &m, &hi, &s);
 		if (hi && !(dv & 1u)) {
-			/* an even divisor: the dividend shifted first needs fewer bits */
 			unsigned z = (unsigned)__builtin_ctzll(dv);
 			uint64_t m2;
 			int hi2;
 			unsigned s2;
-			magic_u(dv >> z, (sf ? 64u : 32u) - z, &m2, &hi2, &s2);
+			magic_u(dv >> z, 64u - z, &m2, &hi2, &s2);
 			if (!hi2) {
 				m = m2;
 				hi = 0;
@@ -2646,7 +3084,7 @@ static int gen_div_const(struct a64_cg *g, const struct ir_insn *in, const struc
 			EMIT(g, a64_lsr_imm(1, q, A64_SCR2, s - 1u));
 		}
 		if (rem)
-			EMIT(g, a64_msub(sf, rd, A64_SCR2, const_reg(g, dv, A64_SCR1), n));
+			EMIT(g, a64_msub(1, rd, A64_SCR2, const_reg(g, dv, A64_SCR1), n));
 		store_gpr(g, d, 0, rd);
 		return 1;
 	}
@@ -2672,11 +3110,32 @@ static int gen_div_const(struct a64_cg *g, const struct ir_insn *in, const struc
 		store_gpr(g, d, 0, rd);   /* in the type's range: normalised */
 		return 1;
 	}
-	int n = ra;
-	if (!sf) {   /* the dividend sign-extended to 64 bits */
-		EMIT(g, a64_sxtw(A64_SCR0, ra));
-		n = A64_SCR0;
+	if (!sf) {   /* 32-bit signed via smull */
+		int32_t mag;
+		unsigned s;
+		magic_s32((int32_t)dv, &mag, &s);
+		EMIT(g, a64_smull(A64_SCR2, ra, const_reg(g, (uint64_t)(uint32_t)mag, A64_SCR1)));
+		if (dv > 0 && mag < 0) {
+			EMIT(g, a64_asr_imm(1, A64_SCR2, A64_SCR2, 32u));
+			EMIT(g, a64_add_ext(1, A64_SCR2, A64_SCR2, ra, A64_SXTW, 0));
+			if (s)
+				EMIT(g, a64_asr_imm(1, A64_SCR2, A64_SCR2, s));
+		} else if (dv < 0 && mag > 0) {
+			EMIT(g, a64_asr_imm(1, A64_SCR2, A64_SCR2, 32u));
+			EMIT(g, a64_sub_ext(1, A64_SCR2, A64_SCR2, ra, A64_SXTW, 0));
+			if (s)
+				EMIT(g, a64_asr_imm(1, A64_SCR2, A64_SCR2, s));
+		} else {
+			EMIT(g, a64_asr_imm(1, A64_SCR2, A64_SCR2, 32u + s));
+		}
+		int q = rem ? A64_SCR2 : rd;
+		EMIT(g, a64_add_reg(0, q, A64_SCR2, A64_SCR2, A64_LSR, 31u));
+		if (rem)
+			EMIT(g, a64_msub(0, rd, A64_SCR2, const_reg(g, (uint64_t)(uint32_t)(int32_t)dv, A64_SCR1), ra));
+		store_gpr(g, d, 0, rd);
+		return 1;
 	}
+	int n = ra;
 	int64_t mag;
 	unsigned s;
 	magic_s(dv, &mag, &s);
@@ -2687,13 +3146,11 @@ static int gen_div_const(struct a64_cg *g, const struct ir_insn *in, const struc
 		EMIT(g, a64_sub_reg(1, A64_SCR2, A64_SCR2, n, A64_LSL, 0));
 	if (s)
 		EMIT(g, a64_asr_imm(1, A64_SCR2, A64_SCR2, s));
-	/* plus 1 when negative: the quotient fits the type, so its 32-bit
-	 * form's bit 31 is its sign */
 	int q = rem ? A64_SCR2 : rd;
-	EMIT(g, a64_add_reg(sf, q, A64_SCR2, A64_SCR2, A64_LSR, sf ? 63u : 31u));
+	EMIT(g, a64_add_reg(1, q, A64_SCR2, A64_SCR2, A64_LSR, 63u));
 	if (rem)
-		EMIT(g, a64_msub(sf, rd, A64_SCR2, const_reg(g, (uint64_t)dv, A64_SCR1), n));
-	store_gpr(g, d, 0, rd);   /* in the type's range: normalised */
+		EMIT(g, a64_msub(1, rd, A64_SCR2, const_reg(g, (uint64_t)dv, A64_SCR1), n));
+	store_gpr(g, d, 0, rd);
 	return 1;
 }
 
@@ -3883,6 +4340,46 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 			a = c;
 			c = tmp;
 		}
+		/* Single-bit test: (x & (1 << k)) == 0 / != 0 -> tbz / tbnz */
+		if (in->op == IR_AND && a.kind != V_IMM && c.kind == V_IMM &&
+		    i + 2u < bl->n && g->uses[in->dst] == 1 && tbz_safe(g)) {
+			uint64_t mask = sf ? c.imm : (c.imm & 0xFFFFFFFFULL);
+			if (mask != 0 && (mask & (mask - 1u)) == 0) {
+				const struct ir_insn *cm = &bl->ins[i + 1u];
+				const struct ir_insn *br = &bl->ins[i + 2u];
+				if ((cm->op == IR_EQ || cm->op == IR_NE) && cm->dst != IR_NONE &&
+				    g->uses[cm->dst] == 1 && br->op == IR_CBR &&
+				    br->a[0].kind == IRO_REG && br->a[0].reg == cm->dst) {
+					int at0 = cm->a[0].kind == IRO_REG && cm->a[0].reg == in->dst;
+					int at1 = cm->a[1].kind == IRO_REG && cm->a[1].reg == in->dst;
+					const struct ir_opnd *co = at0 ? &cm->a[1] : at1 ? &cm->a[0] : NULL;
+					if (at0 != at1 && co && co->kind == IRO_IMM) {
+						uint64_t cv = sf ? (uint64_t)co->imm : ((uint64_t)co->imm & 0xFFFFFFFFULL);
+						if (cv == 0 || cv == mask) {
+							unsigned bit = (unsigned)__builtin_ctzll(mask);
+							int want_nz = (cm->op == IR_NE) ^ (cv == mask);
+							int ra = load_gpr(g, &a, 0, A64_SCR0);
+							uint32_t tb = br->succ[0], fb = br->succ[1];
+							if (tb == next_blk) {
+								if (want_nz)
+									a64_emit_tbz_lbl(g->C, g->fn, ra, bit, g->blk_lbl[fb]);
+								else
+									a64_emit_tbnz_lbl(g->C, g->fn, ra, bit, g->blk_lbl[fb]);
+							} else {
+								if (want_nz)
+									a64_emit_tbnz_lbl(g->C, g->fn, ra, bit, g->blk_lbl[tb]);
+								else
+									a64_emit_tbz_lbl(g->C, g->fn, ra, bit, g->blk_lbl[tb]);
+								if (fb != next_blk)
+									a64_emit_b_lbl(g->C, g->fn, g->blk_lbl[fb]);
+							}
+							g->skip_next = 2;
+							break;
+						}
+					}
+				}
+			}
+		}
 		int ra = load_gpr(g, &a, 0, A64_SCR0);
 		uint32_t imm13 = 0;
 		if (c.kind == V_IMM && a64_encode_bitmask(sf ? c.imm : (c.imm & 0xFFFFFFFFULL), sf, &imm13)) {
@@ -4036,10 +4533,63 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		struct val c = val_of(g, &in->a[1], t);
 		int cond = a64_is_float(t) ? a64_fp_cond(in->op) : a64_int_cond(in->op, a64_is_signed(t));
 
-		/* Fuse single-use comparison + immediate CBR into cmp + b.<cond>. */
+		/* Fuse comparison + immediate CBR into cbz/cbnz, tbz/tbnz, or cmp + b.<cond>. */
 		const struct ir_insn *nx = (i + 1u < bl->n) ? &bl->ins[i + 1u] : NULL;
 		if (nx && nx->op == IR_CBR && nx->a[0].kind == IRO_REG &&
 		    in->dst != IR_NONE && nx->a[0].reg == in->dst) {
+			uint32_t tb = nx->succ[0], fb = nx->succ[1];
+			/* Compare-to-zero -> cbz / cbnz, and signed sign-bit test -> tbz / tbnz */
+			if (g->uses[in->dst] == 1 && !a64_is_float(t) && a64_reg_class(t) == A64C_GPR &&
+			    ((a.kind == V_IMM && a.imm == 0 && c.kind != V_IMM) ||
+			     (c.kind == V_IMM && c.imm == 0 && a.kind != V_IMM))) {
+				int a_zero = a.kind == V_IMM && a.imm == 0;
+				const struct val *v = a_zero ? &c : &a;
+				uint32_t sz = a64_scalar_size(t);
+				int sf = sz >= 8;
+				if (in->op == IR_EQ || in->op == IR_NE) {
+					int want_nz = in->op == IR_NE;
+					int rx = load_gpr(g, v, 0, A64_SCR0);
+					if (tb == next_blk) {
+						if (want_nz)
+							a64_emit_cbz_lbl(g->C, g->fn, sf, rx, g->blk_lbl[fb]);
+						else
+							a64_emit_cbnz_lbl(g->C, g->fn, sf, rx, g->blk_lbl[fb]);
+					} else {
+						if (want_nz)
+							a64_emit_cbnz_lbl(g->C, g->fn, sf, rx, g->blk_lbl[tb]);
+						else
+							a64_emit_cbz_lbl(g->C, g->fn, sf, rx, g->blk_lbl[tb]);
+						if (fb != next_blk)
+							a64_emit_b_lbl(g->C, g->fn, g->blk_lbl[fb]);
+					}
+					g->skip_next = 1;
+					break;
+				}
+				if (a64_is_signed(t) && tbz_safe(g)) {
+					/* x < 0 / 0 > x -> tbnz sign bit; x >= 0 / 0 <= x -> tbz sign bit */
+					int is_neg = (!a_zero && in->op == IR_LT) || (a_zero && in->op == IR_GT);
+					int is_nonneg = (!a_zero && in->op == IR_GE) || (a_zero && in->op == IR_LE);
+					if (is_neg || is_nonneg) {
+						unsigned sbit = sf ? 63u : 31u;
+						int rx = load_gpr(g, v, 0, A64_SCR0);
+						if (tb == next_blk) {
+							if (is_neg)
+								a64_emit_tbz_lbl(g->C, g->fn, rx, sbit, g->blk_lbl[fb]);
+							else
+								a64_emit_tbnz_lbl(g->C, g->fn, rx, sbit, g->blk_lbl[fb]);
+						} else {
+							if (is_neg)
+								a64_emit_tbnz_lbl(g->C, g->fn, rx, sbit, g->blk_lbl[tb]);
+							else
+								a64_emit_tbz_lbl(g->C, g->fn, rx, sbit, g->blk_lbl[tb]);
+							if (fb != next_blk)
+								a64_emit_b_lbl(g->C, g->fn, g->blk_lbl[fb]);
+						}
+						g->skip_next = 1;
+						break;
+					}
+				}
+			}
 			emit_cmp_flags(g, t, &a, &c);
 			if (g->uses[in->dst] != 1) {
 				/* read again later: its cset too, the branch still on
@@ -4049,7 +4599,6 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 				EMIT(g, a64_cset(0, rd, cond));
 				store_gpr(g, &d, 0, rd);
 			}
-			uint32_t tb = nx->succ[0], fb = nx->succ[1];
 			if (tb == next_blk) {
 				a64_emit_bcond_lbl(g->C, g->fn, cond ^ 1, g->blk_lbl[fb]);
 			} else {
@@ -4185,8 +4734,13 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		    g->C->bss_ds_base_sym != UINT32_MAX) {
 			/* the region _start mapped (docs/host.md §13.1) */
 			int rd = dst_gpr(&d, 0, A64_SCR0);
-			a64_emit_adrp_add(g->C, g->fn, rd, g->C->bss_ds_base_sym, 0);
-			EMIT(g, a64_ldr_uimm(1, rd, rd, 0));
+			if (!g->C->is_lib) {
+				a64_emit_adrp_mem(g->C, g->fn, rd, a64_ldr_uimm(1, rd, rd, 0), 3u,
+						  g->C->bss_ds_base_sym, 0);
+			} else {
+				a64_emit_adrp_add(g->C, g->fn, rd, g->C->bss_ds_base_sym, 0);
+				EMIT(g, a64_ldr_uimm(1, rd, rd, 0));
+			}
 			store_gpr(g, &d, 0, rd);
 			break;
 		}
@@ -4194,6 +4748,70 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 			      ? g->C->static_of_id[in->glob->id] : UINT32_MAX;
 		if (si == UINT32_MAX)
 			break;
+		/* Fold IR_GLOBAL + immediate scalar load/store into 2-insn adrp + ldr/str [x, #lo12]. */
+		if (!g->C->is_lib && i + 1u < bl->n && g->uses[in->dst] == 1 &&
+		    !(g->comb && (g->comb[g->pos + 1u].skip || g->comb[g->pos + 1u].adist || g->comb[g->pos + 1u].root))) {
+			const struct ir_insn *nx = &bl->ins[i + 1u];
+			const struct a64_static *st = &g->C->statics[si];
+			uint32_t align = st->align ? st->align : 1u;
+			uint32_t sym = g->C->static_sym[si];
+			if (nx->op == IR_LOAD && nx->space != IRS_IO && nx->a[0].kind == IRO_REG &&
+			    nx->a[0].reg == in->dst && nx->dst != IR_NONE) {
+				struct type *lt = rty(g, nx->dst);
+				enum a64_rclass lc = lt ? a64_reg_class(lt) : A64C_NONE;
+				uint32_t lsz = lc == A64C_F32 ? 4u : lc == A64C_F64 ? 8u
+					: lc == A64C_GPR ? a64_scalar_size(lt) : 0u;
+				if (lsz && lsz <= 8u && align >= lsz && st->size >= lsz && !a64_is_endian_be(lt)) {
+					uint32_t scale = lsz == 1 ? 0u : lsz == 2 ? 1u : lsz == 4 ? 2u : 3u;
+					struct val ld = dst_val(g, nx);
+					if (ld.kind != V_NONE) {
+						if (lc == A64C_F32 || lc == A64C_F64) {
+							int rf = dst_fp(&ld, A64_FSCR0);
+							a64_emit_adrp_mem(g->C, g->fn, A64_SCR1,
+									  a64_ldr_fp_uimm(fsz_of(lc), rf, A64_SCR1, 0),
+									  scale, sym, 0);
+							store_fp(g, &ld, rf);
+						} else {
+							int rld = dst_gpr(&ld, 0, A64_SCR0);
+							int sgn = a64_is_signed(lt);
+							uint32_t mi = lsz == 1 ? (sgn ? a64_ldrsb_uimm(0, rld, A64_SCR1, 0)
+										      : a64_ldrb_uimm(rld, A64_SCR1, 0))
+								: lsz == 2 ? (sgn ? a64_ldrsh_uimm(0, rld, A64_SCR1, 0)
+										  : a64_ldrh_uimm(rld, A64_SCR1, 0))
+								: a64_ldr_uimm(lsz == 8u, rld, A64_SCR1, 0);
+							a64_emit_adrp_mem(g->C, g->fn, A64_SCR1, mi, scale, sym, 0);
+							store_gpr(g, &ld, 0, rld);
+						}
+					}
+					g->skip_next = 1;
+					break;
+				}
+			} else if (nx->op == IR_STORE && nx->space != IRS_IO && !g->C->check_roots &&
+				   nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst) {
+				struct type *vt = otype(g, &nx->a[1], pointee(g, &nx->a[0]));
+				enum a64_rclass vc = vt ? a64_reg_class(vt) : A64C_NONE;
+				uint32_t vsz = vc == A64C_F32 ? 4u : vc == A64C_F64 ? 8u
+					: vc == A64C_GPR ? a64_scalar_size(vt) : 0u;
+				if (vsz && vsz <= 8u && align >= vsz && st->size >= vsz && !a64_is_endian_be(vt)) {
+					uint32_t scale = vsz == 1 ? 0u : vsz == 2 ? 1u : vsz == 4 ? 2u : 3u;
+					struct val vv = val_of(g, &nx->a[1], vt);
+					if (vc == A64C_F32 || vc == A64C_F64) {
+						int rf = load_fp(g, &vv, A64_FSCR0);
+						a64_emit_adrp_mem(g->C, g->fn, A64_SCR1,
+								  a64_str_fp_uimm(fsz_of(vc), rf, A64_SCR1, 0),
+								  scale, sym, 0);
+					} else {
+						int rv = load_gpr(g, &vv, 0, A64_SCR0);
+						uint32_t mi = vsz == 1 ? a64_strb_uimm(rv, A64_SCR1, 0)
+							: vsz == 2 ? a64_strh_uimm(rv, A64_SCR1, 0)
+							: a64_str_uimm(vsz == 8u, rv, A64_SCR1, 0);
+						a64_emit_adrp_mem(g->C, g->fn, A64_SCR1, mi, scale, sym, 0);
+					}
+					g->skip_next = 1;
+					break;
+				}
+			}
+		}
 		int rd = dst_gpr(&d, 0, A64_SCR0);
 		a64_emit_adrp_add(g->C, g->fn, rd, g->C->static_sym[si], 0);
 		store_gpr(g, &d, 0, rd);
@@ -4828,15 +5446,23 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 			EMIT(g, a64_ret(A64_LR));
 			break;
 		}
-		/* Jump to epilogue unless this is the last instruction of the last block. */
-		if (b + 1u < g->f->nblocks || i + 1u < bl->n)
-			a64_emit_b_lbl(g->C, g->fn, g->epi_lbl);
+		/* Emit direct ret when frameless; otherwise jump to epilogue unless last. */
+		if (b + 1u < g->f->nblocks || i + 1u < bl->n) {
+			if (g->frame == 0)
+				EMIT(g, a64_ret(A64_LR));
+			else
+				a64_emit_b_lbl(g->C, g->fn, g->epi_lbl);
+		}
 		break;
 	}
 
 	case IR_ISR_EXIT:
-		if (b + 1u < g->f->nblocks || i + 1u < bl->n)
-			a64_emit_b_lbl(g->C, g->fn, g->epi_lbl);
+		if (b + 1u < g->f->nblocks || i + 1u < bl->n) {
+			if (g->frame == 0)
+				EMIT(g, a64_ret(A64_LR));
+			else
+				a64_emit_b_lbl(g->C, g->fn, g->epi_lbl);
+		}
 		break;
 
 	case IR_TRAP: {

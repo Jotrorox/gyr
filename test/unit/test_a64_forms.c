@@ -778,6 +778,13 @@ static void neon(void)
 	T(a64_vext(1, 0, 1, 2, 0), "ext v0.16b, v1.16b, v2.16b, #0");
 	T(a64_vext(1, 0, 1, 2, 15), "ext v0.16b, v1.16b, v2.16b, #15");
 	T(a64_vext(0, 0, 1, 2, 7), "ext v0.8b, v1.8b, v2.8b, #7");
+	T(a64_vrev64(A64_ARR_16B, 0, 1), "rev64 v0.16b, v1.16b");
+	T(a64_vrev64(A64_ARR_8H, 2, 3), "rev64 v2.8h, v3.8h");
+	T(a64_vrev64(A64_ARR_4S, 4, 5), "rev64 v4.4s, v5.4s");
+	T(a64_vrev32(A64_ARR_16B, 0, 1), "rev32 v0.16b, v1.16b");
+	T(a64_vrev32(A64_ARR_4H, 6, 7), "rev32 v6.4h, v7.4h");
+	T(a64_vrev16(A64_ARR_16B, 0, 1), "rev16 v0.16b, v1.16b");
+	T(a64_vrev16(A64_ARR_8B, 8, 9), "rev16 v8.8b, v9.8b");
 
 	T(a64_vmovi(A64_ARR_8B, 0, 0x12, 0), "movi v0.8b, #0x12");
 	T(a64_vmovi(A64_ARR_16B, 1, 0xff, 0), "movi v1.16b, #0xff");

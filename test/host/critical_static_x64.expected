@@ -1,13 +1,13 @@
 function                                    bytes    frame
-_start                                         23        0
-main                                           77        8
+_start                                         20        0
+main                                           74        8
 __gyr_trap                                    184       40
 
 static                                      bytes  section
 level                                           2     data
 count                                           4      bss
 
-text 284, rodata 290, data 2, bss 16, imports 0; image 4098 bytes
+text 278, rodata 290, data 2, bss 16, imports 0; image 4098 bytes
 
 linux-x86_64 image: ELF64, static, 4098 bytes
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers

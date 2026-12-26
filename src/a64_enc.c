@@ -1381,6 +1381,27 @@ uint32_t a64_vzip1(int arr, int rd, int rn, int rm) { return enc_vperm(3u, arr, 
 uint32_t a64_vuzp2(int arr, int rd, int rn, int rm) { return enc_vperm(5u, arr, rd, rn, rm); }
 uint32_t a64_vzip2(int arr, int rd, int rn, int rm) { return enc_vperm(7u, arr, rd, rn, rm); }
 
+uint32_t a64_vrev64(int arr, int rd, int rn)
+{
+	uint32_t sz = uarr_sz(arr);
+	assert(sz <= 2u);
+	return enc_v2misc(0u, sz, 0x00u, uarr_q(arr), rd, rn);
+}
+
+uint32_t a64_vrev32(int arr, int rd, int rn)
+{
+	uint32_t sz = uarr_sz(arr);
+	assert(sz <= 1u);
+	return enc_v2misc(1u, sz, 0x00u, uarr_q(arr), rd, rn);
+}
+
+uint32_t a64_vrev16(int arr, int rd, int rn)
+{
+	uint32_t sz = uarr_sz(arr);
+	assert(sz == 0u);
+	return enc_v2misc(0u, sz, 0x01u, uarr_q(arr), rd, rn);
+}
+
 uint32_t a64_vmovi(int arr, int rd, uint8_t imm8, unsigned lsl_bits)
 {
 	uint32_t q = uarr_q(arr);
@@ -2673,10 +2694,19 @@ static int disasm_neon(uint32_t insn, char *buf, size_t n)
 				mn, dst_p, rd, rn, arr_names[arr]);
 	}
 
-	/* Two-register misc (NOT, ABS, NEG, FABS, FNEG, FSQRT) */
+	/* Two-register misc (REV64, REV32, REV16, NOT, ABS, NEG, FABS, FNEG, FSQRT) */
 	if ((insn & 0x9F3E0C00u) == 0x0E200800u) {
 		unsigned opcode = (insn >> 12) & 0x1Fu;
 		unsigned arr = (size << 1) | q;
+		if (!u && opcode == 0x00u && size <= 2u)
+			return snprintf(buf, n, "rev64 v%u.%s, v%u.%s",
+					rd, arr_names[arr], rn, arr_names[arr]);
+		if (u && opcode == 0x00u && size <= 1u)
+			return snprintf(buf, n, "rev32 v%u.%s, v%u.%s",
+					rd, arr_names[arr], rn, arr_names[arr]);
+		if (!u && opcode == 0x01u && size == 0u)
+			return snprintf(buf, n, "rev16 v%u.%s, v%u.%s",
+					rd, arr_names[arr], rn, arr_names[arr]);
 		if (u == 1u && size == 0u && opcode == 0x05u)
 			return snprintf(buf, n, "mvn v%u.%s, v%u.%s",
 					rd, q ? "16b" : "8b", rn, q ? "16b" : "8b");

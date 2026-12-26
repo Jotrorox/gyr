@@ -1,15 +1,13 @@
-flash 838 of 16384 bytes, ram 19 of 2046 bytes (+2 reserved), stack 8 bytes from 0x08fd
+flash 720 of 16384 bytes, ram 19 of 2048 bytes, stack 6 bytes from 0x08ff
    size  addr    function
-    568  0x0064  exec.micro.run
+    526  0x0050  exec.micro.run
      68  0x0000  (vectors)
-     42  0x029c  fmt.put_u16<Usart<38400>>
-     34  0x031e  __trap
-     34  0x02fc  exec.event.ready
-     32  0x0044  __init
-     20  0x02c6  hal.gpio.edge.changed
-     20  0x02da  hal.timer.tick.overflow
-     14  0x02ee  serial.write<38400>
-      6  0x0340  __trap_shift
+     34  0x025e  fmt.put_u16<Usart<38400>>
+     26  0x02b6  exec.event.ready
+     20  0x0280  hal.gpio.edge.changed
+     20  0x0294  hal.timer.tick.overflow
+     14  0x02a8  serial.write<38400>
+     12  0x0044  __init
    size  addr    static
       6  0x010d  @logger.slots (ram .bss)
       6  0x0102  @main.slots (ram .bss)

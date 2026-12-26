@@ -1,257 +1,237 @@
 00000000004000b0 <_start>:
-  4000b0:	bd 00 00 00 00                	mov ebp, 0x0
-  4000b5:	e8 16 00 00 00                	call 0x4000d0
-  4000ba:	89 c3                         	mov ebx, eax
-  4000bc:	bf 00 00 00 00                	mov edi, 0x0
-  4000c1:	b8 e7 00 00 00                	mov eax, 0xe7
-  4000c6:	0f 05                         	syscall
-  4000c8:	0f 0b                         	ud2
+  4000b0:	31 ed                         	xor ebp, ebp
+  4000b2:	e8 19 00 00 00                	call 0x4000d0
+  4000b7:	89 c3                         	mov ebx, eax
+  4000b9:	31 ff                         	xor edi, edi
+  4000bb:	b8 e7 00 00 00                	mov eax, 0xe7
+  4000c0:	0f 05                         	syscall
+  4000c2:	0f 0b                         	ud2
 
 00000000004000d0 <main>:
-  4000d0:	48 81 ec c8 00 00 00          	sub rsp, 0xc8
-  4000d7:	48 89 9c 24 a0 00 00 00       	mov [rsp + 0xa0], rbx
-  4000df:	4c 89 a4 24 a8 00 00 00       	mov [rsp + 0xa8], r12
-  4000e7:	4c 89 ac 24 b0 00 00 00       	mov [rsp + 0xb0], r13
-  4000ef:	4c 89 b4 24 b8 00 00 00       	mov [rsp + 0xb8], r14
-  4000f7:	c7 44 24 10 05 00 00 00       	mov [rsp + 0x10], 0x5
-  4000ff:	c7 44 24 14 06 00 00 00       	mov [rsp + 0x14], 0x6
-  400107:	c7 44 24 18 07 00 00 00       	mov [rsp + 0x18], 0x7
-  40010f:	c7 44 24 1c 08 00 00 00       	mov [rsp + 0x1c], 0x8
-  400117:	be 03 8d 01 03                	mov esi, 0x3018d03
-  40011c:	89 34 24                      	mov [rsp], esi
-  40011f:	be 05 c5 00 8b                	mov esi, 0x8b00c505
-  400124:	89 74 24 0c                   	mov [rsp + 0xc], esi
-  400128:	be 12 3b 0f 61                	mov esi, 0x610f3b12
-  40012d:	89 74 24 08                   	mov [rsp + 0x8], esi
-  400131:	be c0 28 c1 fe                	mov esi, 0xfec128c0
-  400136:	89 74 24 04                   	mov [rsp + 0x4], esi
-  40013a:	48 8d 35 df 03 00 00          	lea rsi, [rip + 0x3df]
-  400141:	4c 8b 1e                      	mov r11, [rsi]
-  400144:	4c 89 5c 24 20                	mov [rsp + 0x20], r11
-  400149:	44 8b 5e 08                   	mov r11d, [rsi + 0x8]
-  40014d:	44 89 5c 24 28                	mov [rsp + 0x28], r11d
-  400152:	41 bb 00 00 00 00             	mov r11d, 0x0
-  400158:	4c 89 5c 24 2c                	mov [rsp + 0x2c], r11
-  40015d:	4c 89 5c 24 34                	mov [rsp + 0x34], r11
-  400162:	be 00 00 00 00                	mov esi, 0x0
-  400167:	83 fe 0c                      	cmp esi, 0xc
-  40016a:	73 75                         	jae 0x4001e1
-  40016c:	0f 1f 40 00                   	nop [rax]
-  400170:	0f b6 7c 34 20                	movzx edi, [rsp + rsi + 0x20]
-  400175:	83 ff 20                      	cmp edi, 0x20
-  400178:	74 54                         	je 0x4001ce
-  40017a:	83 ff 2c                      	cmp edi, 0x2c
-  40017d:	74 3c                         	je 0x4001bb
-  40017f:	83 ff 30                      	cmp edi, 0x30
-  400182:	72 24                         	jb 0x4001a8
-  400184:	83 ff 39                      	cmp edi, 0x39
-  400187:	77 1f                         	ja 0x4001a8
-  400189:	8b 7c 24 34                   	mov edi, [rsp + 0x34]
-  40018d:	83 c7 01                      	add edi, 0x1
-  400190:	0f 82 31 02 00 00             	jb 0x4003c7
-  400196:	89 7c 24 34                   	mov [rsp + 0x34], edi
-  40019a:	83 c6 01                      	add esi, 0x1
-  40019d:	40 0f b6 f6                   	movzx esi, sil
-  4001a1:	83 fe 0c                      	cmp esi, 0xc
-  4001a4:	72 ca                         	jb 0x400170
-  4001a6:	eb 39                         	jmp 0x4001e1
-  4001a8:	8b 7c 24 38                   	mov edi, [rsp + 0x38]
-  4001ac:	83 c7 01                      	add edi, 0x1
-  4001af:	0f 82 1c 02 00 00             	jb 0x4003d1
-  4001b5:	89 7c 24 38                   	mov [rsp + 0x38], edi
-  4001b9:	eb df                         	jmp 0x40019a
-  4001bb:	8b 7c 24 30                   	mov edi, [rsp + 0x30]
-  4001bf:	83 c7 01                      	add edi, 0x1
-  4001c2:	0f 82 13 02 00 00             	jb 0x4003db
-  4001c8:	89 7c 24 30                   	mov [rsp + 0x30], edi
-  4001cc:	eb cc                         	jmp 0x40019a
-  4001ce:	8b 7c 24 2c                   	mov edi, [rsp + 0x2c]
-  4001d2:	83 c7 01                      	add edi, 0x1
-  4001d5:	0f 82 0a 02 00 00             	jb 0x4003e5
-  4001db:	89 7c 24 2c                   	mov [rsp + 0x2c], edi
-  4001df:	eb b9                         	jmp 0x40019a
-  4001e1:	41 bb 00 00 00 00             	mov r11d, 0x0
-  4001e7:	4c 89 5c 24 3c                	mov [rsp + 0x3c], r11
-  4001ec:	4c 89 5c 24 44                	mov [rsp + 0x44], r11
-  4001f1:	4c 89 5c 24 4c                	mov [rsp + 0x4c], r11
-  4001f6:	4c 89 5c 24 54                	mov [rsp + 0x54], r11
-  4001fb:	4c 89 5c 24 5c                	mov [rsp + 0x5c], r11
-  400200:	4c 89 5c 24 64                	mov [rsp + 0x64], r11
-  400205:	4c 89 5c 24 6c                	mov [rsp + 0x6c], r11
-  40020a:	4c 89 5c 24 74                	mov [rsp + 0x74], r11
-  40020f:	c7 44 24 3c 00 00 00 00       	mov [rsp + 0x3c], 0x0
-  400217:	c7 44 24 40 03 00 00 00       	mov [rsp + 0x40], 0x3
-  40021f:	c7 44 24 44 06 00 00 00       	mov [rsp + 0x44], 0x6
-  400227:	c7 44 24 48 09 00 00 00       	mov [rsp + 0x48], 0x9
-  40022f:	c7 44 24 4c 0c 00 00 00       	mov [rsp + 0x4c], 0xc
-  400237:	c7 44 24 50 0f 00 00 00       	mov [rsp + 0x50], 0xf
-  40023f:	c7 44 24 54 12 00 00 00       	mov [rsp + 0x54], 0x12
-  400247:	c7 44 24 58 15 00 00 00       	mov [rsp + 0x58], 0x15
-  40024f:	c7 44 24 5c 18 00 00 00       	mov [rsp + 0x5c], 0x18
-  400257:	c7 44 24 60 1b 00 00 00       	mov [rsp + 0x60], 0x1b
-  40025f:	c7 44 24 64 1e 00 00 00       	mov [rsp + 0x64], 0x1e
-  400267:	c7 44 24 68 21 00 00 00       	mov [rsp + 0x68], 0x21
-  40026f:	c7 44 24 6c 24 00 00 00       	mov [rsp + 0x6c], 0x24
-  400277:	c7 44 24 70 27 00 00 00       	mov [rsp + 0x70], 0x27
-  40027f:	c7 44 24 74 2a 00 00 00       	mov [rsp + 0x74], 0x2a
-  400287:	c7 44 24 78 2d 00 00 00       	mov [rsp + 0x78], 0x2d
-  40028f:	be 00 00 00 00                	mov esi, 0x0
-  400294:	bf 00 00 00 00                	mov edi, 0x0
-  400299:	66 0f ef c0                   	pxor xmm0, xmm0
-  40029d:	0f 28 c8                      	movaps xmm1, xmm0
-  4002a0:	4c 8d 04 24                   	lea r8, [rsp]
-  4002a4:	83 ff 08                      	cmp edi, 0x8
-  4002a7:	73 2a                         	jae 0x4002d3
-  4002a9:	0f 1f 80 00 00 00 00          	nop [rax]
-  4002b0:	f3 41 0f 6f 10                	movdqu xmm2, [r8]
-  4002b5:	f3 41 0f 6f 58 10             	movdqu xmm3, [r8 + 0x10]
-  4002bb:	66 0f fe c2                   	paddd xmm0, xmm2
-  4002bf:	66 0f fe cb                   	paddd xmm1, xmm3
-  4002c3:	83 c7 08                      	add edi, 0x8
-  4002c6:	40 0f b6 ff                   	movzx edi, dil
-  4002ca:	49 83 c0 20                   	add r8, 0x20
-  4002ce:	83 ff 08                      	cmp edi, 0x8
-  4002d1:	72 dd                         	jb 0x4002b0
-  4002d3:	4c 8d 84 24 80 00 00 00       	lea r8, [rsp + 0x80]
-  4002db:	f3 41 0f 7f 00                	movdqu [r8], xmm0
-  4002e0:	f3 41 0f 7f 48 10             	movdqu [r8 + 0x10], xmm1
-  4002e6:	4c 8d 84 24 80 00 00 00       	lea r8, [rsp + 0x80]
-  4002ee:	45 8b 08                      	mov r9d, [r8]
-  4002f1:	41 8b 48 04                   	mov ecx, [r8 + 0x4]
-  4002f5:	41 8b 50 08                   	mov edx, [r8 + 0x8]
-  4002f9:	41 8b 58 0c                   	mov ebx, [r8 + 0xc]
-  4002fd:	45 8b 60 10                   	mov r12d, [r8 + 0x10]
-  400301:	45 8b 68 14                   	mov r13d, [r8 + 0x14]
-  400305:	45 8b 70 18                   	mov r14d, [r8 + 0x18]
-  400309:	45 8b 40 1c                   	mov r8d, [r8 + 0x1c]
-  40030d:	41 01 c9                      	add r9d, ecx
-  400310:	41 01 d1                      	add r9d, edx
-  400313:	41 01 d9                      	add r9d, ebx
-  400316:	45 01 e1                      	add r9d, r12d
-  400319:	45 01 e9                      	add r9d, r13d
-  40031c:	45 01 f1                      	add r9d, r14d
-  40031f:	45 01 c1                      	add r9d, r8d
-  400322:	44 01 ce                      	add esi, r9d
-  400325:	83 ff 08                      	cmp edi, 0x8
-  400328:	73 15                         	jae 0x40033f
-  40032a:	66 0f 1f 44 00 00             	nop [rax + rax]
-  400330:	03 34 bc                      	add esi, [rsp + rdi*4]
-  400333:	83 c7 01                      	add edi, 0x1
-  400336:	40 0f b6 ff                   	movzx edi, dil
-  40033a:	83 ff 08                      	cmp edi, 0x8
-  40033d:	72 f1                         	jb 0x400330
-  40033f:	03 74 24 2c                   	add esi, [rsp + 0x2c]
-  400343:	8b 7c 24 30                   	mov edi, [rsp + 0x30]
-  400347:	b9 0a 00 00 00                	mov ecx, 0xa
-  40034c:	89 fa                         	mov edx, edi
-  40034e:	48 0f af d1                   	imul rdx, rcx
-  400352:	48 c1 ea 20                   	shr rdx, 0x20
-  400356:	48 85 d2                      	test rdx, rdx
-  400359:	0f 85 90 00 00 00             	jne 0x4003ef
-  40035f:	6b ff 0a                      	imul edi, edi, 0xa
-  400362:	01 fe                         	add esi, edi
-  400364:	8b 7c 24 34                   	mov edi, [rsp + 0x34]
-  400368:	b9 64 00 00 00                	mov ecx, 0x64
-  40036d:	89 fa                         	mov edx, edi
-  40036f:	48 0f af d1                   	imul rdx, rcx
-  400373:	48 c1 ea 20                   	shr rdx, 0x20
-  400377:	48 85 d2                      	test rdx, rdx
-  40037a:	75 7d                         	jne 0x4003f9
-  40037c:	6b ff 64                      	imul edi, edi, 0x64
-  40037f:	01 fe                         	add esi, edi
-  400381:	8b 7c 24 38                   	mov edi, [rsp + 0x38]
-  400385:	b9 e8 03 00 00                	mov ecx, 0x3e8
-  40038a:	89 fa                         	mov edx, edi
-  40038c:	48 0f af d1                   	imul rdx, rcx
-  400390:	48 c1 ea 20                   	shr rdx, 0x20
-  400394:	48 85 d2                      	test rdx, rdx
-  400397:	75 6a                         	jne 0x400403
-  400399:	69 ff e8 03 00 00             	imul edi, edi, 0x3e8
-  40039f:	01 fe                         	add esi, edi
-  4003a1:	03 74 24 50                   	add esi, [rsp + 0x50]
-  4003a5:	83 fe 00                      	cmp esi, 0x0
-  4003a8:	74 07                         	je 0x4003b1
-  4003aa:	be 00 00 00 00                	mov esi, 0x0
-  4003af:	eb 05                         	jmp 0x4003b6
-  4003b1:	be 01 00 00 00                	mov esi, 0x1
-  4003b6:	89 f7                         	mov edi, esi
-  4003b8:	e8 43 01 00 00                	call 0x400500
-  4003bd:	bf 04 00 00 00                	mov edi, 0x4
-  4003c2:	e8 79 00 00 00                	call 0x400440
-  4003c7:	bf 00 00 00 00                	mov edi, 0x0
-  4003cc:	e8 6f 00 00 00                	call 0x400440
-  4003d1:	bf 00 00 00 00                	mov edi, 0x0
-  4003d6:	e8 65 00 00 00                	call 0x400440
-  4003db:	bf 00 00 00 00                	mov edi, 0x0
-  4003e0:	e8 5b 00 00 00                	call 0x400440
-  4003e5:	bf 00 00 00 00                	mov edi, 0x0
-  4003ea:	e8 51 00 00 00                	call 0x400440
-  4003ef:	bf 00 00 00 00                	mov edi, 0x0
-  4003f4:	e8 47 00 00 00                	call 0x400440
-  4003f9:	bf 00 00 00 00                	mov edi, 0x0
-  4003fe:	e8 3d 00 00 00                	call 0x400440
-  400403:	bf 00 00 00 00                	mov edi, 0x0
-  400408:	e8 33 00 00 00                	call 0x400440
-  40040d:	48 8b 9c 24 a0 00 00 00       	mov rbx, [rsp + 0xa0]
-  400415:	4c 8b a4 24 a8 00 00 00       	mov r12, [rsp + 0xa8]
-  40041d:	4c 8b ac 24 b0 00 00 00       	mov r13, [rsp + 0xb0]
-  400425:	4c 8b b4 24 b8 00 00 00       	mov r14, [rsp + 0xb8]
-  40042d:	48 81 c4 c8 00 00 00          	add rsp, 0xc8
-  400434:	c3                            	ret
+  4000d0:	48 81 ec 88 00 00 00          	sub rsp, 0x88
+  4000d7:	c7 44 24 10 05 00 00 00       	mov [rsp + 0x10], 0x5
+  4000df:	c7 44 24 14 06 00 00 00       	mov [rsp + 0x14], 0x6
+  4000e7:	c7 44 24 18 07 00 00 00       	mov [rsp + 0x18], 0x7
+  4000ef:	c7 44 24 1c 08 00 00 00       	mov [rsp + 0x1c], 0x8
+  4000f7:	be 03 8d 01 03                	mov esi, 0x3018d03
+  4000fc:	89 34 24                      	mov [rsp], esi
+  4000ff:	be 05 c5 00 8b                	mov esi, 0x8b00c505
+  400104:	89 74 24 0c                   	mov [rsp + 0xc], esi
+  400108:	be 12 3b 0f 61                	mov esi, 0x610f3b12
+  40010d:	89 74 24 08                   	mov [rsp + 0x8], esi
+  400111:	be c0 28 c1 fe                	mov esi, 0xfec128c0
+  400116:	89 74 24 04                   	mov [rsp + 0x4], esi
+  40011a:	48 8d 35 5f 03 00 00          	lea rsi, [rip + 0x35f]
+  400121:	4c 8b 1e                      	mov r11, [rsi]
+  400124:	4c 89 5c 24 20                	mov [rsp + 0x20], r11
+  400129:	44 8b 5e 08                   	mov r11d, [rsi + 0x8]
+  40012d:	44 89 5c 24 28                	mov [rsp + 0x28], r11d
+  400132:	45 31 db                      	xor r11d, r11d
+  400135:	4c 89 5c 24 2c                	mov [rsp + 0x2c], r11
+  40013a:	4c 89 5c 24 34                	mov [rsp + 0x34], r11
+  40013f:	31 f6                         	xor esi, esi
+  400141:	83 fe 0c                      	cmp esi, 0xc
+  400144:	73 7b                         	jae 0x4001c1
+  400146:	66 0f 1f 84 00 00 00 00 00    	nop [rax + rax]
+  40014f:	90                            	nop
+  400150:	0f b6 7c 34 20                	movzx edi, [rsp + rsi + 0x20]
+  400155:	83 ff 20                      	cmp edi, 0x20
+  400158:	74 54                         	je 0x4001ae
+  40015a:	83 ff 2c                      	cmp edi, 0x2c
+  40015d:	74 3c                         	je 0x40019b
+  40015f:	83 ff 30                      	cmp edi, 0x30
+  400162:	72 24                         	jb 0x400188
+  400164:	83 ff 39                      	cmp edi, 0x39
+  400167:	77 1f                         	ja 0x400188
+  400169:	8b 7c 24 34                   	mov edi, [rsp + 0x34]
+  40016d:	83 c7 01                      	add edi, 0x1
+  400170:	0f 82 ee 01 00 00             	jb 0x400364
+  400176:	89 7c 24 34                   	mov [rsp + 0x34], edi
+  40017a:	83 c6 01                      	add esi, 0x1
+  40017d:	40 0f b6 f6                   	movzx esi, sil
+  400181:	83 fe 0c                      	cmp esi, 0xc
+  400184:	72 ca                         	jb 0x400150
+  400186:	eb 39                         	jmp 0x4001c1
+  400188:	8b 7c 24 38                   	mov edi, [rsp + 0x38]
+  40018c:	83 c7 01                      	add edi, 0x1
+  40018f:	0f 82 d6 01 00 00             	jb 0x40036b
+  400195:	89 7c 24 38                   	mov [rsp + 0x38], edi
+  400199:	eb df                         	jmp 0x40017a
+  40019b:	8b 7c 24 30                   	mov edi, [rsp + 0x30]
+  40019f:	83 c7 01                      	add edi, 0x1
+  4001a2:	0f 82 ca 01 00 00             	jb 0x400372
+  4001a8:	89 7c 24 30                   	mov [rsp + 0x30], edi
+  4001ac:	eb cc                         	jmp 0x40017a
+  4001ae:	8b 7c 24 2c                   	mov edi, [rsp + 0x2c]
+  4001b2:	83 c7 01                      	add edi, 0x1
+  4001b5:	0f 82 be 01 00 00             	jb 0x400379
+  4001bb:	89 7c 24 2c                   	mov [rsp + 0x2c], edi
+  4001bf:	eb b9                         	jmp 0x40017a
+  4001c1:	45 31 db                      	xor r11d, r11d
+  4001c4:	4c 89 5c 24 3c                	mov [rsp + 0x3c], r11
+  4001c9:	4c 89 5c 24 44                	mov [rsp + 0x44], r11
+  4001ce:	4c 89 5c 24 4c                	mov [rsp + 0x4c], r11
+  4001d3:	4c 89 5c 24 54                	mov [rsp + 0x54], r11
+  4001d8:	4c 89 5c 24 5c                	mov [rsp + 0x5c], r11
+  4001dd:	4c 89 5c 24 64                	mov [rsp + 0x64], r11
+  4001e2:	4c 89 5c 24 6c                	mov [rsp + 0x6c], r11
+  4001e7:	4c 89 5c 24 74                	mov [rsp + 0x74], r11
+  4001ec:	c7 44 24 3c 00 00 00 00       	mov [rsp + 0x3c], 0x0
+  4001f4:	c7 44 24 40 03 00 00 00       	mov [rsp + 0x40], 0x3
+  4001fc:	c7 44 24 44 06 00 00 00       	mov [rsp + 0x44], 0x6
+  400204:	c7 44 24 48 09 00 00 00       	mov [rsp + 0x48], 0x9
+  40020c:	c7 44 24 4c 0c 00 00 00       	mov [rsp + 0x4c], 0xc
+  400214:	c7 44 24 50 0f 00 00 00       	mov [rsp + 0x50], 0xf
+  40021c:	c7 44 24 54 12 00 00 00       	mov [rsp + 0x54], 0x12
+  400224:	c7 44 24 58 15 00 00 00       	mov [rsp + 0x58], 0x15
+  40022c:	c7 44 24 5c 18 00 00 00       	mov [rsp + 0x5c], 0x18
+  400234:	c7 44 24 60 1b 00 00 00       	mov [rsp + 0x60], 0x1b
+  40023c:	c7 44 24 64 1e 00 00 00       	mov [rsp + 0x64], 0x1e
+  400244:	c7 44 24 68 21 00 00 00       	mov [rsp + 0x68], 0x21
+  40024c:	c7 44 24 6c 24 00 00 00       	mov [rsp + 0x6c], 0x24
+  400254:	c7 44 24 70 27 00 00 00       	mov [rsp + 0x70], 0x27
+  40025c:	c7 44 24 74 2a 00 00 00       	mov [rsp + 0x74], 0x2a
+  400264:	c7 44 24 78 2d 00 00 00       	mov [rsp + 0x78], 0x2d
+  40026c:	31 f6                         	xor esi, esi
+  40026e:	31 ff                         	xor edi, edi
+  400270:	66 0f ef c0                   	pxor xmm0, xmm0
+  400274:	0f 28 c8                      	movaps xmm1, xmm0
+  400277:	4c 8d 04 24                   	lea r8, [rsp]
+  40027b:	83 ff 08                      	cmp edi, 0x8
+  40027e:	73 23                         	jae 0x4002a3
+  400280:	f3 41 0f 6f 10                	movdqu xmm2, [r8]
+  400285:	f3 41 0f 6f 58 10             	movdqu xmm3, [r8 + 0x10]
+  40028b:	66 0f fe c2                   	paddd xmm0, xmm2
+  40028f:	66 0f fe cb                   	paddd xmm1, xmm3
+  400293:	83 c7 08                      	add edi, 0x8
+  400296:	40 0f b6 ff                   	movzx edi, dil
+  40029a:	49 83 c0 20                   	add r8, 0x20
+  40029e:	83 ff 08                      	cmp edi, 0x8
+  4002a1:	72 dd                         	jb 0x400280
+  4002a3:	0f 28 d0                      	movaps xmm2, xmm0
+  4002a6:	66 0f fe d1                   	paddd xmm2, xmm1
+  4002aa:	44 0f 28 f2                   	movaps xmm14, xmm2
+  4002ae:	66 45 0f 70 fe ee             	pshufd xmm15, xmm14, 0xee
+  4002b4:	66 45 0f fe f7                	paddd xmm14, xmm15
+  4002b9:	66 45 0f 70 fe 55             	pshufd xmm15, xmm14, 0x55
+  4002bf:	66 45 0f fe f7                	paddd xmm14, xmm15
+  4002c4:	66 45 0f 7e f0                	movd r8d, xmm14
+  4002c9:	44 01 c6                      	add esi, r8d
+  4002cc:	83 ff 08                      	cmp edi, 0x8
+  4002cf:	73 0f                         	jae 0x4002e0
+  4002d1:	03 34 bc                      	add esi, [rsp + rdi*4]
+  4002d4:	83 c7 01                      	add edi, 0x1
+  4002d7:	40 0f b6 ff                   	movzx edi, dil
+  4002db:	83 ff 08                      	cmp edi, 0x8
+  4002de:	72 f1                         	jb 0x4002d1
+  4002e0:	03 74 24 2c                   	add esi, [rsp + 0x2c]
+  4002e4:	8b 7c 24 30                   	mov edi, [rsp + 0x30]
+  4002e8:	b9 0a 00 00 00                	mov ecx, 0xa
+  4002ed:	89 fa                         	mov edx, edi
+  4002ef:	48 0f af d1                   	imul rdx, rcx
+  4002f3:	48 c1 ea 20                   	shr rdx, 0x20
+  4002f7:	48 85 d2                      	test rdx, rdx
+  4002fa:	0f 85 80 00 00 00             	jne 0x400380
+  400300:	6b ff 0a                      	imul edi, edi, 0xa
+  400303:	01 fe                         	add esi, edi
+  400305:	8b 7c 24 34                   	mov edi, [rsp + 0x34]
+  400309:	b9 64 00 00 00                	mov ecx, 0x64
+  40030e:	89 fa                         	mov edx, edi
+  400310:	48 0f af d1                   	imul rdx, rcx
+  400314:	48 c1 ea 20                   	shr rdx, 0x20
+  400318:	48 85 d2                      	test rdx, rdx
+  40031b:	75 6a                         	jne 0x400387
+  40031d:	6b ff 64                      	imul edi, edi, 0x64
+  400320:	01 fe                         	add esi, edi
+  400322:	8b 7c 24 38                   	mov edi, [rsp + 0x38]
+  400326:	b9 e8 03 00 00                	mov ecx, 0x3e8
+  40032b:	89 fa                         	mov edx, edi
+  40032d:	48 0f af d1                   	imul rdx, rcx
+  400331:	48 c1 ea 20                   	shr rdx, 0x20
+  400335:	48 85 d2                      	test rdx, rdx
+  400338:	75 54                         	jne 0x40038e
+  40033a:	69 ff e8 03 00 00             	imul edi, edi, 0x3e8
+  400340:	01 fe                         	add esi, edi
+  400342:	03 74 24 50                   	add esi, [rsp + 0x50]
+  400346:	85 f6                         	test esi, esi
+  400348:	74 04                         	je 0x40034e
+  40034a:	31 f6                         	xor esi, esi
+  40034c:	eb 05                         	jmp 0x400353
+  40034e:	be 01 00 00 00                	mov esi, 0x1
+  400353:	89 f7                         	mov edi, esi
+  400355:	e8 06 01 00 00                	call 0x400460
+  40035a:	bf 04 00 00 00                	mov edi, 0x4
+  40035f:	e8 3c 00 00 00                	call 0x4003a0
+  400364:	31 ff                         	xor edi, edi
+  400366:	e8 35 00 00 00                	call 0x4003a0
+  40036b:	31 ff                         	xor edi, edi
+  40036d:	e8 2e 00 00 00                	call 0x4003a0
+  400372:	31 ff                         	xor edi, edi
+  400374:	e8 27 00 00 00                	call 0x4003a0
+  400379:	31 ff                         	xor edi, edi
+  40037b:	e8 20 00 00 00                	call 0x4003a0
+  400380:	31 ff                         	xor edi, edi
+  400382:	e8 19 00 00 00                	call 0x4003a0
+  400387:	31 ff                         	xor edi, edi
+  400389:	e8 12 00 00 00                	call 0x4003a0
+  40038e:	31 ff                         	xor edi, edi
+  400390:	e8 0b 00 00 00                	call 0x4003a0
+  400395:	48 81 c4 88 00 00 00          	add rsp, 0x88
+  40039c:	c3                            	ret
 
-0000000000400440 <__gyr_trap>:
-  400440:	89 fb                         	mov ebx, edi
-  400442:	4c 8b 24 24                   	mov r12, [rsp]
-  400446:	48 83 ec 08                   	sub rsp, 0x8
-  40044a:	41 bb 0a 00 00 00             	mov r11d, 0xa
-  400450:	89 d8                         	mov eax, ebx
-  400452:	44 39 d8                      	cmp eax, r11d
-  400455:	41 0f 43 c3                   	cmovae eax, r11d
-  400459:	4c 8d 1d d0 00 00 00          	lea r11, [rip + 0xd0]
-  400460:	41 8b 34 c3                   	mov esi, [r11 + rax*8]
-  400464:	41 8b 54 c3 04                	mov edx, [r11 + rax*8 + 0x4]
-  400469:	49 8d 34 33                   	lea rsi, [r11 + rsi]
-  40046d:	bf 02 00 00 00                	mov edi, 0x2
-  400472:	b8 01 00 00 00                	mov eax, 0x1
-  400477:	0f 05                         	syscall
-  400479:	48 8d 35 c7 01 00 00          	lea rsi, [rip + 0x1c7]
-  400480:	ba 0b 00 00 00                	mov edx, 0xb
-  400485:	bf 02 00 00 00                	mov edi, 0x2
-  40048a:	b8 01 00 00 00                	mov eax, 0x1
-  40048f:	0f 05                         	syscall
-  400491:	4c 8d 1d 18 fc ff ff          	lea r11, [rip - 0x3e8]
-  400498:	4d 89 e5                      	mov r13, r12
-  40049b:	4d 29 dd                      	sub r13, r11
-  40049e:	49 83 ed 05                   	sub r13, 0x5
-  4004a2:	48 83 ec 20                   	sub rsp, 0x20
-  4004a6:	c6 44 24 1f 0a                	mov [rsp + 0x1f], 0xa
-  4004ab:	48 8d 74 24 1f                	lea rsi, [rsp + 0x1f]
-  4004b0:	44 89 e8                      	mov eax, r13d
-  4004b3:	83 e0 0f                      	and eax, 0xf
-  4004b6:	48 8d 50 30                   	lea rdx, [rax + 0x30]
-  4004ba:	4c 8d 58 57                   	lea r11, [rax + 0x57]
-  4004be:	83 f8 0a                      	cmp eax, 0xa
-  4004c1:	41 0f 43 d3                   	cmovae edx, r11d
-  4004c5:	48 83 ee 01                   	sub rsi, 0x1
-  4004c9:	88 16                         	mov [rsi], dl
-  4004cb:	49 c1 ed 04                   	shr r13, 0x4
-  4004cf:	4d 85 ed                      	test r13, r13
-  4004d2:	75 dc                         	jne 0x4004b0
-  4004d4:	48 8d 54 24 20                	lea rdx, [rsp + 0x20]
-  4004d9:	48 29 f2                      	sub rdx, rsi
-  4004dc:	bf 02 00 00 00                	mov edi, 0x2
-  4004e1:	b8 01 00 00 00                	mov eax, 0x1
-  4004e6:	0f 05                         	syscall
-  4004e8:	48 8d bb 80 00 00 00          	lea rdi, [rbx + 0x80]
-  4004ef:	b8 e7 00 00 00                	mov eax, 0xe7
-  4004f4:	0f 05                         	syscall
-  4004f6:	0f 0b                         	ud2
+00000000004003a0 <__gyr_trap>:
+  4003a0:	89 fb                         	mov ebx, edi
+  4003a2:	4c 8b 24 24                   	mov r12, [rsp]
+  4003a6:	48 83 ec 08                   	sub rsp, 0x8
+  4003aa:	41 bb 0a 00 00 00             	mov r11d, 0xa
+  4003b0:	89 d8                         	mov eax, ebx
+  4003b2:	44 39 d8                      	cmp eax, r11d
+  4003b5:	41 0f 43 c3                   	cmovae eax, r11d
+  4003b9:	4c 8d 1d d0 00 00 00          	lea r11, [rip + 0xd0]
+  4003c0:	41 8b 34 c3                   	mov esi, [r11 + rax*8]
+  4003c4:	41 8b 54 c3 04                	mov edx, [r11 + rax*8 + 0x4]
+  4003c9:	49 8d 34 33                   	lea rsi, [r11 + rsi]
+  4003cd:	bf 02 00 00 00                	mov edi, 0x2
+  4003d2:	b8 01 00 00 00                	mov eax, 0x1
+  4003d7:	0f 05                         	syscall
+  4003d9:	48 8d 35 c7 01 00 00          	lea rsi, [rip + 0x1c7]
+  4003e0:	ba 0b 00 00 00                	mov edx, 0xb
+  4003e5:	bf 02 00 00 00                	mov edi, 0x2
+  4003ea:	b8 01 00 00 00                	mov eax, 0x1
+  4003ef:	0f 05                         	syscall
+  4003f1:	4c 8d 1d b8 fc ff ff          	lea r11, [rip - 0x348]
+  4003f8:	4d 89 e5                      	mov r13, r12
+  4003fb:	4d 29 dd                      	sub r13, r11
+  4003fe:	49 83 ed 05                   	sub r13, 0x5
+  400402:	48 83 ec 20                   	sub rsp, 0x20
+  400406:	c6 44 24 1f 0a                	mov [rsp + 0x1f], 0xa
+  40040b:	48 8d 74 24 1f                	lea rsi, [rsp + 0x1f]
+  400410:	44 89 e8                      	mov eax, r13d
+  400413:	83 e0 0f                      	and eax, 0xf
+  400416:	48 8d 50 30                   	lea rdx, [rax + 0x30]
+  40041a:	4c 8d 58 57                   	lea r11, [rax + 0x57]
+  40041e:	83 f8 0a                      	cmp eax, 0xa
+  400421:	41 0f 43 d3                   	cmovae edx, r11d
+  400425:	48 83 ee 01                   	sub rsi, 0x1
+  400429:	88 16                         	mov [rsi], dl
+  40042b:	49 c1 ed 04                   	shr r13, 0x4
+  40042f:	4d 85 ed                      	test r13, r13
+  400432:	75 dc                         	jne 0x400410
+  400434:	48 8d 54 24 20                	lea rdx, [rsp + 0x20]
+  400439:	48 29 f2                      	sub rdx, rsi
+  40043c:	bf 02 00 00 00                	mov edi, 0x2
+  400441:	b8 01 00 00 00                	mov eax, 0x1
+  400446:	0f 05                         	syscall
+  400448:	48 8d bb 80 00 00 00          	lea rdi, [rbx + 0x80]
+  40044f:	b8 e7 00 00 00                	mov eax, 0xe7
+  400454:	0f 05                         	syscall
+  400456:	0f 0b                         	ud2
 
-0000000000400500 <__gyr_exit>:
-  400500:	89 fb                         	mov ebx, edi
-  400502:	48 83 ec 08                   	sub rsp, 0x8
-  400506:	89 df                         	mov edi, ebx
-  400508:	b8 e7 00 00 00                	mov eax, 0xe7
-  40050d:	0f 05                         	syscall
-  40050f:	0f 0b                         	ud2
+0000000000400460 <__gyr_exit>:
+  400460:	89 fb                         	mov ebx, edi
+  400462:	48 83 ec 08                   	sub rsp, 0x8
+  400466:	89 df                         	mov edi, ebx
+  400468:	b8 e7 00 00 00                	mov eax, 0xe7
+  40046d:	0f 05                         	syscall
+  40046f:	0f 0b                         	ud2
 --- exit 0

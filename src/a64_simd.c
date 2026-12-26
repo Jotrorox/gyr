@@ -242,18 +242,124 @@ static void gen_shift(struct a64_cg *g, const struct ir_insn *in, const struct t
 
 static void gen_shuffle(struct a64_cg *g, const struct ir_insn *in, const struct type *v)
 {
-	uint8_t idx[16];
 	uint32_t e = v->a->bits / 8, n = v->len;
+	int q = q_of(v), arr = arr_of(v);
+	uint32_t p[16];
+	for (uint32_t i = 0; i < n; i++)
+		p[i] = (uint32_t)in->a[1 + i].imm;
+	int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+	int rd = a64_v_dst(g, in, A64_FSCR0);
+
+	/* Identity */
+	int ident = 1, bcast = 1;
+	for (uint32_t i = 0; i < n; i++) {
+		if (p[i] != i)
+			ident = 0;
+		if (p[i] != p[0])
+			bcast = 0;
+	}
+	if (ident) {
+		EMIT(g, a64_vorr(1, rd, ra, ra));
+		a64_v_put(g, in, rd);
+		return;
+	}
+	/* Single-lane broadcast: dup vd.<T>, vn.<Ts>[lane] */
+	if (bcast) {
+		EMIT(g, a64_vdup_lane(arr, rd, ra, p[0]));
+		a64_v_put(g, in, rd);
+		return;
+	}
+	/* Cyclic rotation: ext vd, vn, vn, #(k * e) */
+	if (n > 1) {
+		uint32_t rot = p[0];
+		int is_rot = 1;
+		for (uint32_t i = 0; i < n; i++)
+			if (p[i] != (rot + i) % n)
+				is_rot = 0;
+		if (is_rot) {
+			EMIT(g, a64_vext(q, rd, ra, ra, rot * e));
+			a64_v_put(g, in, rd);
+			return;
+		}
+	}
+	/* Reversals within 16/32/64-bit chunks (rev16, rev32, rev64) and full 128-bit reverse */
+	if (e == 1) {
+		int r16 = 1;
+		for (uint32_t i = 0; i < n; i++)
+			if (p[i] != (i ^ 1u))
+				r16 = 0;
+		if (r16) {
+			EMIT(g, a64_vrev16(arr, rd, ra));
+			a64_v_put(g, in, rd);
+			return;
+		}
+	}
+	if (e <= 2) {
+		uint32_t mask = (4u / e) - 1u;
+		int r32 = 1;
+		for (uint32_t i = 0; i < n; i++)
+			if (p[i] != (i ^ mask))
+				r32 = 0;
+		if (r32) {
+			EMIT(g, a64_vrev32(arr, rd, ra));
+			a64_v_put(g, in, rd);
+			return;
+		}
+	}
+	if (e <= 4) {
+		uint32_t mask = (8u / e) - 1u;
+		int r64 = 1, rfull = q;
+		for (uint32_t i = 0; i < n; i++) {
+			if (p[i] != (i ^ mask))
+				r64 = 0;
+			if (p[i] != n - 1u - i)
+				rfull = 0;
+		}
+		if (r64) {
+			EMIT(g, a64_vrev64(arr, rd, ra));
+			a64_v_put(g, in, rd);
+			return;
+		}
+		if (rfull) {
+			EMIT(g, a64_vrev64(arr, rd, ra));
+			EMIT(g, a64_vext(1, rd, rd, rd, 8));
+			a64_v_put(g, in, rd);
+			return;
+		}
+	}
+	/* zip1 / zip2 / uzp1 / uzp2 of (ra, ra) */
+	if (n >= 2) {
+		uint32_t h = n / 2;
+		int z1 = 1, z2 = 1, u1 = 1, u2 = 1;
+		for (uint32_t i = 0; i < n; i++) {
+			if (p[i] != i / 2)
+				z1 = 0;
+			if (p[i] != h + i / 2)
+				z2 = 0;
+			if (p[i] != 2u * (i % h))
+				u1 = 0;
+			if (p[i] != 2u * (i % h) + 1u)
+				u2 = 0;
+		}
+		if (z1 || z2 || u1 || u2) {
+			EMIT(g, z1 ? a64_vzip1(arr, rd, ra, ra)
+				   : z2 ? a64_vzip2(arr, rd, ra, ra)
+					: u1 ? a64_vuzp1(arr, rd, ra, ra)
+					     : a64_vuzp2(arr, rd, ra, ra));
+			a64_v_put(g, in, rd);
+			return;
+		}
+	}
+
+	uint8_t idx[16];
 	memset(idx, 0, sizeof idx);
 	for (uint32_t i = 0; i < n; i++)
 		for (uint32_t b = 0; b < e; b++)
-			idx[i * e + b] = (uint8_t)(in->a[1 + i].imm * e + b);
+			idx[i * e + b] = (uint8_t)(p[i] * e + b);
 	uint32_t sym = a64_add_rodata(g->C, idx, 16, 16);
 	a64_emit_adrp_add(g->C, g->fn, A64_SCR0, sym, 0);
 	EMIT(g, a64_ldr_fp_uimm(A64_FP_Q, A64_FSCR1, A64_SCR0, 0));
-	int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
-	int rd = a64_v_dst(g, in, A64_FSCR0);
-	EMIT(g, a64_vtbl(q_of(v), rd, ra, 1, A64_FSCR1));
+	EMIT(g, a64_vtbl(q, rd, ra, 1, A64_FSCR1));
 	a64_v_put(g, in, rd);
 }
 

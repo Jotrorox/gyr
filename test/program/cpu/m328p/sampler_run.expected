@@ -1,15 +1,15 @@
-flash 1282 of 32768 bytes, ram 168 of 2046 bytes (+2 reserved), stack 32 bytes from 0x08fd
+flash 1206 of 32768 bytes, ram 168 of 2046 bytes (+2 reserved), stack 32 bytes from 0x08fd
    size  addr    function
-    286  0x0020  main
-    200  0x01e4  hal.engines.cpu.kick<0>[flash]
-    116  0x0170  hal.engines.cpu.pop_u8_block<0, 0, 0>[flash]
-     50  0x013e  hal.gpio.output
-     34  0x02ac  __trap
+    276  0x0020  main
+    152  0x01cc  hal.engines.cpu.kick<0>[flash]
+    102  0x0166  hal.engines.cpu.pop_u8_block<0, 0, 0>[flash]
+     50  0x0134  hal.gpio.output
+     34  0x0264  __trap
      32  0x0000  __init
-      6  0x02ce  __trap_bounds
-      6  0x02d4  __trap_overflow
+      4  0x0286  __trap_bounds
+      4  0x028a  __trap_overflow
       0  0x0000  (vectors)
    size  addr    static
-    552  0x02da  @sampler.image (flash)
+    552  0x028e  @sampler.image (flash)
     168  0x0100  @hal.engines.cpu.STATE (ram .bss)
 --- exit 0

@@ -10,7 +10,7 @@ fn main() -> u8 main {
   var %78 src: &ram [u8; ..1073741824]
   var %79 t: i32
   var %83 d: i32
-  var %155 d: i32
+  var %149 d: i32
 bb0:
   %0: &mut ram usize = global @ds.top0
   %1: usize = load.ram %0
@@ -22,7 +22,7 @@ bb0:
   %6: &mut ram u8 = elem %5, %3
   %7: &mut ram [u8; ..1073741824] = cast %6
   set_len %7, 0
-  %153: usize = copy 0
+  %147: usize = copy 0
   %8: &mut ram usize = global @ds.top1
   %9: usize = load.ram %8
   %10: usize = add %9, 7
@@ -35,9 +35,9 @@ bb0:
   %16: &mut ram u32 = global @N
   %17: u32 = load.ram %16
   %27: usize = cast %5
-  %151: usize = copy %153
+  %92: usize = copy %147
   %18: u32 = copy 0
-  %152: usize = copy 0
+  %93: usize = copy 0
   br bb1
 bb1:
   %19: bool = lt %18, %17
@@ -45,44 +45,45 @@ bb1:
 bb2:
   check_mul %18, 7 : u32 @38:17
   %21: u32 = mul %18, 7
-  %24: &mut ram u8 = elem %7, %151
+  %24: &mut ram u8 = elem %7, %92
   %25: usize = cast %24
   %28: usize = sub %25, %27
   %29: usize = add %28, 1
   store.ram %0, %29
   %22: u8 = cast %21
   store.ram %24, %22
-  %31: usize = add %151, 1
+  %31: usize = add %92, 1
   set_len %7, %31
-  %151: usize = copy %31
-  %33: &mut ram i16 = elem %15, %152
+  %92: usize = copy %31
+  %33: &mut ram i16 = elem %15, %93
   %34: usize = cast %33
   %37: usize = sub %34, %27
   %38: usize = add %37, 2
   store.ram %8, %38
   store.ram %33, 0
-  %40: usize = add %152, 1
+  %40: usize = add %93, 1
   set_len %15, %40
-  %152: usize = copy %40
+  %93: usize = copy %40
   %18: u32 = add %18, 1
-  %183: bool = lt %18, %17
-  cbr %183, bb2, bb3
+  %177: bool = lt %18, %17
+  cbr %177, bb2, bb3
 bb3:
   %41: &mut ram u32 = global @N
   %42: u32 = load.ram %41
   %54: i64 = copy 0
   check_sub %42, 1 : u32 @16:17
   %55: u32 = sub %42, 1
-  %93: bool = ge %55, 1
   %56: u32 = copy 1
-  cbr %93, bb6, bb4
+  %62: usize = len %7
+  %74: usize = len %15
+  %95: bool = ge %55, 1
+  cbr %95, bb6, bb4
 bb4:
   %57: bool = lt %56, %55
   cbr %57, bb5, bb18
 bb5:
   %60: u32 = add %56, 1
   %61: usize = cast %60
-  %62: usize = len %7
   check_lt %61, %62 @17:17
   %63: &ram u8 = elem %7, %61
   %64: u8 = load.ram %63
@@ -95,7 +96,6 @@ bb5:
   %71: i16 = cast %70
   %59: i16 = sub %65, %71
   %73: usize = cast %56
-  %74: usize = len %15
   check_lt %73, %74 @18:9
   %75: &mut ram i16 = elem %15, %73
   store.ram %75, %59
@@ -103,99 +103,96 @@ bb5:
   check_add %54, %76 : i64 @19:9
   %54: i64 = add %54, %76
   %56: u32 = add %56, 1
-  %179: bool = lt %56, %55
-  cbr %179, bb5, bb18
+  %173: bool = lt %56, %55
+  cbr %173, bb5, bb18
 bb6:
-  %94: u32 = sub %55, 1
-  %95: bool = le 1, %94
-  cbr %95, bb7, bb4
+  %96: u32 = sub %55, 1
+  %97: bool = le 1, %96
+  cbr %97, bb7, bb4
 bb7:
-  %96: u32 = sub %94, 1
-  %102: u32 = add %94, 1
-  %103: usize = cast %102
-  %106: usize = cast %94
-  %105: usize = cast %96
-  %107: usize = sub %103, 2
+  %98: u32 = sub %96, 1
+  %104: u32 = add %96, 1
+  %105: usize = cast %104
   %108: usize = cast %96
-  %109: bool = eq %107, %108
-  cbr %109, bb8, bb4
+  %107: usize = cast %98
+  %109: usize = sub %105, 2
+  %110: usize = cast %98
+  %111: bool = eq %109, %110
+  cbr %111, bb8, bb4
 bb8:
-  %111: usize = cast %96
-  %112: bool = eq %105, %111
-  cbr %112, bb9, bb4
+  %113: usize = cast %98
+  %114: bool = eq %107, %113
+  cbr %114, bb9, bb4
 bb9:
-  %113: usize = sub %106, 1
-  %114: usize = cast %96
-  %115: bool = eq %113, %114
-  cbr %115, bb10, bb4
+  %115: usize = sub %108, 1
+  %116: usize = cast %98
+  %117: bool = eq %115, %116
+  cbr %117, bb10, bb4
 bb10:
-  %116: usize = len %7
-  %117: bool = lt %103, %116
-  cbr %117, bb11, bb4
+  %118: bool = lt %105, %62
+  cbr %118, bb11, bb4
 bb11:
-  %119: bool = lt %105, %116
+  %119: bool = lt %107, %62
   cbr %119, bb12, bb4
 bb12:
-  %120: usize = len %15
-  %121: bool = lt %106, %120
-  cbr %121, bb13, bb4
+  %120: bool = lt %108, %74
+  cbr %120, bb13, bb4
 bb13:
-  %123: u64 = cast %96
-  %124: bool = lt %123, 2147483648
-  cbr %124, bb14, bb4
+  %122: u64 = cast %98
+  %123: bool = lt %122, 2147483648
+  cbr %123, bb14, bb4
 bb14:
-  %125: i64 = cast %123
-  %126: i64 = add %125, 1
-  %127: i64 = mul %126, 255
-  %128: i64 = sub 9223372036854775807, %127
-  %129: bool = le 0, %128
-  cbr %129, bb15, bb4
+  %124: i64 = cast %122
+  %125: i64 = add %124, 1
+  %126: i64 = mul %125, 255
+  %127: i64 = sub 9223372036854775807, %126
+  %128: bool = le 0, %127
+  cbr %128, bb15, bb4
 bb15:
-  %131: i64 = add %127, -9223372036854775808
-  %132: bool = ge 0, %131
-  cbr %132, bb16, bb4
+  %130: i64 = add %126, -9223372036854775808
+  %131: bool = ge 0, %130
+  cbr %131, bb16, bb4
 bb16:
-  %150: bool = lt %56, %55
-  cbr %150, bb17, bb18
+  %146: bool = lt %56, %55
+  cbr %146, bb17, bb18
 bb17:
-  %133: u32 = add %56, 1
-  %134: usize = cast %133
-  %136: &ram u8 = elem %7, %134
-  %137: u8 = load.ram %136
-  %139: u32 = sub %56, 1
-  %140: usize = cast %139
-  %142: &ram u8 = elem %7, %140
-  %143: u8 = load.ram %142
-  %138: i16 = cast %137
-  %144: i16 = cast %143
-  %145: i16 = sub %138, %144
-  %146: usize = cast %56
-  %148: &mut ram i16 = elem %15, %146
-  store.ram %148, %145
-  %149: i64 = cast %145
-  %54: i64 = add %54, %149
+  %132: u32 = add %56, 1
+  %133: usize = cast %132
+  %134: &ram u8 = elem %7, %133
+  %135: u8 = load.ram %134
+  %137: u32 = sub %56, 1
+  %138: usize = cast %137
+  %139: &ram u8 = elem %7, %138
+  %140: u8 = load.ram %139
+  %136: i16 = cast %135
+  %141: i16 = cast %140
+  %142: i16 = sub %136, %141
+  %143: usize = cast %56
+  %144: &mut ram i16 = elem %15, %143
+  store.ram %144, %142
+  %145: i64 = cast %142
+  %54: i64 = add %54, %145
   %56: u32 = add %56, 1
-  %182: bool = lt %56, %55
-  cbr %182, bb17, bb18
+  %176: bool = lt %56, %55
+  cbr %176, bb17, bb18
 bb18:
   %44: &mut ram u32 = global @N
   %45: u32 = load.ram %44
   %79: i32 = copy 0
   %80: u32 = copy 0
-  %85: usize = len %7
   br bb19
 bb19:
-  %160: i64 = cast %45
-  %161: i64 = add %160, -1
-  %162: i64 = cast %85
-  %163: bool = lt %161, %162
-  cbr %163, bb24, bb20
+  %154: i64 = cast %45
+  %155: i64 = add %154, -1
+  %156: i64 = cast %62
+  %157: bool = lt %155, %156
+  cbr %157, bb24, bb20
 bb20:
   %81: bool = lt %80, %45
   cbr %81, bb21, bb32
 bb21:
   %84: usize = cast %80
-  check_lt %84, %85 @27:17
+  check_lt %84, %62 @27:17
   %86: &ram u8 = elem %7, %84
   %87: u8 = load.ram %86
   %83: i32 = cast %87
@@ -208,48 +205,48 @@ bb23:
   check_add %79, %83 : i32 @29:9
   %79: i32 = add %79, %83
   %80: u32 = add %80, 1
-  %180: bool = lt %80, %45
-  cbr %180, bb21, bb32
+  %174: bool = lt %80, %45
+  cbr %174, bb21, bb32
 bb24:
-  %164: i64 = cast %45
-  %165: i64 = cast %80
-  %166: i64 = sub %164, %165
-  %167: u64 = cast %166
-  %168: bool = lt %167, 2147483649
-  cbr %168, bb25, bb20
+  %158: i64 = cast %45
+  %159: i64 = cast %80
+  %160: i64 = sub %158, %159
+  %161: u64 = cast %160
+  %162: bool = lt %161, 2147483649
+  cbr %162, bb25, bb20
 bb25:
-  %169: i64 = mul %166, 100
-  %170: i64 = sub 2147483647, %169
-  %171: i64 = cast %79
-  %172: bool = le %171, %170
-  cbr %172, bb26, bb20
+  %163: i64 = mul %160, 100
+  %164: i64 = sub 2147483647, %163
+  %165: i64 = cast %79
+  %166: bool = le %165, %164
+  cbr %166, bb26, bb20
 bb26:
-  %173: i64 = mul %166, 155
-  %174: i64 = add %173, -2147483648
-  %175: i64 = cast %79
-  %176: bool = ge %175, %174
-  cbr %176, bb27, bb20
+  %167: i64 = mul %160, 155
+  %168: i64 = add %167, -2147483648
+  %169: i64 = cast %79
+  %170: bool = ge %169, %168
+  cbr %170, bb27, bb20
 bb27:
-  %178: &mut ram [u8] = mkslice %7, 0, %85
+  %172: &mut ram [u8] = mkslice %7, 0, %62
   br bb28
 bb28:
-  %154: bool = lt %80, %45
-  cbr %154, bb29, bb32
+  %148: bool = lt %80, %45
+  cbr %148, bb29, bb32
 bb29:
-  %156: usize = cast %80
-  %157: &ram u8 = elem %178, %156
-  %158: u8 = load.ram %157
-  %155: i32 = cast %158
-  %159: bool = gt %155, 100
-  cbr %159, bb30, bb31
+  %150: usize = cast %80
+  %151: &ram u8 = elem %172, %150
+  %152: u8 = load.ram %151
+  %149: i32 = cast %152
+  %153: bool = gt %149, 100
+  cbr %153, bb30, bb31
 bb30:
-  %155: i32 = sub 100, %155
+  %149: i32 = sub 100, %149
   br bb31
 bb31:
-  %79: i32 = add %79, %155
+  %79: i32 = add %79, %149
   %80: u32 = add %80, 1
-  %181: bool = lt %80, %45
-  cbr %181, bb29, bb32
+  %175: bool = lt %80, %45
+  cbr %175, bb29, bb32
 bb32:
   %47: i64 = cast %79
   check_add %54, %47 : i64 @41:6

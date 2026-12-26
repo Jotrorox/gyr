@@ -1,5 +1,5 @@
 stop      until
-time      8320000 cycles (52.000 ms), 8320000 executed, 0 asleep (0.000 us)
+time      8320001 cycles (52.000 ms), 8320001 executed, 0 asleep (0.000 us)
 core 1    held
 stack     core 0: 176 bytes (lowest sp 0x4087e550)
 uart GPIO0 "TANR" (4 bytes at 115200 baud)

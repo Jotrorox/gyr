@@ -382,6 +382,20 @@ void a64_emit_cbnz_lbl(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uin
 	add_fixup(C, fn, A64FX_CBNZ19_LABEL, w, lbl, 0, ((uint32_t)(sf & 1) << 5) | (uint32_t)(rt & 31));
 }
 
+void a64_emit_tbz_lbl(struct a64_ctx *C, struct a64_fn *fn, int rt, unsigned bit, uint32_t lbl)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_tbz(rt, bit, 0));
+	add_fixup(C, fn, A64FX_TBZ14_LABEL, w, lbl, 0, ((bit & 63u) << 5) | (uint32_t)(rt & 31));
+}
+
+void a64_emit_tbnz_lbl(struct a64_ctx *C, struct a64_fn *fn, int rt, unsigned bit, uint32_t lbl)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_tbnz(rt, bit, 0));
+	add_fixup(C, fn, A64FX_TBNZ14_LABEL, w, lbl, 0, ((bit & 63u) << 5) | (uint32_t)(rt & 31));
+}
+
 void a64_emit_bl_sym(struct a64_ctx *C, struct a64_fn *fn, uint32_t sym)
 {
 	uint32_t w = fn->nwords;
@@ -410,6 +424,15 @@ void a64_emit_adrp_ldr_got(struct a64_ctx *C, struct a64_fn *fn, int rd, uint32_
 	a64_emit(C, fn, a64_adrp(rd, 0));
 	a64_emit(C, fn, a64_ldr_uimm(1, rd, rd, 0));
 	add_fixup(C, fn, A64FX_ADRP_LDR_GOT, w, got_sym, 0, (uint32_t)rd);
+}
+
+void a64_emit_adrp_mem(struct a64_ctx *C, struct a64_fn *fn, int rbase, uint32_t mem_insn,
+		       uint32_t scale, uint32_t sym, int64_t addend)
+{
+	uint32_t w = fn->nwords;
+	a64_emit(C, fn, a64_adrp(rbase, 0));
+	a64_emit(C, fn, mem_insn);
+	add_fixup(C, fn, A64FX_ADRP_MEM, w, sym, addend, (scale << 5) | (uint32_t)(rbase & 31));
 }
 
 void a64_emit_call_import(struct a64_ctx *C, struct a64_fn *fn, const char *raw_name, const char *lib)
@@ -1274,8 +1297,10 @@ static void pair_accesses(struct a64_ctx *C, struct a64_fn *fn)
 		uint32_t w = fn->fixups[k].word;
 		if (w < n)
 			pin[w] = 1;
-		if (w + 1u < n && (fn->fixups[k].kind == A64FX_ADRP_ADD || fn->fixups[k].kind == A64FX_ADRP_LDR_GOT))
-			pin[w + 1u] = 1;   /* adrp's add or ldr */
+		if (w + 1u < n && (fn->fixups[k].kind == A64FX_ADRP_ADD ||
+				   fn->fixups[k].kind == A64FX_ADRP_LDR_GOT ||
+				   fn->fixups[k].kind == A64FX_ADRP_MEM))
+			pin[w + 1u] = 1;   /* adrp's add or ldr/str */
 	}
 	hoist_pairs(fn, pin, tgt);
 	int any = 0;
@@ -1782,9 +1807,11 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	/* Rewrite variable-mode enum IR_NEXT_VARIANT first (matches avr/thumb/rv32). */
 	ir_select_variants(ir);
 
-	/* Run opt = "speed" IR passes when requested. */
+	/* Run opt = "speed" or size/default IR passes when requested. */
 	if (flags & HOST_OPT_SPEED)
 		opt_speed_run(ir);
+	else if (!ir->p || ir->p->opt != 3)
+		opt_size_run(ir);
 
 	struct a64_image *img = calloc(1, sizeof *img);
 	if (!img)

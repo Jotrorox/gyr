@@ -1,10 +1,10 @@
-test      zlib.gyr (rp2350, 7 tests, 41148 bytes of flash)
-ok        zlib_streams_inflate      10195146 cycles
-ok        text_level_1              5813235 cycles
-ok        text_level_6              6874004 cycles
-ok        text_level_9              6984339 cycles
-ok        mixed_stored_and_level_6  3969338 cycles
-ok        gzip_level_6              6866721 cycles
+test      zlib.gyr (rp2350, 7 tests, 41480 bytes of flash)
+ok        zlib_streams_inflate      10651654 cycles
+ok        text_level_1              5890669 cycles
+ok        text_level_6              6866338 cycles
+ok        text_level_9              6956974 cycles
+ok        mixed_stored_and_level_6  3958112 cycles
+ok        gzip_level_6              6844098 cycles
 ok        sizes_match_zlibs         782006 cycles
 result    7 passed, 0 failed
 --- exit 0

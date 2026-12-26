@@ -1,4 +1,4 @@
-test      unit_payload.gyr (atmega328p, 1 test, 254 bytes of flash)
-ok        the_call_happens  96 cycles
+test      unit_payload.gyr (atmega328p, 1 test, 110 bytes of flash)
+ok        the_call_happens  36 cycles
 result    1 passed, 0 failed
 --- exit 0

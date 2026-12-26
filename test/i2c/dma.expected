@@ -1,32 +1,32 @@
-flash 5448 of 4194304 bytes, ram 184 of 532472 bytes (+8 reserved), stack 316 bytes from 0x20081ff8
+flash 5312 of 4194304 bytes, ram 184 of 532472 bytes (+8 reserved), stack 316 bytes from 0x20081ff8
    size  addr        function
-   2716  0x10000118  exec.full.run
-   1604  0x10000c64  hal.i2c.read_dma<2>.poll
+   2552  0x10000118  exec.full.run
+   1624  0x10000bc0  hal.i2c.read_dma<2>.poll
     216  0x10000000  (vectors)
-    152  0x1000140c  hal.i2c.finish
-    144  0x10000bb4  hal.devices.rp2350.clock_init
-    136  0x100012c8  hal.i2c.reset
-     80  0x100014a4  hal.i2c.deadline.expired
-     60  0x100013d0  exec.event.fire
-     48  0x100013a0  hal.dma.irq.finished
+    160  0x1000137c  hal.i2c.finish
+    144  0x10000b10  hal.devices.rp2350.clock_init
+    136  0x10001238  hal.i2c.reset
+     80  0x1000141c  hal.i2c.deadline.expired
+     60  0x10001340  exec.event.fire
+     48  0x10001310  hal.dma.irq.finished
      44  0x100000ec  __reset
-     44  0x10001508  __trap
-     32  0x10000c44  hal.devices.rp2350.system_reset
-     32  0x100012a8  hal.gpio.banks_on
-     28  0x10001350  exec.event.alarm
-     28  0x10001384  hal.i2c.irq.ready1
-     24  0x1000136c  hal.i2c.irq.ready0
+     44  0x10001480  __trap
+     32  0x10000ba0  hal.devices.rp2350.system_reset
+     32  0x10001218  hal.gpio.banks_on
+     28  0x100012c0  exec.event.alarm
+     28  0x100012f4  hal.i2c.irq.ready1
+     24  0x100012dc  hal.i2c.irq.ready0
      20  0x100000d8  __image_def
-     20  0x100014f4  hal.timer.tick.alarm
-      4  0x10001538  __trap_bounds
-      4  0x1000153c  __trap_overflow
-      4  0x10001534  __trap_shift
-      2  0x10001540  __bad_interrupt
+     20  0x1000146c  hal.timer.tick.alarm
+      4  0x100014b0  __trap_bounds
+      4  0x100014b4  __trap_overflow
+      4  0x100014ac  __trap_shift
+      2  0x100014b8  __bad_interrupt
    size  addr        static
      84  0x20000058  @main.slots (ram .bss)
      49  0x20000004  @RX (ram .bss)
      16  0x20000048  @hal.dma.irq.DONE (ram .bss)
-      4  0x10001544  (.data image) (flash)
+      4  0x100014bc  (.data image) (flash)
       4  0x200000b0  @exec.tq_when (ram .bss)
       2  0x20000000  @TX (ram .data)
       2  0x20000044  @hal.i2c.irq.READY (ram .bss)

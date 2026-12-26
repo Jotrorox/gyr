@@ -10,6 +10,7 @@
 #include "comptime.h"
 #include "guard.h"
 #include "opt.h"
+#include "opt_speed.h"
 #include "stack.h"
 #include "rv32.h"
 
@@ -440,7 +441,7 @@ int thumb_calllike(struct thumb *T, const struct ir_func *f, const struct ir_ins
 		return 1;
 	case IR_MUL: {
 		uint32_t n = opsize(f, in);
-		if (n <= 4)
+		if (n <= 4 || T->v8m)
 			return 0;
 		return !((in->a[1].kind == IRO_IMM && is_pow2(in->a[1].imm)) ||
 			 (in->a[0].kind == IRO_IMM && is_pow2(in->a[0].imm)));
@@ -478,7 +479,7 @@ int thumb_calllike(struct thumb *T, const struct ir_func *f, const struct ir_ins
 			return in->n && in->a[0].kind != IRO_IMM;
 		if (in->aux == IRI_UNIT) {
 			int64_t s = ir_unit_scale(in->name);
-			return opsize(f, in) > 4 && !is_pow2(s);
+			return opsize(f, in) > 4 && !T->v8m && !is_pow2(s);
 		}
 		return 0;
 	default:
@@ -1174,7 +1175,8 @@ static void known_meet(struct known *a, uint8_t *top, const struct known *b)
 static int mi_barrier(const struct thumb_mi *m)
 {
 	return (m->kind == TK_B && m->cond == C_AL) || m->kind == TK_EPI ||
-	       (m->kind == TK_OP && (m->op == CM_BX || (m->op == CM_POP && (m->list & 0x8000))));
+	       (m->kind == TK_OP && (m->op == CM_BX ||
+				     ((m->op == CM_POP || m->op == CM_LDM_W) && (m->list & 0x8000))));
 }
 
 /* The registers' known values at each label a branch targets, as the
@@ -1329,20 +1331,29 @@ static void finish_func(struct cg *g)
 		low = (g->ra.used | g->written) & T_SAVED_LOW;
 		high = g->ra.used & T_SAVED_HIGH;
 	}
-	if (!never && (g->lr_needed || fn->nmi > 900))
+	/* Literal pools sit inside the function body, so count each literal
+	 * word (2 halfwords) alongside instructions when estimating whether a
+	 * branch may exceed the 2 KB B range and need BL (which clobbers lr). */
+	uint32_t est_halfwords = fn->nmi + 2u * fn->nlits;
+	if (!never && (g->lr_needed || est_halfwords > 900))
 		lr = 1;   /* a call, or a body long enough to need far branches (BL) */
-	if (never && fn->nmi > 900)
+	if (never && est_halfwords > 900)
 		lr = 0;
 	uint32_t nhigh = (uint32_t)__builtin_popcount(high);
+	int use_pushw = T->v8m && nhigh > 0;
 	int temps[4];
 	uint32_t nt = 0;
-	for (int r = 4; r < 8 && nt < nhigh; r++) {
-		temps[nt++] = r;
-		low |= TBIT(r);
+	if (!use_pushw) {
+		for (int r = 4; r < 8 && nt < nhigh; r++) {
+			temps[nt++] = r;
+			low |= TBIT(r);
+		}
 	}
 	uint32_t frame = g->frame + (uint32_t)g->borrowed;
 	(void)frame;
 	if (g->frame > 4 * 508 && !g->no_saves)
+		low |= TBIT(R4);
+	if (use_pushw && __builtin_popcount(low | high | (lr ? 0x4000u : 0u)) < 2)
 		low |= TBIT(R4);
 	uint32_t pushed = 4u * ((uint32_t)__builtin_popcount(low) + (uint32_t)lr + nhigh);
 	if (g->no_saves && !never && lr)
@@ -1363,19 +1374,27 @@ static void finish_func(struct cg *g)
 	T->cur = fn;
 	T->src_file = g->f->sp.file + 1;
 	T->src_pos = g->f->sp.start + 1;
-	uint16_t plist = (uint16_t)(low | (lr ? 0x4000 : 0));
-	if (plist)
-		thumb_list(T, CM_PUSH, 0, plist);
-	if (nhigh) {
-		uint16_t tl = 0;
-		uint32_t k = 0;
-		for (int r = R8; r <= R11; r++)
-			if (high & TBIT(r)) {
-				thumb_op(T, CM_MOV_HI, temps[k], temps[k], r, 0);
-				tl |= (uint16_t)TBIT(temps[k]);
-				k++;
-			}
-		thumb_list(T, CM_PUSH, 0, tl);
+	if (use_pushw) {
+		struct thumb_mi *pm = thumb_mi(T, TK_OP);
+		pm->op = CM_STM_W;
+		pm->rn = RSP;
+		pm->list = (uint16_t)(low | high | (lr ? 0x4000u : 0u));
+		pm->flags = CMF_DB | CMF_W;
+	} else {
+		uint16_t plist = (uint16_t)(low | (lr ? 0x4000 : 0));
+		if (plist)
+			thumb_list(T, CM_PUSH, 0, plist);
+		if (nhigh) {
+			uint16_t tl = 0;
+			uint32_t k = 0;
+			for (int r = R8; r <= R11; r++)
+				if (high & TBIT(r)) {
+					thumb_op(T, CM_MOV_HI, temps[k], temps[k], r, 0);
+					tl |= (uint16_t)TBIT(temps[k]);
+					k++;
+				}
+			thumb_list(T, CM_PUSH, 0, tl);
+		}
 	}
 	sp_move(T, g->frame, 1, R4);
 	for (uint32_t i = 0; i < fn->nmi; i++)
@@ -1440,21 +1459,29 @@ static void finish_func(struct cg *g)
 		T->src_file = m.file;
 		T->src_pos = m.pos;
 		sp_move(T, g->frame, 0, R3);
-		if (nhigh) {
-			uint16_t tl = 0;
-			for (uint32_t k = 0; k < nhigh; k++)
-				tl |= (uint16_t)TBIT(temps[k]);
-			thumb_list(T, CM_POP, 0, tl);
-			uint32_t k = 0;
-			for (int r = R8; r <= R11; r++)
-				if (high & TBIT(r)) {
-					thumb_op(T, CM_MOV_HI, r, r, temps[k], 0);
-					k++;
-				}
+		if (use_pushw) {
+			struct thumb_mi *pm = thumb_mi(T, TK_OP);
+			pm->op = CM_LDM_W;
+			pm->rn = RSP;
+			pm->list = (uint16_t)(low | high | (lr ? 0x8000u : 0u));
+			pm->flags = CMF_W;
+		} else {
+			if (nhigh) {
+				uint16_t tl = 0;
+				for (uint32_t k = 0; k < nhigh; k++)
+					tl |= (uint16_t)TBIT(temps[k]);
+				thumb_list(T, CM_POP, 0, tl);
+				uint32_t k = 0;
+				for (int r = R8; r <= R11; r++)
+					if (high & TBIT(r)) {
+						thumb_op(T, CM_MOV_HI, r, r, temps[k], 0);
+						k++;
+					}
+			}
+			uint16_t q = (uint16_t)(low | (lr ? 0x8000 : 0));
+			if (q)
+				thumb_list(T, CM_POP, 0, q);
 		}
-		uint16_t q = (uint16_t)(low | (lr ? 0x8000 : 0));
-		if (q)
-			thumb_list(T, CM_POP, 0, q);
 		if (!lr)
 			thumb_op(T, CM_BX, 0, 0, RLR, 0);
 		for (uint32_t k = e0; k < fn->nmi; k++)
@@ -1824,6 +1851,8 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	img->v7em = (uint8_t)!strcmp(m->arch, "ArmV7em");
 	T.a = &img->a;
 	img->opt = opt >= 0 ? opt : m->sram.size > (1u << 20) ? 1 : 0;
+	if (img->opt != 2)
+		opt_size_run(ir);
 	img->lib = (uint8_t)lib;
 	img->base = lib ? 0 : m->cortex.vectors;
 	if (p->boot2 && m->boot2.present && !lib) {

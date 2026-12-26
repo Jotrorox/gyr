@@ -1,0 +1,10 @@
+use hal.host.Errno
+use os.sys
+
+pub const CAN_SET_MODE: bool = false
+
+// Preview 1 cannot create the temporary sibling with private permissions.
+// Fail before creating a file or writing any of the caller's data.
+pub fn write_atomic_mode(path: &[u8], data: &[u8], mode: u32) -> Result<(), Errno> {
+    Err(Errno { code: sys.ENOTSUP })
+}

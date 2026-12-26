@@ -26,16 +26,16 @@ pub fn eq(a: &[u8], b: &[u8]) -> bool {
             }
             if i == n { return true }
             while i +% 16 < n {
-                let d = (host.mem_word(pa +% i) ^ host.mem_word(pb +% i)) | (host.mem_word(pa +% i +% 8) ^ host.mem_word(pb +% i +% 8))
+                let d = (host.mem_u64(pa +% i) ^ host.mem_u64(pb +% i)) | (host.mem_u64(pa +% i +% 8) ^ host.mem_u64(pb +% i +% 8))
                 if d != 0 { return false }
                 i +%= 16
             }
             let e = pa +% n -% 16
             let f = pb +% n -% 16
-            return ((host.mem_word(e) ^ host.mem_word(f)) | (host.mem_word(e +% 8) ^ host.mem_word(f +% 8))) == 0
+            return ((host.mem_u64(e) ^ host.mem_u64(f)) | (host.mem_u64(e +% 8) ^ host.mem_u64(f +% 8))) == 0
         }
         let t = n -% 8
-        return ((host.mem_word(pa) ^ host.mem_word(pb)) | (host.mem_word(pa +% t) ^ host.mem_word(pb +% t))) == 0
+        return ((host.mem_u64(pa) ^ host.mem_u64(pb)) | (host.mem_u64(pa +% t) ^ host.mem_u64(pb +% t))) == 0
     }
     if n >= 4 {
         let t = n -% 4

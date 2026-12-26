@@ -1,0 +1,25 @@
+// Information passed to #[trap] on WebAssembly. A trap terminates
+// the invocation. There is no device reset or boot record.
+pub enum Reason { Overflow = 1, DivZero = 2, Shift = 3, Bounds = 4, Unreachable = 5, Cancelled = 6, Unwrap = 7 }
+
+pub struct Trap {
+    word: u16,
+}
+
+pub fn reason(t: &Trap) -> Reason {
+    match (t.word >> 12) & 7 {
+        1 => Reason.Overflow,
+        2 => Reason.DivZero,
+        3 => Reason.Shift,
+        4 => Reason.Bounds,
+        5 => Reason.Unreachable,
+        6 => Reason.Cancelled,
+        _ => Reason.Unwrap,
+    }
+}
+
+// The low twelve bits of the check number in the trap report.
+pub fn site(t: &Trap) -> u16 { t.word & 0x0FFF }
+
+// The corresponding word offset, as on the other targets.
+pub fn addr(t: &Trap) -> u16 { site(t) << 1 }

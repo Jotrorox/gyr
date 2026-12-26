@@ -1,0 +1,112 @@
+// A Preview 1 directory cookie is the position of the next record, so
+// a walk can share its read buffer across every level of the tree.
+use hal.host
+use hal.host.{Errno, Fd, fd_into_raw, fd_raw}
+
+#[link("wasi_snapshot_preview1")]
+extern "C" {
+    fn fd_readdir(fd: i32, buf: usize, len: usize, cookie: u64, n: &mut usize) -> i32
+}
+
+pub struct DirEnt {
+    pub len: usize,
+    pub kind: u8,
+}
+
+pub struct WalkBuf {
+    buf: [u8; 2048],
+    owner: i32,
+    at: usize,
+    len: usize,
+    changed: bool,
+}
+
+pub struct WalkDir {
+    fd: i32,
+    cookie: u64,
+}
+
+pub fn walk_buf() -> WalkBuf { WalkBuf { buf: [0; 2048], owner: -1, at: 0, len: 0, changed: false } }
+pub fn walk_none() -> WalkDir { WalkDir { fd: -1, cookie: 0 } }
+
+pub fn walk_open(path: &u8, b: &mut WalkBuf) -> Result<WalkDir, Errno> {
+    let fd = open(path, O_RDONLY | O_DIRECTORY, 0)?
+    let raw = fd_into_raw(fd)
+    if b.owner == raw { b.owner = -1 }
+    Ok(WalkDir { fd: raw, cookie: 0 })
+}
+
+pub fn walk_close(d: WalkDir, b: &mut WalkBuf) {
+    if b.owner == d.fd { b.owner = -1 }
+    if d.fd >= 0 { let _ = fd_close(d.fd) }
+}
+
+// Some Preview 1 hosts use the entry's index as its cookie. Removing a
+// sibling shifts those indices. Finish the entries already buffered, then
+// read the shortened directory from the start to avoid skipping a name.
+pub fn walk_removed(d: &mut WalkDir, b: &mut WalkBuf) {
+    d.cookie = 0
+    if b.owner == d.fd { b.changed = true }
+}
+
+pub fn walk_next(d: &mut WalkDir, b: &mut WalkBuf, name: &mut [u8]) -> Result<Option<DirEnt>, Errno> {
+    loop {
+        if b.owner != d.fd || b.at == b.len {
+            var n: usize = 0
+            status(fd_readdir(d.fd, host.addr(&b.buf), b.buf.len(), d.cookie, &mut n))?
+            if n > b.buf.len() { return Err(Errno { code: EIO }) }
+            b.len = n
+            b.at = 0
+            b.changed = false
+            b.owner = d.fd
+            if n == 0 { return Ok(None) }
+        }
+        // A 24-byte dirent followed by the name with no NUL or padding.
+        // Discard a partial final entry and reread it at the same cookie.
+        let left = b.len - b.at
+        let p = host.addr(&b.buf) + b.at
+        if left < 24 || host.mem_u32(p + 16) as usize > left - 24 {
+            if b.at == 0 { return Err(Errno { code: ENAMETOOLONG }) }
+            b.owner = -1
+            continue
+        }
+        let len = host.mem_u32(p + 16) as usize
+        let kind: u8 = match host.mem_u8(p + 20) {
+            3 => DT_DIR,
+            4 => DT_REG,
+            7 => DT_LNK,
+            _ => 0,
+        }
+        if !b.changed { d.cookie = host.mem_u64(p) }
+        var i: usize = 0
+        while i < len && i < name.len() {
+            name[i] = b.buf[b.at + 24 + i]
+            i += 1
+        }
+        b.at += 24 + len
+        return Ok(Some(DirEnt { len: i, kind: kind }))
+    }
+}
+
+pub affine struct DirStream {
+    fd: Fd,
+    cookie: u64,
+    buf: WalkBuf,
+}
+
+pub fn dir_open(path: &u8) -> Result<DirStream, Errno> {
+    let fd = open(path, O_RDONLY | O_DIRECTORY, 0)?
+    Ok(DirStream { fd: fd, cookie: 0, buf: walk_buf() })
+}
+
+pub fn dir_next(d: &mut DirStream, name: &mut [u8]) -> Result<Option<DirEnt>, Errno> {
+    var pos = WalkDir { fd: fd_raw(&d.fd), cookie: d.cookie }
+    let r = walk_next(&mut pos, &mut d.buf, name)
+    d.cookie = pos.cookie
+    r
+}
+
+pub fn dir_close(d: DirStream) -> Result<(), Errno> {
+    let DirStream { fd: fd, cookie: _, buf: _ } = d
+    close(fd)
+}

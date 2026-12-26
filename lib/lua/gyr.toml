@@ -2,4 +2,5 @@
 description = "Lua scripting language interpreter and embedding API"
 name = "lua"
 version = "0.1.0"
-tier = 3
+tier = 2
+requires = ["ram >= 1 MB", "os", "fpu32", "fpu64"]

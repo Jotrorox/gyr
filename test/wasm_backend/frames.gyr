@@ -1,0 +1,21 @@
+// gyr: stack --host wasm32 --release --verify
+// Both simultaneously live frames exceed 1 MiB. A budget formed from
+// just the largest frame plus a fixed margin would fail this call.
+#[noinline]
+fn nested(outer: &[u8], i: usize) -> u8 {
+    var inner: [u8; 1100000] = [3; 1100000]
+    inner[i] = 17
+    inner[i] + outer[i]
+}
+
+pub extern "C" fn combined(i: usize) -> u8 {
+    var outer: [u8; 1100000] = [1; 1100000]
+    outer[i] = 12
+    let x = nested(&outer, i)
+    x + outer[i]
+}
+
+fn main() -> u8 {
+    assert(combined(1099999) == 41)
+    0
+}

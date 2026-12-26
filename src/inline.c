@@ -800,7 +800,7 @@ static int too_large(const struct ir_func *f, const struct ir_func *g, uint32_t 
 	uint64_t nr = (uint64_t)f->nregs + g->nregs, nb = (uint64_t)f->nblocks + g->nblocks + 1;
 	return nr > IR_MAX_REGS || nb > IR_MAX_BLOCKS ||
 	       insn_count(f) + insn_count(g) > start + OPT_INLINE_MAX_INSNS ||
-	       (TARGET_USIZE_BITS < 64 && nr * nb > OPT_INLINE_MAX_LIVE_BITS);
+	       (!target_is_host && nr * nb > OPT_INLINE_MAX_LIVE_BITS);
 }
 
 /* Inlines every call in f whose callee qualifies, until none is left. */
@@ -1892,11 +1892,16 @@ static uint32_t unread_slots(struct inl *S, struct ir_func *f)
 		return 0;
 	uint32_t *slot = arena_alloc(&S->a, nr * sizeof *slot);   /* 1 + slot */
 	uint8_t *read = arena_alloc(&S->a, ns);
+	/* A branch join may select addresses of different slots. Only follow
+	 * a unique definition, treating any address we lose track of as read. */
+	uint32_t *defs = arena_alloc(&S->a, nr * sizeof *defs);
+	uint32_t *uses = arena_alloc(&S->a, nr * sizeof *uses);
+	count_regs(f, defs, uses);
 	for (int pass = 0; pass < 2; pass++)
 		for (uint32_t b = 0; b < f->nblocks; b++)
 			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 				const struct ir_insn *in = &f->blocks[b].ins[i];
-				if (in->dst == IR_NONE)
+				if (in->dst == IR_NONE || in->dst < f->nparams || defs[in->dst] != 1)
 					continue;
 				if (in->op == IR_ADDR)
 					slot[in->dst] = in->k + 1;
@@ -1910,9 +1915,8 @@ static uint32_t unread_slots(struct inl *S, struct ir_func *f)
 			const struct ir_insn *in = &f->blocks[b].ins[i];
 			if (in->sret != IR_NONE && slot[in->sret])
 				read[slot[in->sret] - 1] = 1;
-			if (in->dst != IR_NONE && slot[in->dst] && in->op != IR_ADDR &&
-			    !(in->n && in->a[0].kind == IRO_REG && slot[in->a[0].reg] == slot[in->dst]))
-				read[slot[in->dst] - 1] = 1;   /* written twice from elsewhere */
+			if (in->op == IR_ADDR && !slot[in->dst])
+				read[in->k] = 1;
 			for (uint32_t k = 0; k < in->n; k++) {
 				if (in->a[k].kind != IRO_REG || !slot[in->a[k].reg])
 					continue;
@@ -1920,7 +1924,8 @@ static uint32_t unread_slots(struct inl *S, struct ir_func *f)
 							in->op == IR_MEMCPY || in->op == IR_FILL ||
 							in->op == IR_SET_LEN);
 				int derives = k == 0 && (in->op == IR_COPY || in->op == IR_FIELD ||
-							 in->op == IR_ELEM || in->op == IR_PAYLOAD);
+							 in->op == IR_ELEM || in->op == IR_PAYLOAD) &&
+					      slot[in->dst] == slot[in->a[k].reg];
 				if (!writes && !derives)
 					read[slot[in->a[k].reg] - 1] = 1;
 			}
@@ -2670,7 +2675,7 @@ int pass_inline(struct ir_program *ir)
 	 * expose a growing array's length updates to the range analysis
 	 * once the reference in its enclosing record is a register. */
 	if (ir->p && (ir->p->opt == 2 ||
-	    (TARGET_USIZE_BITS >= 64 && ir->ds_region && ir->ninlined && ir->p->opt != 3)))
+	    (target_is_host && ir->ds_region && ir->ninlined && ir->p->opt != 3)))
 		return pass_checks(ir);
 	if (rv_size(ir))
 		opt_size_run(ir);

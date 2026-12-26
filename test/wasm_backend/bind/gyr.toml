@@ -1,0 +1,15 @@
+[project]
+name = "wasm_import"
+
+[target]
+host = "wasm32"
+
+[c]
+headers = ["include"]
+
+# Platform-specific native libraries are inactive on WebAssembly.
+[c.macos]
+shared = ["CoreFoundation"]
+
+[c.windows]
+shared = ["kernel32"]

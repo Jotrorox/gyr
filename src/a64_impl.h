@@ -503,9 +503,6 @@ int a64_is_fat(const struct type *t);
 int a64_is_signed(const struct type *t);
 int a64_is_endian_be(const struct type *t);
 uint32_t a64_scalar_size(const struct type *t);
-/* The byte offset a field or payload instruction adds to its operand,
- * whose pointee is t (a64_sel.c). */
-uint32_t a64_field_off(struct type *t, const struct ir_insn *in);
 /* The element size an element of the array ref points to multiplies its
  * register index by (madd: neither 2^k nor (2^s + 1) 2^t bytes), or 0
  * (a64_sel.c). */

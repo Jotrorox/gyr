@@ -1,0 +1,40 @@
+// A small, import-free library for JavaScript and other Wasm embedders.
+// Each slice argument becomes a byte offset and a length in linear memory.
+use std.simd
+
+type Bytes = simd.Simd(u8, 16)
+
+pub extern "C" fn count_byte(data: &[u8], byte: u8) -> usize {
+    let needle = Bytes.splat(byte)
+    var i: usize = 0
+    var count: usize = 0
+    while data.len() - i >= 16 {
+        let v = Bytes.load(data, i)
+        count += (v == needle).count() as usize
+        i += 16
+    }
+    while i < data.len() {
+        if data[i] == byte { count += 1 }
+        i += 1
+    }
+    count
+}
+
+// Modify only ASCII letters. Non-ASCII UTF-8 bytes pass through unchanged.
+pub extern "C" fn uppercase_ascii(data: &mut [u8]) {
+    let lower = Bytes.splat(b'a')
+    let upper = Bytes.splat(b'z')
+    let delta = Bytes.splat(32)
+    var i: usize = 0
+    while data.len() - i >= 16 {
+        let v = Bytes.load(data, i)
+        let letters = (v >= lower) & (v <= upper)
+        letters.select(v -% delta, v).store(data, i)
+        i += 16
+    }
+    while i < data.len() {
+        let b = data[i]
+        if b >= b'a' && b <= b'z' { data[i] = b - 32 }
+        i += 1
+    }
+}

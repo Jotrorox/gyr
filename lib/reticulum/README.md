@@ -25,6 +25,8 @@ and its [Python peer](../../test/reticulum/live.py). They exchange datagrams
 through an HDLC pipe. The test uses public fixture keys and short deadlines.
 Generate your own keys and choose timeouts for your interface.
 
+On [WebAssembly](../../docs/wasm.md), supply the transport from the embedder. Configuration parsing and the protocol work without sockets. The socket adapters are available when `interfaces.SOCKETS` is true. Saving private state requires a host with explicit file permission support.
+
 ## Start with the layer you need
 
 - For a complete routing loop, follow [Running a transport node](NODE.md).

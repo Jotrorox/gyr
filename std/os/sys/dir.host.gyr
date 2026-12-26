@@ -1,0 +1,2 @@
+// Native directory streams can continue from their position after a removal.
+pub fn walk_removed(d: &mut WalkDir, b: &mut WalkBuf) {}

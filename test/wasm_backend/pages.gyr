@@ -1,0 +1,10 @@
+// gyr: build --host wasm32 --asm --verify --initial-pages 2 --max-pages 3
+use hal.wasm
+
+pub extern "C" fn grow(n: usize) -> usize { wasm.memory_grow(n) }
+
+fn main() -> u8 {
+    if wasm.memory_size() != 2 || grow(1) != 2 { return 1 }
+    if grow(1) != wasm.GROW_FAILED || wasm.memory_size() != 3 { return 2 }
+    0
+}

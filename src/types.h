@@ -160,13 +160,14 @@ struct reg_info {
 const char *reg_access_name(int access);
 
 /* Target facts for layouts: the bytes of an address, 2 on an AVR part (and
- * with no part), 4 on a Cortex-M part (docs/thumb.md §2). usize and isize
+ * with no part), 4 on Arm, RISC-V and wasm32, 8 on native hosts. usize and isize
  * are that wide. The driver sets it from the device manifest before the
- * type checker runs (types_set_ptr_size); it holds until it is set again. */
+ * type checker runs (types_set_layout); it holds until it is set again. */
 extern unsigned target_ptr_size;
 #define TARGET_PTR_SIZE target_ptr_size
 #define TARGET_USIZE_BITS (target_ptr_size * 8)
-void types_set_ptr_size(unsigned bytes);
+extern int target_is_host;
+void types_set_layout(unsigned bytes, int host);
 
 /* Type-checks the resolved program p. With dump set, prints every
  * struct's and enum's layout to out. Returns the number of errors. */

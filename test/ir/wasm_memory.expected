@@ -1,0 +1,43 @@
+fn append(%0 dst: &mut ram [u8; ..64], %1 src: &ram [u8]) {
+bb0:
+  %3: usize = len %1
+  %4: usize = len %0
+  %5: usize = sub 64, %4
+  %6: bool = le %3, %5
+  cbr %6, bb1, bb2
+bb1:
+  %7: &mut ram u8 = elem %0, %4
+  %8: usize = cast %7
+  %9: &ram u8 = elem %1, 0
+  %10: usize = cast %9
+  intrinsic wasm_move(%8, %10, %3)
+  %11: usize = add %4, %3
+  set_len %0, %11
+  br bb3
+bb2:
+  br bb3
+bb3:
+  ret
+}
+
+fn transfer(%0 dst: &mut ram [u8], %1 src: &ram [u8]) {
+bb0:
+  intrinsic memory_fill(%0, 0)
+  intrinsic memory_copy(%0, %1)
+  ret
+}
+
+fn pages() -> usize {
+  var %0 n: usize
+bb0:
+  %0: usize = intrinsic memory_size()
+  %2: usize = intrinsic memory_grow(1)
+  %3: bool = ne %2, %0
+  cbr %3, bb1, bb2
+bb1:
+  ret 0
+bb2:
+  %4: usize = intrinsic heap_base()
+  ret %4
+}
+--- exit 0

@@ -19,10 +19,10 @@ static const char usage_text[] =
 	"  new      create a project NAME with gyr.toml and src/main.gyr (--host or --target\n"
 	"           writes its [target]; never overwrites)\n"
 	"  build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),\n"
-	"           or a host's executable (Mach-O, ELF or PE; --lib: a library) (docs/targets.md)\n"
+	"           or a host image (Mach-O, ELF, PE or WebAssembly, --lib for a library) (docs/targets.md)\n"
 	"  check    type-check without generating code\n"
 	"  run      build and run the host target\n"
-	"  test     run #[test] functions in the simulator, or natively with --host\n"
+	"  test     run #[test] functions in the simulator or on a host (including WASI)\n"
 	"           (docs/toolchain.md)\n"
 	"  fmt      format source files in place (--check: only say which)\n"
 	"  lib      list, search TERM, info NAME, add/remove NAME..., tree, doctor,\n"
@@ -77,8 +77,8 @@ static const char usage_text[] =
 /* The options, apart: one literal of it all is longer than C11 promises. */
 static const char usage_opts[] =
 	"options:\n"
-	"  --target NAME   target device (e.g. attiny85)\n"
-	"  --host NAME     target host (e.g. linux-aarch64; native: this machine)\n"
+	"  --target NAME   target device (e.g. attiny85) or wasm32, wasm32-wasi\n"
+	"  --host NAME     target host (linux-aarch64, wasm32, wasm32-wasi, native, ...)\n"
 	"                  (test: --until is each test's wall-clock limit, default 10s;\n"
 	"                  bench: each run's, default 60s)\n"
 	"  --filter NAME   test: run only tests whose name exactly matches NAME\n"
@@ -124,8 +124,8 @@ static const char usage_opts[] =
 	"  --cache         print what the cache under .gyr/cache gave each module\n"
 	"  --no-cache      neither read nor write the cache (docs/toolchain.md)\n"
 	"  --after STAGE   ir: print the IR after STAGE: lower, reach, mono,\n"
-	"                  mconst, checks, checkfree, flatten, async or inline\n"
-	"                  (default: the last)\n"
+	"                  mconst, checks, checkfree, flatten, async, inline (default)\n"
+	"                  or speed (with --release)\n"
 	"  --verify        ir: run the IR verifier after every stage\n"
 	"  -v, --verbose   ir, size: each whole-program pass says what it did\n"
 	"  --why FN        size: print the call chain that keeps FN alive\n"
@@ -162,9 +162,9 @@ static const char usage_opts2[] =
 	"  --machine FILE  sim: run the Cortex-M simulator on this machine record\n"
 	"  --strict-timing an ISR over its cycle budget is an error, not a warning\n"
 	"  --strict-events a wait the two-waiters check cannot follow is an error\n"
-	"  --debug         build: also write the write hook's side table (.regions)\n"
-	"  --asm           build: print the listing instead of writing the image\n"
-	"  --strip         build, flash: write no PROG.elf beside the image\n"
+	"  --debug         build: include Wasm names or the write hook table (.regions)\n"
+	"  --asm           build: print the listing (WAT on WebAssembly)\n"
+	"  --strip         build, flash: omit Wasm names or the sidecar PROG.elf\n"
 	"  --map           build, link: print the link map of the C objects\n"
 	"  --dump          debug: decode an ELF file (or a program's) and check its\n"
 	"                  line table; --line FILE:LINE: only that line's addresses\n"
@@ -202,7 +202,14 @@ static const char usage_opts2[] =
 
 /* More size options, then shaders, doc, clean and fuse. */
 static const char usage_opts3[] =
-	"  --release       build: select the desktop speed optimizations\n"
+	"  --release       optimize host code for speed (-O2 or -O3)\n"
+	"  -O0, -O1, -Os   host debug, default or size profile (-O is -O1, -Oz is -Os)\n"
+	"  --no-simd       wasm32, wasm32-wasi: scalar code for engines without simd128\n"
+	"  --import-memory build, size: import env.memory from a Wasm embedder\n"
+	"  --initial-pages N  build, size, run, test, bench: initial Wasm memory (64 KiB pages)\n"
+	"  --max-pages N   build, size, run, test, bench: limit Wasm memory growth to N pages\n"
+	"  --wasi-dir MAP  run, test, bench, lib matrix: preopen PATH or PATH::GUEST (repeatable)\n"
+	"  --wasi-env VAR  run, test, bench, lib matrix: pass NAME=VALUE to WASI (repeatable)\n"
 	"  --bundle        build: package a desktop app or game and its assets (-o DIR)\n"
 	"  --template NAME new: desktop (GUI app) or game2d (fixed timestep)\n"
 	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
@@ -400,6 +407,20 @@ static int bare_host(int argc, char **argv, int i)
 		return 1;
 	const char *v = argv[i + 1];
 	return v[0] == '-' || strchr(v, '.') || strchr(v, '/');
+}
+
+/* wasm32 has 2^16 addressable 64 KiB pages. Zero means unspecified. */
+static int wasm_pages(const char *s)
+{
+	int n = 0;
+	for (; *s; s++) {
+		if (*s < '0' || *s > '9')
+			return 0;
+		n = n * 10 + (*s - '0');
+		if (n > 65536)
+			return 0;
+	}
+	return n;
 }
 
 /* Returns -1 on success, otherwise the exit code to stop with. */
@@ -689,8 +710,43 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 				o->check_roots = 1;
 			} else if (strcmp(a, "--statics") == 0) {
 				o->statics = 1;
-			} else if (o->cmd == CMD_BUILD && strcmp(a, "--release") == 0) {
-				o->release = 1;
+			} else if (strcmp(a, "--no-simd") == 0 || strcmp(a, "-mno-simd128") == 0) {
+				o->wasm_scalar = 1;
+			} else if (!strcmp(a, "--import-memory") && (o->cmd == CMD_BUILD || o->cmd == CMD_SIZE)) {
+				o->wasm_import_memory = 1;
+			} else if ((!strcmp(a, "--initial-pages") || !strcmp(a, "--max-pages")) &&
+				   (o->cmd == CMD_BUILD || o->cmd == CMD_SIZE || o->cmd == CMD_RUN ||
+				    o->cmd == CMD_TEST || o->cmd == CMD_BENCH)) {
+				if (++i == argc)
+					return bad_usage("missing argument for option", a);
+				int n = wasm_pages(argv[i]);
+				if (!n)
+					return bad_usage("expected a page count from 1 to 65536 for option", a);
+				if (!strcmp(a, "--initial-pages"))
+					o->wasm_initial_pages = n;
+				else
+					o->wasm_max_pages = n;
+			} else if ((!strcmp(a, "--wasi-dir") || !strcmp(a, "--wasi-env")) &&
+				   (o->cmd == CMD_RUN || o->cmd == CMD_TEST || o->cmd == CMD_BENCH || o->cmd == CMD_LIB)) {
+				if (++i == argc)
+					return bad_usage("missing argument for option", a);
+				if (o->nwasi == OPTS_MAX_WASI)
+					return bad_usage("more than OPTS_MAX_WASI = 32 grants before", a);
+				int env = !strcmp(a, "--wasi-env");
+				const char *v = argv[i], *sep = env ? strchr(v, '=') : strstr(v, "::");
+				if (env && (!sep || sep == v))
+					return bad_usage("expected NAME=VALUE for option", a);
+				if (!env && (!*v || sep == v || (sep && !sep[2])))
+					return bad_usage("expected PATH or PATH::GUEST for option", a);
+				o->wasi[o->nwasi].env = env;
+				o->wasi[o->nwasi++].value = v;
+			} else if (!strcmp(a, "-O") || !strcmp(a, "-O1")) {
+				o->release = 0;
+				o->opt = -1;   /* restore the default even over a project profile */
+			} else if (!strcmp(a, "-O0") || !strcmp(a, "-Os") || !strcmp(a, "-Oz") ||
+				   !strcmp(a, "-O2") || !strcmp(a, "-O3") || !strcmp(a, "--release")) {
+				o->release = !strcmp(a, "--release");
+				o->opt = a[2] == '0' ? 3 : a[2] == 's' || a[2] == 'z' ? 1 : 2;
 			} else if (o->cmd == CMD_BUILD && strcmp(a, "--bundle") == 0) {
 				o->bundle = 1;
 			} else if (o->cmd == CMD_NEW && strcmp(a, "--template") == 0) {

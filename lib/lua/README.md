@@ -5,6 +5,10 @@ chunk to register bytecode, drops the syntax tree and runs the code with an
 explicit stack of frames. The library uses the Gyr standard library and has
 no external runtime dependencies.
 
+## WebAssembly
+
+The [Wasm targets](../../docs/wasm.md) support the interpreter and its embedding API. All VMs in one single-threaded instance share a handle identity sequence. File operations need WASI directory grants. Process creation and pipes are unavailable. The test project budgets 64 MB for its data stacks.
+
 ## Run
 
 From the repository root with a built Gyr compiler:

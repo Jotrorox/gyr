@@ -242,6 +242,7 @@ struct program {
 	/* The features `comptime cpu.require(F)` adds for the whole program,
 	 * bits of the target's arch (docs/simd.md §9); the checker sets them. */
 	uint32_t cpu_feats;
+	uint8_t wasm_scalar;   /* --no-simd: lower every vector to portable scalar code */
 	/* the cpu.require calls the checker saw: the features' names and
 	 * places, which simd_check() validates against the target */
 	const char *cpu_req[8];

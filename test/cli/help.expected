@@ -4,10 +4,10 @@ project and build:
   new      create a project NAME with gyr.toml and src/main.gyr (--host or --target
            writes its [target]; never overwrites)
   build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),
-           or a host's executable (Mach-O, ELF or PE; --lib: a library) (docs/targets.md)
+           or a host image (Mach-O, ELF, PE or WebAssembly, --lib for a library) (docs/targets.md)
   check    type-check without generating code
   run      build and run the host target
-  test     run #[test] functions in the simulator, or natively with --host
+  test     run #[test] functions in the simulator or on a host (including WASI)
            (docs/toolchain.md)
   fmt      format source files in place (--check: only say which)
   lib      list, search TERM, info NAME, add/remove NAME..., tree, doctor,
@@ -59,8 +59,8 @@ compiler internals:
            SYM=ADDR, --map, -o OUT.hex; docs/toolchain.md)
 
 options:
-  --target NAME   target device (e.g. attiny85)
-  --host NAME     target host (e.g. linux-aarch64; native: this machine)
+  --target NAME   target device (e.g. attiny85) or wasm32, wasm32-wasi
+  --host NAME     target host (linux-aarch64, wasm32, wasm32-wasi, native, ...)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
   --filter NAME   test: run only tests whose name exactly matches NAME
@@ -106,8 +106,8 @@ options:
   --cache         print what the cache under .gyr/cache gave each module
   --no-cache      neither read nor write the cache (docs/toolchain.md)
   --after STAGE   ir: print the IR after STAGE: lower, reach, mono,
-                  mconst, checks, checkfree, flatten, async or inline
-                  (default: the last)
+                  mconst, checks, checkfree, flatten, async, inline (default)
+                  or speed (with --release)
   --verify        ir: run the IR verifier after every stage
   -v, --verbose   ir, size: each whole-program pass says what it did
   --why FN        size: print the call chain that keeps FN alive
@@ -118,7 +118,14 @@ options:
   --stacks        size: each data stack, proven or checked, and its arrays
   --unsafe        size: every extern "C" declaration, callback, pointer that
                   crosses and linked C object (docs/toolchain.md)
-  --release       build: select the desktop speed optimizations
+  --release       optimize host code for speed (-O2 or -O3)
+  -O0, -O1, -Os   host debug, default or size profile (-O is -O1, -Oz is -Os)
+  --no-simd       wasm32, wasm32-wasi: scalar code for engines without simd128
+  --import-memory build, size: import env.memory from a Wasm embedder
+  --initial-pages N  build, size, run, test, bench: initial Wasm memory (64 KiB pages)
+  --max-pages N   build, size, run, test, bench: limit Wasm memory growth to N pages
+  --wasi-dir MAP  run, test, bench, lib matrix: preopen PATH or PATH::GUEST (repeatable)
+  --wasi-env VAR  run, test, bench, lib matrix: pass NAME=VALUE to WASI (repeatable)
   --bundle        build: package a desktop app or game and its assets (-o DIR)
   --template NAME new: desktop (GUI app) or game2d (fixed timestep)
   --accel         size: what each accelerated trait resolved to, and its bytes
@@ -163,9 +170,9 @@ options:
   --machine FILE  sim: run the Cortex-M simulator on this machine record
   --strict-timing an ISR over its cycle budget is an error, not a warning
   --strict-events a wait the two-waiters check cannot follow is an error
-  --debug         build: also write the write hook's side table (.regions)
-  --asm           build: print the listing instead of writing the image
-  --strip         build, flash: write no PROG.elf beside the image
+  --debug         build: include Wasm names or the write hook table (.regions)
+  --asm           build: print the listing (WAT on WebAssembly)
+  --strip         build, flash: omit Wasm names or the sidecar PROG.elf
   --map           build, link: print the link map of the C objects
   --dump          debug: decode an ELF file (or a program's) and check its
                   line table; --line FILE:LINE: only that line's addresses

@@ -1,0 +1,9 @@
+[project]
+name = "tiny"
+
+[target]
+host = "wasm32"
+opt = "debug"
+
+[memory]
+data = "64 B"

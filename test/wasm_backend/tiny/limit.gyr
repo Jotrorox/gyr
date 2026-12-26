@@ -1,0 +1,16 @@
+// gyr: check --host wasm32
+// Gyr must trap on the extension before memory.copy writes through the
+// end of a data stack. The underlying Wasm page itself has plenty of room.
+static var COUNT: usize = 31
+static INPUT: [u16; 32] = [7; 32]
+
+fn append(to: &mut [u16; >..], items: &[u16]) {
+    to.extend(items)
+}
+
+fn main() {
+    var values: [u16; >..] = []
+    append(&mut values, &INPUT[0..4])
+    assert(values[3] == 7)
+    append(&mut values, &INPUT[0..COUNT])
+}

@@ -35,6 +35,7 @@
 #include "host_dbg.h"
 #include "a64.h"
 #include "x64.h"
+#include "wasm.h"
 #include "elf64.h"
 #include "macho.h"
 #include "pe.h"
@@ -178,6 +179,12 @@ int driver_run(const struct opts *o)
 	if (o->cmd <= CMD_NONE || o->cmd >= CMD__COUNT)
 		return EXIT_USAGE;
 	struct opts d = *o;
+	if (!d.host && host_wasm_name(d.target)) {
+		d.host = host_wasm_name(d.target);
+		d.target = NULL;
+	}
+	if (host_wasm_name(d.host))
+		d.host = host_wasm_name(d.host);
 	/* --host native, or a bare --host: the machine gyr runs on */
 	if (d.host && !strcmp(d.host, "native")) {
 		d.host = host_native_name();
@@ -754,6 +761,8 @@ static const char *device_family(const struct program *p, const char *target)
  * "host". */
 static const char *host_family(const char *host)
 {
+	if (host_wasm_name(host))
+		return "wasm";
 	static const char *const oses[] = {"macos", "linux", "windows"};
 	for (size_t k = 0; host && k < sizeof oses / sizeof *oses; k++) {
 		size_t n = strlen(oses[k]);
@@ -1123,6 +1132,7 @@ static int front_end_files(const struct opts *o, struct program *p, int *loaded,
 	dop.family = o->host ? host_family(o->host) : target_family(cli_target, std);
 	dop.arch = cli_arch;
 	dop.host = o->host;
+	dop.wasm_scalar = o->wasm_scalar;
 	int rc, no_device = 0, ok = 0, again = 0;
 	/* docs/shader.md §13: the second pass holds the engines' sources; the
 	 * first pass's dumps wait in dbuf until it is known that none follows */
@@ -1242,6 +1252,19 @@ reload:;
 		}
 	}
 	int is_host = rc == 0 && !no_device && (host != NULL || has_host(p));
+	if (rc == 0 && !no_device && o->nwasi && (!is_host || !host_wasm_name(loaded_host(p)))) {
+		error_plain("--wasi-dir and --wasi-env require a WebAssembly target (--host wasm32 or wasm32-wasi)");
+		no_device = 1;
+	}
+	if (rc == 0 && !no_device && (o->wasm_import_memory || o->wasm_initial_pages || o->wasm_max_pages) &&
+	    (!is_host || !host_wasm_name(loaded_host(p)))) {
+		error_plain("--import-memory, --initial-pages and --max-pages require a WebAssembly target");
+		no_device = 1;
+	}
+	if (rc == 0 && !no_device && o->wasm_scalar && (!is_host || !host_wasm_name(loaded_host(p)))) {
+		error_plain("--no-simd requires a WebAssembly target (--host wasm32 or wasm32-wasi)");
+		no_device = 1;
+	}
 	if (rc == 0 && !no_device && !is_host && p->c && p->c->nshared && (target || has_device(p))) {
 		error_at(p->c->shared[0].sp, "[c] shared names a shared library, which only a host's "
 			 "dynamic loader binds; a part links C as archives and objects ([c] archives, "
@@ -1382,7 +1405,8 @@ reload:;
 	 * add noise; import errors do not stop it. */
 	if (rc == 0 && p->parse_errors == 0 && p->dep_errors == 0 && !no_device) {
 		int before = diag_error_count();
-		types_set_ptr_size(is_host ? 8 : device_ptr_size(p, target));
+		unsigned ptr = is_host ? (host_wasm_name(loaded_host(p)) ? 4 : 8) : device_ptr_size(p, target);
+		types_set_layout(ptr, is_host);
 		p->check_roots = o->check_roots;
 		cache_why = NULL;
 		p->cache = open_cache(o, p, &cache_why);   /* docs/cache.md §1 */
@@ -1398,7 +1422,7 @@ reload:;
 						   .no_lock = o->no_lock,
 						   .programs = dump && o->programs,
 						   .shaders = dump && o->shaders,
-						   .debug = o->debug};
+						   .opt = is_host ? o->opt : 0, .debug = o->debug};
 			int ct_errors = comptime_run(p, &co);
 			/* the passes after the comptime pass ran in no first pass:
 			 * their warnings are printed (§13) */
@@ -1739,7 +1763,7 @@ int cmd_ir(const struct opts *o)
 		struct ir_program *ir = pipeline(o, &p, stop, want_verify(o));
 		if (speed && diag_error_count() == 0) {
 			if (!p.host_mf || p.opt != 2) {
-				error_plain("ir: --after speed needs a host and [target] opt = \"speed\"");
+				error_plain("ir: --after speed needs a host and --release or [target] opt = \"speed\"");
 			} else {
 				ir_select_variants(ir);
 				opt_speed_run(ir);
@@ -2026,18 +2050,17 @@ static int esp_write_app(struct program *p, const struct thumb_image *img, FILE 
 
 /* ---- host images (docs/host.md §10) ---------------------------------------- */
 
-/* A host program's image: the AArch64 backend's (both AArch64 hosts) or
- * the x86-64 backend's, and the IR program it was made from. */
+/* The common host image and the IR program it was made from. */
 struct host_build {
 	struct ir_program *ir;
-	struct a64_image *a64;   /* either backend's (x64_build makes one too) */
+	struct a64_image *a64;
 	const uint8_t *bytes;
 	size_t size;
 };
 
 static void host_build_free(struct host_build *hb)
 {
-	if (hb->a64)
+	if (hb->a64 && hb->a64->host->arch != HOST_ARCH_WASM32)
 		a64_image_free(hb->a64);
 	ir_free(hb->ir);
 	memset(hb, 0, sizeof *hb);
@@ -2046,6 +2069,8 @@ static void host_build_free(struct host_build *hb)
 /* The whole pipeline and the host's backend: 0 with hb filled, or -1
  * after errors (hb freed by the caller either way). test: a test image
  * (docs/tools.md §2.8). */
+static int wasm_runner_opts(const struct opts *o, const struct program *p);
+
 static int host_backend_flags(const struct opts *o, struct program *p, struct host_build *hb,
 			      unsigned extra, const char *path)
 {
@@ -2056,6 +2081,49 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	fflush(stderr);
 	if (diag_error_count())
 		return -1;
+	if (hm->arch == HOST_ARCH_WASM32) {
+		if (wasm_runner_opts(o, p))
+			return -1;
+		if (o->bundle || o->printers || (extra & HOST_OPT_PROF)) {
+			error_plain("wasm32: desktop bundles, native debug printers and sampling profiles require a native host");
+			return -1;
+		}
+		/* A portable dependency may also declare [c.macos], [c.linux]
+		 * or [c.windows] libraries. Only the active target's entries
+		 * participate in the link. */
+		int native = p->c && p->c->nfiles;
+		for (uint32_t i = 0; p->c && i < p->c->nshared; i++)
+			if (!p->c->shared[i].os_only || p->c->shared[i].os_only == hm->os + 1)
+				native = 1;
+		if (native) {
+			error_plain("wasm32: native [c] libraries cannot be linked into WebAssembly; "
+				    "use #[link(\"module\")] on an extern \"C\" block to import functions");
+			return -1;
+		}
+		for (uint32_t i = 0; i < hb->ir->nvectors; i++)
+			if (hb->ir->vectors[i].fn) {
+				error_plain("wasm32: process signals and #[isr] handlers are unavailable");
+				return -1;
+			}
+		unsigned flags = extra | (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) |
+			((o->debug || p->opt == 3) && !o->strip ? HOST_OPT_DEBUG : 0) |
+			(p->lib ? HOST_OPT_LIB : 0);
+		const struct wasm_options opts = {
+			.flags = flags,
+			.running = o->cmd == CMD_RUN || (extra & (HOST_OPT_TEST | HOST_OPT_BENCH)),
+			.listing = o->asm_ ? stdout : NULL,
+			.stack = o->cmd == CMD_STACK ? stdout : NULL,
+			.import_memory = o->wasm_import_memory,
+			.initial_pages = (uint32_t)o->wasm_initial_pages,
+			.max_pages = (uint32_t)o->wasm_max_pages,
+		};
+		hb->a64 = wasm_build(hb->ir, &opts);
+		if (!hb->a64)
+			return -1;
+		hb->bytes = hb->a64->bytes;
+		hb->size = hb->a64->size;
+		return 0;
+	}
 	/* what the program imports decides its link (docs/host.md §19.1): an
 	 * extern "C" function is the system loader's to bind */
 	const struct ir_func *imp = NULL;
@@ -2224,14 +2292,16 @@ static int host_backend(const struct opts *o, struct program *p, struct host_bui
 	return host_backend_flags(o, p, hb, 0, path);
 }
 
-/* NAME.hex as an executable's name: NAME, or NAME.exe for a PE32+ image,
- * which Windows runs only by that suffix (docs/windows.md §3). */
+/* The default output has the executable suffix of the target. Leave
+ * one extra byte when forming NAME.hex for the longer .wasm suffix. */
 static void host_exe_suffix(const struct host_manifest *hm, char *path)
 {
 	size_t n = strlen(path);
 	if (n < 4)
 		return;
-	if (hm && hm->image == HOST_IMAGE_PE64)
+	if (hm && hm->image == HOST_IMAGE_WASM)
+		memcpy(path + n - 4, ".wasm", 6);
+	else if (hm && hm->image == HOST_IMAGE_PE64)
 		memcpy(path + n - 4, ".exe", 5);
 	else
 		path[n - 4] = '\0';
@@ -2256,6 +2326,8 @@ static int host_write(struct host_build *hb, const struct host_manifest *hm, con
 		error_plain("cannot write '%s'", path);
 		return -1;
 	}
+	if (hm->image == HOST_IMAGE_WASM)
+		return 0;
 	/* only a regular file is made executable: not -o /dev/null */
 	struct stat st;
 	if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && chmod(path, 0755) != 0) {
@@ -2300,6 +2372,8 @@ static void host_print_link(const struct host_manifest *hm, const struct host_bu
 
 static const char *host_image_kind(const struct host_manifest *hm, const struct host_build *hb)
 {
+	if (hm->image == HOST_IMAGE_WASM)
+		return "WebAssembly";
 	if (hb->a64 && hb->a64->is_shared)
 		return hm->image == HOST_IMAGE_MACHO64 ? "Mach-O 64 dylib, signed ad hoc" : "ELF64 shared object";
 	if (hm->image == HOST_IMAGE_MACHO64)
@@ -2352,7 +2426,9 @@ static void image_key(const struct opts *o, struct program *p, const char *path,
 	for (size_t i = 0; i < sizeof names / sizeof *names; i++)
 		cache_put_str(&w, names[i]);
 	const int nums[] = {p->opt, p->exec_full, p->exec_levels, p->has_exec, p->check_roots, p->gpu_debug,
-			    o->exec, o->release, o->bundle, o->check_roots, o->no_root_check, o->gpu_debug,
+			    o->exec, o->release, o->bundle, o->lib, o->strip, o->wasm_scalar,
+			    o->wasm_import_memory, o->wasm_initial_pages, o->wasm_max_pages,
+			    o->check_roots, o->no_root_check, o->gpu_debug,
 			    o->prof_gpu, o->statics, o->sim, o->strict_timing, o->strict_events, o->locked};
 	for (size_t i = 0; i < sizeof nums / sizeof *nums; i++)
 		cache_put_i(&w, nums[i]);
@@ -2466,8 +2542,8 @@ static int build_host(const struct opts *o, struct program *p)
 	int bad = 0;
 	const char *kind = NULL;
 	char path[4200];
-	image_path(o, path, sizeof path);
-	if (!o->output)   /* an executable has no suffix (Windows's: .exe) */
+	image_path(o, path, sizeof path - 1);
+	if (!o->output)
 		host_exe_suffix(p->host_mf, path);
 	char bundle[BUNDLE_PATH_MAX];
 	const struct desktop_app *app = &p->cfg.app;
@@ -2477,7 +2553,7 @@ static int build_host(const struct opts *o, struct program *p)
 		return 1;
 	if (host_image(o, p, &hb, path, &kind) == 0) {
 		const struct host_manifest *hm = p->host_mf;
-		if (o->asm_) {
+		if (o->asm_ && hm->arch != HOST_ARCH_WASM32) {
 			if (hm->arch == HOST_ARCH_AARCH64)
 				a64_print_asm(hb.a64, stdout);
 			else
@@ -2490,7 +2566,7 @@ static int build_host(const struct opts *o, struct program *p)
 				bad = host_write(&hb, hm, path) != 0;
 			if (!bad && o->bundle && app->name[0] && hm->image == HOST_IMAGE_MACHO64)
 				bad = desktop_sign(bundle) != 0;
-			if (!bad)
+			if (!bad && !(o->asm_ && hm->arch == HOST_ARCH_WASM32))
 				printf("%s: %s %s, %zu bytes\n", o->printers && strrchr(path, '/') ? strrchr(path, '/') + 1 : path,
 				       hm->name, kind, hb.size);   /* gyr debug's: its name */
 			/* --debug: a Mach-O's DWARF in PATH.dSYM beside it; gyr debug's
@@ -2592,17 +2668,20 @@ static int size_host(const struct opts *o, struct program *p)
 {
 	struct host_build hb;
 	char path[4200];   /* the image as gyr build names and signs it */
-	image_path(o, path, sizeof path);
+	image_path(o, path, sizeof path - 1);
 	if (!o->output)
 		host_exe_suffix(p->host_mf, path);
 	if (host_backend(o, p, &hb, path) == 0) {
 		const struct host_manifest *hm = p->host_mf;
-		if (hm->arch == HOST_ARCH_AARCH64)
+		if (hm->arch == HOST_ARCH_WASM32)
+			wasm_print_size(hb.a64, stdout);
+		else if (hm->arch == HOST_ARCH_AARCH64)
 			a64_print_size(hb.a64, stdout);
 		else
 			x64_print_size(hb.a64, stdout);
 		printf("\n%s image: %s, %zu bytes\n", hm->name, host_image_kind(hm, &hb), hb.size);
-		host_print_link(hm, &hb, stdout);
+		if (hm->image != HOST_IMAGE_WASM)
+			host_print_link(hm, &hb, stdout);
 		if (p->has_exec)   /* the executor's wake source (docs/os.md §3.4) */
 			printf("wake source: %s%s\n", host_wake_name(hm->wake_sel),
 			       hm->nwake && hm->wake_sel != hm->wake[0] ? " (the fallback)" : "");
@@ -2613,7 +2692,7 @@ static int size_host(const struct opts *o, struct program *p)
 		} else if (hm->image == HOST_IMAGE_MACHO64) {
 			macho_print_segments(hb.bytes, hb.size, stdout);
 			macho_print_dynamic(hb.bytes, hb.size, stdout);
-		} else {
+		} else if (hm->image == HOST_IMAGE_ELF64) {
 			elf64_print_segments(hb.bytes, hb.size, stdout);
 			elf64_print_dynamic(hb.bytes, hb.size, stdout);
 		}
@@ -2647,15 +2726,71 @@ static int host_is_native(const struct host_manifest *hm)
  * others; NULL for none ("none" is none). */
 static const char *host_container_var(const struct host_manifest *hm)
 {
+	if (hm && hm->arch == HOST_ARCH_WASM32)
+		return "GYR_WASM_RUNNER";
 	if (hm && hm->os == HOST_OS_WINDOWS)   /* a Windows machine's runner (docs/windows.md §6) */
 		return "GYR_WINDOWS";
 	return hm && hm->arch == HOST_ARCH_X86_64 ? "GYR_CONTAINER_AMD64" : "GYR_CONTAINER";
 }
 
+static void no_host_runner(const char *cmd, const struct host_manifest *hm)
+{
+	if (hm->arch == HOST_ARCH_WASM32) {
+		error_plain("%s: no WASI runner for %s. Install Wasmtime or Node.js, or set "
+			    "GYR_WASM_RUNNER or [run] container (docs/wasm.md)", cmd, hm->name);
+		return;
+	}
+	error_plain("%s: host %s is not this machine, and neither gyr.toml's [run] container "
+		    "nor %s names a command to run its image in (docs/targets.md)", cmd, hm->name, host_container_var(hm));
+}
+
+/* Keep runner syntax separate from the user-supplied values. The node
+ * launcher consumes a counted list of (kind, value) pairs before argv. */
+static const char wasm_wasmtime[] = "wasmtime run";
+static const char wasm_node[] =
+	"node --no-warnings -e 'const fs=require(\"node:fs\"),{WASI}=require(\"node:wasi\");"
+	"const args=process.argv.slice(1),env=Object.create(null),preopens=Object.create(null);"
+	"for(let n=Number(args.shift());n>0;n--){const e=args.shift()===\"e\",s=args.shift(),"
+	"j=s.indexOf(e?\"=\":\"::\");if(e)env[s.slice(0,j)]=s.slice(j+1);"
+	"else if(j<0)preopens[s]=s;else preopens[s.slice(j+2)]=s.slice(0,j)}"
+	"const w=new WASI({version:\"preview1\",args,env,preopens,returnOnExit:true});"
+	"const m=new WebAssembly.Module(fs.readFileSync(args[0]));"
+	"const i=new WebAssembly.Instance(m,{wasi_snapshot_preview1:w.wasiImport});"
+	"process.exitCode=w.start(i)' --";
+
 static const char *host_container(const struct program *p)
 {
 	const char *c = p->cfg.container[0] ? p->cfg.container : getenv(host_container_var(p->host_mf));
+	if (p->host_mf && p->host_mf->arch == HOST_ARCH_WASM32) {
+		if (!c || !*c) {
+#ifndef _WIN32
+			char path[4096];
+			if (path_executable("wasmtime", path, sizeof path))
+				return wasm_wasmtime;
+			if (!path_executable("node", path, sizeof path))
+				return NULL;
+#endif
+			return wasm_node;
+		}
+		if (!strcmp(c, "wasmtime") || !strcmp(c, "wasmtime run"))
+			return wasm_wasmtime;
+		if (!strcmp(c, "node"))
+			return wasm_node;
+	}
 	return c && *c && strcmp(c, "none") != 0 ? c : NULL;
+}
+
+static int wasm_runner_opts(const struct opts *o, const struct program *p)
+{
+	if (o->nwasi) {
+		const char *runner = host_container(p);
+		if (runner && runner != wasm_node && runner != wasm_wasmtime) {
+			error_plain("--wasi-dir and --wasi-env require the built-in Wasmtime or Node.js runner. "
+				    "Pass grants directly to a custom runner");
+			return -1;
+		}
+	}
+	return 0;
 }
 
 /* The command a dynamic image runs in (docs/host.md §19.4): one whose
@@ -2663,7 +2798,7 @@ static const char *host_container(const struct program *p)
  * container_dynamic, else GYR_CONTAINER_DYNAMIC, else host_container's. */
 static const char *host_container_dyn(const struct program *p)
 {
-	if (p->host_mf && p->host_mf->os == HOST_OS_WINDOWS)   /* every PE imports */
+	if (p->host_mf && (p->host_mf->os == HOST_OS_WINDOWS || p->host_mf->arch == HOST_ARCH_WASM32))
 		return host_container(p);
 	const char *c = p->cfg.container_dyn[0] ? p->cfg.container_dyn : getenv("GYR_CONTAINER_DYNAMIC");
 	return c && *c && strcmp(c, "none") != 0 ? c : host_container(p);
@@ -2697,8 +2832,8 @@ static int sh_quote(char *buf, size_t cap, const char *s)
  * arguments (docs/host.md §10): {dir}, {name} and {image} replaced, the
  * image's path appended when the command names neither {name} nor
  * {image}, then each argument, quoted. -1 when RUN_CMD_MAX is too small. */
-static int container_cmd(char *buf, size_t cap, const char *tmpl, const char *dir, const char *name,
-			 const char *const *args, int nargs)
+static int container_cmd(const struct opts *o, char *buf, size_t cap, const char *tmpl,
+			 const char *dir, const char *name, const char *const *args, int nargs)
 {
 	char image[4300];
 	snprintf(image, sizeof image, "%s/%s", dir, name);
@@ -2722,7 +2857,25 @@ static int container_cmd(char *buf, size_t cap, const char *tmpl, const char *di
 		buf[n++] = *t++;
 		buf[n] = '\0';
 	}
-	if (!named && (n + 2 >= cap || (strcat(buf, " "), sh_quote(buf, cap, image)) != 0))
+	/* The grants follow template expansion, so even literal "{image}"
+	 * and "{dir}" in a path or value stay intact. */
+	if (tmpl == wasm_node) {
+		char count[16];
+		snprintf(count, sizeof count, " %d", o->nwasi);
+		if (n + strlen(count) >= cap)
+			return -1;
+		strcat(buf, count);
+	}
+	for (int k = 0; k < o->nwasi; k++) {
+		int env = o->wasi[k].env;
+		const char *opt = tmpl == wasm_node ? (env ? " e " : " d ") : (env ? " --env=" : " --dir=");
+		if (strlen(buf) + strlen(opt) >= cap)
+			return -1;
+		strcat(buf, opt);
+		if (sh_quote(buf, cap, o->wasi[k].value))
+			return -1;
+	}
+	if (!named && (strlen(buf) + 2 >= cap || (strcat(buf, " "), sh_quote(buf, cap, image)) != 0))
 		return -1;
 	for (int i = 0; i < nargs; i++) {
 		if (strlen(buf) + 2 >= cap)
@@ -2856,9 +3009,23 @@ struct trap_relay {
 	char line[RELAY_LINE_MAX];  /* the line held */
 	size_t len;
 	int passing;                /* the line is not a trap line: its bytes pass */
+	int wasm, wasm_status;
 };
 
 static const char relay_tag[] = "gyr: trap: ";
+
+/* Private status record from a driver-launched Wasm instance. The
+ * record separator also works after stderr without a final newline. */
+static int wasm_status(const char *s, size_t n)
+{
+	static const char tag[] = WASM_STATUS_TAG;
+	if (n != sizeof tag - 1 + 2 || memcmp(s, tag, sizeof tag - 1))
+		return 0;
+	static const char digits[] = "0123456789abcdef";
+	const char *hi = memchr(digits, s[n - 2], 16), *lo = memchr(digits, s[n - 1], 16);
+	int code = hi && lo ? (int)((hi - digits) * 16 + (lo - digits)) : 0;
+	return code > WASM_STATUS_FALLBACK ? code : 0;
+}
 
 static void relay_out(struct trap_relay *r, const char *s, size_t n)
 {
@@ -2874,6 +3041,21 @@ static void relay_out(struct trap_relay *r, const char *s, size_t n)
 /* The held line (with its '\n', if it has one) out, its site named. */
 static void relay_line(struct trap_relay *r)
 {
+	if (r->wasm && r->len && r->line[r->len - 1] == '\n') {
+		int status = wasm_status(r->line, r->len - 1);
+		if (status) {
+			r->wasm_status = status;
+			r->len = 0;
+			return;
+		}
+		/* The guest may have left stderr in the middle of a line.
+		 * Keep its bytes intact and translate the following trap. */
+		if (r->len >= sizeof relay_tag && r->line[0] == WASM_RECORD[0] &&
+		    !memcmp(r->line + 1, relay_tag, sizeof relay_tag - 1)) {
+			r->len--;
+			memmove(r->line, r->line + 1, r->len);
+		}
+	}
 	static const char at[] = " at text+0x";
 	char buf[RELAY_LINE_MAX + 1], out[RELAY_LINE_MAX + 300];
 	memcpy(buf, r->line, r->len);
@@ -2907,6 +3089,13 @@ static void relay_feed(struct trap_relay *r, const char *s, size_t n)
 	size_t from = 0;   /* the bytes passing, s[from, i) */
 	for (size_t i = 0; i < n; i++) {
 		char c = s[i];
+		if (r->wasm && c == WASM_RECORD[0]) {
+			if (r->passing)
+				relay_out(r, s + from, i - from);
+			else if (r->len)
+				relay_line(r);
+			r->passing = 0;
+		}
 		if (r->passing) {
 			if (c == '\n') {
 				r->passing = 0;
@@ -2919,7 +3108,8 @@ static void relay_feed(struct trap_relay *r, const char *s, size_t n)
 		from = i + 1;
 		if (c == '\n') {
 			relay_line(r);
-		} else if ((r->len <= sizeof relay_tag - 1 && memcmp(r->line, relay_tag, r->len) != 0) ||
+		} else if ((r->len <= sizeof relay_tag - 1 && memcmp(r->line, relay_tag, r->len) != 0 &&
+			    !(r->wasm && r->line[0] == WASM_RECORD[0])) ||
 			   r->len == sizeof r->line) {
 			relay_out(r, r->line, r->len);   /* not a trap line, or too long for one */
 			r->len = 0;
@@ -2958,8 +3148,9 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 			   struct run_watch *watch, const struct a64_image *img)
 {
 	int fd[2] = {-1, -1};
-	int piped = err || (img && (img->ntraps || img->ds_guards || img->nthreads || img->check_roots));
-	struct trap_relay relay = {img, err, cap, 0, {0}, 0, 0};
+	int wasm = img && img->host && img->host->arch == HOST_ARCH_WASM32;
+	int piped = err || wasm || (img && (img->ntraps || img->ds_guards || img->nthreads || img->check_roots));
+	struct trap_relay relay = {.img = img, .err = err, .cap = cap, .wasm = wasm};
 	if (stopped)
 		*stopped = 0;
 	if (piped && pipe(fd) != 0)
@@ -3056,6 +3247,8 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 			strsignal(WTERMSIG(st)));
 		return 128 + WTERMSIG(st);
 	}
+	if (WIFEXITED(st) && WEXITSTATUS(st) == WASM_STATUS_FALLBACK && relay.wasm_status)
+		return relay.wasm_status;
 	return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 }
 
@@ -3065,6 +3258,14 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 static void run_statics(const struct a64_image *img, const char *err)
 {
 	static const char tag[] = "gyr: statics ";
+	/* A guest may have ended its own stderr in the middle of a line. */
+	if (img->host && img->host->arch == HOST_ARCH_WASM32) {
+		const char *record = strstr(err, WASM_STATICS_TAG);
+		if (record) {
+			fwrite(err, 1, (size_t)(record - err), stderr);
+			err = record + 1;
+		}
+	}
 	const char *hex = NULL;
 	size_t nhex = 0;
 	for (const char *l = err; *l;) {
@@ -3308,9 +3509,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 				    "in gyr.toml (a part's program runs in the simulator: gyr sim)");
 			rc = 1;
 		} else if (!host_is_native(hm) && !host_container_dyn(&p)) {
-			error_plain("run: host %s is not this machine, and neither gyr.toml's [run] container "
-				    "nor %s names a command to run its image in (docs/targets.md)",
-				    hm->name, host_container_var(hm));
+			no_host_runner("run", hm);
 			rc = 1;
 		} else {
 			char name[256];
@@ -3346,7 +3545,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 								    "nor GYR_CONTAINER names a command to run it in "
 								    "(container_dynamic is a dynamic image's, docs/targets.md"
 								    ")");
-						} else if (container_cmd(cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
+						} else if (container_cmd(o, cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
 							error_plain("run: the [run] container command with its arguments is "
 								    "over RUN_CMD_MAX = %d bytes", RUN_CMD_MAX);
 						} else {
@@ -3624,8 +3823,6 @@ int cmd_build(const struct opts *o)
 	struct program p;
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
-	if (fe && o->release && p.host_mf)
-		p.opt = 2;   /* [target] opt = "speed" */
 	if (fe && (o->bundle || o->release) && !p.host_mf) {
 		error_plain("build: --release and --bundle require a desktop host");
 		bad_out = 1;
@@ -3634,7 +3831,7 @@ int cmd_build(const struct opts *o)
 			    o->lib ? "a library has no _start to start the sampler" : "a part's program is "
 			    "timed call by call by gyr sim --profile");
 		bad_out = 1;
-	} else if (fe && p.host_mf && o->lib) {
+	} else if (fe && p.host_mf && o->lib && p.host_mf->arch != HOST_ARCH_WASM32) {
 		bad_out = build_host_lib(o, &p);
 	} else if (fe && p.host_mf) {
 		bad_out = build_host(o, &p);
@@ -4091,7 +4288,6 @@ static void size_stacks(const struct opts *o, struct program *p);
 struct shsize {
 	const struct ir_program *ir;
 	const struct a64_image *a64;
-	int x64;
 	const struct thumb_image *th;
 	int rv;
 };
@@ -4112,8 +4308,8 @@ static uint32_t shader_fn_bytes(void *ctx, const char *fn, uint32_t *instrs, uin
 		if (!fn_named(f->name, fn))
 			continue;
 		bytes = f->size;
-		if (!s->x64) {
-			*instrs = f->size / 4;
+		if (s->a64->host->arch != HOST_ARCH_X86_64) {
+			*instrs = f->instrs;
 			continue;
 		}
 		const uint8_t *code = s->a64->text + (f->vaddr - s->a64->text_vaddr);
@@ -4155,7 +4351,6 @@ static void size_shader(const struct opts *o, struct program *p)
 		if (host_backend(o, p, &hb, path) == 0) {
 			s.ir = hb.ir;
 			s.a64 = hb.a64;
-			s.x64 = p->host_mf->arch != HOST_ARCH_AARCH64;
 			shader_print_size(p, o->shader, shader_fn_bytes, &s, stdout);
 		}
 		host_build_free(&hb);
@@ -4318,7 +4513,15 @@ static int analysis(const struct opts *o, int timing)
 		struct avr_image *img = NULL;
 		struct thumb_image *timg = NULL;
 		const struct stack_info *si = NULL;
-		if (thumb_target(p.manifest)) {
+		if (p.host_mf && p.host_mf->arch == HOST_ARCH_WASM32) {
+			if (timing) {
+				error_plain("timing: WebAssembly instruction times depend on the engine; use gyr bench");
+			} else {
+				struct host_build hb;
+				host_backend(&d, &p, &hb, name);
+				host_build_free(&hb);
+			}
+		} else if (thumb_target(p.manifest)) {
 			timg = backend_thumb(&d, &p, &ir);
 			si = timg ? timg->stack : NULL;
 		} else {
@@ -7215,6 +7418,7 @@ static int test_verdict(const struct test_sites *sites, const struct node *fn,
 struct host_test_run {
 	int started;
 	int status;                  /* exit status, or -1 */
+	int wasm_status;             /* full exit byte for WASI runners */
 	int signal;                  /* the signal that ended it natively, or 0 */
 	int timed_out;
 	int trapped;                 /* the image printed "gyr: test trap" */
@@ -7227,10 +7431,17 @@ struct host_test_run {
 	uint64_t stacks[DS_MAX_STACKS];   /* each stack's resident bytes */
 };
 
-static void host_test_line(struct host_test_run *r, const char *line, size_t n)
+static void host_test_line(struct host_test_run *r, const char *line, size_t n, int wasm)
 {
 	static const char trap[] = "gyr: trap: ", test[] = "gyr: test trap ", bench[] = "gyr: bench ";
 	static const char stacks[] = "gyr: stacks";
+	if (wasm && n && line[0] == WASM_RECORD[0]) {
+		int status = wasm_status(line, n);
+		if (status)
+			r->wasm_status = status;
+		line++;
+		n--;
+	}
 	if (n >= sizeof stacks - 1 && !memcmp(line, stacks, sizeof stacks - 1)) {
 		char buf[TEST_HOST_LINE_MAX + 1];
 		snprintf(buf, sizeof buf, "%.*s", (int)(n - (sizeof stacks - 1)), line + sizeof stacks - 1);
@@ -7266,8 +7477,8 @@ static void host_test_line(struct host_test_run *r, const char *line, size_t n)
 	}
 }
 
-static void host_test_run(const char *path, const char *dir, const char *name, const char *container,
-			  uint32_t k, uint64_t limit_ms, struct host_test_run *r)
+static void host_test_run(const struct opts *o, const char *path, const char *dir, const char *name,
+			  const char *container, uint32_t k, uint64_t limit_ms, int wasm, struct host_test_run *r)
 {
 	memset(r, 0, sizeof *r);
 	r->status = -1;
@@ -7277,7 +7488,7 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 	 * benchmark must see the same arguments as a normal invocation. */
 	char *selector = k == UINT32_MAX ? NULL : karg;
 	const char *args[1] = {selector};
-	if (container && container_cmd(cmd, sizeof cmd, container, dir, name, args, selector ? 1 : 0) != 0) {
+	if (container && container_cmd(o, cmd, sizeof cmd, container, dir, name, args, selector ? 1 : 0) != 0) {
 		error_plain("test: the container command with its arguments is over RUN_CMD_MAX = %d bytes",
 			    RUN_CMD_MAX);
 		return;
@@ -7341,8 +7552,12 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 		if (got <= 0)
 			break;
 		for (ssize_t i = 0; i < got; i++) {   /* line by line, however much it prints */
+			/* A guest can leave an unterminated line on either stream
+			 * immediately before the runtime reports a timing or trap. */
+			if (wasm && buf[i] == WASM_RECORD[0])
+				n = 0;
 			if (buf[i] == '\n') {
-				host_test_line(r, line, n);
+				host_test_line(r, line, n, wasm);
 				n = 0;
 			} else if (n < sizeof line) {
 				line[n++] = buf[i];
@@ -7350,7 +7565,7 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 		}
 	}
 	if (n)
-		host_test_line(r, line, n);   /* a last line with no end */
+		host_test_line(r, line, n, wasm);   /* a last line with no end */
 	int st = 0;
 	close(fd[0]);
 	while (!r->timed_out) {   /* its output closed: it may still run on */
@@ -7370,6 +7585,8 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 		r->status = WEXITSTATUS(st);
 	else if (WIFSIGNALED(st))
 		r->signal = WTERMSIG(st);
+	if (r->status == WASM_STATUS_FALLBACK && r->wasm_status)
+		r->status = r->wasm_status;
 	if (!r->trapped && r->status >= 0)
 		r->verdict = (unsigned)r->status;
 }
@@ -7627,9 +7844,7 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 		return -1;
 	}
 	if (!m && !host_is_native(hm) && !container) {
-		error_plain("test: host %s is not this machine, and neither gyr.toml's [run] container "
-			    "nor %s names a command to run its image in (docs/targets.md)",
-			    hm->name, host_container_var(hm));
+		no_host_runner("test", hm);
 		return -1;
 	}
 	struct host_build hb;
@@ -7667,7 +7882,7 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 				uint32_t nhw = 0;
 				for (uint32_t k = 0; k < ts->n; k++) {
 					struct host_test_run r;
-					host_test_run(path, dir, "test", container, k, limit, &r);
+					host_test_run(o, path, dir, "test", container, k, limit, hm->arch == HOST_ARCH_WASM32, &r);
 					for (uint32_t s = 0; s < r.nstacks; s++)   /* docs/host.md §13.1 */
 						if (r.stacks[s] > hw[s])
 							hw[s] = r.stacks[s];
@@ -8451,9 +8666,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct test
 		return -1;
 	}
 	if (!host_is_native(hm) && !container) {
-		error_plain("bench: host %s is not this machine, and neither gyr.toml's [run] container "
-			    "nor %s names a command to run its image in (docs/targets.md)",
-			    hm->name, host_container_var(hm));
+		no_host_runner("bench", hm);
 		return -1;
 	}
 	struct host_build hb;
@@ -8496,7 +8709,8 @@ static int bench_host(const struct opts *o, struct program *p, const struct test
 			b->sp = b->fn->nsp;
 			for (uint32_t i = 0; i <= runs && !b->failed; i++) {   /* run 0: the warm-up */
 				struct host_test_run r;
-				host_test_run(path, dir, "bench", container, bs->whole ? UINT32_MAX : k, limit, &r);
+				host_test_run(o, path, dir, "bench", container, bs->whole ? UINT32_MAX : k, limit,
+					      hm->arch == HOST_ARCH_WASM32, &r);
 				int good = r.benched && !r.trapped && !r.timed_out && r.started &&
 					   (bs->whole || r.status == 2);
 				if (!good) {
@@ -9167,9 +9381,7 @@ int cmd_prof(const struct opts *o)
 		} else if (prof_config(o, &p) != 0) {
 			failed = 1;
 		} else if (!o->samples && !host_is_native(hm) && !host_container_dyn(&p)) {
-			error_plain("prof: host %s is not this machine, and neither gyr.toml's [run] container "
-				    "nor %s names a command to run its image in (docs/targets.md)",
-				    hm->name, host_container_var(hm));
+			no_host_runner("prof", hm);
 			failed = 1;
 		} else if (host_backend_flags(&d, &p, &hb, HOST_OPT_PROF, name) != 0) {
 			failed = 1;
@@ -9216,7 +9428,7 @@ int cmd_prof(const struct opts *o)
 						error_plain("prof: the image is static, and neither [run] container nor "
 							    "GYR_CONTAINER names a command to run it in (docs/targets.md)");
 						failed = 1;
-					} else if (container_cmd(cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
+					} else if (container_cmd(o, cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
 						error_plain("prof: the [run] container command with its arguments is over "
 							    "RUN_CMD_MAX = %d bytes", RUN_CMD_MAX);
 						failed = 1;

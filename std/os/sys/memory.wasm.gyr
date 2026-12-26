@@ -1,0 +1,121 @@
+// Private mappings in a single-threaded Wasm instance. Take whole new
+// pages from memory.grow, never the space an embedder owns at __heap_base.
+// Wasm cannot shrink memory. Keep free spans in address order, splitting
+// them on allocation and coalescing both neighbours on release.
+use hal.host
+use hal.host.{Errno, Fd}
+use hal.wasm
+
+// Each span begins with size including header, next free address, and
+// requested length (zero when free). Return 16-byte aligned payloads.
+const HEADER: usize = 16
+static var FREE: usize = 0
+
+fn span_size(p: usize) -> usize { host.mem_word(p) }
+fn next_span(p: usize) -> usize { host.mem_word(p + 4) }
+
+fn header(p: usize, size: usize, next: usize, len: usize) {
+    var owner = p
+    let words = host.view_mut_as<usize, usize>(&mut owner, p, 3)
+    words[0] = size
+    words[1] = next
+    words[2] = len
+}
+
+fn link_after(prev: usize, next: usize) {
+    if prev == 0 { FREE = next } else { header(prev, span_size(prev), next, 0) }
+}
+
+pub fn map_anon(len: usize) -> Result<usize, Errno> {
+    if len == 0 { return Err(Errno { code: EINVAL }) }
+    if len > 0xFFFF_FFFF - 2 * HEADER { return Err(Errno { code: ENOMEM }) }
+    let need = (len + 2 * HEADER - 1) / HEADER * HEADER
+    var prev: usize = 0
+    var p = FREE
+    while p != 0 && span_size(p) < need {
+        prev = p
+        p = next_span(p)
+    }
+    var next: usize = 0
+    var size: usize = 0
+    let fresh = p == 0
+    if fresh {
+        let pages = (need - 1) / wasm.PAGE_SIZE + 1
+        // Every one-past address must still fit a usize.
+        if pages > 65535 || wasm.memory_size() > 65535 - pages {
+            return Err(Errno { code: ENOMEM })
+        }
+        let old = wasm.memory_grow(pages)
+        if old == wasm.GROW_FAILED { return Err(Errno { code: ENOMEM }) }
+        p = old * wasm.PAGE_SIZE
+        size = pages * wasm.PAGE_SIZE
+    } else {
+        size = span_size(p)
+        next = next_span(p)
+    }
+    if size - need >= 2 * HEADER {
+        header(p + need, size - need, next, 0)
+        next = p + need
+        size = need
+    }
+    link_after(prev, next)
+    header(p, size, 0, len)
+    let addr = p + HEADER
+    if !fresh {
+        var owner = addr
+        wasm.memory_fill(host.view_mut(&mut owner, addr, len), 0)
+    }
+    Ok(addr)
+}
+
+pub fn unmap_anon(addr: usize, len: usize) -> Result<(), Errno> {
+    if len == 0 || addr < wasm.heap_base() + HEADER || addr % HEADER != 0 ||
+        addr / wasm.PAGE_SIZE >= wasm.memory_size() {
+        return Err(Errno { code: EINVAL })
+    }
+    let p = addr - HEADER
+    if host.mem_word(p + 8) != len { return Err(Errno { code: EINVAL }) }
+    var prev: usize = 0
+    var next = FREE
+    while next != 0 && next < p {
+        prev = next
+        next = next_span(next)
+    }
+    var size = span_size(p)
+    if p + size == next {
+        size += span_size(next)
+        next = next_span(next)
+    }
+    header(p, size, next, 0)
+    if prev != 0 && prev + span_size(prev) == p {
+        header(prev, span_size(prev) + size, next, 0)
+    } else {
+        link_after(prev, p)
+    }
+    Ok(())
+}
+
+// Preview 1 has no mmap. A private file mapping is a snapshot, filled
+// with positioned reads so neither access mode changes the file cursor.
+pub fn map(fd: &Fd, len: usize, writable: bool) -> Result<usize, Errno> {
+    let addr = map_anon(len)?
+    var owner = addr
+    let buf = host.view_mut(&mut owner, addr, len)
+    var at: usize = 0
+    while at < len {
+        match pread(fd, &mut buf[at..len], at as u64) {
+            Ok(0) => {
+                let _ = unmap_anon(addr, len)
+                return Err(Errno { code: EIO })
+            }
+            Ok(n) => { at += n }
+            Err(e) => {
+                let _ = unmap_anon(addr, len)
+                return Err(e)
+            }
+        }
+    }
+    Ok(addr)
+}
+
+pub fn unmap(addr: usize, len: usize) -> Result<(), Errno> { unmap_anon(addr, len) }

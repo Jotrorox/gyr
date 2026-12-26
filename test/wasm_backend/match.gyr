@@ -1,0 +1,35 @@
+// gyr: check --target wasm32
+// Match arms need not be sorted or contiguous. A hole and an index
+// outside the table both take the default edge.
+pub extern "C" fn decide(x: u32) -> i32 {
+    match x {
+        42 => 111, 44 => 91, 43 => 92, 48 => 93, 46 => 94, 47 => 20, _ => -1,
+    }
+}
+
+pub extern "C" fn translate(x: i32) -> i32 {
+    if x == -2 { return 11 }
+    if x == -1 { return 12 }
+    if x == 0 { return 13 }
+    if x == 1 { return 14 }
+    if x == 2 { return 15 }
+    0
+}
+
+pub extern "C" fn step(x: u8, value: u32) -> u32 {
+    match x {
+        1 => value *% 5, 2 => value +% 1, 3 => value -% 2,
+        4 => value +% 3, 5 => value *% 4, _ => value,
+    }
+}
+
+pub extern "C" fn sequence(data: &[u8]) -> u32 {
+    var value: u32 = 0
+    for b in data { value = step(b, value) }
+    value
+}
+
+// High bits must participate in a 64-bit comparison.
+pub extern "C" fn wide(x: u64) -> u32 {
+    match x { 0 => 10, 1 => 20, 2 => 30, 3 => 40, 4 => 50, _ => 0 }
+}

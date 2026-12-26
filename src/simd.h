@@ -45,7 +45,7 @@ const char *simd_op_name(int op);
 
 /* ---- CPU features (§5.1) -------------------------------------------------- */
 
-enum simd_arch { SIMD_ARCH_NONE, SIMD_ARCH_X86_64, SIMD_ARCH_AARCH64 };
+enum simd_arch { SIMD_ARCH_NONE, SIMD_ARCH_X86_64, SIMD_ARCH_AARCH64, SIMD_ARCH_WASM32 };
 
 /* The feature bits of §5.1, per arch: what __gyr_cpu gives. */
 enum {

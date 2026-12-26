@@ -1,0 +1,34 @@
+// gyr: check --host wasm32
+// Private mappings grow only at the end of memory. Free spans coalesce
+// in both directions, and a reused mapping must start out zeroed.
+use hal.wasm
+use std.mem
+use std.mem.region
+
+fn main() -> u8 {
+    let before = wasm.memory_size()
+    var a = region.create(20000).unwrap()
+    let b = region.create(13000).unwrap()
+    let c = region.create(21000).unwrap()
+    let bytes = region.alloc<u8>(&mut a, 20000).unwrap()
+    wasm.memory_fill(bytes, 0xA5)
+    assert(bytes[0] == 0xA5 && bytes[19999] == 0xA5)
+    assert(wasm.memory_size() == before + 1)
+    region.release(a).unwrap()
+    region.release(c).unwrap()
+    region.release(b).unwrap()
+    var d = region.create(65520).unwrap()
+    let again = region.alloc<u8>(&mut d, 65520).unwrap()
+    assert(wasm.memory_size() == before + 1)
+    assert(again[0] == 0 && again[19999] == 0 && again[20000] == 0)
+    wasm.memory_copy(again, "abc")
+    wasm.memory_copy(&mut again[1..4], &again[0..3])
+    assert(again[0] == 97 && again[1] == 97 && again[3] == 99)
+    region.release(d).unwrap()
+    var xs = mem.empty<u64>()
+    for i in 0..100 { mem.try_push(&mut xs, i as u64).unwrap() }
+    assert(mem.try_reserve(&mut xs, 0xFFFF_FFFF).is_err())
+    assert(mem.values(&xs)[99] == 99)
+    mem.release(xs).unwrap()
+    0
+}

@@ -111,6 +111,8 @@ grep -q '"name":"old"' out
 "$gyr" api snapshot -o old.json
 mkdir benches
 printf '#[bench]\nfn sample() {}\n' >benches/run.gyr
+# Keep the temporary repository independent of global signing settings and hooks.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git init -q
 mkdir -p lib/probe/src lib/probe/tests
 printf '[package]\nname = "probe"\ntier = 3\n' >lib/probe/gyr.toml
@@ -144,6 +146,12 @@ printf 'use os.env\nfn main() { assert(env.count() == 1) }\n' >whole.gyr
 GYR_BENCH_FAKE=1000 "$gyr" bench --host native --runs 1 whole.gyr >out
 GYR_LIB="$tmp/app/lib" "$gyr" size --lib probe --compare HEAD --json >out
 grep -q '"image_delta":0' out
+# The tier 3 probe runs natively. WASI options apply only to the Wasm
+# target, which is listed under its canonical name even when skipped.
+GYR_LIB="$tmp/app/lib" "$gyr" lib matrix probe --targets native,wasm32-wasip1 \
+    --no-simd --wasi-env MODE=test --json >out
+grep -q '"status":"passed"' out
+grep -q '"target":"wasm32-wasi","status":"incompatible"' out
 printf 'pub fn number() -> u8 { 2 }\n' >lib/probe/src/probe.gyr
 if GYR_LIB="$tmp/app/lib" "$gyr" lib matrix probe --targets native --json >out; then exit 1; fi
 grep -q '"failed":1' out

@@ -161,11 +161,10 @@ fn within(f: &Font, base: usize, off: u32) -> Result<usize, Error> {
 }
 
 fn table_offset(d: &[u8], base: usize, off: u32) -> Result<usize, Error> {
-    let at = base + off as usize
-    if off == 0 || at >= d.len() {
+    if off == 0 || base >= d.len() || off as usize >= d.len() - base {
         return Err(Error.BadTable)
     }
-    Ok(at)
+    Ok(base + off as usize)
 }
 
 // Changing languages can enable localized forms even for ASCII.

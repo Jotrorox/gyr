@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: cparse: no C ABI named 'vax' (ilp32, avr, arm, rv32)
+gyr: error: cparse: no C ABI named 'vax' (ilp32, avr, arm, rv32, wasm32, lp64, aarch64, sysv64, win64)
 1 error generated.
 --- exit 2

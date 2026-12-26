@@ -4154,7 +4154,7 @@ int pass_async(struct ir_program *ir)
 	C->u8 = t_int(C, "u8", 8);
 	C->u32 = t_int(C, "u32", 32);
 	C->usize = t_int(C, "usize", TARGET_USIZE_BITS);
-	C->hidx = TARGET_USIZE_BITS == 64 ? t_int(C, "u16", 16) : C->u8;
+	C->hidx = target_is_host ? t_int(C, "u16", 16) : C->u8;
 	/* async fn main runs on the full executor (docs/exec.md §14) */
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		if ((ir->funcs[i]->flags & IRF_START) && ir->p->exec_full)

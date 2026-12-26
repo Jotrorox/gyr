@@ -1,0 +1,16 @@
+WebAssembly functions (bytes, frame):
+      264      16  main (export)
+        4       0  pages (export)
+        6       0  grow (export)
+        4       0  base (export)
+       61       0  lookup
+        3  @str.0 at 0x00000400
+        4  @ref.1 at 0x00000403
+        3  @ref.2 at 0x00000407
+        3  @ref.3 at 0x0000040a
+        4  @NUM at 0x00000410
+       24  @WORDS at 0x00000414
+code 346 bytes, initial data 41 bytes, stack 16 bytes, memory 1 page
+
+wasm32 image: WebAssembly, 501 bytes
+--- exit 0

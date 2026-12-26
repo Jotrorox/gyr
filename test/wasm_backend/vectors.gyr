@@ -1,0 +1,69 @@
+// gyr: check --host wasm32
+// Test both halves of a widening or narrowing, including the scalar tail.
+use std.cpu
+
+#[dispatch(simd128)]
+fn selected() -> u32 {
+    if cpu.has(simd128) { return 16 }
+    1
+}
+
+pub extern "C" fn width() -> u32 { selected() }
+
+// Broadcast one lane, including when it ends exactly at a memory boundary.
+pub extern "C" fn repeat8(x: &[u8; 1], out: &mut [u8]) { simd<u8, 16>.splat(x[0]).store(out, 0) }
+pub extern "C" fn repeat16(x: &[i16; 1], out: &mut [i16]) { simd<i16, 8>.splat(x[0]).store(out, 0) }
+pub extern "C" fn repeat32(x: &[u32; 1], out: &mut [u32]) { simd<u32, 4>.splat(x[0]).store(out, 0) }
+pub extern "C" fn repeat64(x: &[u64; 1], out: &mut [u64]) { simd<u64, 2>.splat(x[0]).store(out, 0) }
+pub extern "C" fn repeatf32(x: &[f32; 1], out: &mut [f32]) { simd<f32, 4>.splat(x[0]).store(out, 0) }
+pub extern "C" fn repeatf64(x: &[f64; 1], out: &mut [f64]) { simd<f64, 2>.splat(x[0]).store(out, 0) }
+
+pub extern "C" fn smooth(src: &[u8], dst: &mut [u8], n: u32) {
+    for x in 1..n - 1 {
+        let s = src[x - 1] as u16 + src[x] as u16 * 2 + src[x + 1] as u16
+        dst[x] = (s >> 2) as u8
+    }
+}
+
+pub extern "C" fn sum_xor(d: &[i32], p: i32) -> i64 {
+    var t: i64 = 0
+    for x in d { t += (x ^ p) as i64 }
+    t
+}
+
+#[test]
+fn widening_and_narrowing() {
+    var a: [u8; 39] = [0; 39]
+    var b: [u8; 39] = [0; 39]
+    var c: [i32; 39] = [0; 39]
+    for i in 0..39 {
+        a[i] = (i as u8) *% 57
+        c[i] = (i as i32 - 19) * 100000000
+    }
+    smooth(&a, &mut b, 39)
+    for i in 1..38 {
+        let s = a[i - 1] as u32 + a[i] as u32 * 2 + a[i + 1] as u32
+        assert(b[i] == (s / 4) as u8)
+    }
+    assert(sum_xor(&c, -1) == -39)
+}
+
+#[test]
+fn wrapping_byte_product() {
+    let a = simd<u8, 16>.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255])
+    let b = a *% simd<u8, 16>.splat(127)
+    assert(b.lane(0) == 0 && b.lane(7) == 121)
+    assert(b.lane(8) == 248 && b.lane(15) == 129)
+    assert(b.reduce_or() == 255)
+    assert(b.reduce_and() == 0)
+}
+
+#[test]
+fn unsigned_high_bit() {
+    let a = simd<u64, 2>.from([0x8000000000000000, 42])
+    let b = simd<u64, 2>.from([0x7fffffffffffffff, 0xffffffffffffffff])
+    assert((a > b).count() == 1)
+    assert((a >= b).select(a, b).lane(0) == 0x8000000000000000)
+    assert((a < b).select(b, a).lane(1) == 0xffffffffffffffff)
+    assert((a <= a).all())
+}

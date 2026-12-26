@@ -66,6 +66,7 @@ struct host_func_rec {
 	uint32_t size;
 	uint32_t stack_frame;
 	int is_export;
+	uint32_t instrs;  /* encoded instruction count, or zero to decode x86-64 on demand */
 	uint64_t depth;   /* an export's worst-case stack, UINT64_MAX unbounded (library mode) */
 	struct ir_func *ir_fn;
 	/* HOST_OPT_DEBUG (docs/debug.md §14): the frame pointer minus fb_off is
@@ -102,7 +103,7 @@ struct host_trap_rec {
 	span sp;
 };
 
-/* Common 64-bit host backend output record shared by native host targets. */
+/* Common output record shared by the host backends. */
 struct a64_image {
 	arena a;
 	const struct host_manifest *host;
@@ -126,6 +127,7 @@ struct a64_image {
 	uint64_t data_vaddr;
 
 	size_t bss_size;
+	uint32_t wasm_pages, wasm_max_pages, wasm_data;  /* linear memory limits and initial data */
 	uint64_t bss_vaddr;
 
 	uint64_t got_vaddr;

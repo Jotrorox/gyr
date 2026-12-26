@@ -1,0 +1,33 @@
+// WebAssembly with 32-bit addresses. The module owns its linear memory.
+use hal.host.{AbiKind, BoundaryKind, Errno, Fd, Host, HostArch, HostCaps, HostOs, ImageKind, Import, LinkMode, ThreadModel, WakeKind}
+use hal.wasm
+
+pub const HOST: Host = Host {
+    name: "wasm32-wasi",
+    arch: HostArch.Wasm32,
+    os: HostOs.Wasi,
+    abi: AbiKind.Wasm32,
+    image: ImageKind.Wasm,
+    link_modes: [LinkMode.Static],
+    boundary: BoundaryKind.Import,
+    boundary_lib: "wasi_snapshot_preview1",
+    loader: "",
+    page_size: 65536,
+    va_bits: 32,
+    data_stack: 4 * 1024 * 1024,
+    reserved_reg: "",
+    tls_reg: "",
+    wake: [WakeKind.PollOneoff],
+    thread_model: ThreadModel.Single,
+    cpu: wasm.CPU,
+}
+
+pub const CAPS: HostCaps = HostCaps {
+    fpu32: true, fpu64: true, simd: true, mmu: false, os: true,
+    threads: false, datastacks: true, net: false, fs: true, gpu: false,
+}
+
+// The wrappers call typed imports in hal.wasm directly.
+pub const IMPORTS: [Import; 0] = []
+pub fn sys_write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> { wasm.write(fd, data) }
+pub fn sys_read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> { wasm.read(fd, buf) }

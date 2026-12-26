@@ -15,7 +15,13 @@ fn signed_ratchet_store() {
     let secret = fixture_secret()
     let pk = identity.public_key(&secret)
     var keys = ratchet.new(2, 60).unwrap()
-    let first = ratchet.refresh(&path, &mut keys, &secret, 10).unwrap()
+    let written = ratchet.refresh(&path, &mut keys, &secret, 10)
+    if !file.CAN_SET_MODE {
+        assert(written.is_err())
+        file.remove(&path).unwrap()
+        return
+    }
+    let first = written.unwrap()
     assert(str.eq(&first, &ratchet.refresh(&path, &mut keys, &secret, 69).unwrap()))
     let second = ratchet.refresh(&path, &mut keys, &secret, 70).unwrap()
     assert(!str.eq(&first, &second))
@@ -36,7 +42,13 @@ fn signed_route_storage() {
     var path: [u8; >..] = []
     file.close(temp.create_file("gyr-routes-", &mut path).unwrap()).unwrap()
     let secret = fixture_secret()
-    storage.save_identity(&path, &secret).unwrap()
+    let written = storage.save_identity(&path, &secret)
+    if !file.CAN_SET_MODE {
+        assert(written.is_err())
+        file.remove(&path).unwrap()
+        return
+    }
+    written.unwrap()
     assert(str.eq(&secret, &storage.load_identity(&path).unwrap()))
     let pk = identity.public_key(&secret)
     let id: [u8; 16] = [11; 16]
@@ -72,7 +84,13 @@ fn remembered_ratchet_lifetime() {
     node.attach(&mut peer, 0, &cfg).unwrap()
     let proof: [u8; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x45, 0x9d, 0x19]
     var keys = ratchet.new().unwrap()
-    storage.publish(&mut local, &secret, "sample.inbox", "demo", &proof, 0, &path, &mut keys, 20, 10, 10000).unwrap()
+    let written = storage.publish(&mut local, &secret, "sample.inbox", "demo", &proof, 0, &path, &mut keys, 20, 10, 10000)
+    if !file.CAN_SET_MODE {
+        assert(written.is_err())
+        file.remove(&path).unwrap()
+        return
+    }
+    written.unwrap()
     var raw: [u8; 500] = [0; 500]
     let tx = node.next_transmission(&mut local, 10, &mut raw).unwrap().unwrap()
     node.receive(&mut peer, 0, &raw[..tx.length], 10).unwrap()

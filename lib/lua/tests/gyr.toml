@@ -6,3 +6,6 @@ host = "native"
 
 [deps]
 lua = { path = ".." }
+
+[memory]
+data = "64 MB"

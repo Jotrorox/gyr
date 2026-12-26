@@ -1,0 +1,11 @@
+// gyr: check --host wasm32-wasi
+use os.env
+use os.stdio
+
+fn main() -> u8 {
+    var s: [u8; 100] = [0; 100]
+    let n = env.arg(2, &mut s).unwrap()
+    stdio.out(&s[0..n])
+    stdio.out("\n")
+    env.count() as u8
+}

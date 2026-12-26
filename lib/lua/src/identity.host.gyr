@@ -1,0 +1,3 @@
+use thread
+
+fn next_ticket() -> u64 { thread.next_identity() }

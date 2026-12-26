@@ -1,0 +1,6 @@
+--- stderr
+err_memory.gyr:4:8: error: wasm32: function import env.memory conflicts with --import-memory
+   4 |     fn memory() -> u32
+     |        ^~~~~~
+1 error generated.
+--- exit 1

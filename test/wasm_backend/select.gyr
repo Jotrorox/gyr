@@ -1,0 +1,23 @@
+// gyr: build --target wasm32 --lib --release --asm --verify
+// A choice of existing values can use select. Keep the division
+// conditional even though both arms produce the same type.
+pub extern "C" fn smaller(x: i32, y: i32) -> i32 { if x < y { x } else { y } }
+pub extern "C" fn pick(first: bool, a: f64, b: f64) -> f64 { if first { a } else { b } }
+pub extern "C" fn guarded(skip: bool, d: u32) -> u32 { if skip { 42 } else { 42 / d } }
+
+// An if with effects on each side must evaluate just the chosen arm.
+// Its f64 result is used in the block after the join.
+static var COUNT: u32 = 0
+
+pub extern "C" fn step(up: bool, value: f64) -> f64 {
+    let v = if up {
+        COUNT = COUNT + 1
+        value + 1.0
+    } else {
+        COUNT = COUNT + 2
+        value - 1.0
+    }
+    v * 2.0
+}
+
+pub extern "C" fn count() -> u32 { COUNT }

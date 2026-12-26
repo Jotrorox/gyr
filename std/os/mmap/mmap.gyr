@@ -30,7 +30,9 @@ pub affine struct Mmap {
 }
 
 fn map_with(f: &file.File, writable: bool) -> Result<Mmap, Errno> {
-    let len = file.size(f)? as usize
+    let size = file.size(f)?
+    let len = size as usize
+    if len as u64 != size { return Err(Errno { code: sys.ENOMEM }) }
     if len == 0 {
         return Ok(Mmap { addr: 0, len: 0, writable: writable })
     }

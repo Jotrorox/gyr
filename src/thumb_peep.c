@@ -26,9 +26,10 @@
 #define PEEP_MAX_WALK 4096        /* instructions one walk() visits */
 
 /* What a low register holds: nothing known, the number v, or the word of
- * literal v of the function. */
+ * literal v of the function. As in thumb.c, known compares whole arrays
+ * with memcmp. A byte-sized kind leaves three indeterminate bytes. */
 struct kv {
-	uint8_t kind;
+	uint32_t kind;
 	uint32_t v;
 };
 

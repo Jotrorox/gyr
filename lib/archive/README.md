@@ -2,7 +2,7 @@
 
 Add `archive = { lib = "archive" }` under `[deps]` in the application's
 `gyr.toml`, or point to a checkout with `archive = { path = "../lib/archive" }`.
-The library runs on Tier 3 hosts and uses Gyr's data stacks,
+The library runs on native hosts and WebAssembly. It uses Gyr's data stacks,
 `std.encoding.flate` and `std.math.crc32`. It performs no filesystem I/O.
 
 ## Build and read a bundle

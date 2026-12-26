@@ -43,6 +43,10 @@ int simd_feature(const char *name, int *bit)
 {
 	if (!name)
 		return SIMD_ARCH_NONE;
+	if (!strcmp(name, "simd128")) {
+		*bit = 0;
+		return SIMD_ARCH_WASM32;
+	}
 	if (!strcmp(name, "sse4.2"))
 		name = "sse42";
 	for (size_t i = 0; i < NX86; i++)
@@ -60,6 +64,8 @@ int simd_feature(const char *name, int *bit)
 
 const char *simd_feature_name(int arch, int bit)
 {
+	if (arch == SIMD_ARCH_WASM32 && !bit)
+		return "simd128";
 	if (arch == SIMD_ARCH_X86_64 && bit >= 0 && (size_t)bit < NX86)
 		return x86_features[bit];
 	if (arch == SIMD_ARCH_AARCH64 && bit >= 0 && (size_t)bit < NARM)
@@ -69,11 +75,13 @@ const char *simd_feature_name(int arch, int bit)
 
 const char *simd_feature_list(void)
 {
-	return "sse2, sse42, avx2, aesni (x86-64) and neon, dotprod, crc32, aes, sha2 (AArch64)";
+	return "sse2, sse42, avx2, aesni (x86-64), neon, dotprod, crc32, aes, sha2 (AArch64) and simd128 (wasm32)";
 }
 
 const char *simd_arch_name(int arch)
 {
+	if (arch == SIMD_ARCH_WASM32)
+		return "wasm32";
 	return arch == SIMD_ARCH_X86_64 ? "x86-64" : arch == SIMD_ARCH_AARCH64 ? "AArch64" : "none";
 }
 
@@ -81,13 +89,15 @@ int simd_target_arch(const struct program *p)
 {
 	if (!p || !p->host_mf)
 		return SIMD_ARCH_NONE;
+	if (p->host_mf->arch == HOST_ARCH_WASM32)
+		return SIMD_ARCH_WASM32;
 	return p->host_mf->arch == HOST_ARCH_X86_64 ? SIMD_ARCH_X86_64 : SIMD_ARCH_AARCH64;
 }
 
 uint32_t simd_baseline(const struct program *p)
 {
 	int arch = simd_target_arch(p);
-	if (arch == SIMD_ARCH_NONE)
+	if (arch == SIMD_ARCH_NONE || (arch == SIMD_ARCH_WASM32 && p->wasm_scalar))
 		return 0;
 	uint32_t m = 1u | p->cpu_feats;
 	for (uint32_t i = 0; i < p->cfg.ncpu_require; i++) {
@@ -104,7 +114,7 @@ static uint32_t implied(int arch, uint32_t f)
 {
 	if (arch == SIMD_ARCH_X86_64 && (f & (1u << SIMD_F_AVX2)))
 		f |= 1u << SIMD_F_SSE42;
-	return f | 1u;
+	return arch == SIMD_ARCH_WASM32 ? f : f | 1u;
 }
 
 /* ---- shapes and the tables (§5.2, §5.4) ----------------------------------- */
@@ -123,7 +133,9 @@ static uint32_t vec_bytes(const struct type *v)
 static void widths(int arch, uint32_t f, uint32_t w[3])
 {
 	w[0] = w[1] = w[2] = 0;
-	if (arch == SIMD_ARCH_AARCH64) {
+	if (arch == SIMD_ARCH_WASM32) {
+		w[0] = (f & 1u) ? 16 : 0;
+	} else if (arch == SIMD_ARCH_AARCH64) {
 		w[0] = 16;
 		w[1] = 8;
 	} else if (arch == SIMD_ARCH_X86_64) {
@@ -163,6 +175,27 @@ static int has(int arch, uint32_t f, int op, const struct type *v)
 	int sg = !fl && (t->flags & INT_SIGNED);
 	uint32_t w = vec_bytes(v);
 	f = implied(arch, f);
+	if (arch == SIMD_ARCH_WASM32) {
+		switch (op) {
+		case SIMD_SPLAT: case SIMD_ADD: case SIMD_SUB: case SIMD_MUL:
+		case SIMD_AND: case SIMD_OR: case SIMD_XOR: case SIMD_NOT: case SIMD_NEG:
+		case SIMD_EQ: case SIMD_NE: case SIMD_LT: case SIMD_LE: case SIMD_GT: case SIMD_GE:
+		case SIMD_SELECT: case SIMD_BITS: case SIMD_LANE: case SIMD_WITH_LANE:
+		case SIMD_SHUFFLE: case SIMD_ANY: case SIMD_ALL: case SIMD_COUNT:
+			return 1;
+		case SIMD_DIV:
+			return fl;
+		case SIMD_MIN: case SIMD_MAX:
+			return fl || bits <= 32;
+		case SIMD_REDUCE_MIN: case SIMD_REDUCE_MAX:
+			return !fl && bits <= 32;
+		case SIMD_SHL: case SIMD_SHR: case SIMD_REDUCE_ADD: case SIMD_REDUCE_AND:
+		case SIMD_REDUCE_OR: case SIMD_REDUCE_XOR: case SIMD_SUM:
+			return !fl;
+		default:
+			return 0;
+		}
+	}
 	if (arch == SIMD_ARCH_AARCH64) {
 		switch (op) {
 		case SIMD_SPLAT: case SIMD_ADD: case SIMD_SUB: case SIMD_AND: case SIMD_OR:
@@ -261,7 +294,7 @@ static int has_conv(int arch, uint32_t f, const struct type *d, const struct typ
 			return (form == 0 && ab == 16 && db == 8) || (form == 2 && ab == 16 && db == 16);
 		return 0;
 	}
-	if (arch != SIMD_ARCH_X86_64 || db != 16 || ab != 16)
+	if ((arch != SIMD_ARCH_X86_64 && arch != SIMD_ARCH_WASM32) || db != 16 || ab != 16)
 		return 0;
 	if (dbits == 2 * abits)   /* punpckl/h with zero or the sign */
 		return form == 1 && half;
@@ -311,7 +344,7 @@ int simd_lowers(int arch, uint32_t feats, int op, const struct type *v, const st
 /* Why op on v has no entry, for --why: what the set lacks. */
 static const char *lacks(int arch, uint32_t f, int op, const struct type *v, char *buf, size_t n)
 {
-	const char *set = arch == SIMD_ARCH_AARCH64 ? "NEON"
+	const char *set = arch == SIMD_ARCH_WASM32 ? "simd128" : arch == SIMD_ARCH_AARCH64 ? "NEON"
 		: (implied(arch, f) & (1u << SIMD_F_AVX2)) ? "AVX2"
 		: (implied(arch, f) & (1u << SIMD_F_SSE42)) ? "SSE4.2" : "SSE2";
 	if (op == SIMD_DOT_ADD && arch == SIMD_ARCH_AARCH64)
@@ -1223,6 +1256,22 @@ static int move_insn(struct sx *S, const struct ir_insn *in)
 		}
 		return 1;
 	}
+	if (in->op == IR_FILL && in->n == 2 && rewritten(S, &in->a[1])) {
+		/* Store one split value as an array of parts. Repeating that
+		 * aggregate has exactly the original vector array's layout. */
+		struct shape *s = parts(S, in->a[1].reg);
+		struct type *one = t_array(s->part, ARR_FIXED, s->k, NULL);
+		uint32_t src = slot(S, one);
+		for (uint32_t j = 0; j < s->k; j++)
+			store_to(S, elem(S, src, j), R(s->r[j]));
+		uint32_t dest = view(S, in->a[0].reg, one, in->ty->len);
+		struct ir_opnd o[2] = {R(dest), R(src)};
+		struct ir_insn fill = *in;
+		fill.ty = rtype(S, dest)->a;
+		fill.a = o;
+		put(S, &fill);
+		return 1;
+	}
 	if (in->op == IR_STORE && in->n == 2 && rewritten(S, &in->a[1])) {
 		struct shape *s = parts(S, in->a[1].reg);
 		if (s->kind == SH_SPLIT && in->space != IRS_IO) {
@@ -1521,7 +1570,7 @@ static void rewrite_fn(struct ir_program *ir, struct ir_func *f, int arch, arena
 		snprintf(tb, sizeof tb, "%s", tys(S.sh[r].part));
 		if (S.sh[r].kind == SH_SPLIT)
 			note(ir, f->name, "%s is %u x %s (%s's registers are %u bytes)", tys(t), S.sh[r].k,
-			     tb, arch == SIMD_ARCH_AARCH64 ? "NEON" : (S.feats & (1u << SIMD_F_AVX2))
+			     tb, arch == SIMD_ARCH_WASM32 ? "simd128" : arch == SIMD_ARCH_AARCH64 ? "NEON" : (S.feats & (1u << SIMD_F_AVX2))
 			     ? "AVX2" : "SSE", part_width(arch, S.feats, vec_bytes(t)));
 		else
 			note(ir, f->name, "%s falls back to scalar code (%s): a register and an "
@@ -1680,7 +1729,9 @@ static void check_dispatch(const struct program *p, struct node *fn, int arch)
 		if (fa == arch)
 			last = bit;
 	}
-	if (ok && last != 0)
+	/* WebAssembly features are fixed at module validation. A portable
+	 * #[dispatch] function can always use its ordinary body here. */
+	if (ok && last != 0 && arch != SIMD_ARCH_WASM32)
 		error_at(a->nsp, "#[dispatch] on %s needs its baseline %s as the last of its %s features, "
 			 "the body every CPU can run", p->host_mf->name, simd_feature_name(arch, 0),
 			 simd_arch_name(arch));
@@ -1696,6 +1747,8 @@ int simd_check(struct program *p)
 		if (arch == SIMD_ARCH_NONE)
 			error_at(p->cpu_req_sp[i], "cpu.require is for a host: a part's features are its "
 				 "manifest's, known when it is built (docs/stdlib.md)");
+		else if (fa == SIMD_ARCH_WASM32 && arch == fa && p->wasm_scalar)
+			error_at(p->cpu_req_sp[i], "cpu.require(simd128) conflicts with --no-simd");
 		else if (fa != arch)
 			error_at(p->cpu_req_sp[i], "cpu.require(%s): %s is %s; %s is an %s feature",
 				 p->cpu_req[i], p->host_mf->name, simd_arch_name(arch), p->cpu_req[i],

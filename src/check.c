@@ -1890,7 +1890,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 			arg = x->list[at];
 			struct type *dwant = NULL;
 			if (arg->kind != N_NAMED_ARG && is_decimal_lit(arg))
-				dwant = builtin_ty(c, TARGET_PTR_SIZE == 8 ? "f64" : "f32");
+				dwant = builtin_ty(c, target_is_host ? "f64" : "f32");
 			struct type *t = arg->kind == N_NAMED_ARG ? NULL : expr(c, arg, dwant);
 			if (dwant && t && t->kind == TY_FLOAT)
 				arg = synth_cast(c, arg, dwant->name);

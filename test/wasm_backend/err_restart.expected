@@ -1,0 +1,6 @@
+--- stderr
+err_restart.gyr:6:5: error: restart is not supported by the WebAssembly backend (docs/wasm.md)
+   6 |     cpu.restart()
+     |     ^~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -962,9 +962,10 @@ static void sp_move(struct thumb *T, uint32_t bytes, int down, int temp)
 /* ---- known register contents (docs/thumb.md §6.9) ------------------------------- */
 
 /* What a low register is known to hold at a point of the body: nothing, a
- * number, or the word of a literal (a static's address). */
+ * number, or the word of a literal (a static's address). Keep two full
+ * words so known_flow's memcmp never observes padding between members. */
 struct known {
-	uint8_t kind;             /* 0 nothing, 1 the number v, 2 literal v of the part */
+	uint32_t kind;            /* 0 nothing, 1 the number v, 2 literal v of the part */
 	uint32_t v;
 };
 

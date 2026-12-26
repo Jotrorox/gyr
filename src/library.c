@@ -400,6 +400,13 @@ static int matches(const char *token, size_t n, const char *name)
 {
 	if (n == 6 && !strncmp(token, "native", n) && host_native_name())
 		return !strcmp(host_native_name(), name);
+	if (n < 64 && host_wasm_name(name)) {
+		char word[64];
+		memcpy(word, token, n);
+		word[n] = '\0';
+		const char *wasm = host_wasm_name(word);
+		return wasm && !strcmp(wasm, name);
+	}
 	return n == strlen(name) && !strncmp(token, name, n);
 }
 
@@ -619,6 +626,15 @@ static int matrix(arena *a, const struct opts *o, struct package *pkgs, struct t
 		error_plain("lib: no matching targets");
 		return EXIT_USAGE;
 	}
+	if (o->nwasi || o->wasm_scalar) {
+		const struct target *t = ts;
+		while (t && (!t->host || !host_wasm_name(t->name)))
+			t = t->next;
+		if (!t) {
+			error_plain("lib matrix: --wasi-dir, --wasi-env and --no-simd require a WebAssembly target");
+			return EXIT_USAGE;
+		}
+	}
 	if (o->compare) {
 		if (revision_open(&rev, o->compare))
 			return EXIT_ERRORS;
@@ -646,6 +662,9 @@ static int matrix(arena *a, const struct opts *o, struct package *pkgs, struct t
 			struct opts d = *o;
 			d.host = t->host ? t->name : NULL;
 			d.target = t->host ? NULL : t->name;
+			/* A mixed matrix passes WASI grants only to the Wasm runners. */
+			if (!t->host || !host_wasm_name(t->name))
+				d.nwasi = d.wasm_scalar = 0;
 			struct measurement m = {0}, old = {0};
 			int compatible = deps_compatible(&t->p, &p->pk, m.reason, sizeof m.reason);
 			const char *suite = !t->host && p->pk.device_test[0] ?
@@ -732,7 +751,7 @@ static int dispatch(arena *a, const struct opts *o, struct jw *w)
 	int report = !strcmp(sub, "matrix"), details = !strcmp(sub, "info");
 	int change = !strcmp(sub, "add") ? 1 : !strcmp(sub, "remove") ? -1 : 0;
 	int doctor = !strcmp(sub, "doctor");
-	if ((!report && (o->targets || o->compare)) ||
+	if ((!report && (o->targets || o->compare || o->nwasi)) ||
 	    (o->targets && (o->target || o->host)) || (o->target && o->host))
 		goto usage;
 	if ((!n && (doctor || !strcmp(sub, "tree"))) || (change && n > 0))

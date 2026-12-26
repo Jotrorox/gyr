@@ -1,0 +1,2 @@
+// Preview 1 has no exclusive file lock or canonical path lookup.
+pub const SUPPORTED: bool = false

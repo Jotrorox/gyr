@@ -1,0 +1,9 @@
+// gyr: check --host wasm32
+// A command-line profile overrides this project's debug build.
+use build
+use std.cpu
+
+pub extern "C" fn flags() -> u32 {
+    let n: u32 = if build.DEBUG { 1 } else { 0 }
+    if cpu.has(simd128) { n +% 2 } else { n }
+}

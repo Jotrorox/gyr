@@ -21,4 +21,5 @@
 description = "Image decoding, encoding and transforms including PNG, JPEG and JPEG XL"
 name = "img"
 version = "0.1.0"
-tier = 3
+tier = 2
+requires = ["ram >= 1 MB", "os", "fpu32", "fpu64"]

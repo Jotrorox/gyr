@@ -1,0 +1,11 @@
+// gyr: check --host wasm32 --locked
+use c.math_api
+use hal.host
+
+pub extern "C" fn apply(x: f64, n: usize) -> f64 {
+    assert(host.size_of<math_api.Range>() == 16)
+    math_api.transform(x, n)
+}
+
+pub extern "C" fn lanes() -> u32 { math_api.LANES as u32 }
+pub extern "C" fn wasi() -> bool { math_api.IS_WASI == 1 }

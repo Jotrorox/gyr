@@ -1,0 +1,77 @@
+fn ones(%0 x: i8) -> u32 export c_callback {
+bb0:
+  %1: u8 = cast %0
+  %2: u32 = intrinsic popcnt.u8(%1)
+  ret %2
+}
+
+fn leading(%0 x: i16) -> u32 export c_callback {
+bb0:
+  %1: u16 = cast %0
+  %2: u32 = intrinsic clz.u16(%1)
+  ret %2
+}
+
+fn trailing(%0 x: u8) -> u32 export c_callback {
+bb0:
+  %1: u32 = intrinsic ctz.u8(%0)
+  ret %1
+}
+
+fn high(%0 x: u64) -> u32 export c_callback {
+bb0:
+  %1: u32 = intrinsic clz.u64(%0)
+  ret %1
+}
+
+fn low(%0 x: i64) -> u32 export c_callback {
+bb0:
+  %1: u64 = cast %0
+  %2: u32 = intrinsic ctz.u64(%1)
+  ret %2
+}
+
+fn weight(%0 x: u64) -> u32 export c_callback {
+bb0:
+  %1: u32 = intrinsic popcnt.u64(%0)
+  ret %1
+}
+
+fn prefix(%0 x: usize) -> u32 export c_callback {
+bb0:
+  %1: u32 = intrinsic clz.usize(%0)
+  ret %1
+}
+
+fn left(%0 x: u32) -> u32 export c_callback {
+bb0:
+  %1: u32 = shl %0, 9
+  %2: u32 = shr %0, 23
+  %3: u32 = or %1, %2
+  ret %3
+}
+
+fn right(%0 x: u64) -> u64 export c_callback {
+bb0:
+  %1: u64 = shr %0, 27
+  %2: u64 = shl %0, 37
+  %3: u64 = xor %1, %2
+  ret %3
+}
+
+fn merge(%0 x: u32, %1 y: u32) -> u32 export c_callback {
+bb0:
+  %2: u32 = shl %0, 9
+  %3: u32 = shr %1, 23
+  %4: u32 = or %2, %3
+  ret %4
+}
+
+fn arithmetic(%0 x: i32) -> i32 export c_callback {
+bb0:
+  %1: i32 = shr %0, 7
+  %2: i32 = shl %0, 25
+  %3: i32 = or %1, %2
+  ret %3
+}
+--- exit 0

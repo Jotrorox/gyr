@@ -1,0 +1,8 @@
+// gyr: ir --host linux-x86_64 --after inline --verify
+// Both stores are live when a branch chooses which slot to read through.
+fn main(first: bool) -> u8 {
+    let a: u8 = 11
+    let b: u8 = 22
+    let p = if first { &a } else { &b }
+    p +% 1
+}

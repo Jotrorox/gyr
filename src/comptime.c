@@ -3255,7 +3255,7 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 		pr->read_hash = &reads;
 	}
 	p->mono_budget = pr->mono_budget;
-	p->opt = pr->opt;
+	p->opt = o->opt < 0 ? 0 : o->opt ? o->opt : pr->opt;
 	p->cfg = pr->cfg;
 	if (p->cfg.app.icon[0]) {
 		size_t n;
@@ -3271,7 +3271,7 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 			goto done;
 	}
 
-	struct ev ev = {.p = p, .proj = pr, .env = env, .debug = o->debug || pr->opt == 3};
+	struct ev ev = {.p = p, .proj = pr, .env = env, .debug = o->debug || p->opt == 3};
 	ev.tc.p = p;
 	ev.tc.underscore = intern_cstr(&p->names, "_");
 	ev.budget = o->budget ? o->budget : pr->budget ? pr->budget : CT_DEFAULT_BUDGET;

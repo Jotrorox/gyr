@@ -18,12 +18,15 @@
 enum host_arch {
 	HOST_ARCH_AARCH64 = 0,
 	HOST_ARCH_X86_64  = 1,
+	HOST_ARCH_WASM32  = 2,
 };
 
 enum host_os {
 	HOST_OS_LINUX   = 0,
 	HOST_OS_MACOS   = 1,
 	HOST_OS_WINDOWS = 2,
+	HOST_OS_WASM    = 3,
+	HOST_OS_WASI    = 4,
 };
 
 enum host_abi {
@@ -31,12 +34,14 @@ enum host_abi {
 	HOST_ABI_AAPCS64_DARWIN = 1,
 	HOST_ABI_SYSV64         = 2,
 	HOST_ABI_WIN64          = 3,
+	HOST_ABI_WASM32         = 4,
 };
 
 enum host_image {
 	HOST_IMAGE_ELF64   = 0,
 	HOST_IMAGE_MACHO64 = 1,
 	HOST_IMAGE_PE64    = 2,
+	HOST_IMAGE_WASM    = 3,
 };
 
 enum host_link {
@@ -54,12 +59,14 @@ enum host_wake {
 	HOST_WAKE_EPOLL    = 1,
 	HOST_WAKE_KQUEUE   = 2,
 	HOST_WAKE_IOCP     = 3,
+	HOST_WAKE_POLL_ONEOFF = 4,
 };
 
 enum host_thread {
 	HOST_THREAD_CLONE3        = 0,
 	HOST_THREAD_PTHREAD       = 1,
 	HOST_THREAD_CREATE_THREAD = 2,
+	HOST_THREAD_NONE          = 3,
 };
 
 #define HOST_MAX_MODES 4
@@ -173,6 +180,9 @@ struct host_opts {
 	const char *wake; /* --wake NAME; NULL: [target] wake, else the manifest's first */
 	FILE *out;        /* where the dump goes; NULL: stdout */
 };
+
+/* WebAssembly target spellings accepted by both --host and --target. */
+const char *host_wasm_name(const char *name);
 
 /* Normalizes a CLI host name ("linux-aarch64" or "linux_aarch64") to its
  * module name ("linux_aarch64"). Returns 0 on success, -1 if invalid. */

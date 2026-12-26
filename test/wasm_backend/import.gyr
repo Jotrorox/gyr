@@ -1,0 +1,15 @@
+// gyr: build --host wasm32 --asm --verify
+// A typed import under its link name, an address taken callback and
+// an ordinary exported function coexist with main.
+#[link("js")]
+extern "C" {
+    #[link_name("visit")]
+    fn send(n: u32, callback: fn(u32) -> u32) -> u32
+}
+
+#[c_callback]
+fn twice(n: u32) -> u32 { n *% 2 }
+
+pub extern "C" fn square(n: u32) -> u32 { n *% n }
+
+fn main() -> u32 { send(21, twice) }

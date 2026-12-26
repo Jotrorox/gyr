@@ -1,0 +1,9 @@
+// All VMs in one single-threaded instance share this sequence, so
+// a copied handle cannot name a slot in another VM. Zero means exhausted.
+static var LAST_TICKET: u64 = 0
+
+fn next_ticket() -> u64 {
+    if LAST_TICKET == 0xffffffffffffffff { return 0 }
+    LAST_TICKET += 1
+    LAST_TICKET
+}

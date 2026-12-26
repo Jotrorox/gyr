@@ -184,7 +184,7 @@ fn rd8(d: &[u8], o: usize) -> Result<u32, Error> {
 }
 
 fn rd16(d: &[u8], o: usize) -> Result<u32, Error> {
-    if o + 2 > d.len() {
+    if o > d.len() || d.len() - o < 2 {
         return Err(Error.Truncated)
     }
     Ok((d[o] as u32) << 8 | d[o + 1] as u32)
@@ -196,7 +196,7 @@ fn rdi16(d: &[u8], o: usize) -> Result<i32, Error> {
 }
 
 fn rd32(d: &[u8], o: usize) -> Result<u32, Error> {
-    if o + 4 > d.len() {
+    if o > d.len() || d.len() - o < 4 {
         return Err(Error.Truncated)
     }
     Ok((d[o] as u32) << 24 | (d[o + 1] as u32) << 16 | (d[o + 2] as u32) << 8 | d[o + 3] as u32)
@@ -204,7 +204,7 @@ fn rd32(d: &[u8], o: usize) -> Result<u32, Error> {
 
 // An offSize-byte big-endian offset (1 to 4 bytes).
 fn rdn(d: &[u8], o: usize, n: u32) -> Result<u32, Error> {
-    if o + n as usize > d.len() {
+    if o > d.len() || n as usize > d.len() - o {
         return Err(Error.Truncated)
     }
     var v: u32 = 0
@@ -227,7 +227,7 @@ fn find(d: &[u8], dir: usize, tag: u32) -> Result<Option<Table>, Error> {
         if rd32(d, r)? == tag {
             let at = rd32(d, r + 8)?
             let len = rd32(d, r + 12)?
-            if at as usize + len as usize > d.len() {
+            if at as u64 + len as u64 > d.len() as u64 {
                 return Err(Error.Truncated)
             }
             return Ok(Some(Table { at: at, len: len }))
@@ -259,7 +259,7 @@ pub fn count(d: &[u8]) -> u32 {
     }
     if tag == TAG_TTCF {
         return match rd32(d, 8) {
-            Ok(n) => if 12 + 4 * n as usize <= d.len() { n } else { 0 },
+            Ok(n) => if 12 + 4 * n as u64 <= d.len() as u64 { n } else { 0 },
             Err(_) => 0,
         }
     }
@@ -290,6 +290,7 @@ fn parse_face(d: &[u8], index: u32, bitmap: bool, probe_only: bool) -> Result<Fo
         if index >= n {
             return Err(Error.NoFace)
         }
+        if 16 + 4 * index as u64 > d.len() as u64 { return Err(Error.Truncated) }
         dir = rd32(d, 12 + 4 * index as usize)? as usize
         if !sfnt_version(rd32(d, dir)?) {
             return Err(Error.NotFont)
@@ -515,14 +516,14 @@ fn cmap_choose(f: &mut Font, d: &[u8], t: Table) -> Result<(), Error> {
         let plat = rd16(d, r)?
         let enc = rd16(d, r + 2)?
         let off = rd32(d, r + 4)?
-        if off as usize + 4 > t.len as usize {
+        if off > t.len - 4 {
             continue
         }
         let sub = c + off as usize
         let fmt = rd16(d, sub)?
-        if fmt == 14 && plat == 0 && enc == 5 && off as usize + 10 <= t.len as usize {
+        if fmt == 14 && plat == 0 && enc == 5 && t.len - off >= 10 {
             let len = rd32(d, sub + 2)? as usize
-            if len >= 10 && off as usize + len <= t.len as usize {
+            if len >= 10 && len <= (t.len - off) as usize {
                 f.uvs = &d[sub..sub + len]
             }
         }
@@ -555,14 +556,13 @@ fn cmap_choose(f: &mut Font, d: &[u8], t: Table) -> Result<(), Error> {
     let end = t.at as usize + t.len as usize
     // the subtable's own length, within cmap
     let len: usize = if fmt >= 12 { rd32(d, best_at + 4)? as usize } else { rd16(d, best_at + 2)? as usize }
-    var stop = best_at + len
-    if stop > end {
-        // some fonts' format 4 lengths overflow 16 bits: take the table's end
-        if fmt == 4 {
-            stop = end
-        } else {
-            return Err(Error.Truncated)
-        }
+    // A format 4 subtable can overflow its 16-bit length. In that case
+    // use the end of the enclosing table.
+    var stop = end
+    if len <= end - best_at {
+        stop = best_at + len
+    } else if fmt != 4 {
+        return Err(Error.Truncated)
     }
     // the fixed parts each format needs before a lookup
     let fixed: usize = if fmt == 0 { 6 + 256 } else if fmt == 4 { 14 } else if fmt == 6 { 10 } else { 16 }

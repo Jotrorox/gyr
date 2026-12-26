@@ -1,0 +1,5 @@
+// gyr: build --host wasm32 --lib --release --asm --verify
+// A pure module with two entry points. The checked operation should
+// contain one addition, with its result also used to test for overflow.
+pub extern "C" fn add(a: u32, b: u32) -> u32 { a +% b }
+pub extern "C" fn checked(a: u32, b: u32) -> u32 { a + b }

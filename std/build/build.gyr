@@ -9,6 +9,6 @@
 // The values are constants: a branch on one is folded away, so a check
 // behind build.DEBUG costs nothing in the builds it is off in.
 
-// A debug build: [target] opt = "debug" in gyr.toml, or gyr build (run,
-// test) --debug. The compiler sets it; false otherwise.
+// The compiler sets DEBUG for [target] opt = "debug" in gyr.toml or
+// the command-line options -O0 and --debug.
 pub const DEBUG: bool = false

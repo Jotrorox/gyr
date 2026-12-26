@@ -1,0 +1,2 @@
+// A Preview 1 embedder supplies its own transport to the protocol.
+pub const SOCKETS: bool = false

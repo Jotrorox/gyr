@@ -558,12 +558,6 @@ pub fn write_atomic(path: &[u8], data: &[u8]) -> Result<(), Errno> {
     atomic_impl(path, data, None)
 }
 
-// As write_atomic, with explicit rwx permissions. Create the sibling
-// privately and set its final mode before publishing it.
-pub fn write_atomic_mode(path: &[u8], data: &[u8], mode: u32) -> Result<(), Errno> {
-    atomic_impl(path, data, Some(mode & 0x1FF))
-}
-
 fn atomic_impl(path: &[u8], data: &[u8], mode: Option<u32>) -> Result<(), Errno> {
     var tmp: [u8; >..<] = []
     var tries: u32 = 0

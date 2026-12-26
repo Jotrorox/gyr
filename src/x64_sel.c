@@ -35,45 +35,10 @@ static struct type *pointee(const struct x64_cg *g, const struct ir_opnd *o)
 	return t && (t->kind == TY_REF || t->kind == TY_PTR) ? t->a : NULL;
 }
 
-static int is_niche(const struct type *t)
-{
-	return t && t->kind == TY_OPTION && t->a && t->a->kind == TY_REF;
-}
-
 static uint32_t cap_prefix(const struct type *arr, uint32_t *pre)
 {
 	*pre = cap_len_size(arr->len);
 	return x64_align_up(*pre, arr->a->align ? arr->a->align : 1u);
-}
-
-static uint32_t field_off(struct type *t, const struct ir_insn *in)
-{
-	struct type *ft[256];
-	uint32_t offs[256];
-	type_layout(t);
-	if (in->op == IR_FIELD) {
-		uint32_t n = type_fields(t, ft, offs, 256);
-		return in->k < n && offs[in->k] != UINT32_MAX ? offs[in->k] : 0;
-	}
-	if (t->kind == TY_OPTION || t->kind == TY_RESULT)
-		return is_niche(t) ? 0 : x64_align_up(1u, t->align ? t->align : 1u);
-	int64_t tag;
-	uint32_t ts, po;
-	uint32_t n = type_variant(t, in->k, &tag, &ts, &po, ft, offs, 256);
-	return po + (in->j < n ? offs[in->j] : 0);
-}
-
-static uint32_t tag_size(struct type *t)
-{
-	if (t->kind == TY_ENUM) {
-		int64_t tag;
-		uint32_t ts, po;
-		struct type *ft[256];
-		uint32_t offs[256];
-		type_variant(t, 0, &tag, &ts, &po, ft, offs, 256);
-		return ts;
-	}
-	return 1;
 }
 
 static void unsupported(struct x64_cg *g, const char *what)
@@ -3185,7 +3150,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		if (d.kind == V_NONE)
 			break;
 		struct type *pt = pointee(g, &in->a[0]);
-		uint32_t off = pt ? field_off(pt, in) : 0;
+		uint32_t off = pt ? ir_field_offset(pt, in) : 0;
 		struct val p = val_of(g, &in->a[0], t_uint_bits(64));
 		const struct ir_insn *acc = fold_access_of(g, bl, i, in);
 		if (acc && off <= INT32_MAX) {
@@ -3234,7 +3199,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 			struct type *ft = fx->op == IR_FIELD ? pointee(g, &fx->a[0]) : NULL;
 			if (ft && fx->a[0].kind == IRO_REG && fx->a[0].reg == in->dst &&
 			    (acc = fold_access_of(g, bl, i + 1u, fx)) != NULL) {
-				off += field_off(ft, fx);
+				off += ir_field_offset(ft, fx);
 				skip = 2;
 			}
 		}
@@ -3261,7 +3226,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 			break;
 		}
 		if (skip == 2) {   /* not foldable after all: as it was */
-			off -= field_off(pointee(g, &bl->ins[i + 1u].a[0]), &bl->ins[i + 1u]);
+			off -= ir_field_offset(pointee(g, &bl->ins[i + 1u].a[0]), &bl->ins[i + 1u]);
 		}
 		uint8_t ra = in->op == IR_ELEM ? dst_gpr(&d, 0, X64_SCR0) : X64_SCR3;
 		if (in->a[1].kind == IRO_IMM) {
@@ -3605,13 +3570,13 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 			break;
 		struct val p = val_of(g, &in->a[0], t_uint_bits(64));
 		uint8_t rb = load_gpr(g, &p, 0, X64_SCR1), rd = dst_gpr(&d, 0, X64_SCR2);
-		if (is_niche(t)) {
+		if (ir_is_niche(t)) {
 			uint32_t sz = x64_scalar_size(t->a);
 			x64_em_load(C, sz >= 8 ? 8u : sz, 0, X64_SCR0, AT(rb, 0));
 			x64_em_test_rr(C, sz >= 8 ? X64_SZ64 : X64_SZ32, X64_SCR0, X64_SCR0);
 			x64_em_setcc(C, X64_CC_NE, rd);
 		} else {
-			uint32_t ts = tag_size(t);
+			uint32_t ts = ir_tag_size(t);
 			x64_em_load(C, ts >= 4 ? 4u : ts, 0, rd, AT(rb, 0));
 		}
 		store_gpr(g, &d, 0, rd);
@@ -3627,7 +3592,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 			emit_root_class(g, &p, 1);
 		uint8_t rb = load_gpr(g, &p, 0, X64_SCR1);
 		struct x64_mi *m;
-		if (is_niche(t)) {
+		if (ir_is_niche(t)) {
 			if (in->k == 0) {
 				uint32_t sz = x64_scalar_size(t->a);
 				m = x64_emit(C, XM_MOV_MI);
@@ -3637,7 +3602,7 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 			}
 			break;
 		}
-		uint32_t ts = tag_size(t);
+		uint32_t ts = ir_tag_size(t);
 		m = x64_emit(C, XM_MOV_MI);
 		m->sz = ts >= 4 ? X64_SZ32 : ts == 2 ? X64_SZ16 : X64_SZ8;
 		m->mem = AT(rb, 0);
@@ -3842,7 +3807,7 @@ uint32_t x64_insn_scratch(const struct x64_ctx *C, const struct ir_func *f, cons
 		return C->check_roots && in->space != IRS_IO && in->a[0].kind == IRO_REG ? all : 0;
 	case IR_FIELD:
 	case IR_PAYLOAD:
-		if (pt && in->op == IR_FIELD && field_off(pt, in) > INT32_MAX)
+		if (pt && in->op == IR_FIELD && ir_field_offset(pt, in) > INT32_MAX)
 			return all;
 		/* a folded load of a pair goes through r10 */
 		return nx && nx->op == IR_LOAD ? 1u << X64_R10 : 0;
@@ -3877,7 +3842,7 @@ int x64_addr_const(const struct ir_func *f, const struct ir_insn *in, int64_t *o
 	if (!pt || in->dst == IR_NONE || in->dst >= f->nregs || x64_reg_class(f->regs[in->dst].ty) != X64C_GPR)
 		return 0;
 	if (in->op == IR_FIELD || in->op == IR_PAYLOAD) {
-		*off = field_off(pt, in);
+		*off = ir_field_offset(pt, in);
 		return 1;
 	}
 	if (in->op != IR_ELEM || in->a[1].kind != IRO_IMM || pt->kind != TY_ARRAY || !pt->a)

@@ -1,0 +1,3 @@
+// gyr: build --host wasm32-wasi --asm
+// error@+1: wasm32: main takes no arguments and returns a scalar or nothing
+fn main(n: usize) -> usize { n }

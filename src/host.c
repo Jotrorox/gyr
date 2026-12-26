@@ -15,10 +15,25 @@
 
 /* ---- name normalization -------------------------------------------------- */
 
+const char *host_wasm_name(const char *name)
+{
+	if (!name)
+		return NULL;
+	if (!strcmp(name, "wasm") || !strcmp(name, "wasm32") || !strcmp(name, "wasm32-unknown-unknown"))
+		return "wasm32";
+	if (!strcmp(name, "wasm32-wasi") || !strcmp(name, "wasm32_wasi") || !strcmp(name, "wasm32-wasip1") ||
+	    !strcmp(name, "wasi") || !strcmp(name, "wasi-wasm32"))
+		return "wasm32-wasi";
+	return NULL;
+}
+
 int host_normalize_name(const char *cli_name, char *mod_buf, size_t cap)
 {
 	if (!cli_name || !*cli_name || !mod_buf || cap < 2)
 		return -1;
+	const char *wasm = host_wasm_name(cli_name);
+	if (wasm)
+		cli_name = wasm;
 	size_t n = strlen(cli_name);
 	if (n >= cap)
 		return -1;
@@ -136,6 +151,7 @@ static const char *wake_kind_str(uint8_t w)
 	case HOST_WAKE_EPOLL:    return "epoll";
 	case HOST_WAKE_KQUEUE:   return "kqueue";
 	case HOST_WAKE_IOCP:     return "iocp";
+	case HOST_WAKE_POLL_ONEOFF: return "poll_oneoff";
 	default:                 return "?";
 	}
 }
@@ -701,6 +717,8 @@ int host_check(struct program *p, const struct host_opts *o)
 	}
 
 	/* Check [cpu] require features against host baseline features. */
+	if (p->wasm_scalar)
+		h->caps.simd = 0;
 	for (uint32_t i = 0; i < p->cfg.ncpu_require; i++) {
 		if (!host_has_feature(h, p->cfg.cpu_require[i]))
 			error_plain("host '%s' does not provide required CPU feature '%s'",
@@ -815,6 +833,7 @@ int host_has_feature(const struct host_manifest *h, const char *feat)
 	if (!h || !feat)
 		return 0;
 	/* the baselines and dotprod, which CpuFeatures does not list (docs/simd.md §5.1) */
+	if (!strcmp(feat, "simd128")) return h->arch == HOST_ARCH_WASM32 && h->caps.simd;
 	if (!strcmp(feat, "sse2"))    return h->arch == HOST_ARCH_X86_64;
 	if (!strcmp(feat, "dotprod")) return h->arch == HOST_ARCH_AARCH64;
 	if (!strcmp(feat, "neon"))    return h->cpu.neon;
@@ -851,6 +870,8 @@ const char *host_cabi_name(const struct host_manifest *h)
 		return "sysv64";
 	case HOST_ABI_WIN64:
 		return "win64";
+	case HOST_ABI_WASM32:
+		return "wasm32";
 	default:
 		return "lp64";
 	}

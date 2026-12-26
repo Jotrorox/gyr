@@ -160,7 +160,11 @@ enum ir_trap {
 	X(THREAD_EXIT, "thread_exit")                                \
 	X(AES_ENC, "aes_enc") X(AES_DEC, "aes_dec") X(AES_FEEDBACK, "aes_feedback") \
 	X(CRC32C64, "crc32c64") X(FSQRT, "fsqrt") X(REACHABLE, "is_reachable") \
-	X(TEST_CASE_WIDE, "test_case_wide") X(DS_GROW, "ds_grow")
+	X(TEST_CASE_WIDE, "test_case_wide") X(DS_GROW, "ds_grow")     \
+	X(WASM_SIZE, "memory_size") X(WASM_GROW, "memory_grow")         \
+	X(WASM_HEAP, "heap_base") X(WASM_FILL, "memory_fill")          \
+	X(WASM_COPY, "memory_copy") X(WASM_MOVE, "wasm_move")          \
+	X(POPCNT, "popcnt") X(CLZ, "clz") X(CTZ, "ctz")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,
@@ -189,7 +193,7 @@ struct ir_insn {
 				 * ADDR: 1 = starts a fresh temporary */
 	uint32_t dst;          /* result register, or IR_NONE */
 	struct type *ty;       /* checks: the checked type; MEMCPY, FILL: the
-				* aggregate; others: unused (the dst's type) */
+				* aggregate; bit counts: the operand type */
 	uint32_t n;            /* operands */
 	struct ir_opnd *a;
 	uint32_t k;            /* ADDR: slot; FIELD: field index; PAYLOAD:
@@ -613,6 +617,11 @@ const char *ir_intrinsic_name(int id);
 int64_t ir_unit_scale(const char *name);
 /* Is t a scalar (a register value) in the IR? */
 int ir_is_scalar(const struct type *t);
+/* Layout shared by host instruction selectors. t is the pointee of
+ * the first operand of a field, payload or tag instruction. */
+int ir_is_niche(const struct type *t);
+uint32_t ir_field_offset(struct type *t, const struct ir_insn *in);
+uint32_t ir_tag_size(struct type *t);
 /* Do a and b have the same machine representation (docs/ir.md §6):
  * integers of one width and byte order whatever their sign, references
  * of one space to the same representation, and so on? */

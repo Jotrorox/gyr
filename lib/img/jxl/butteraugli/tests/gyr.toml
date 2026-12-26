@@ -6,3 +6,7 @@ host = "native"
 
 [deps]
 img = { path = "../../.." }
+
+# On WebAssembly the checked data stacks share this linear memory budget.
+[memory]
+data = "32 MB"

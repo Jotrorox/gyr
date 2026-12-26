@@ -1,0 +1,4 @@
+WebAssembly linear stack: 1179648 bytes reserved (checked frames, no static bound)
+  main: no static bound
+  sum: no static bound
+--- exit 0

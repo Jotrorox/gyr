@@ -1,0 +1,6 @@
+--- stderr
+err_native.gyr:6:5: error: hal.wasm.memory_size requires a WebAssembly target (--host wasm32 or wasm32-wasi)
+   6 |     wasm.memory_size()
+     |     ^~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

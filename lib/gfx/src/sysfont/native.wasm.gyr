@@ -1,0 +1,6 @@
+// A runner can preopen a font directory under the guest's data home
+// or at /usr/share/fonts. Without one, the built-in faces still work.
+pub fn discover(request: Request) -> Option<Match> {
+    if let Some(m) = under("XDG_DATA_HOME", "/fonts", request) { return Some(m) }
+    discover_in("/usr/share/fonts", request)
+}

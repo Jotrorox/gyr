@@ -6,6 +6,7 @@
 #include "bindgen.h"
 #include "cparse.h"
 #include "driver.h"
+#include "host.h"
 #include "manifest.h"
 #include "path.h"
 #include "resolve.h"
@@ -67,7 +68,7 @@ static int toml_str(struct toml *t, char *buf, size_t cap)
 
 /* [c] headers = ["dir", ...], [c] defines = ["NAME=V", ...] (docs/
  * bindgen.md §5; into defs when not NULL) and, for the command, [target]
- * device of the gyr.toml at path. The other keys of [c] are other tasks'. */
+ * device or WebAssembly host of the gyr.toml at path. The other keys of [c] are other tasks'. */
 static int toml_read(const char *path, arena *a, const char **dirs, int max, char *device, size_t dcap,
 		     const char **defs, int maxdefs, int *ndefs)
 {
@@ -100,8 +101,9 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 		toml_ws(&t, 0);
 		int is_headers = !strcmp(table, "c") && kb - ka == 7 && !strncmp(t.s + ka, "headers", 7);
 		int is_device = device && !strcmp(table, "target") && kb - ka == 6 && !strncmp(t.s + ka, "device", 6);
+		int is_host = device && !strcmp(table, "target") && kb - ka == 4 && !strncmp(t.s + ka, "host", 4);
 		int is_defines = defs && !strcmp(table, "c") && kb - ka == 7 && !strncmp(t.s + ka, "defines", 7);
-		if (t.i >= t.len || t.s[t.i] != '=' || (!is_headers && !is_device && !is_defines)) {
+		if (t.i >= t.len || t.s[t.i] != '=' || (!is_headers && !is_device && !is_host && !is_defines)) {
 			/* another table's line, which may be an array over several lines */
 			int depth = 0;
 			while (t.i < t.len && (t.s[t.i] != '\n' || depth > 0)) {
@@ -126,8 +128,8 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 		toml_ws(&t, 0);
 		span key = {t.file, ka, kb};
 		char v[1024];
-		if (is_device) {
-			if (toml_str(&t, v, sizeof v) == 0)
+		if (is_device || is_host) {
+			if (toml_str(&t, v, sizeof v) == 0 && (is_device || host_wasm_name(v)))
 				snprintf(device, dcap, "%s", v);
 			toml_line(&t);   /* what is wrong with [target] is gyr check's to say */
 			continue;
@@ -286,14 +288,19 @@ int cparse_setup(const struct opts *o, arena *a, struct cparse_opts *co, char *a
 			ndirs += n;
 	}
 	const struct cabi *abi = cabi_default();
+	const char *wasm = host_wasm_name(o->host ? o->host : o->target ? o->target : device);
 	arch_defines[0] = 0;
 	if (o->abi) {
 		abi = cabi_find(o->abi);
 		if (!abi)
-			error_plain("%s: no C ABI named '%s' (ilp32, avr, arm, rv32)", cmd_name(o->cmd), o->abi);
+			error_plain("%s: no C ABI named '%s' (ilp32, avr, arm, rv32, wasm32, lp64, aarch64, sysv64, win64)", cmd_name(o->cmd), o->abi);
+	} else if (wasm) {
+		abi = cabi_find("wasm32");
 	} else if (o->target || device[0]) {
 		abi = abi_of_target(o, o->target ? o->target : device, arch_defines, cap);
 	}
+	if (wasm && abi == cabi_find("wasm32"))
+		cabi_wasm_defines(wasm, o->wasm_scalar, arch_defines, cap);
 	memset(co, 0, sizeof *co);
 	co->abi = abi;
 	co->dirs = dirs;

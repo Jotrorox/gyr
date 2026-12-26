@@ -515,6 +515,8 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run release sh "$root/test/release/run.sh" "$OUT/gyr" "$root"
 	# Sandboxed WebAssembly execution and validation, with no external engine.
 	run wasm sh "$root/test/wasm/run.sh" "$OUT/gyr" "$root"
+	# Direct Wasm code generation and embedding, including a Gyr VM round trip.
+	run wasm_backend sh "$root/test/wasm_backend/run.sh" "$OUT/gyr" "$root"
 	run gyr_test:wasm "$OUT/gyr" test --locked --until 60s "$root/lib/wasm"
 	# lib/lua, pure Gyr Lua 5.5 interpreter outside std: its #[test]s and
 	# adapted Lua.org scripts run through examples/lua_cli.

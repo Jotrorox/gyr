@@ -176,7 +176,7 @@ static int ra_field0(const struct ir_func *f, const struct ir_insn *in)
 	struct type *t = f->regs[in->a[0].reg].ty;
 	if (!t || (t->kind != TY_REF && t->kind != TY_PTR) || !t->a)
 		return 0;
-	return a64_field_off(t->a, in) == 0;
+	return ir_field_offset(t->a, in) == 0;
 }
 
 static int insn_needs_lr(const struct a64_ctx *C, const struct ir_insn *in)

@@ -151,6 +151,7 @@ static int pure(const struct ir_insn *in)
 		return in->space != IRS_IO;
 	case IR_INTRINSIC:
 		return in->aux == IRI_FITS || in->aux == IRI_UNIT || in->aux == IRI_AS_STR ||
+		       in->aux == IRI_POPCNT || in->aux == IRI_CLZ || in->aux == IRI_CTZ ||
 		       in->aux == IRI_FSQRT || in->aux == IRI_CRC32C64 ||
 		       in->aux == IRI_AES_ENC || in->aux == IRI_AES_DEC || in->aux == IRI_AES_FEEDBACK;
 	default:
@@ -797,18 +798,6 @@ int pass_reach(struct ir_program *ir)
 			add_entry(ir, f, &cap);
 		}
 	}
-	/* gyr build --lib (docs/export.md §2): every exported function, of
-	 * every module, and no fn main */
-	for (uint32_t i = 0; i < p->nmods && !ir->core && p->lib; i++)
-		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
-			struct node *root = p->mods[i]->files[fi].root;
-			for (uint32_t k = 0; root && k < root->n; k++) {
-				struct node *x = root->list[k];
-				struct ir_func *f;
-				if (fn_is_c_export(x) && (f = entry_of(ir, x, &errors)))
-					add_entry(ir, f, &cap);
-			}
-		}
 	/* fn main of the root module, or library mode. */
 	for (uint32_t i = 0; i < p->nmods && !ir->core && !ir->thread && !p->lib; i++) {
 		if (!is_root(p->mods[i]))
@@ -861,6 +850,19 @@ int pass_reach(struct ir_program *ir)
 			}
 		}
 	}
+	/* Libraries and WebAssembly modules keep all public C exports.
+	 * An exported function may also be called after a Wasm main. */
+	int exports = p->lib || (p->host_mf && p->host_mf->arch == HOST_ARCH_WASM32);
+	for (uint32_t i = 0; i < p->nmods && !ir->core && exports; i++)
+		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
+			struct node *root = p->mods[i]->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				struct node *x = root->list[k];
+				struct ir_func *f;
+				if (fn_is_c_export(x) && (f = entry_of(ir, x, &errors)))
+					add_entry(ir, f, &cap);
+			}
+		}
 	ir->library = ir->nentries == 0 || p->lib;
 	for (uint32_t i = 0; i < p->nmods && ir->library && !p->lib; i++) {
 		if (!is_root(p->mods[i]))
@@ -2246,16 +2248,18 @@ static void rewrite(struct mc *m, struct ir_func *f)
 		struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
 			struct ir_insn *in = &bb->ins[i];
-			/* A cast of a constant is the constant, even where its result
-			 * register is written elsewhere too (a counter's start). */
-			if (in->op == IR_CAST && in->a[0].kind == IRO_REG && in->a[0].reg < f->nregs &&
-			    in->dst < f->nregs && F->exec[b] && F->val[in->a[0].reg].k == L_CONST &&
-			    ity_of(reg_ty(f, in->a[0].reg)).ok && ity_of(reg_ty(f, in->dst)).ok &&
-			    F->val[in->dst].k != L_CONST) {
-				struct ity dt = ity_of(reg_ty(f, in->dst));
-				become_copy(m->ir, in, canon(dt, (uint64_t)F->val[in->a[0].reg].c));
-				m->ops++;
-				continue;
+			/* One write can be constant even if another write to the same
+			 * register is not (a counter's start, a short-circuit arm).
+			 * Fold before replacing the last typed operand: two immediates
+			 * alone cannot tell a signed comparison from an unsigned one. */
+			if ((in->op == IR_CAST || (in->op >= IR_LT && in->op <= IR_GE)) &&
+			    in->dst < f->nregs && F->exec[b] && F->val[in->dst].k != L_CONST) {
+				struct lv v = eval(m, f, in);
+				if (v.k == L_CONST) {
+					become_copy(m->ir, in, v.c);
+					m->ops++;
+					continue;
+				}
 			}
 			if (in->dst != IR_NONE && in->dst < f->nregs && F->val[in->dst].k == L_CONST &&
 			    F->exec[b]) {
@@ -2669,7 +2673,7 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 			return iv_full(it);
 		/* a host: at most a length, less at least 1 and not below 0, is
 		 * below it (`while i > 0 { i -= 1; xs[i] }`, round 4) */
-		if (TARGET_USIZE_BITS >= 64 && in->op == IR_SUB && iv_atmost(&x) != IR_NONE && y.ok &&
+		if (target_is_host && in->op == IR_SUB && iv_atmost(&x) != IR_NONE && y.ok &&
 		    y.lo >= 1 && x.ok && x.lo >= y.hi && lo >= ity_min(it) && hi <= ity_max(it)) {
 			struct iv r = iv_range(lo, hi);
 			r.ltlen = iv_atmost(&x);
@@ -2690,12 +2694,12 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 		if (x.ok && y.ok && x.lo >= 0 && y.lo > 0)
 			return iv_range(0, min64(x.hi, y.hi - 1));
 		/* an unsigned dividend unbounded above: below the divisor all the same */
-		if (TARGET_USIZE_BITS >= 64 && !it.sgn && y.ok && y.lo > 0)
+		if (target_is_host && !it.sgn && y.ok && y.lo > 0)
 			return iv_range(0, y.hi - 1);
 		/* a signed dividend not below 0 (unbounded above): the same */
 		{
 			struct iv xr = opiv(R, S, in, 0);
-			if (TARGET_USIZE_BITS >= 64 && it.sgn && xr.ok && xr.lo >= 0 && y.ok && y.lo > 0)
+			if (target_is_host && it.sgn && xr.ok && xr.lo >= 0 && y.ok && y.lo > 0)
 				return iv_range(0, y.hi - 1);
 		}
 		return iv_full(it);
@@ -2722,7 +2726,7 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 			return iv_range(x.lo >> min64(y.hi, 63), x.hi >> y.lo);
 		/* an unsigned 64-bit value unbounded above, shifted by 2 or more:
 		 * below 2^62 */
-		if (TARGET_USIZE_BITS >= 64 && !it.sgn && it.bits >= 64 && y.ok && y.lo >= 2 && y.lo < 64)
+		if (target_is_host && !it.sgn && it.bits >= 64 && y.ok && y.lo >= 2 && y.lo < 64)
 			return iv_range(0, (int64_t)(UINT64_MAX >> y.lo));
 		return iv_full(it);
 	case IR_NEG:
@@ -2738,7 +2742,7 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 			return iv_range(0, 1);
 		if (x.ok && x.lo >= ity_min(it) && x.hi <= ity_max(it)) {
 			struct iv v = iv_range(x.lo, x.hi);
-			if (TARGET_USIZE_BITS >= 64) {   /* the same value: its facts too (a host) */
+			if (target_is_host) {   /* the same value: its facts too (a host) */
 				v.lenof = x.lenof;
 				v.ltlen = x.ltlen;
 				v.lelen = x.lelen;
@@ -2878,7 +2882,7 @@ static void len_kill(const struct rf *R, struct iv *S, const struct ir_insn *in)
 static void narrow_source(const struct rf *R, struct iv *S, const struct ir_block *bb, uint32_t i,
 			  const struct ir_opnd *o)
 {
-	if (TARGET_USIZE_BITS < 64 || o->kind != IRO_REG || o->reg >= R->f->nregs ||
+	if (!target_is_host || o->kind != IRO_REG || o->reg >= R->f->nregs ||
 	    R->idx[o->reg] == IR_NONE)
 		return;
 	uint32_t r = o->reg, j = i;
@@ -2933,7 +2937,7 @@ static int step(const struct rf *R, struct iv *S, const struct ir_block *bb, uin
 		 * register keeps the bound its len gave) */
 		const struct type *pt = reg_ty(R->f, p);
 		pt = pt && pt->kind == TY_REF ? pt->a : NULL;
-		if (TARGET_USIZE_BITS >= 64 && pt && pt->kind == TY_ARRAY && pt->sub == ARR_CAP && pt->len) {
+		if (target_is_host && pt && pt->kind == TY_ARRAY && pt->sub == ARR_CAP && pt->len) {
 			int64_t lo = S[v].ok && S[v].lo > 0 ? S[v].lo : 0;
 			int64_t hi = S[v].ok && S[v].hi < (int64_t)pt->len ? S[v].hi : (int64_t)pt->len;
 			if (lo <= hi) {
@@ -3322,7 +3326,7 @@ static int exact_value(const struct rf *R, const struct iv *S, const struct ir_b
 static int sum_proven(struct rf *R, uint32_t b, const struct ir_block *bb, uint32_t i)
 {
 	const struct ir_insn *in = &bb->ins[i];
-	if (TARGET_USIZE_BITS < 64 || (in->op != IR_CHECK_LE && in->op != IR_CHECK_LT) || in->n != 2 ||
+	if (!target_is_host || (in->op != IR_CHECK_LE && in->op != IR_CHECK_LT) || in->n != 2 ||
 	    in->a[0].kind != IRO_REG || in->a[1].kind != IRO_REG)
 		return 0;
 	uint32_t x = in->a[0].reg, y = in->a[1].reg, j = i;
@@ -3415,7 +3419,7 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 	 * while nothing that may change it runs (§5.1). */
 	R->cap = arena_alloc(a, f->nregs ? f->nregs : 1);
 	R->caps = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *R->caps);
-	if (TARGET_USIZE_BITS >= 64) {
+	if (target_is_host) {
 		opt_roots_build(a, ir, f, &R->roots);
 		for (uint32_t r = 0; r < f->nregs; r++) {
 			const struct type *t = f->regs[r].ty;
@@ -3438,9 +3442,9 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 				R->ty[R->nt] = it;
 				R->idx[r] = R->nt++;
 			}
-			if (TARGET_USIZE_BITS >= 64 && R->slice[r] && local[r] == inner) {
+			if (target_is_host && R->slice[r] && local[r] == inner) {
 				R->ty[R->nt].ok = 1;
-				R->ty[R->nt].bits = 64;
+				R->ty[R->nt].bits = TARGET_USIZE_BITS;
 				R->ty[R->nt].sgn = 0;
 				R->lidx[r] = R->nt++;
 			}

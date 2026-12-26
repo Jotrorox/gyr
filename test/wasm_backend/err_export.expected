@@ -1,0 +1,6 @@
+--- stderr
+err_export.gyr:3:19: error: wasm32: 'memory' is a reserved WebAssembly export
+   3 | pub extern "C" fn memory() -> u32 { 0 }
+     |                   ^~~~~~
+1 error generated.
+--- exit 1

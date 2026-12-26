@@ -1,0 +1,9 @@
+// gyr: ir --host wasm32 --after inline --verify
+// Splitting the record exposes a constant offset. The destination of
+// each comparison is shared with the other arm of a short-circuit test.
+struct Stamp { valid: bool, off: i16 }
+static var ON: bool = true
+
+fn valid(p: Stamp) -> bool { p.valid && p.off >= -1439 && p.off <= 1439 }
+
+fn main() -> u8 { if valid(Stamp { valid: ON, off: 0 }) { 0 } else { 42 } }

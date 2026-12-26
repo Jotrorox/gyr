@@ -12,7 +12,7 @@ tools=${3:-$(dirname "$gyr")}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-host.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# 1. gyr host list shows the four hosts, one line each (std/hal/hosts holds
+# 1. gyr host list shows all hosts, one line each (std/hal/hosts holds
 # host manifests and nothing else: the hosted HAL is hal.linux, docs/host.md §1).
 "$gyr" host list --std "$root/std" > "$tmp/list.out"
 grep -q '^linux-aarch64[[:space:]]*AArch64[[:space:]]*Aapcs64[[:space:]]*Elf64[[:space:]]*tier 3' "$tmp/list.out"
@@ -20,7 +20,9 @@ grep -q '^linux-x86_64[[:space:]]*X86_64[[:space:]]*SysV64[[:space:]]*Elf64[[:sp
 grep -q '^macos-aarch64[[:space:]]*AArch64[[:space:]]*Aapcs64Darwin[[:space:]]*MachO64[[:space:]]*tier 3' "$tmp/list.out"
 grep -q '^windows-x86_64[[:space:]]*X86_64[[:space:]]*Win64[[:space:]]*Pe64[[:space:]]*tier 3' "$tmp/list.out"
 nhosts=$(wc -l < "$tmp/list.out")
-test "$nhosts" -eq 4
+grep -q '^wasm32 .*Wasm32 .*Wasm' "$tmp/list.out"
+grep -q '^wasm32-wasi .*Wasm32 .*Wasm' "$tmp/list.out"
+test "$nhosts" -eq 6
 
 # 2. gyr host list FILE checks a portable program against every host.
 "$gyr" host list --std "$root/std" "$root/test/host/linux_aarch64.gyr" > "$tmp/list_file.out"

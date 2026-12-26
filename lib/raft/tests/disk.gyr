@@ -8,7 +8,16 @@ use std.str
 
 #[test]
 fn disk_lock_publish_recover() {
-    if !disk.SUPPORTED { return }
+    if !disk.SUPPORTED {
+        match disk.open(".", 91, 1, 1) {
+            Ok(store) => {
+                disk.close(store).unwrap()
+                assert(false)
+            }
+            Err(e) => assert(e == disk.Error.Unsupported),
+        }
+        return
+    }
     var root: [u8; >..] = []
     temp.create_dir("raft-disk-", &mut root).unwrap()
     var store = disk.open(&root, 91, 1, 1).unwrap()

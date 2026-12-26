@@ -1,0 +1,10 @@
+// gyr: check --host wasm32-wasi
+use hal.power.{Trap, reason}
+use os.stdio
+#[trap]
+fn report(t: Trap) {
+    stdio.err("before ")
+    if (reason(&t) as u8) == 2 { stdio.out("div_zero\n") }
+}
+static var divisor: u32 = 0
+fn main() -> u32 { 4 / divisor }

@@ -1,0 +1,17 @@
+// gyr: ir --host wasm32 --verify
+// Page counts and linear memory offsets are 32-bit usize values.
+// Slice copies check lengths. An extend has already checked capacity.
+use hal.wasm
+
+pub fn append(dst: &mut [u8; ..64], src: &[u8]) { let _ignored = dst.extend(src) }
+
+pub fn transfer(dst: &mut [u8], src: &[u8]) {
+    wasm.memory_fill(dst, 0)
+    wasm.memory_copy(dst, src)
+}
+
+pub fn pages() -> usize {
+    let n = wasm.memory_size()
+    if wasm.memory_grow(1) != n { return 0 }
+    wasm.heap_base()
+}

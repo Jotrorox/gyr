@@ -1,0 +1,22 @@
+fn main(%0 first: bool) -> u8 main {
+  var %3 p: &ram u8
+  slot $0 a: u8
+  slot $1 b: u8
+bb0:
+  %1: &mut ram u8 = addr $0
+  store.ram %1, 11
+  %2: &mut ram u8 = addr $1
+  store.ram %2, 22
+  cbr %0, bb1, bb2
+bb1:
+  %3: &ram u8 = copy %1
+  br bb3
+bb2:
+  %3: &ram u8 = copy %2
+  br bb3
+bb3:
+  %4: u8 = load.ram %3
+  %5: u8 = add %4, 1
+  ret %5
+}
+--- exit 0

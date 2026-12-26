@@ -1,0 +1,35 @@
+// gyr: size --host wasm32 --release --verify
+// The two words of Option<&[u8]> must survive speed optimization on
+// wasm32. A single address cannot represent a non-empty slice.
+use hal.host
+use hal.wasm
+use std.str
+
+static var NUM: u32 = 3
+static WORDS: [&[u8]; 3] = ["zero", "one", "two"]
+
+#[noinline]
+fn lookup(i: usize) -> Option<&[u8]> {
+    if i < WORDS.len() { return Some(WORDS[i]) }
+    None
+}
+
+pub extern "C" fn pages() -> usize { wasm.memory_size() }
+pub extern "C" fn grow(n: usize) -> usize { wasm.memory_grow(n) }
+pub extern "C" fn base() -> usize { wasm.heap_base() }
+
+fn main() -> u8 {
+    assert(host.size_of<usize>() == 4)
+    assert(host.size_of<f64>() == 8)
+    assert(host.size_of<&[u8]>() == 8)
+    let i = NUM as usize
+    assert(lookup(i).is_none())
+    assert(str.eq(lookup(i - 1).unwrap(), "two"))
+    let n = wasm.memory_size()
+    assert(n >= 1)
+    assert(wasm.heap_base() <= n * wasm.PAGE_SIZE)
+    assert(wasm.memory_grow(1) == n)
+    assert(wasm.memory_size() == n + 1)
+    assert(wasm.memory_grow(0xFFFF_FFFF) == wasm.GROW_FAILED)
+    0
+}

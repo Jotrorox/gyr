@@ -1,0 +1,8 @@
+// gyr: check --host wasm32-wasi
+// Keep a full exit byte even when the runner limits proc_exit to 0..125.
+// The program's own stderr has no trailing newline.
+use os.stdio
+fn main() -> u8 {
+    stdio.err("message")
+    247
+}

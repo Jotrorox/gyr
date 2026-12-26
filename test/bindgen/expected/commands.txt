@@ -44,7 +44,7 @@ gyr: error: bindgen: no header (gyr bindgen FILE.h... [-o OUT.gyr] [--report] [-
 1 error generated.
 --- exit 2
 $ gyr bindgen include/fixture.h --abi bogus
-gyr: error: bindgen: no C ABI named 'bogus' (ilp32, avr, arm, rv32)
+gyr: error: bindgen: no C ABI named 'bogus' (ilp32, avr, arm, rv32, wasm32, lp64, aarch64, sysv64, win64)
 1 error generated.
 --- exit 2
 $ gyr bindgen include/nosuch.h

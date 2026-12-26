@@ -210,8 +210,11 @@ static intern_table *names;  /* the program's, for interning type names */
 
 unsigned target_ptr_size = 2;
 
-void types_set_ptr_size(unsigned bytes)
+int target_is_host;
+
+void types_set_layout(unsigned bytes, int host)
 {
+	target_is_host = host;
 	target_ptr_size = bytes == 8 ? 8 : bytes == 4 ? 4 : 2;
 }
 
@@ -1984,7 +1987,7 @@ static int is_varint(const struct type *t)
 static uint32_t c_align(const struct type *t)
 {
 	const struct cabi *abi = cabi_find(TARGET_PTR_SIZE == 2 ? "avr"
-					   : TARGET_PTR_SIZE == 8 ? "lp64" : "arm");
+					   : TARGET_PTR_SIZE == 8 ? "lp64" : target_is_host ? "wasm32" : "arm");
 	switch (t->kind) {
 	case TY_BOOL:
 		return abi->align[CT_BOOL];
@@ -2140,7 +2143,7 @@ int type_layout(struct type *t)
 			break;
 		}
 		size = t->len * t->a->size;
-		align = TARGET_PTR_SIZE == 8 ? (size < 16 ? size : 16) : t->a->align;
+		align = target_is_host ? (size < 16 ? size : 16) : t->a->align;
 		break;
 	case TY_UNITQ:
 		/* Duration: u64 ns (292 years, the comptime unit, so nothing
@@ -2294,7 +2297,7 @@ int type_layout(struct type *t)
 		}
 		break;
 	case TY_HANDLE:  /* the index of a task slot or instance (docs/async.md §6): */
-		size = align = TARGET_USIZE_BITS == 64 ? 2 : 1;   /* a u16 on a host */
+		size = align = target_is_host ? 2 : 1;   /* a u16 on a host */
 		break;
 	case TY_PTR:     /* an address (docs/cabi.md §2) */
 		size = align = TARGET_PTR_SIZE;
@@ -2875,7 +2878,7 @@ const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n)
 			return "C has no fixed-point type; pass its integer";
 		return NULL;
 	case TY_FLOAT:
-		return t->bits == 32 || (t->bits == 64 && TARGET_PTR_SIZE == 8)
+		return t->bits == 32 || (t->bits == 64 && target_is_host)
 			? NULL : "only f32 crosses; Gyr has no f64 on a part";
 	case TY_PTR:
 		return c_repr_why(t->a, 0, 1, buf, n);

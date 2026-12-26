@@ -1,0 +1,18 @@
+// gyr: stack --host wasm32 --release --verify
+// The recursive edges need a checked stack. The engine's own call stack
+// can be much deeper than the available linear memory.
+#[recursive(max_depth = 1000)]
+fn down(n: usize) -> usize {
+    var frame: [u8; 65536] = [0; 65536]
+    frame[n] = n as u8
+    if n == 0 { return 0 }
+    let rest = down(n - 1)
+    rest + (frame[n] as usize)
+}
+
+pub extern "C" fn sum(n: usize) -> usize { down(n) }
+
+fn main() -> u8 {
+    assert(sum(10) == 55)
+    0
+}

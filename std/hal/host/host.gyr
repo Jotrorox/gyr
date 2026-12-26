@@ -5,17 +5,17 @@
 // comptime has evaluated them, so a new host OS or architecture is a new
 // manifest. The rules are in docs/host.md.
 
-// The host CPU instruction set architecture (64-bit).
-pub enum HostArch { AArch64, X86_64 }
+// The host CPU instruction set architecture.
+pub enum HostArch { AArch64, X86_64, Wasm32 }
 
 // The host operating system family.
-pub enum HostOs { Linux, MacOS, Windows }
+pub enum HostOs { Linux, MacOS, Windows, Wasm, Wasi }
 
 // The C and platform calling convention ABI.
-pub enum AbiKind { Aapcs64, Aapcs64Darwin, SysV64, Win64 }
+pub enum AbiKind { Aapcs64, Aapcs64Darwin, SysV64, Win64, Wasm32 }
 
 // The native executable / image container format.
-pub enum ImageKind { Elf64, MachO64, Pe64 }
+pub enum ImageKind { Elf64, MachO64, Pe64, Wasm }
 
 // Supported binary linking modes.
 pub enum LinkMode { Static, Dynamic }
@@ -26,10 +26,10 @@ pub enum LinkMode { Static, Dynamic }
 pub enum BoundaryKind { Syscall, Import }
 
 // Native asynchronous I/O and readiness wakeup mechanisms.
-pub enum WakeKind { IoUring, Epoll, Kqueue, Iocp }
+pub enum WakeKind { IoUring, Epoll, Kqueue, Iocp, PollOneoff }
 
 // Native OS thread creation and TLS model.
-pub enum ThreadModel { Clone3, Pthread, CreateThread }
+pub enum ThreadModel { Clone3, Pthread, CreateThread, Single }
 
 // Baseline CPU ISA features guaranteed by the host target.
 pub struct CpuFeatures {
@@ -196,6 +196,7 @@ pub struct Timespec c {
 // §3.4, at a multiple of 4; std.str's eq, at any alignment).
 #[intrinsic] pub fn mem_u8(addr: usize) -> u8
 #[intrinsic] pub fn mem_u32(addr: usize) -> u32
+#[intrinsic] pub fn mem_u64(addr: usize) -> u64
 #[intrinsic] pub fn mem_word(addr: usize) -> usize
 
 // Whether the program's wake source is io_uring (docs/os.md §3.4): the

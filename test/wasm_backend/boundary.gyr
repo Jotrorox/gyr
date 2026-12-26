@@ -1,0 +1,31 @@
+// gyr: check --host wasm32
+// Imported narrow results arrive as full i32s. Two foreign calls also
+// exercise dropping the unused result of a call with side effects.
+extern "C" {
+    fn read_tag() -> i8
+}
+
+struct Pair c {
+    a: u32,
+    b: u32,
+}
+
+pub extern "C" fn next_tag() -> i32 {
+    _ = read_tag()
+    read_tag() as i32
+}
+
+// The host can call another export before this call returns. Both
+// copies must survive even if the host also changes the original.
+pub extern "C" fn keep(p: Pair) -> u32 {
+    _ = read_tag()
+    p.a + p.b
+}
+
+// A caller may use the same address for the value and the destination.
+pub extern "C" fn reverse(p: Pair, output: &mut Pair) {
+    output.a = p.b
+    output.b = p.a
+}
+
+fn main(bytes: &[u8]) -> Str { bytes.as_str() }

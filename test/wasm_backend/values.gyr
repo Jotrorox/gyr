@@ -1,0 +1,42 @@
+// gyr: check --host wasm32
+// Also called from JS with boundary values, NaNs, and overflows.
+pub extern "C" fn i8_add(a: i8, b: i8) -> i8 { a + b }
+pub extern "C" fn u16_mul(a: u16, b: u16) -> u16 { a * b }
+pub extern "C" fn i32_sub(a: i32, b: i32) -> i32 { a - b }
+pub extern "C" fn u32_add(a: u32, b: u32) -> u32 { a + b }
+pub extern "C" fn i64_add(a: i64, b: i64) -> i64 { a + b }
+pub extern "C" fn i64_sub(a: i64, b: i64) -> i64 { a - b }
+pub extern "C" fn i64_mul(a: i64, b: i64) -> i64 { a * b }
+pub extern "C" fn u64_mul(a: u64, b: u64) -> u64 { a * b }
+pub extern "C" fn i64_div(a: i64, b: i64) -> i64 { a / b }
+pub extern "C" fn i8_div(a: i8, b: i8) -> i8 { a / b }
+pub extern "C" fn i32_div(a: i32, b: i32) -> i32 { a / b }
+pub extern "C" fn i32_rem(a: i32, b: i32) -> i32 { a % b }
+pub extern "C" fn u32_rem(a: u32, b: u32) -> u32 { a % b }
+pub extern "C" fn i64_shr(a: i64, b: u8) -> i64 { a >> b }
+pub extern "C" fn u64_add(a: u64, b: u64) -> u64 { a + b }
+pub extern "C" fn u64_sub(a: u64, b: u64) -> u64 { a - b }
+pub extern "C" fn u64_wrap(a: u64, b: u64) -> u64 { a *% b +% 1 }
+pub extern "C" fn to_i8(a: f32) -> i8 { a as i8 }
+pub extern "C" fn to_u32(a: f64) -> u32 { a as u32 }
+pub extern "C" fn to_i64(a: f64) -> i64 { a as i64 }
+pub extern "C" fn scale(a: f64, b: f32) -> f64 { (a + 0.25) * (b as f64) }
+struct Word wire { bits: u32be }
+
+pub extern "C" fn high_byte(a: u32) -> u8 {
+    let v = Word { bits: a as u32be }
+    v.to_bytes()[0]
+}
+
+// These can combine the integer extension or wrap with the memory op.
+// The signed load followed by a cast to u32 first must keep both casts.
+pub extern "C" fn widen_u8(x: &[u8; 1]) -> u64 { x[0] as u64 }
+pub extern "C" fn widen_i8(x: &[i8; 1]) -> i64 { x[0] as i64 }
+pub extern "C" fn widen_u16(x: &[u16; 1]) -> u64 { x[0] as u64 }
+pub extern "C" fn widen_i16(x: &[i16; 1]) -> i64 { x[0] as i64 }
+pub extern "C" fn widen_u32(x: &[u32; 1]) -> u64 { x[0] as u64 }
+pub extern "C" fn widen_i32(x: &[i32; 1]) -> i64 { x[0] as i64 }
+pub extern "C" fn sign_first(x: &[i8; 1]) -> u64 { x[0] as u32 as u64 }
+pub extern "C" fn put32(x: &mut [u32; 1], n: u64) { x[0] = n as u32 }
+pub extern "C" fn put8(x: &mut [u8; 1], n: u64) { x[0] = n as u8 }
+pub extern "C" fn put16(x: &mut [u16; 1], n: u64) { x[0] = n as u16 }

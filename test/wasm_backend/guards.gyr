@@ -1,0 +1,62 @@
+// gyr: check --host wasm32
+// A vector access needs the same slice and index as the checked guard.
+// None of these near misses can discard the last relevant check.
+use std.simd
+
+type Bytes = simd.Simd(u8, 16)
+
+pub extern "C" fn changed_index(data: &[u8], start: usize) -> u8 {
+    var i = start
+    if data.len() - i >= 16 {
+        i += 1
+        return Bytes.load(data, i).lane(0)
+    }
+    0
+}
+
+pub extern "C" fn changed_slice(data: &[u8], i: usize) -> u8 {
+    var s = data
+    if s.len() - i >= 16 {
+        s = &data[1..]
+        return Bytes.load(s, i).lane(0)
+    }
+    0
+}
+
+pub extern "C" fn short_guard(data: &[u8], i: usize) -> u8 {
+    if data.len() - i >= 15 { return Bytes.load(data, i).lane(0) }
+    0
+}
+
+pub extern "C" fn wrapped(data: &[u8], i: usize) -> u8 {
+    if data.len() -% i >= 16 { return Bytes.load(data, i).lane(0) }
+    0
+}
+
+pub extern "C" fn overshoot(data: &[u8]) -> u8 {
+    var i: usize = 0
+    var acc: u8 = 0
+    while data.len() - i >= 16 {
+        acc ^= Bytes.load(data, i).lane(0)
+        i += 17
+    }
+    acc
+}
+
+// The guard covers an increment by at most 16. A larger one can wrap.
+// The exit only proves i <= len, and the proof ends if i is reassigned.
+pub extern "C" fn wide_step(data: &[u8], i: usize) -> usize {
+    if data.len() - i >= 16 { return i + 0xFFFF_FFFF }
+    i
+}
+
+pub extern "C" fn exit_index(data: &[u8], i: usize) -> usize {
+    if data.len() - i >= 16 { return i + 16 }
+    let j = i + 1
+    data.len() - j
+}
+
+pub extern "C" fn exit_width(data: &[u8], i: usize) -> usize {
+    if data.len() - i >= 16 { return data.len() - 16 }
+    data.len() - 1
+}

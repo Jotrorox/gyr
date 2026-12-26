@@ -1167,7 +1167,8 @@ static void reach(struct sctx *S)
 		 * preempts it, so it is main's context for the assignment */
 		int main = (F->mod == S->p->mods[0] && F->fn->name && !strcmp(F->fn->name, "main")) ||
 			   threads_index(S->p, F->fn) ||
-			   (S->p->lib && fn_is_c_export(F->fn));   /* a host library's (docs/export.md §11.3) */
+			   ((S->p->lib || (S->p->host_mf && S->p->host_mf->arch == HOST_ARCH_WASM32)) &&
+			    fn_is_c_export(F->fn));
 		int other = attr(F->fn, ATTR_ISR) || attr(F->fn, ATTR_TRAP) || attr(F->fn, ATTR_THREAD) ||
 			F->fn->op == TOK_KW_CORE;   /* a core block's program (docs/cores.md §2) */;
 		if (!main && !other)
@@ -2385,7 +2386,7 @@ static uint32_t value_bytes(struct sctx *S, uint32_t g, uint32_t bound)
 	if (e->varsize)
 		return DS_INF;
 	uint32_t stride = align_up(e->size, e->align);
-	uint32_t hdr = align_up(TARGET_PTR_SIZE == 8 ? 4 : 2, e->align);   /* the length (§4.3) */
+	uint32_t hdr = align_up(target_is_host ? 4 : 2, e->align);   /* the length (§4.3) */
 	uint64_t b = (uint64_t)(S->ds->align - 1) + hdr + (uint64_t)bound * stride;
 	return b >= DS_INF ? DS_INF : (uint32_t)b;
 }
@@ -2662,7 +2663,7 @@ static void split(struct sctx *S, uint32_t ns, const uint32_t *need, span at)
 	 * granule above each stack, the stack's end on the granule, so that the
 	 * first byte past it is the guard's */
 	ds->guard = guard_granule(S->p);
-	if (!S->p->manifest && S->p->host_mf)   /* a host's pages (docs/host.md §13.1) */
+	if (!S->p->manifest && S->p->host_mf && S->p->host_mf->caps.mmu)   /* a host's pages (docs/host.md §13.1) */
 		ds->guard = (uint32_t)S->p->host_mf->page_size;
 	for (uint32_t k = 0; k < ns; k++) {
 		struct ds_stack *s = &ds->s[k];
@@ -3071,7 +3072,7 @@ int stacks_check(struct program *p)
 				S->errors++;
 				mx = 0;
 			}
-			int64_t lmax = TARGET_PTR_SIZE == 8 ? 0xFFFFFFFFll : 65535;   /* the length's */
+			int64_t lmax = target_is_host ? 0xFFFFFFFFll : 65535;   /* the length's */
 			S->max[g] = mx > lmax ? (uint32_t)lmax : (uint32_t)mx;
 			if (S->max[g] && (S->f[S->gfn[g]].queried_locals >> S->gloc[g] & 1))
 				S->mcheck[g] = 1;
@@ -3132,10 +3133,18 @@ int stacks_check(struct program *p)
 			 * the page, with a guard above each stack, all of it mapped
 			 * at the start (both backends, AArch64 and x86-64) */
 			ds->has_region = 1;
-			ds->reserved = 1;
+			/* Linear memory has no guard pages. Split one bounded region
+			 * and use the explicit limit checks in the IR. */
+			ds->reserved = hm->caps.mmu;
 			ds->declared = p->cfg.data;
 			ds->from_toml = p->cfg.data != 0;
 			uint64_t most = ds->reserved ? DS_HOST_RESERVE_MAX : DS_HOST_REGION_MAX;
+			if (ds->declared > most && !ds->reserved) {
+				error_at(p->cfg.data_sp, "[memory] data exceeds DS_HOST_REGION_MAX = %u on %s",
+					 DS_HOST_REGION_MAX, hm->name);
+				S->errors++;
+				ds->declared = most;
+			}
 			if (!ds->declared)
 				ds->declared = hm->data_stack > most ? most : hm->data_stack;
 			if (ds->reserved) {

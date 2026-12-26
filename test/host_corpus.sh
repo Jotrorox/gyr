@@ -57,6 +57,7 @@
 # that half alone.
 #
 # usage: test/host_corpus.sh GYR ROOT [HOST]
+# Pass wasm32 or wasm32-wasi explicitly to use a WASI runner (docs/wasm.md).
 
 set -u
 gyr=$1
@@ -81,7 +82,7 @@ total_fail=0
 # The reason a program is not built for the host, from its first error:
 # the patterns are tried in order (grep -E), the first that matches names it.
 classify() {
-	first=$(printf '%s\n' "$1" | grep -m 1 ': error: ' | sed 's/^.*: error: //')
+	first=$(printf '%s\n' "$1" | awk '/: error: / && !seen { sub(/^.*: error: /, ""); print; seen = 1 }')
 	while IFS= read -r rule; do
 		why=${rule%%:::*}
 		pat=${rule#*:::}
@@ -113,9 +114,16 @@ EOF
 # extern "C" functions (C objects linked for a part; a host image links
 # none yet). Nothing when it is neither.
 ir_reason() {
-	if printf '%s\n' "$1" | grep -q '\.io '; then
+	if printf '%s\n' "$1" | grep '\.io ' >/dev/null; then
 		echo "a part's I/O registers (a device module named by the program)"
-	elif printf '%s\n' "$1" | grep -q ') extern {$\|) -> .* extern {$'; then
+	elif [ "$bk" = WebAssembly ]; then
+		# The runner supplies the standard library's Preview 1 imports.
+		# A program importing its own functions needs a custom embedder.
+		if printf '%s\n' "$1" | awk '/ extern \{$/ && $2 !~ /^(hal\.wasm|os\.sys|os\.wake\.poll)\./ { other = 1 }
+		    END { exit !other }'; then
+			echo "external functions that need a custom Wasm embedder"
+		fi
+	elif printf '%s\n' "$1" | grep ') extern {$\|) -> .* extern {$' >/dev/null; then
 		echo "extern \"C\" functions: C objects linked for a part, which a host image does not link yet"
 	fi
 }
@@ -123,7 +131,10 @@ ir_reason() {
 # A host program of the suite (--host on its first line, or [target] host
 # in its project's gyr.toml): its host, else nothing.
 host_of() {
-	h=$(printf '%s\n' "$1" | awk '{ for (i = 3; i < NF; i++) if ($i == "--host") print $(i + 1) }')
+	h=$(printf '%s\n' "$1" | awk '{
+		for (i = 3; i < NF; i++)
+			if ($i == "--host" || ($i == "--target" && $(i + 1) ~ /^wasm32(-wasi)?$/)) print $(i + 1)
+	}')
 	if [ -z "$h" ]; then
 		t=$2/gyr.toml
 		[ -f "$t" ] || t=${2%/src}/gyr.toml
@@ -148,7 +159,10 @@ want() {
 corpus() {   # corpus HOST
 	host=$1
 	bk=AArch64
-	case $host in linux-x86_64 | windows-x86_64) bk=x86-64 ;; esac
+	case $host in
+	linux-x86_64 | windows-x86_64) bk=x86-64 ;;
+	wasm32 | wasm32-wasi) bk=WebAssembly ;;
+	esac
 	# QEMU user mode (GYR_CONTAINER_AMD64 on an arm64 machine) has no
 	# io_uring: the executor's programs wait in epoll there (docs/os.md §3.4)
 	wake=
@@ -221,6 +235,18 @@ corpus() {   # corpus HOST
 			echo "$why" >>"$reasons"
 			continue
 		fi
+		# A main with parameters is an embeddable Wasm export. WASI's
+		# command entry takes no arguments. Check the export still builds.
+		if [ "$bk" = WebAssembly ] && printf '%s\n' "$ir" | grep '^fn main(%' >/dev/null; then
+			# shellcheck disable=SC2086
+			if (cd "$dir" && "$gyr" build $args --host wasm32 --verify -o "$tmp/export.wasm" "$base") >/dev/null; then
+				echo "main takes parameters: built as a Wasm export" >>"$reasons"
+			else
+				echo "FAIL build $f as a Wasm export"
+				fail=$((fail + 1))
+			fi
+			continue
+		fi
 		# main's own status may be 128 or more: only a signal gyr run names is a fault
 		for cr in "" ${CHECK_ROOTS:+--check-roots}; do
 			# shellcheck disable=SC2086
@@ -285,7 +311,7 @@ corpus() {   # corpus HOST
 	for f in $(want sim && find . -name '*.sim' | sort); do
 		first=$(head -n 1 "$f")
 		case $first in '# gyr: sim '*) ;; *) continue ;; esac
-		prog=$(printf '%s\n' "$first" | awk '{ for (i = 4; i <= NF; i++) if ($i ~ /\.(mt|hex|bin|uf2)$/) { print $i; exit } }')
+		prog=$(printf '%s\n' "$first" | awk '{ for (i = 4; i <= NF; i++) if ($i ~ /\.(gyr|hex|bin|uf2)$/) { print $i; exit } }')
 		dir=${f%/*}
 		case $prog in
 		*.gyr) ;;
@@ -294,8 +320,7 @@ corpus() {   # corpus HOST
 		esac
 		std=$(printf '%s\n' "$first" | awk '{ for (i = 3; i < NF; i++) if ($i == "--std") printf "--std %s", $(i + 1) }')
 		# shellcheck disable=SC2086
-		ir=$(cd "$dir" && "$gyr" ir $std --host "$host" "$prog" 2>&1)
-		if [ $? -ne 0 ]; then
+		if ! ir=$(cd "$dir" && "$gyr" ir $std --host "$host" "$prog" 2>&1); then
 			echo "the program: $(classify "$ir")" >>"$simreasons"
 			continue
 		fi
@@ -373,7 +398,11 @@ EOF
 				skip="main never returns and no trap ends it: the host shows its statics at an end"
 			fi
 			while [ -z "$why" ] && [ -z "$skip" ] && IFS= read -r line; do
+				# Split the simulator's fields without expanding filenames.
+				set -f
+				# shellcheck disable=SC2086
 				set -- $line
+				set +f
 				[ "${1-}" = expect ] || continue
 				case $2 in
 				stop)
@@ -447,12 +476,15 @@ EOF
 	# ---- 3. gyr test on std's test directories
 	tpass=0
 	tdirs=0
+	# The optional "--wake epoll" consists of two arguments.
+	# shellcheck disable=SC2086
+	set -- $wake
 	for d in $(want test && cd "$root" && find std -type d -name tests | sort); do
 		ls "$root/$d"/*.gyr >/dev/null 2>&1 || continue
-		out=$(cd "$root" && "$gyr" test "$d" $wake --host "$host" 2>&1)
+		out=$(cd "$root" && "$gyr" test "$d" "$@" --host "$host" 2>&1)
 		rc=$?
 		if ! printf '%s\n' "$out" | grep -q '^test  '; then
-			echo "$(classify "$out")" >>"$testreasons"
+			classify "$out" >>"$testreasons"
 			continue
 		fi
 		if printf '%s\n' "$out" | grep -q 'no #\[test\] functions'; then
@@ -468,7 +500,7 @@ EOF
 		fi
 		if [ -n "${CHECK_ROOTS:-}" ]; then
 			# the same tests under the root checks and guard pages (task 72)
-			out=$(cd "$root" && "$gyr" test "$d" $wake --host "$host" --check-roots 2>&1)
+			out=$(cd "$root" && "$gyr" test "$d" "$@" --host "$host" --check-roots 2>&1)
 			rc=$?
 			if [ "$rc" -ne 0 ]; then
 				echo "FAIL gyr test $d --host $host --check-roots (exit $rc)"
@@ -518,7 +550,8 @@ for h in $hosts; do
 			echo "host_corpus: windows-x86_64 skipped: GYR_WINDOWS names no Windows machine (docs/windows.md §6)"
 			continue
 		fi ;;
-	*) echo "usage: test/host_corpus.sh GYR ROOT [macos-aarch64|linux-aarch64|linux-x86_64|windows-x86_64]" >&2; exit 2 ;;
+	wasm32 | wasm32-wasi) ;;
+	*) echo "usage: test/host_corpus.sh GYR ROOT [macos-aarch64|linux-aarch64|linux-x86_64|windows-x86_64|wasm32|wasm32-wasi]" >&2; exit 2 ;;
 	esac
 	corpus "$h"
 done

@@ -1,11 +1,11 @@
 usage: gyr build [options] [args...]
 
   build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),
-           or a host's executable (Mach-O, ELF or PE; --lib: a library) (docs/targets.md)
+           or a host image (Mach-O, ELF, PE or WebAssembly, --lib for a library) (docs/targets.md)
 
 options:
-  --target NAME   target device (e.g. attiny85)
-  --host NAME     target host (e.g. linux-aarch64; native: this machine)
+  --target NAME   target device (e.g. attiny85) or wasm32, wasm32-wasi
+  --host NAME     target host (linux-aarch64, wasm32, wasm32-wasi, native, ...)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
   --prof          build: a profiling image (host), its samples on stderr
@@ -23,14 +23,19 @@ options:
   --locked        refuse a dependency that gyr.lock does not record
   --cache         print what the cache under .gyr/cache gave each module
   --no-cache      neither read nor write the cache (docs/toolchain.md)
-  --release       build: select the desktop speed optimizations
+  --release       optimize host code for speed (-O2 or -O3)
+  -O0, -O1, -Os   host debug, default or size profile (-O is -O1, -Oz is -Os)
+  --no-simd       wasm32, wasm32-wasi: scalar code for engines without simd128
+  --import-memory build, size: import env.memory from a Wasm embedder
+  --initial-pages N  build, size, run, test, bench: initial Wasm memory (64 KiB pages)
+  --max-pages N   build, size, run, test, bench: limit Wasm memory growth to N pages
   --bundle        build: package a desktop app or game and its assets (-o DIR)
   --gpu-debug     run, build: diagnose invalid GPU operations
   --strict-timing an ISR over its cycle budget is an error, not a warning
   --strict-events a wait the two-waiters check cannot follow is an error
-  --debug         build: also write the write hook's side table (.regions)
-  --asm           build: print the listing instead of writing the image
-  --strip         build, flash: write no PROG.elf beside the image
+  --debug         build: include Wasm names or the write hook table (.regions)
+  --asm           build: print the listing (WAT on WebAssembly)
+  --strip         build, flash: omit Wasm names or the sidecar PROG.elf
   --map           build, link: print the link map of the C objects
   --sim           build, size, stack, timing: an image for the simulator,
                   whose fn main may return (it stops at a break)

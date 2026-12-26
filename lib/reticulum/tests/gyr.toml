@@ -9,3 +9,6 @@ reticulum = { path = ".." }
 
 [std]
 features = { net = ["tls"] }
+
+[memory]
+data = "16 MB"

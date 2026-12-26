@@ -1,0 +1,26 @@
+// gyr: check --host wasm32
+// The result of swap may occupy the same local as its input.
+static hits: Atomic<u32> = Atomic.new(7)
+static level: Atomic<u16> = Atomic.new(1)
+static flag: Atomic<u8> = Atomic.new(255)
+static wide: Critical<u64> = Critical.new(0)
+
+fn swap(x: u8) -> u8 { flag.swap(x) }
+
+fn main() -> u8 {
+    hits.add(6)
+    assert(hits.load() == 13)
+    hits.or(16)
+    hits.and(24)
+    assert(hits.load() == 24)
+    level.sub(2)
+    assert(level.load() == 65535)
+    let v = swap(23)
+    assert(v == 255 && flag.load() == 23)
+    var w = v
+    w = flag.swap(w)
+    assert(w == 23 && flag.load() == 255)
+    wide.set(0x8123456789ABCDEF)
+    assert(wide.get() == 0x8123456789ABCDEF)
+    0
+}

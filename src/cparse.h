@@ -80,6 +80,8 @@ const struct cabi *cabi_of_arch(const char *arch);
  * #define lines into buf ("ArmV6m": __ARM_ARCH 6 and __ARM_ARCH_6M__;
  * "Rv32imac": __riscv_mul, __riscv_atomic, __riscv_compressed). */
 void cabi_arch_defines(const char *arch, char *buf, size_t cap);
+/* Additional macros for a canonical WebAssembly host and its feature set. */
+void cabi_wasm_defines(const char *host, int scalar, char *buf, size_t cap);
 /* The model used when no target is named: "ilp32". */
 const struct cabi *cabi_default(void);
 

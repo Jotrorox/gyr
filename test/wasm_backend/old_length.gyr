@@ -1,0 +1,26 @@
+// gyr: check --host wasm32 --release
+// A stream writer subtracts its saved start from the length after a
+// call. Caching the length through the join must preserve both values.
+#[noinline]
+fn append(out: &mut [u8; >..]) { out.extend("1234") }
+
+#[noinline]
+fn measure(out: &mut [u8; >..], tag: bool) -> usize {
+    out.extend("prefix")
+    let before = out.len()
+    append(out)
+    let added = out.len() - before
+    if tag { out.push(32) }
+    out.extend("suffix")
+    added
+}
+
+pub extern "C" fn count(tag: bool) -> usize {
+    var out: [u8; >..] = []
+    measure(&mut out, tag)
+}
+
+fn main() -> u8 {
+    assert(count(true) == 4 && count(false) == 4)
+    0
+}

@@ -54,6 +54,7 @@ enum cmd {
 };
 
 #define OPTS_MAX_INPUTS 64
+#define OPTS_MAX_WASI 32     /* --wasi-dir and --wasi-env together */
 #define OPTS_MAX_C 128       /* -I and -D of gyr cparse, each */
 #define OPTS_MAX_LINK 160    /* gyr link's options that take a value (docs/link.md §8) */
 
@@ -191,6 +192,13 @@ struct opts {
 	int check_roots;     /* --check-roots: enforce root proofs on host targets */
 	int statics;         /* --statics: gyr run prints the statics' final bytes (docs/host.md §10) */
 	int release, bundle; /* host build: speed profile and asset directory */
+	int opt, wasm_scalar; /* optimization profile override, WebAssembly without SIMD */
+	struct {
+		const char *value;
+		int env;
+	} wasi[OPTS_MAX_WASI]; /* runtime grants, never part of the compiled image */
+	int nwasi;
+	int wasm_import_memory, wasm_initial_pages, wasm_max_pages;
 	int game_template;   /* new --template game2d */
 	int desktop_template; /* new --template desktop */
 	int watch;           /* --watch: re-run on file changes */

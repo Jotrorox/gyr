@@ -1,0 +1,7 @@
+// gyr: build --host wasm32 --asm
+use hal.cpu
+
+fn main() {
+    // error@+1: restart is not supported by the WebAssembly backend (docs/wasm.md)
+    cpu.restart()
+}

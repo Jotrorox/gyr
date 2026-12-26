@@ -2,4 +2,5 @@
 description = "In-memory full-text search with Unicode case folding and fuzzy matching"
 name = "search"
 version = "0.1.0"
-tier = 3
+tier = 2
+requires = ["ram >= 1 MB", "os", "fpu32", "fpu64"]

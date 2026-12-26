@@ -41,45 +41,10 @@ static int int_plain(const struct type *t)
 	       (t->bits == 8 || t->bits == 16 || t->bits == 32 || t->bits == 64);
 }
 
-static int is_niche(const struct type *t)
-{
-	return t && t->kind == TY_OPTION && t->a && t->a->kind == TY_REF;
-}
-
 static uint32_t cap_prefix(const struct type *arr, uint32_t *pre)
 {
 	*pre = cap_len_size(arr->len);
 	return a64_align_up(*pre, arr->a->align ? arr->a->align : 1u);
-}
-
-uint32_t a64_field_off(struct type *t, const struct ir_insn *in)
-{
-	struct type *ft[256];
-	uint32_t offs[256];
-	type_layout(t);
-	if (in->op == IR_FIELD) {
-		uint32_t n = type_fields(t, ft, offs, 256);
-		return (in->k < n && offs[in->k] != UINT32_MAX) ? offs[in->k] : 0;
-	}
-	if (t->kind == TY_OPTION || t->kind == TY_RESULT)
-		return is_niche(t) ? 0 : a64_align_up(1u, t->align ? t->align : 1u);
-	int64_t tag;
-	uint32_t ts, po;
-	uint32_t n = type_variant(t, in->k, &tag, &ts, &po, ft, offs, 256);
-	return po + (in->j < n ? offs[in->j] : 0);
-}
-
-static uint32_t tag_size(struct type *t)
-{
-	if (t->kind == TY_ENUM) {
-		int64_t tag;
-		uint32_t ts, po;
-		struct type *ft[256];
-		uint32_t offs[256];
-		type_variant(t, 0, &tag, &ts, &po, ft, offs, 256);
-		return ts;
-	}
-	return 1;
 }
 
 static void unsupported(struct a64_cg *g, const char *what)
@@ -2018,7 +1983,7 @@ static int achain_step(const struct a64_cg *g, const struct ir_insn *ad, struct 
 		struct type *pt = pointee(g, &ad->a[0]);
 		if (!pt)
 			return 0;
-		ch->k += (int64_t)a64_field_off(pt, ad);
+		ch->k += (int64_t)ir_field_offset(pt, ad);
 	} else if (ad->op == IR_ELEM && ad->n == 2 && ad->a[1].kind == IRO_IMM) {
 		uint32_t pre = 0, es = elem_layout(g, &ad->a[0], &pre);
 		ch->k += (int64_t)pre + ad->a[1].imm * (int64_t)es;
@@ -4255,7 +4220,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		if (d.kind == V_NONE)
 			break;
 		struct type *pt = pointee(g, &in->a[0]);
-		uint32_t off = pt ? a64_field_off(pt, in) : 0;
+		uint32_t off = pt ? ir_field_offset(pt, in) : 0;
 		struct val p = val_of(g, &in->a[0], t_uint_bits(64));
 		int rp = load_gpr(g, &p, 0, A64_SCR0);
 		const struct ir_insn *acc = fold_access_of(g, bl, i, in);
@@ -4658,7 +4623,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		struct val p = val_of(g, &in->a[0], t_uint_bits(64));
 		int rbase = load_gpr(g, &p, 0, A64_SCR1);
 		int rd = dst_gpr(&d, 0, A64_SCR0);
-		if (is_niche(t)) {
+		if (ir_is_niche(t)) {
 			/* 0 is None; a pool link is its width's bytes, not a pointer's */
 			uint32_t sz = a64_scalar_size(t->a);
 			if (sz == 1)
@@ -4712,7 +4677,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 			EMIT(g, a64_cmp_imm(1, A64_SCR0, 0, 0));
 			EMIT(g, a64_cset(0, rd, A64_NE));
 		} else {
-			uint32_t ts = tag_size(t);
+			uint32_t ts = ir_tag_size(t);
 			if (ts == 1)
 				EMIT(g, a64_ldrb_uimm(rd, rbase, 0));
 			else if (ts == 2)
@@ -4732,7 +4697,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 			struct val p = val_of(g, &in->a[0], t_uint_bits(64));
 			emit_root_class(g, &p, 1);
 		}
-		if (is_niche(t)) {
+		if (ir_is_niche(t)) {
 			if (in->k == 0) {
 				struct val p = val_of(g, &in->a[0], t_uint_bits(64));
 				int rbase = load_gpr(g, &p, 0, A64_SCR1);
@@ -4746,7 +4711,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 			}
 			break;
 		}
-		uint32_t ts = tag_size(t);
+		uint32_t ts = ir_tag_size(t);
 		struct val p = val_of(g, &in->a[0], t_uint_bits(64));
 		int rbase = load_gpr(g, &p, 0, A64_SCR1);
 		int rk = A64_XZR;   /* tag 0: xzr */

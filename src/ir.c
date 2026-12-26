@@ -89,6 +89,41 @@ int64_t ir_unit_scale(const char *name)
 	return 1;
 }
 
+int ir_is_niche(const struct type *t)
+{
+	return t && t->kind == TY_OPTION && t->a && t->a->kind == TY_REF;
+}
+
+uint32_t ir_field_offset(struct type *t, const struct ir_insn *in)
+{
+	struct type *ft[256];
+	uint32_t offs[256];
+	type_layout(t);
+	if (in->op == IR_FIELD) {
+		uint32_t n = type_fields(t, ft, offs, 256);
+		return in->k < n && offs[in->k] != UINT32_MAX ? offs[in->k] : 0;
+	}
+	if (t->kind == TY_OPTION || t->kind == TY_RESULT)
+		return ir_is_niche(t) ? 0 : (t->align ? t->align : 1u);
+	int64_t tag;
+	uint32_t ts = 1, po = 0;
+	uint32_t n = type_variant(t, in->k, &tag, &ts, &po, ft, offs, 256);
+	return po + (in->j < n ? offs[in->j] : 0);
+}
+
+uint32_t ir_tag_size(struct type *t)
+{
+	if (t->kind == TY_ENUM) {
+		int64_t tag;
+		uint32_t ts = 1, po = 0;
+		struct type *ft[256];
+		uint32_t offs[256];
+		type_variant(t, 0, &tag, &ts, &po, ft, offs, 256);
+		return ts;
+	}
+	return 1;
+}
+
 int ir_is_scalar(const struct type *t)
 {
 	if (!t)
@@ -1746,7 +1781,7 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			const struct type *ft = dn->kind == TY_FLOAT ? dn
 				: tn && tn->kind == TY_FLOAT ? tn : NULL;
 			const struct type *it = ft == dn ? tn : dn;
-			unsigned max_bits = (ft && ft->bits == 64) || TARGET_PTR_SIZE == 8 ? 64 : 32;
+			unsigned max_bits = (ft && ft->bits == 64) || target_is_host ? 64 : 32;
 			if (ft && it && !(is_intk(it) && it->bits <= max_bits))
 				return fail(v, "cast converts %s to and from an integer of at most %u "
 					    "bits, not %s", ts(ft), max_bits, ts(it));
@@ -2068,6 +2103,12 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			    want_opnd(v, 1, t_uint_bits(64), "the word"))
 				return -1;
 			return result_dst(v, t_uint_bits(32));
+		case IRI_POPCNT: case IRI_CLZ: case IRI_CTZ:
+			if (in->n != 1 || !in->ty || in->ty->kind != TY_INT || (in->ty->flags & INT_SIGNED))
+				return fail(v, "a bit count takes one unsigned integer");
+			if (want_opnd(v, 0, in->ty, "the bits"))
+				return -1;
+			return result_dst(v, t_uint_bits(32));
 		case IRI_FSQRT:
 			if (!(d = dst_type(v)))
 				return -1;
@@ -2285,6 +2326,29 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			return d && d->kind == TY_INT && d->bits == 64 && (d->flags & INT_SIGNED) ? 0
 				: v->bad ? -1 : fail(v, "%s gives i64", ir_intrinsic_name(in->aux));
 		}
+		case IRI_WASM_MOVE:
+			if (in->n != 3 || in->dst != IR_NONE)
+				return fail(v, "wasm_move takes two addresses and a byte count");
+			for (uint32_t j = 0; j < in->n; j++)
+				if (in->a[j].kind == IRO_REG && !is_usize(otype(v, j)))
+					return fail(v, "wasm_move takes usize operands");
+			return 0;
+		case IRI_WASM_FILL: case IRI_WASM_COPY:
+			if (in->n != 2 || in->dst != IR_NONE)
+				return fail(v, "a bulk WebAssembly memory operation takes two operands");
+			for (uint32_t j = 0; j < 1u + (in->aux == IRI_WASM_COPY); j++) {
+				const struct type *ptr = want_ref(v, j, "a byte slice");
+				if (!ptr || ptr->a->kind != TY_ARRAY || ptr->a->sub != ARR_FROZEN ||
+				    !is_intk(ptr->a->a) || ptr->a->a->bits != 8)
+					return v->bad ? -1 : fail(v, "a byte slice is required");
+			}
+			return in->aux == IRI_WASM_FILL ? want_opnd(v, 1, t_uint_bits(8), "the fill byte") : 0;
+		case IRI_WASM_SIZE: case IRI_WASM_GROW: case IRI_WASM_HEAP:
+			if (in->n != (in->aux == IRI_WASM_GROW) || !is_usize(dst_type(v)))
+				return fail(v, "invalid WebAssembly memory operation");
+			if (in->n && in->a[0].kind == IRO_REG && !is_usize(otype(v, 0)))
+				return fail(v, "memory_grow takes a usize page count");
+			return 0;
 		case IRI_DS_GROW:
 			if (in->n != 2 || in->dst != IR_NONE || in->a[0].kind != IRO_IMM ||
 			    (uint64_t)in->a[0].imm >= ir->nds)
@@ -2313,7 +2377,7 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		case IRI_CALL_PTR:   /* a #[dispatch] body through its pointer (docs/simd.md §8) */
 			if (!in->callee || !(in->callee->flags & IRF_DISPATCH) || in->n < 1)
 				return fail(v, "call_ptr names a #[dispatch] body and takes the pointer first");
-			if (in->a[0].kind != IRO_REG || !(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 64)
+			if (in->a[0].kind != IRO_REG || !(t = otype(v, 0)) || !is_usize(t))
 				return v->bad ? -1 : fail(v, "call_ptr takes the pointer as a usize");
 			if (call_args(v, in->callee, 1))
 				return -1;

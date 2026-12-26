@@ -1,0 +1,12 @@
+WebAssembly functions (bytes, frame):
+       91       0  main (export)
+        5       0  first (export)
+        5       0  table (export)
+        5       0  last (export)
+        1  @FIRST at 0x00000400
+        1  @LAST at 0x00000401
+      264  @TABLE at 0x00000404
+code 111 bytes, initial data 12 bytes, stack 0 bytes, memory 1 page
+
+wasm32 image: WebAssembly, 232 bytes
+--- exit 0

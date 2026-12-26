@@ -1,0 +1,19 @@
+// gyr: check --target wasm32
+// Constant patterns of one byte, a value that only looks uniform in its
+// low word, and a run-time fill with a partial final copy.
+pub extern "C" fn ones(xs: &mut [u32; 100]) { xs = [0xFFFFFFFF as u32; 100] }
+pub extern "C" fn mask(xs: &mut [u64; 32]) { xs = [0x8181818181818181 as u64; 32] }
+pub extern "C" fn mixed(xs: &mut [u64; 32]) { xs = [0x12345678AAAAAAAA as u64; 32] }
+pub extern "C" fn repeat(xs: &mut [u16; 100], x: u16) { xs = [x; 100] }
+
+fn main() -> u8 {
+    var a: [u16; 100] = [0; 100]
+    repeat(&mut a, 0x1234)
+    assert(a[0] == 0x1234 && a[64] == 0x1234 && a[99] == 0x1234)
+    var b: [u64; 32] = [0; 32]
+    mask(&mut b)
+    assert(b[0] == 0x8181818181818181 && b[31] == b[0])
+    mixed(&mut b)
+    assert(b[31] == 0x12345678AAAAAAAA)
+    0
+}

@@ -1,0 +1,29 @@
+// gyr: size --host wasm32 --verify -Os
+// Repeat a non-power-of-two number of records, including padding,
+// a byte fill, a relocated slice, and a sparse all-zero allocation.
+use hal.host
+use std.str
+
+struct Entry { tag: u8, value: u32, last: u16 }
+
+static var BYTES: [u8; 2003] = [0xA7; 2003]
+static var RECORDS: [Entry; 1003] = [Entry { tag: 9, value: 0x11223344, last: 37 }; 1003]
+static var WORDS: [&[u8]; 81] = ["Gyr"; 81]
+static var EMPTY: [u64; 801] = [0; 801]
+
+pub extern "C" fn bytes() -> usize { host.addr_of(&BYTES) }
+pub extern "C" fn entries() -> usize { host.addr_of(&RECORDS) }
+pub extern "C" fn words() -> usize { host.addr_of(&WORDS) }
+pub extern "C" fn clear() -> usize { host.addr_of(&EMPTY) }
+
+fn main() -> u8 {
+    for k in 0..BYTES.len() { assert(BYTES[k] == 0xA7) }
+    for k in 0..RECORDS.len() {
+        assert(RECORDS[k].tag == 9)
+        assert(RECORDS[k].value == 0x11223344)
+        assert(RECORDS[k].last == 37)
+    }
+    for k in 0..WORDS.len() { assert(str.eq(WORDS[k], "Gyr")) }
+    assert(EMPTY[800] == 0)
+    0
+}

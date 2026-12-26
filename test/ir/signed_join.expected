@@ -1,0 +1,28 @@
+static var @ON: bool in ram = true
+
+fn main() -> u8 main {
+bb0:
+  %3: &mut ram bool = global @ON
+  %8: bool = load.ram %3
+  cbr %8, bb1, bb2
+bb1:
+  %8: bool = copy true
+  br bb2
+bb2:
+  %7: bool = copy %8
+  cbr %7, bb3, bb4
+bb3:
+  %7: bool = copy true
+  br bb4
+bb4:
+  cbr %7, bb5, bb6
+bb5:
+  %0: u8 = copy 0
+  br bb7
+bb6:
+  %0: u8 = copy 42
+  br bb7
+bb7:
+  ret %0
+}
+--- exit 0

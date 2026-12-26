@@ -1,8 +1,8 @@
 # Gyr
 
-Gyr is a systems programming language for bare-metal microcontrollers and desktop hosts. Source files use the `.gyr` extension and project manifests use `gyr.toml`. The compiler is written in C11 with no dependencies beyond libc. It builds to a single 4.2 MB binary and includes five native code generators for AVR, Thumb-2, RV32, AArch64, and x86-64.
+Gyr is a systems programming language for bare-metal microcontrollers, desktop hosts, and WebAssembly. Source files use the `.gyr` extension and project manifests use `gyr.toml`. The compiler is written in C11 with no dependencies beyond libc. One compiler binary generates AVR, Thumb-2, RV32, AArch64, x86-64, and WebAssembly code.
 
-Gyr has no heap allocator, no garbage collector, no exceptions, and no runtime. The compiler places growing arrays on data stacks. Hosted programs can also own [memory regions and resizable buffers](docs/stdlib.md#stdmem-and-stdmemregion) backed by OS mappings. The compiler sees the whole program and the target manifest at once. It eliminates dead code, infers reference roots, checks pin and peripheral ownership, and reports exact static RAM and call-stack depth.
+Gyr has no heap allocator, no garbage collector, no exceptions, and no runtime. The compiler places growing arrays on data stacks. Hosted programs can also own [memory regions and resizable buffers](docs/stdlib.md#stdmem-and-stdmemregion) backed by OS mappings or WebAssembly linear memory. The compiler sees the whole program and the target manifest at once. It eliminates dead code, infers reference roots, checks pin and peripheral ownership, and reports exact static RAM and call-stack depth.
 
 ## Measured binary sizes
 
@@ -45,6 +45,17 @@ build/gyr run bench/host/hello.gyr
 build/gyr sim bench/blink.gyr --target attiny85 --until 2s
 build/gyr size std/drivers/ws2812/examples/two_cores.gyr --target rp2350
 ```
+
+## WebAssembly
+
+Compile an import-free module and call its exports from JavaScript.
+
+```sh
+build/gyr build --lib --release examples/wasm_bytes -o build/bytes.wasm
+node examples/wasm_bytes/run.mjs build/bytes.wasm
+```
+
+Use `--target wasm32` to embed a module or `--target wasm32-wasi` to build a WASI command. The [WebAssembly guide](docs/wasm.md) covers optimization profiles, SIMD128, the calling convention, and running tests.
 
 ## Desktop applications
 

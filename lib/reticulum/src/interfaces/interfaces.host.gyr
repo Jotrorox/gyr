@@ -3,8 +3,10 @@
 // instance, which uses the same HDLC framing as an ordinary TCPInterface.
 use net
 use reticulum.framing
+use reticulum.discovery
+use std.str
 
-pub const SHARED_PORT: u16 = 37428
+pub const SOCKETS: bool = true
 
 pub struct Stream {
     decoder: framing.Decoder,
@@ -54,4 +56,42 @@ pub async fn datagram(socket: &mut net.Udp, mtu: usize, out: &mut [u8]) -> Resul
     let sender = (await net.recv_from(socket, &mut out[..mtu + 1]))?
     if sender.len > mtu { return Err(net.Error.TooLong) }
     Ok(sender)
+}
+
+fn allowed(ip: net.IpAddr, port: u16, endpoints: &[net.SocketAddr]) -> bool {
+    for addr in endpoints {
+        if addr.port != port { continue }
+        match (ip, addr.ip) {
+            (net.IpAddr.V4(a), net.IpAddr.V4(b)) => { if str.eq(&a, &b) { return true } }
+            (net.IpAddr.V6(a), net.IpAddr.V6(b)) => { if str.eq(&a, &b) { return true } }
+            _ => {}
+        }
+    }
+    false
+}
+
+// Only dial an address selected by both the discovery policy and the
+// application's resolved endpoint allow-list. Connect to the checked
+// address directly so the host is resolved exactly once.
+pub async fn autoconnect(records: &[Option<discovery.Record>], policy: &discovery.Policy,
+    now: u64, connected: usize, existing: &[[u8; 32]], mode: discovery.Selection,
+    endpoints: &[net.SocketAddr]) -> Result<(usize, net.TcpStream), net.Error> {
+    if endpoints.len() == 0 { return Err(net.Error.NoRoute) }
+    let i = match discovery.choose(records, policy, now, connected, existing, mode) {
+        discovery.Event.Connect(i) => i, _ => return Err(net.Error.NoRoute),
+    }
+    let record = records[i].unwrap()
+    let info = discovery.info(&record)
+    var ips = [net.IpAddr.V4([0; 4]); 16]
+    let n = (await net.resolve(info.host, &mut ips))?
+    var last = net.Error.NoRoute
+    for j in 0..n {
+        if !allowed(ips[j], info.port, endpoints) { continue }
+        let addr = net.SocketAddr { ip: ips[j], port: info.port }
+        match await net.connect_addr(addr) {
+            Ok(tcp) => return Ok((i, tcp)),
+            Err(e) => { last = e }
+        }
+    }
+    Err(last)
 }

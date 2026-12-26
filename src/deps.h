@@ -31,6 +31,7 @@ struct deps_opts {
 	const char *target; /* --target: the part whose C ABI use c.NAME reads with (docs/bindgen.md §5) */
 	const char *arch;   /* "riscv": NAME.riscv.gyr files in place of NAME.gyr (docs/manifest.md §24.10) */
 	const char *host;   /* the host whose C ABI use c.NAME reads with (docs/host.md §19.2) */
+	int wasm_scalar; /* use c.NAME: omit __wasm_simd128__ under --no-simd */
 	const char *gpu_backend; /* the module gpu.backend names (docs/gpu.md §10.1) */
 };
 

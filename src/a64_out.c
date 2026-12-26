@@ -306,6 +306,7 @@ static void fill_tables(struct a64_ctx *C)
 		r->name = fn->name;
 		r->vaddr = fn->vaddr;
 		r->size = fn->nwords * 4u;
+		r->instrs = fn->nwords;
 		r->stack_frame = fn->stack_frame;
 		r->is_export = fn->is_export;
 		r->depth = fn->depth;

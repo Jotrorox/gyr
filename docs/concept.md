@@ -8,7 +8,7 @@ This document is the updated version of the original Mote design specification. 
 
 Gyr compiles an LED blink program to 26 bytes on an ATtiny85, a two-core WS2812 driver with a UART console to 2948 bytes on an RP2350, and a 10000-connection TCP echo server to a 19720-byte static ELF binary on Linux AArch64. Gyr puts the hardware description, the build configuration, the memory model, and safety checks inside the compiler. A project consists of one directory tree and builds with one command for both microcontrollers and host operating systems.
 
-The compiler is written in C11 with no dependencies beyond libc, and contains roughly 230000 lines of C. It builds to a single 4.2 MB binary with Meson and Ninja. It contains five native code generators for AVR, Thumb-2, RV32, AArch64, and x86-64. On AArch64 hosts, Meson runs a two-stage bootstrap where stage 0 compiles Gyr's own deferred log decoder (`std/fmt/decode`) into a C-ABI object and links it into the final `gyr` binary.
+The compiler is written in C11 with no dependencies beyond libc. Meson and Ninja build a single binary containing code generators for AVR, Thumb-2, RV32, AArch64, x86-64, and [WebAssembly](wasm.md). On AArch64 hosts, Meson runs a two-stage bootstrap where stage 0 compiles Gyr's own deferred log decoder (`std/fmt/decode`) into a C-ABI object and links it into the final `gyr` binary.
 
 The memory model builds on ideas from Goose. Gyr has no heap allocator on any target. The compiler stores dynamic data on data stacks, keeps nested data inline, supports links narrower than machine pointers, and isolates threads from mutable shared memory.
 
@@ -41,13 +41,14 @@ The compiler checks capabilities per core rather than per chip. For example, the
 |---|---|---|
 | `ram`, `flash` | Memory sizes from the target manifest | Every target |
 | `softfloat`, `softfloat64` | Flash room for software `f32` and `f64` routines | ATmega328P and larger parts |
-| `fpu32`, `fpu64` | Hardware floating-point instructions | RP2350, nRF52840 (`fpu32`), all Tier 3 hosts (`fpu32`, `fpu64`) |
+| `fpu32`, `fpu64` | Native floating-point instructions | RP2350 and nRF52840 (`fpu32`), WebAssembly and Tier 3 hosts (`fpu32`, `fpu64`) |
 | `exact-timing` | Execution from SRAM or uncached flash with exact cycle counts | AVR parts, RV32 test parts, and `#[ram]` code on Cortex-M |
 | `programs` | Pin-sequencing engine (`pio`, `rmt`) | RP2040, RP2350, ESP32-C3, ESP32-C6 |
 | `dma`, `cores`, `radio`, `usb` | DMA engines, multiple cores, wireless radios, USB peripherals | Tier 2 microcontrollers |
 | `datastacks` | RAM or virtual address space for `[memory] data` regions | Parts with at least 1 KB of RAM, and all hosts |
 | `accel.*` | Hardware accelerators such as `accel.sha256`, `accel.aes128`, `accel.rng`, `accel.crc32` | RP2040, RP2350, ESP32-C3 |
-| `mmu`, `os`, `threads`, `simd`, `net`, `fs`, `gpu` | Virtual memory, operating system boundary, kernel threads, SIMD vectors, sockets, filesystem, GPU | Tier 3 hosts |
+| `os`, `simd`, `fs` | Operating system boundary, SIMD vectors, filesystem | Tier 3 hosts and WebAssembly. Wasm filesystem access requires WASI, and `--no-simd` disables SIMD128. |
+| `mmu`, `threads`, `net`, `gpu` | Virtual memory, kernel threads, sockets, GPU | Tier 3 hosts |
 
 ### Tier presets
 
@@ -57,6 +58,8 @@ The compiler checks capabilities per core rather than per chip. For example, the
 | 1 | 1 KB to 64 KB RAM, `softfloat`, `datastacks` | Full cooperative executor, static-backed data stacks, `f32`, ring-buffered interrupt UART. |
 | 2 | At least 64 KB RAM or `dma`, plus `cores`, `programs`, `radio`, or `fpu32` | Multi-core `core` blocks, PIO programs, TCP/IP and HTTP, BLE and Wi-Fi through vendor blobs, DMA. |
 | 3 | `mmu`, `os`, `threads`, `fpu32`, `fpu64`, `simd`, at least 1 MB RAM | Reserved-address-space data stacks, isolated OS threads, `f64`, SIMD dispatch, GPU shaders, completion-queue I/O, signals, dynamic libraries. |
+
+The [WebAssembly targets](wasm.md) are Tier 2 hosts. Their manifests include `f64`, SIMD128 and WASI services. They use a single thread and bounded data stacks in linear memory.
 
 ### Implemented targets
 
@@ -84,8 +87,10 @@ Host targets implemented today:
 | `linux-x86_64` | x86-64 | SysV64 | ELF64 (static or dynamic) | Raw Linux syscalls | `io_uring`, `epoll` | Vulkan SPIR-V, CPU lanes |
 | `macos-aarch64` | AArch64 | AAPCS64 Darwin | Mach-O 64 (signed ad hoc) | `libSystem` | `kqueue` | Metal MSL, Vulkan SPIR-V, CPU lanes |
 | `windows-x86_64` | x86-64 | Win64 | PE32+ with `.pdata` | `kernel32`, `ntdll`, `ws2_32` | IOCP | CPU lanes |
+| `wasm32` | Wasm32 | Wasm32 | Core module | Explicit imports | WASI `poll_oneoff` when used | CPU lanes |
+| `wasm32-wasi` | Wasm32 | Wasm32 | Core module with command entry | WASI Preview 1 | `poll_oneoff` | CPU lanes |
 
-Targets outside 1.0 include MSP430, Xtensa chips such as the ESP32 and ESP32-S3, 32-bit x86, host kernel-mode code, Direct3D 12, WebGPU, and WebAssembly. Additional microcontrollers such as STM32, the rest of the nRF52 family, SAMD21, CH32V003, and tinyAVR 1-series remain planned manifest additions (the nRF52840 is supported, docs/targets.md).
+Targets outside 1.0 include MSP430, Xtensa chips such as the ESP32 and ESP32-S3, 32-bit x86, host kernel-mode code, Direct3D 12, and WebGPU. Additional microcontrollers such as STM32, the rest of the nRF52 family, SAMD21, CH32V003, and tinyAVR 1-series remain planned manifest additions (the nRF52840 is supported, docs/targets.md).
 
 ## Driver and library tiers
 
@@ -208,7 +213,7 @@ Gyr has no heap allocator on any tier. Every program has static storage, a nativ
 
 **Call stack.** Local fixed-size values are stored on the call stack. Recursion is rejected unless annotated with `#[recursive(max_depth = N)]`, and a recursive function may not hold a growable value across a recursive call. Because of this restriction, `gyr stack` computes exact worst-case call-stack depth across `main`, interrupts, cores, and threads.
 
-**Data stacks.** A data stack is a contiguous region with a bump pointer. On Tier 1 and Tier 2 devices, the project declares one RAM budget in `gyr.toml` (`[memory] data = "4 KB"`), and the compiler splits it across the data stacks the program needs. On Tier 3 hosts, each data stack is a virtual address space reservation (256 MiB by default) committed on demand by the operating system with a guard page at the top. At most one resizable value is active on a given data stack, and it is always on top. Growing that value advances the bump pointer without moving elements, so references into the value stay valid. Freeing a value at scope exit is a single store to the stack pointer. `gyr size --stacks` reports each data stack and whether its bound is statically proven or runtime checked. Tier 0 parts do not have data stacks and use `[T; N]` or `[T; ..N]`.
+**Data stacks.** A data stack is a contiguous region with a bump pointer. On Tier 1 and Tier 2 devices, the project declares one RAM budget in `gyr.toml` (`[memory] data = "4 KB"`), and the compiler splits it across the data stacks the program needs. WebAssembly uses 4 MiB by default, configurable with `[memory] data`. On Tier 3 hosts, each data stack is a virtual address space reservation (256 MiB by default) committed on demand by the operating system with a guard page at the top. At most one resizable value is active on a given data stack, and it is always on top. Growing that value advances the bump pointer without moving elements, so references into the value stay valid. Freeing a value at scope exit is a single store to the stack pointer. `gyr size --stacks` reports each data stack and whether its bound is statically proven or runtime checked. Tier 0 parts do not have data stacks and use `[T; N]` or `[T; ..N]`.
 
 **Fallible growth.** On a mutable growing array, `xs.try_reserve(n)` checks whether another `n` elements fit in the assigned stack and the array’s length bound. It returns a boolean and leaves the array unchanged. The compiler tracks the destination through calls just as it does for a push. The fallible operations in `std.collections` use this check before writing.
 
@@ -340,7 +345,7 @@ Multi-core parts declare each core in their manifest with its own ISA, clock, me
 
 ### Host manifests and `hal.linux`
 
-A host manifest describes the ABI, page size, executable format, system boundary (raw syscalls on Linux, `libSystem` imports on macOS, DLL imports on Windows), signals, wake source, thread creation model, and CPU instruction sets. On top of the Linux manifest, `hal.linux` implements `hal.traits` over `/dev/gpiochip`, `/dev/i2c-*`, `/dev/spidev`, and TTY devices so bare-metal bus drivers such as `aht20` run unchanged on Linux boards.
+A host manifest describes the ABI, page size, executable format, system boundary (raw syscalls on Linux, `libSystem` imports on macOS, DLL imports on Windows, typed module imports on WebAssembly), signals, wake source, thread creation model, and CPU instruction sets. On top of the Linux manifest, `hal.linux` implements `hal.traits` over `/dev/gpiochip`, `/dev/i2c-*`, `/dev/spidev`, and TTY devices so bare-metal bus drivers such as `aht20` run unchanged on Linux boards.
 
 ## Programmable state machines
 
@@ -455,13 +460,13 @@ Spawning a task with `spawn f(args)` reserves a static slot for a single spawn s
 
 On Tier 0 parts, `std.hal.traits` keeps the same `async` signatures as higher tiers. Code without an executor calls `.block()` on a future, which `gyr size --traps` and `gyr size --unsafe` report.
 
-The executor sleeps in hardware wait-for-interrupt (`wfi`) on microcontrollers or blocks in `io_uring`, `epoll`, `kqueue`, or IOCP on hosts whenever no task is ready. The instances of a dynamic pool share one waker, but on a host an operation that completes polls only the instance waiting for it, so idle connections cost no time. In the 10000-connection TCP echo benchmark (`test/uring/echo` and `test/windows/echo`), an idle server uses 0% CPU across Linux `io_uring`, Linux `epoll`, macOS `kqueue`, and Windows IOCP.
+The executor sleeps in hardware wait-for-interrupt (`wfi`) on microcontrollers or blocks in `io_uring`, `epoll`, `kqueue`, IOCP, or WASI `poll_oneoff` on hosts whenever no task is ready. The instances of a dynamic pool share one waker, but on a host an operation that completes polls only the instance waiting for it, so idle connections cost no time. In the 10000-connection TCP echo benchmark (`test/uring/echo` and `test/windows/echo`), an idle server uses 0% CPU across Linux `io_uring`, Linux `epoll`, macOS `kqueue`, and Windows IOCP.
 
 ### Cores and threads
 
 A `core N` block on a multi-core microcontroller and a `#[thread]` worker on a host obey the same isolation rule. Each compiles as a separate program with its own statics, data stacks, and executor. Sharing a plain `static` across two programs is a compile error. The `shared` queue types (`Spsc`, `Channel`, `Watch`) only carry flat values with no references at any depth. Host `thread.qput` and `thread.qget` also support moving a standalone `mem.Buffer<T>` or `mem.region.Region`. The queue owns the mapping until a receiver takes it. Moving the descriptor ends all borrows on the sender and leaves the mapped bytes in place. Data stacks stay local to their program.
 
-On hosts, `[threads] max` sizes all worker tables statically at startup. `thread.spawn_contained(f)` isolates a worker so a trap ends only that worker and returns its error to a supervisor calling `thread.wait`. `thread.blocking(f)` offloads blocking C calls onto reserved threads and awaits their completion.
+On hosts with threads, `[threads] max` sizes all worker tables statically at startup. `thread.spawn_contained(f)` isolates a worker so a trap ends only that worker and returns its error to a supervisor calling `thread.wait`. `thread.blocking(f)` offloads blocking C calls onto reserved threads and awaits their completion.
 
 ## What Gyr borrows from Goose
 
@@ -698,7 +703,7 @@ Phases 1 through 4 of the original roadmap are largely implemented in this repos
 
 ### Settled design decisions
 
-- **No LLVM and no C emission.** All five native code generators are written in C11 inside the `gyr` binary so cross-compiling requires no external toolchains and register instructions remain predictable.
+- **No LLVM and no C emission.** All six code generators are written in C11 inside the `gyr` binary so cross-compiling requires no external toolchains and register instructions remain predictable.
 - **One memory model on all tiers.** Data stacks and inferred roots replace heap allocators everywhere. Tier 0 restricts programs to fixed and inline-capacity arrays.
 - **Capabilities as the compile rule.** Tiers are shorthand presets. The compiler checks exact capabilities per core.
 - **No `dyn` trait objects and no core `String` type.** Runtime polymorphism uses tagged unions with `match`. Strings use byte arrays (`[u8; >..]`, `[u8; ..N]`, `&[u8]`) and UTF-8 helpers in `std.str`.

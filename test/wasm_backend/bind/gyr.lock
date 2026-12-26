@@ -1,0 +1,7 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[header]]
+path = "include/math_api.h"
+size = 351
+sha256 = "dd74f202a66a1397f7c136ac130c2ca086ca1c58c3979f52577c29185a0c58cc"

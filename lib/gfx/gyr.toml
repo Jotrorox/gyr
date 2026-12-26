@@ -1,6 +1,8 @@
 # gfx: a 2D engine for GUIs and 2D games and the text layer under them,
 # outside the standard library (docs/concept.md: std stops at a window, its
 # surface and its events). Native APIs locate installed fonts only.
+# The CPU text and raster modules also work on WebAssembly. Window and
+# GPU modules check their own capabilities.
 # The text pipeline is written in Gyr. Fonts are read by
 # gfx.font, outlines turned into coverage by gfx.raster, cached in a GPU
 # texture by gfx.atlas, and drawn by gfx (one instanced-quad pipeline on
@@ -31,7 +33,8 @@
 description = "GPU rendering, fonts, shapes, SVG and sprites"
 name = "gfx"
 version = "0.1.0"
-tier = 3
+tier = 2
+requires = ["ram >= 1 MB", "os", "fpu32", "fpu64"]
 
 [deps]
 img = { path = "../img" }

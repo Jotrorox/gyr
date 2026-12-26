@@ -1,0 +1,6 @@
+--- stderr
+err_process.gyr:3:8: error: os.process cannot be used on wasm32 yet: WASI Preview 1 has no child processes or pipes
+   3 | use os.process
+     |        ^~~~~~~
+1 error generated.
+--- exit 1

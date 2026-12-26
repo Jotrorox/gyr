@@ -1,0 +1,141 @@
+// WASI Preview 1. Only operations used by this program require imports.
+// File paths are relative to a directory explicitly preopened by the host.
+use hal.host
+use hal.host.{Errno, Fd, fd_into_raw, fd_raw}
+use hal.wasm
+
+pub const O_RDONLY: i32 = 0
+pub const O_WRONLY: i32 = 1
+pub const O_RDWR: i32 = 2
+pub const O_CREAT: i32 = 0x40
+pub const O_EXCL: i32 = 0x80
+pub const O_TRUNC: i32 = 0x200
+pub const O_APPEND: i32 = 0x400
+pub const O_NONBLOCK: i32 = 0x800
+pub const O_DIRECTORY: i32 = 0x10000
+pub const O_CLOEXEC: i32 = 0x80000
+pub const SEEK_SET: i32 = 0
+pub const SEEK_CUR: i32 = 1
+pub const SEEK_END: i32 = 2
+pub const LOCK_SH: i32 = 1
+pub const LOCK_EX: i32 = 2
+pub const LOCK_NB: i32 = 4
+pub const LOCK_UN: i32 = 8
+pub const S_IFMT: u32 = 0xF000
+pub const S_IFREG: u32 = 0x8000
+pub const S_IFDIR: u32 = 0x4000
+pub const S_IFLNK: u32 = 0xA000
+pub const DT_DIR: u8 = 4
+pub const DT_REG: u8 = 8
+pub const DT_LNK: u8 = 10
+pub const PATH_LIST_SEP: u8 = 58
+pub const EXE_SUFFIX: &[u8] = ""
+pub const HOME_VAR: &[u8] = "HOME"
+pub const SEARCHES_PATH: bool = false
+pub const ENV_FOLD: bool = false
+
+pub const EPERM: i32 = 1
+pub const ENOENT: i32 = 2
+pub const ESRCH: i32 = 3
+pub const EINTR: i32 = 4
+pub const EIO: i32 = 5
+pub const E2BIG: i32 = 7
+pub const EBADF: i32 = 9
+pub const ECHILD: i32 = 10
+pub const EAGAIN: i32 = 11
+pub const ENOMEM: i32 = 12
+pub const EACCES: i32 = 13
+pub const EEXIST: i32 = 17
+pub const ENOTDIR: i32 = 20
+pub const EISDIR: i32 = 21
+pub const EINVAL: i32 = 22
+pub const EMFILE: i32 = 24
+pub const ENOSPC: i32 = 28
+pub const EROFS: i32 = 30
+pub const EPIPE: i32 = 32
+pub const ERANGE: i32 = 34
+pub const ENAMETOOLONG: i32 = 36
+pub const ENOSYS: i32 = 38
+pub const ENOTEMPTY: i32 = 39
+pub const ELOOP: i32 = 40
+pub const ENOTSUP: i32 = 95
+pub const EADDRINUSE: i32 = 98
+pub const ECONNRESET: i32 = 104
+pub const ETIMEDOUT: i32 = 110
+pub const ECONNREFUSED: i32 = 111
+pub const EINPROGRESS: i32 = 115
+pub const CLOCK_REALTIME: i32 = 0
+pub const CLOCK_MONOTONIC: i32 = 1
+
+#[link("wasi_snapshot_preview1")]
+extern "C" {
+    fn fd_close(fd: i32) -> i32
+    fn fd_fdstat_get(fd: i32, st: &mut [u64; 3]) -> i32
+    fn fd_fdstat_set_flags(fd: i32, flags: i32) -> i32
+    fn clock_time_get(id: i32, precision: u64, out: &mut u64) -> i32
+    fn poll_oneoff(sub: usize, events: usize, count: usize, n: &mut usize) -> i32
+    fn random_get(addr: usize, n: usize) -> i32
+}
+
+fn status(code: i32) -> Result<(), Errno> {
+    if code != 0 { return Err(wasm.errno(code)) }
+    Ok(())
+}
+
+pub fn read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> { wasm.read(fd, buf) }
+pub fn write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> { wasm.write(fd, data) }
+pub fn close(fd: Fd) -> Result<(), Errno> { status(fd_close(fd_into_raw(fd))) }
+
+pub fn is_tty(raw: i32) -> bool {
+    var st: [u64; 3] = [0; 3]
+    fd_fdstat_get(raw, &mut st) == 0 && st[0] as u8 == 2
+}
+
+pub fn set_nonblocking(fd: &Fd) -> Result<(), Errno> {
+    var st: [u64; 3] = [0; 3]
+    status(fd_fdstat_get(fd_raw(fd), &mut st))?
+    status(fd_fdstat_set_flags(fd_raw(fd), ((st[0] >> 16) as u16 | 4) as i32))
+}
+
+pub fn try_random(buf: &mut [u8]) -> Result<(), Errno> {
+    if buf.len() == 0 { return Ok(()) }
+    status(random_get(host.addr(buf), buf.len()))
+}
+
+pub fn random(buf: &mut [u8]) { try_random(buf).unwrap() }
+
+pub fn clock_ns(clock: i32) -> u64 {
+    var t: u64 = 0
+    if clock_time_get(clock, 1, &mut t) != 0 { return 0 }
+    t
+}
+
+pub fn sleep_ns(ns: u64) {
+    if ns == 0 { return }
+    // subscription_clock, relative timeout on CLOCKID_MONOTONIC.
+    let sub: [u64; 6] = [0, 0, 1, ns, 1, 0]
+    var ev: [u64; 4] = [0; 4]
+    var n: usize = 0
+    let _ = poll_oneoff(host.addr_of(&sub), host.addr_of(&ev), 1, &mut n)
+}
+
+pub fn cpu_time_us() -> u64 { clock_ns(2) / 1000 }
+pub fn tz_offset(unix: i64) -> Option<i32> { None }
+
+// Preview 1 has neither a process namespace nor a mutable working directory.
+pub fn getpid() -> i32 { 0 }
+pub fn kill(pid: i32, sig: u8) -> Result<(), Errno> { Err(Errno { code: ENOSYS }) }
+pub fn getcwd(buf: &mut [u8]) -> Result<usize, Errno> {
+    if buf.len() == 0 { return Err(Errno { code: ERANGE }) }
+    buf[0] = 46
+    Ok(1)
+}
+pub fn chdir(path: &u8) -> Result<(), Errno> { Err(Errno { code: ENOTSUP }) }
+pub fn temp_dir(buf: &mut [u8]) -> usize { 0 }
+pub fn start_supervised(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool, options: &SpawnOptions) -> Result<i32, Errno> {
+    Err(Errno { code: ENOSYS })
+}
+
+// Preview 1 has no child process or anonymous pipe API.
+pub fn pipe(fds: &mut [i32; 2]) -> Result<(), Errno> { Err(Errno { code: ENOSYS }) }
+pub fn waitpid(pid: i32) -> Result<i32, Errno> { Err(Errno { code: ENOSYS }) }

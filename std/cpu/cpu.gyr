@@ -34,3 +34,6 @@ pub const dotprod: Str = "dotprod"
 pub const crc32: Str = "crc32"
 pub const aes: Str = "aes"
 pub const sha2: Str = "sha2"
+
+// WebAssembly
+pub const simd128: Str = "simd128"

@@ -1,0 +1,5 @@
+// gyr: check --host wasm32
+// error@+1: os.process cannot be used on wasm32 yet: WASI Preview 1 has no child processes or pipes
+use os.process
+
+fn main() { _ = process.pipe() }

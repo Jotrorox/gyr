@@ -12,14 +12,14 @@
 // flag; under 8 bytes from start go a byte at a time.
 use hal.host
 
-const ONES: usize = 0x0101010101010101
-const HIGHS: usize = 0x8080808080808080
-const QUOTES: usize = 0x2222222222222222
-const BSLASHES: usize = 0x5C5C5C5C5C5C5C5C
-const SPACES: usize = 0x2020202020202020
-const INDEX: usize = 0x0001020304050607
+const ONES: u64 = 0x0101010101010101
+const HIGHS: u64 = 0x8080808080808080
+const QUOTES: u64 = 0x2222222222222222
+const BSLASHES: u64 = 0x5C5C5C5C5C5C5C5C
+const SPACES: u64 = 0x2020202020202020
+const INDEX: u64 = 0x0001020304050607
 
-fn flags(x: usize) -> usize {
+fn flags(x: u64) -> u64 {
     let q = x ^ QUOTES
     let b = x ^ BSLASHES
     (((q -% ONES) & ~q) | ((b -% ONES) & ~b) | ((x -% SPACES) & ~x) | x) & HIGHS
@@ -44,11 +44,11 @@ pub fn plain_run(s: &[u8], start: usize) -> usize {
     var i = start
     let last = n -% 8
     while i < last {
-        let t = flags(host.mem_word(p +% i))
-        if t != 0 { return i +% (((t & (0 -% t)) >> 7) *% INDEX >> 56) }
+        let t = flags(host.mem_u64(p +% i))
+        if t != 0 { return i +% (((t & (0 -% t)) >> 7) *% INDEX >> 56) as usize }
         i +%= 8
     }
-    let t = flags(host.mem_word(p +% last))
-    if t != 0 { return last +% (((t & (0 -% t)) >> 7) *% INDEX >> 56) }
+    let t = flags(host.mem_u64(p +% last))
+    if t != 0 { return last +% (((t & (0 -% t)) >> 7) *% INDEX >> 56) as usize }
     n
 }

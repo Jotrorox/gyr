@@ -148,6 +148,7 @@ pub fn remove_all(path: &[u8]) -> Result<(), Errno> {
                     let _ = walk_close(w)
                     return r
                 }
+                sys.walk_removed(&mut w.levels[w.depth - 1], &mut w.buf)
             }
             Ok(None) => break,
             Err(e) => {

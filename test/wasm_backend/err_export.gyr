@@ -1,0 +1,3 @@
+// gyr: build --host wasm32 --lib --asm
+// error@+1: wasm32: 'memory' is a reserved WebAssembly export
+pub extern "C" fn memory() -> u32 { 0 }

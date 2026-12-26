@@ -1,0 +1,8 @@
+// The single-threaded Preview 1 executor blocks in poll_oneoff.
+use hal.host.{Errno, Fd}
+use os.wake.poll
+
+pub type Source = poll.Poll
+pub const EMPTY: Source = poll.EMPTY
+
+pub async fn write_sync(fd: &Fd, data: &[u8], offset: u64, data_only: bool) -> Result<(), Errno> { no_ring() }

@@ -1,5 +1,3 @@
-use thread
-
 // The host owns the payload. Lua owns a userdata with an ID and a
 // metatable. Keep it distinct from debug's light userdata and I/O streams.
 const HOST_OBJECT: u8 = 16
@@ -41,7 +39,7 @@ fn pin(m: &mut VM, v: Value) -> Result<HostValue, Error> {
     if v.kind == NATIVE && v.bits >= HOST_BASE as i64 { return Ok(HostValue.Native((v.bits as usize - HOST_BASE) as u32)) }
     let slot = m.handles.len()
     if slot == MAX_HANDLES { return Err(host_error("host handle limit (4194304)")) }
-    let ticket = thread.next_identity()
+    let ticket = next_ticket()
     if ticket == 0 { return Err(host_error("host handle identity limit")) }
     m.handles.push(Root { value: v, ticket: ticket })
     Ok(HostValue.Ref(Handle { slot: slot, ticket: ticket }))

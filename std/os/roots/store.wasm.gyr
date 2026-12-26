@@ -1,0 +1,11 @@
+// A Preview 1 instance has no ambient certificate store. A runner can
+// provide a bundle by setting SSL_CERT_FILE to a preopened guest path.
+use os.env
+use os.sys
+
+pub fn system_roots(out: &mut [u8]) -> Result<usize, Error> {
+    var path: [u8; 1024] = [0; 1024]
+    let n = env.get("SSL_CERT_FILE", &mut path).ok_or(Error.Unavailable)?
+    if n == 0 || n >= sys.PATH_MAX { return Err(Error.Unavailable) }
+    load_pem(&path[0..n], out)
+}

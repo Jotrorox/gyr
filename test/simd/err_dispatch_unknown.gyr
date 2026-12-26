@@ -1,7 +1,7 @@
 // gyr: check --host linux-x86_64
 // A #[dispatch] feature no table knows is refused, naming the known ones
 // (docs/simd.md §8).
-// error@+1: unknown CPU feature 'avx512' in #[dispatch]; the features are sse2, sse42, avx2, aesni (x86-64) and neon, dotprod, crc32, aes, sha2 (AArch64)
+// error@+1: unknown CPU feature 'avx512' in #[dispatch]; the features are sse2, sse42, avx2, aesni (x86-64), neon, dotprod, crc32, aes, sha2 (AArch64) and simd128 (wasm32)
 #[dispatch(avx512, sse2)]
 fn f(x: u32) -> u32 { x }
 

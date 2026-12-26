@@ -112,6 +112,11 @@ static const struct cabi abis[] = {
 	{"rv32", SZ(1, 2, 4, 4, 8, 4, 8, 16, 4), SZ(1, 2, 4, 4, 8, 4, 8, 16, 4), 4, 4, 0, 0, 0,
 	 CT_SHORT, CT_LONG, CT_LLONG, CT_UINT, CT_INT, CT_INT, CT_INT,
 	 "#define __riscv 1\n#define __riscv_xlen 32\n"},
+	/* WebAssembly C ABI: ILP32, signed char, 128-bit long double. */
+	{"wasm32", SZ(1, 2, 4, 4, 8, 4, 8, 16, 4), SZ(1, 2, 4, 4, 8, 4, 8, 16, 4), 4, 4, 1, 0, 0,
+	 CT_SHORT, CT_INT, CT_LLONG, CT_ULONG, CT_LONG, CT_LONG, CT_INT,
+	 "#define __wasm__ 1\n#define __wasm32__ 1\n#define __wasm_bulk_memory__ 1\n"
+	 "#define __wasm_sign_ext__ 1\n#define __wasm_multivalue__ 1\n#define __wasm_nontrapping_fptoint__ 1\n"},
 	/* Generic 64-bit LP64 model: long and pointers are 64 bits. */
 	{"lp64", SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), 8, 8, 1, 0, 0,
 	 CT_SHORT, CT_INT, CT_LONG, CT_ULONG, CT_LONG, CT_LONG, CT_INT,
@@ -155,7 +160,15 @@ const struct cabi *cabi_of_arch(const char *arch)
 		return cabi_find("aarch64");
 	if (!strcmp(arch, "X86_64"))
 		return cabi_find("sysv64");
+	if (!strcmp(arch, "Wasm32"))
+		return cabi_find("wasm32");
 	return NULL;
+}
+
+void cabi_wasm_defines(const char *host, int scalar, char *buf, size_t cap)
+{
+	snprintf(buf, cap, "%s%s", !strcmp(host, "wasm32-wasi") ? "#define __wasi__ 1\n" : "",
+		 scalar ? "" : "#define __wasm_simd128__ 1\n");
 }
 
 void cabi_arch_defines(const char *arch, char *buf, size_t cap)

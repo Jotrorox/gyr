@@ -1,0 +1,6 @@
+[project]
+name = "wasm_bytes"
+
+[target]
+host = "wasm32"
+opt = "speed"

@@ -1,0 +1,28 @@
+// gyr: check --target wasm32
+// Grow and compact the subscription table. An embedder checks each
+// submitted subscription directly at the poll_oneoff boundary.
+use hal.wasm
+use os.wake.Interest
+use os.wake.poll
+
+pub extern "C" fn queued(submit: bool) -> u8 {
+    var w = poll.EMPTY
+    let pages = wasm.memory_size()
+    poll.open(&mut w).unwrap()
+    poll.wait(&mut w, 0)
+    assert(wasm.memory_size() == pages)
+    var i: usize = 0
+    while i < 80 {
+        poll.arm(&mut w, i as i32, Interest.Read, (i + 1) as u64).unwrap()
+        i += 1
+    }
+    if submit { poll.wait(&mut w, -1) }
+    poll.cancel(&mut w, 2, Interest.Read, 3)
+    if submit { poll.wait(&mut w, -1) }
+    poll.cancel(&mut w, 79, Interest.Read, 80)
+    poll.cancel(&mut w, 2, Interest.Read, 3)
+    if submit { poll.wait(&mut w, 250) }
+    0
+}
+
+fn main() -> u8 { queued(false) }

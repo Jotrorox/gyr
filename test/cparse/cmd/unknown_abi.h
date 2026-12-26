@@ -1,3 +1,3 @@
 // gyr: cparse --abi vax
-// An ABI that is not one of the four.
+// An unknown C ABI.
 int x;

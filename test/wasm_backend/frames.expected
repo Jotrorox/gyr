@@ -1,0 +1,4 @@
+WebAssembly linear stack: 2200000 bytes reserved (fixed frames)
+  main: 2200000 bytes via main (0) -> combined (1100000) -> nested (1100000)
+  combined: 2200000 bytes via combined (1100000) -> nested (1100000)
+--- exit 0

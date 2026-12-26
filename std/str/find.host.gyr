@@ -15,9 +15,9 @@ use simd
 
 type Scan = simd.Simd(u8, 64)
 
-const ONES: usize = 0x0101010101010101
-const HIGHS: usize = 0x8080808080808080
-const INDEX: usize = 0x0001020304050607
+const ONES: u64 = 0x0101010101010101
+const HIGHS: u64 = 0x8080808080808080
+const INDEX: u64 = 0x0001020304050607
 
 // The index of the first b in s.
 pub fn find(s: &[u8], b: u8) -> Option<usize> { find_from(s, b, 0) }
@@ -43,7 +43,7 @@ fn index_from(s: &[u8], b: u8, start: usize) -> usize {
         return n
     }
     let p = host.addr(s)
-    let pat = b as usize *% ONES
+    let pat = b as u64 *% ONES
     var i = start
     // Skip full blocks with no matches. Resolve the first hit with
     // the same ordered word scan as the tail.
@@ -57,14 +57,14 @@ fn index_from(s: &[u8], b: u8, start: usize) -> usize {
     }
     let last = n -% 8
     while i < last {
-        let x = host.mem_word(p +% i) ^ pat
+        let x = host.mem_u64(p +% i) ^ pat
         let t = (x -% ONES) & ~x & HIGHS
-        if t != 0 { return i +% (((t & (0 -% t)) >> 7) *% INDEX >> 56) }
+        if t != 0 { return i +% (((t & (0 -% t)) >> 7) *% INDEX >> 56) as usize }
         i +%= 8
     }
-    let x = host.mem_word(p +% last) ^ pat
+    let x = host.mem_u64(p +% last) ^ pat
     let t = (x -% ONES) & ~x & HIGHS
-    if t != 0 { return last +% (((t & (0 -% t)) >> 7) *% INDEX >> 56) }
+    if t != 0 { return last +% (((t & (0 -% t)) >> 7) *% INDEX >> 56) as usize }
     n
 }
 

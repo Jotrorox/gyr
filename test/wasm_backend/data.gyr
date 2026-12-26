@@ -1,0 +1,25 @@
+// gyr: size --host wasm32 -Os --verify
+// Omit the zero interior of a sparse array while joining its neighbours
+// across short alignment gaps. The exported addresses must stay fixed.
+use hal.host
+
+struct Sparse {
+    before: u32,
+    gap: [u8; 256],
+    after: u32,
+}
+
+static var FIRST: u8 = 65
+static var TABLE: Sparse = Sparse { before: 0x11223344, gap: [0; 256], after: 0x55667788 }
+static var LAST: u8 = 90
+
+pub extern "C" fn first() -> usize { host.addr_of(&FIRST) }
+pub extern "C" fn table() -> usize { host.addr_of(&TABLE) }
+pub extern "C" fn last() -> usize { host.addr_of(&LAST) }
+
+fn main() -> u8 {
+    assert(FIRST == 65 && LAST == 90)
+    assert(TABLE.before == 0x11223344 && TABLE.after == 0x55667788)
+    assert(TABLE.gap[0] == 0 && TABLE.gap[255] == 0)
+    0
+}

@@ -1,0 +1,14 @@
+// gyr: ir --verify --host wasm32
+// Gyr's bit counts give u32 at every width, including for a zero operand.
+// Opposite logical shifts of one value can share a rotate instruction.
+pub extern "C" fn ones(x: i8) -> u32 { x.count_ones() }
+pub extern "C" fn leading(x: i16) -> u32 { x.leading_zeros() }
+pub extern "C" fn trailing(x: u8) -> u32 { x.trailing_zeros() }
+pub extern "C" fn high(x: u64) -> u32 { x.leading_zeros() }
+pub extern "C" fn low(x: i64) -> u32 { x.trailing_zeros() }
+pub extern "C" fn weight(x: u64) -> u32 { x.count_ones() }
+pub extern "C" fn prefix(x: usize) -> u32 { x.leading_zeros() }
+pub extern "C" fn left(x: u32) -> u32 { (x << 9) | (x >> 23) }
+pub extern "C" fn right(x: u64) -> u64 { (x >> 27) ^ (x << 37) }
+pub extern "C" fn merge(x: u32, y: u32) -> u32 { (x << 9) | (y >> 23) }
+pub extern "C" fn arithmetic(x: i32) -> i32 { (x >> 7) | (x << 25) }

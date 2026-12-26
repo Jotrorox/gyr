@@ -240,7 +240,7 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 /* The families a module directory's NAME.FAMILY.gyr files name (docs/
  * manifest.md §19): the parts' and, for a host (docs/host.md §1), the
  * host's operating system under "host", the files every host shares. */
-static const char *const families[] = {"avr", "arm", "esp", "nrf", "host", "macos", "linux", "windows"};
+static const char *const families[] = {"avr", "arm", "esp", "nrf", "host", "macos", "linux", "windows", "wasm"};
 
 /* NAME.FAMILY.gyr: the family's index and, in *stem, NAME's length; -1
  * for any other file (*stem: the length before ".gyr"). */
@@ -288,7 +288,8 @@ static int family_parent(int k)
 {
 	if (!strcmp(families[k], "esp") || !strcmp(families[k], "nrf"))
 		return family_index("arm");   /* an ESP part's, a Nordic nRF part's: the Arm files */
-	if (!strcmp(families[k], "macos") || !strcmp(families[k], "linux") || !strcmp(families[k], "windows"))
+	if (!strcmp(families[k], "macos") || !strcmp(families[k], "linux") || !strcmp(families[k], "windows") ||
+	    !strcmp(families[k], "wasm"))
 		return family_index("host");   /* an OS's files fall back on every host's */
 	return -1;
 }
@@ -1064,6 +1065,7 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 	p->gpu_backend = dop && dop->gpu_backend ? dop->gpu_backend : NULL;
 	p->c_target = dop ? dop->target : NULL;
 	p->c_host = dop ? dop->host : NULL;
+	p->wasm_scalar = dop && dop->wasm_scalar;
 	p->c_locked = dop ? dop->locked : 0;
 	find_root(p, files[0]);
 	/* Dependencies before any use is bound (docs/deps.md §1). */

@@ -1,8 +1,8 @@
 # Targets, backends, and simulators
 
-Gyr compiles directly to machine code and executable images using five native C11 backends. Target manifests are stored under `std/hal/devices/` and `std/hal/hosts/`.
+Gyr compiles directly to native code and WebAssembly using six C11 backends. Target manifests are stored under `std/hal/devices/` and `std/hal/hosts/`.
 
-## Native code generators
+## Code generators
 
 | Backend | Source files | Instruction sets | Output image formats |
 |---|---|---|---|
@@ -11,6 +11,7 @@ Gyr compiles directly to machine code and executable images using five native C1
 | RV32 | `src/rv32*.c` | RV32I/E with M, A, C, Zba, Zbb, Zbs as listed by the manifest | UF2 (RP2350 Hazard3), ESP32 `.bin`, Intel HEX, raw `.bin`, ELF32 with DWARF |
 | AArch64 | `src/a64*.c` | AArch64 with NEON and dotprod | ELF64 (static or dynamic, DWARF 5), ad hoc signed Mach-O 64 (dSYM DWARF 5), `.o`/`.a`/`.so`/`.dylib` |
 | x86-64 | `src/x64*.c` | x86-64 with SSE2, SSE4.2, AVX2 | ELF64 (static or dynamic, DWARF 5), PE32+ `.exe` and `.dll` (with `.pdata` and DWARF 5), `.o`/`.a`/`.so` |
+| [WebAssembly](wasm.md) | `src/wasm*.c` | Wasm32, bulk memory, multi-value results, optional SIMD128 | WebAssembly core module (`.wasm`), text listing (`.wat`) |
 
 ## Embedded device targets
 
@@ -60,6 +61,10 @@ Run `gyr host list` to print all installed host manifests.
 | `linux-x86_64` | Static or dynamic ELF64 | Raw Linux syscalls | `io_uring` (fallback: `epoll`) | `spirv` (Vulkan) |
 | `macos-aarch64` | Ad hoc signed Mach-O 64 | `libSystem` | `kqueue` (AppKit's run loop with `std.win`) | `msl` (Metal; optional `spirv` via MoltenVK) |
 | `windows-x86_64` | PE32+ with `.pdata` | `kernel32`, `ntdll`, `ws2_32` | IOCP (the thread's message queue with `std.win`) | `spirv` (Vulkan, `vulkan-1.dll`) |
+| `wasm32` | WebAssembly core module | Explicit imports, default module `env` | WASI `poll_oneoff` when used | `cpu_lanes` |
+| `wasm32-wasi` | WebAssembly command | WASI Preview 1 | `poll_oneoff` | `cpu_lanes` |
+
+Both Wasm targets use 32-bit addresses and a single thread. See the [WebAssembly guide](wasm.md) for exports, memory layout, SIMD, and WASI services.
 
 Both Linux hosts use SDL 3.2+ for desktop windows and audio. Install `libSDL3.so.0` for these applications and a Vulkan loader and driver for GPU rendering. See [desktop backends](desktop.md) for Wayland and X11 setup.
 
@@ -70,6 +75,8 @@ On both Linux targets, dynamically linked executables start and join `#[thread]`
 A host manifest's `MODULE_LIBS` names the libraries an image loads only when it keeps code of a module: on macOS, `std.win` brings in `objc`, Foundation, CoreFoundation, QuartzCore, and AppKit, and `os.runloop` the same without QuartzCore, as std.gpu's engine brings in its own. `hal.host.app_loop()` is a build-time constant that is true for desktop programs using `std.win`. The executor integrates AppKit’s run loop on macOS and the thread’s message queue on Windows. Windows uses `MsgWaitForMultipleObjectsEx` on the IOCP handle, which is signalled while the port holds a packet. On Linux a task awaiting a window enables an [SDL event wait alongside epoll or io_uring](desktop-os.md#displays-and-preferences). On Windows a std module's `extern` functions bind to the DLL its `#[link]` names (through `LIBS`), and std.gpu's to its engine's library.
 
 ### Cross-host execution and containers
+
+For WebAssembly, `gyr run`, `gyr test`, and `gyr bench` generate a WASI entry point. On POSIX, the driver selects Wasmtime or Node.js, or you can set `GYR_WASM_RUNNER` to a [runner command](wasm.md#build-and-run).
 
 When `--host` matches the current machine, `gyr run`, `gyr test`, `gyr bench`, and `gyr prof` execute binaries directly. For other hosts, configure `[run] container` in `gyr.toml` or set `GYR_CONTAINER` (for Linux AArch64) or `GYR_CONTAINER_AMD64` (for Linux x86-64). Pass `--wake epoll` when running Linux x86-64 binaries under QEMU user-mode emulation, which does not expose `io_uring`.
 

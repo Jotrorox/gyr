@@ -73,7 +73,7 @@ int threads_check(struct program *p)
 {
 	int errors = 0;
 	p->nthreads = 0;
-	if (!p->host_mf || !p->host_mf->caps.threads)
+	if (!p->host_mf)
 		return 0;
 	for (uint32_t i = 0; i < p->nmods; i++)
 		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++) {
@@ -82,6 +82,14 @@ int threads_check(struct program *p)
 				struct node *x = root->list[k];
 				if (!threads_is_thread(x))
 					continue;
+				if (!p->host_mf->caps.threads) {
+					if (!p->mods[i]->std) {
+						error_at(x->nsp, "#[thread] needs threads, which host %s does not provide",
+							 p->host_mf->name);
+						errors++;
+					}
+					continue;
+				}
 				if (check_form(x)) {
 					errors++;
 					continue;

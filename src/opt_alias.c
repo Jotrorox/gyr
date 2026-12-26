@@ -32,6 +32,7 @@ static int pure_intrinsic(const struct ir_insn *in)
 	switch (in->aux) {
 	case IRI_DS_GROW: case IRI_ROOT_CHECK: case IRI_SIMD: case IRI_FITS:
 	case IRI_UNIT: case IRI_CPU: case IRI_FSQRT:
+	case IRI_POPCNT: case IRI_CLZ: case IRI_CTZ:
 	case IRI_AES_ENC: case IRI_AES_DEC: case IRI_AES_FEEDBACK:
 	case IRI_CRC32C64:
 		return 1;

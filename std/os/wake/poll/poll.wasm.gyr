@@ -1,0 +1,123 @@
+// Preview 1 readiness notifications. A subscription occupies 48 bytes,
+// an event 32. Keep one extra subscription for the next timer deadline.
+use hal.host
+use hal.host.Errno
+use hal.wasm
+use os.sys
+use os.wake
+use os.wake.{Interest, Io}
+
+#[link("wasi_snapshot_preview1")]
+extern "C" {
+    fn poll_oneoff(sub: usize, events: usize, count: usize, n: &mut usize) -> i32
+}
+
+type Subscription = [u64; 6]
+pub struct Poll { len: usize, cap: usize, base: usize }
+pub const EMPTY: Poll = Poll { len: 0, cap: 0, base: 0 }
+
+pub fn open(w: &mut Poll) -> Result<(), Errno> { Ok(()) }
+
+// Only descriptor waits need a table. Keep subscriptions first, then
+// space for the matching events. Only the live subscriptions move.
+fn storage(cap: usize) -> usize { (cap + 1) * (48 + 32) }
+
+fn grow(w: &mut Poll) -> Result<(), Errno> {
+    let cap = if w.cap == 0 { 16 } else { (w.cap * 2).min(wake.OPS_MAX) }
+    let base = sys.map_anon(storage(cap))?
+    if w.cap != 0 {
+        var owner = base
+        let n = w.len * 48
+        wasm.memory_copy(host.view_mut(&mut owner, base, n), host.view(&w.base, w.base, n))
+        let _ = sys.unmap_anon(w.base, storage(w.cap))
+    }
+    w.base = base
+    w.cap = cap
+    Ok(())
+}
+
+fn descriptor(fd: i32, interest: Interest, ud: u64) -> [u64; 6] {
+    let kind: u64 = match interest { Interest.Read => 1, Interest.Write => 2 }
+    [ud, kind, fd as u32 as u64, 0, 0, 0]
+}
+
+pub fn arm(w: &mut Poll, fd: i32, interest: Interest, ud: u64) -> Result<(), Errno> {
+    if w.len >= wake.OPS_MAX { return Err(Errno { code: 24 }) }
+    if w.len == w.cap { grow(w)? }
+    var owner = w.base
+    let sub = host.view_mut_as<Subscription, usize>(&mut owner, w.base, w.cap)
+    sub[w.len] = descriptor(fd, interest, ud)
+    w.len += 1
+    Ok(())
+}
+
+pub fn submit(w: &mut Poll, io: &Io, ud: u64) -> Result<(), Errno> { wake.no_ring() }
+
+fn remove(w: &mut Poll, ud: u64) {
+    if w.len == 0 { return }
+    var owner = w.base
+    let sub = host.view_mut_as<Subscription, usize>(&mut owner, w.base, w.len)
+    var i: usize = 0
+    while i < w.len {
+        if sub[i][0] == ud {
+            w.len -= 1
+            sub[i] = sub[w.len]
+            return
+        }
+        i += 1
+    }
+}
+
+pub fn cancel(w: &mut Poll, fd: i32, interest: Interest, ud: u64) { remove(w, ud) }
+
+pub fn wait(w: &mut Poll, timeout_us: i64) {
+    var count = w.len
+    let us = if timeout_us > 86400000000 { 86400000000 } else { timeout_us }
+    if count == 0 {
+        if us > 0 { sys.sleep_ns(us as u64 * 1000) }
+        return
+    }
+    var owner = w.base
+    let sub = host.view_mut_as<Subscription, usize>(&mut owner, w.base, w.cap + 1)
+    if timeout_us >= 0 {
+        sub[count] = [0, 0, 1, us as u64 * 1000, 1, 0]
+        count += 1
+    }
+    let events = w.base + (w.cap + 1) * 48
+    var n: usize = 0
+    let r = poll_oneoff(w.base, events, count, &mut n)
+    if r == 27 { return }
+    if r != 0 || n > count {
+        if w.len == 0 { host.end(1) }
+        while w.len != 0 {
+            w.len -= 1
+            wake.complete(sub[w.len][0], -wasm.errno(if r == 0 { 29 } else { r }).code)
+        }
+        return
+    }
+    var i: usize = 0
+    while i < n {
+        let addr = events + i * 32
+        let ud = host.mem_u64(addr)
+        if ud != 0 && wake.in_flight(ud) {
+            remove(w, ud)
+            wake.complete(ud, -wasm.errno(host.mem_u32(addr + 8) as u16 as i32).code)
+        }
+        i += 1
+    }
+}
+
+pub fn wait_fd(w: &mut Poll, fd: i32, interest: Interest) -> Result<(), Errno> {
+    let sub = descriptor(fd, interest, wake.WAIT_FD)
+    var ev: [u64; 4] = [0; 4]
+    var n: usize = 0
+    loop {
+        let r = poll_oneoff(host.addr_of(&sub), host.addr_of(&ev), 1, &mut n)
+        if r == 27 { continue }
+        if r != 0 { return Err(wasm.errno(r)) }
+        if n != 1 { return Err(Errno { code: 5 }) }
+        let e = ev[1] as u16 as i32
+        if e != 0 { return Err(wasm.errno(e)) }
+        return Ok(())
+    }
+}

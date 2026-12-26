@@ -1,0 +1,21 @@
+// gyr: build --target wasm32 --lib -Os --asm --verify
+// Reading a frozen length in a loop header should need no extra local.
+// Zero assignments inside a loop must still reset the counters each time.
+pub extern "C" fn chunks(data: &[u8]) -> usize {
+    var i: usize = 0
+    while data.len() - i >= 16 { i += 16 }
+    data.len() - i
+}
+pub extern "C" fn reset(n: usize, k: usize) -> usize {
+    var total: usize = 0
+    var i: usize = 0
+    while i < n {
+        var j: usize = 0
+        while j < k {
+            if j == i { total += 1 }
+            j += 1
+        }
+        i += 1
+    }
+    total
+}

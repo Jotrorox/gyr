@@ -2503,14 +2503,17 @@ static uint64_t lenreg_step(const struct opt_roots *R, const struct ir_insn *w, 
 
 /* `set_len p, v` at bb->ins[i], v written once earlier in bb and read
  * only there, after that write, L neither read nor written between it and
- * the set_len nor written between the set_len and v's last read: the instruction that computes v writes L instead, and its reads
+ * the set_len nor written between the set_len and v's last read: the
+ * instruction that computes v writes L instead, and its reads
  * read L (no copy, and no value that is a copy of another, which the
  * allocators would give one place across the blocks L joins). */
-static int lenreg_fold(struct ir_func *f, struct ir_block *bb, uint32_t i, const uint32_t *nuse,
+static int lenreg_fold(struct ir_func *f, struct ir_block *bb, uint32_t i, uint32_t nr, const uint32_t *nuse,
 		       const uint32_t *ndef, uint32_t l)
 {
 	struct ir_insn *x = &bb->ins[i];
-	if (x->a[1].kind != IRO_REG || x->a[1].reg >= f->nregs || x->a[1].reg < f->nparams)
+	/* A previous fold can have substituted a new length register here.
+	 * Only the original registers have use and definition counts. */
+	if (x->a[1].kind != IRO_REG || x->a[1].reg >= nr || x->a[1].reg < f->nparams)
 		return 0;
 	uint32_t v = x->a[1].reg, d = UINT32_MAX, reads = 0;
 	if (ndef[v] != 1 || f->regs[v].ty != f->regs[l].ty)
@@ -2535,6 +2538,12 @@ static int lenreg_fold(struct ir_func *f, struct ir_block *bb, uint32_t i, const
 	uint32_t end = i;
 	for (uint32_t q = i + 1; q < bb->n && reads < nuse[v]; q++) {
 		const struct ir_insn *w = &bb->ins[q];
+		/* The forward walk has not yet inserted L's next definition.
+		 * In particular, reloading the length after a call will write
+		 * L even when the previous length is still needed. */
+		if ((w->op == IR_LEN || w->op == IR_SET_LEN) && w->a[0].kind == IRO_REG &&
+		    w->a[0].reg == x->a[0].reg)
+			break;
 		for (uint32_t o = 0; o < w->n; o++)
 			if (w->a[o].kind == IRO_REG && w->a[o].reg == v)
 				reads++, end = q;
@@ -2695,7 +2704,7 @@ static uint32_t pass_lenreg(struct ir_program *ir, struct ir_func *f)
 					x->a = arena_alloc(&ir->a, sizeof *x->a);
 					x->a[0] = (struct ir_opnd){IRO_REG, L[j], 0};
 					made++;
-				} else if (x->op == IR_SET_LEN && lenreg_fold(f, bb, i, nuse, ndef, L[j])) {
+				} else if (x->op == IR_SET_LEN && lenreg_fold(f, bb, i, nr, nuse, ndef, L[j])) {
 					;   /* what it stores is computed into L itself */
 				} else if (x->op == IR_LEN || x->op == IR_SET_LEN) {
 					struct ir_opnd o = x->op == IR_LEN ? (struct ir_opnd){IRO_REG, x->dst, 0} : x->a[1];
@@ -4997,17 +5006,11 @@ static uint32_t pass_known(struct ir_program *ir, struct ir_func *f)
 /* ---- Chains of equality tests as a search ---------------------------------- */
 
 #define SWITCH_MIN 5u      /* tests of one value a chain needs to become a search */
-#define SWITCH_MAX 256u    /* tests of one chain */
 #define SWITCH_LEAF 3u     /* tests a leaf of the search makes in a row */
-
-struct scase {
-	int64_t k;
-	uint32_t to;
-};
 
 static int scase_cmp(const void *a, const void *b)
 {
-	int64_t x = ((const struct scase *)a)->k, y = ((const struct scase *)b)->k;
+	int64_t x = ((const struct opt_case *)a)->k, y = ((const struct opt_case *)b)->k;
 	return x < y ? -1 : x > y;
 }
 
@@ -5031,6 +5034,48 @@ static int switch_link(const struct ir_func *f, const uint32_t *nuse, uint32_t b
 	*k = c->a[ki].imm;
 	*hit = c->op == IR_EQ ? t->succ[0] : t->succ[1];
 	*next = c->op == IR_EQ ? t->succ[1] : t->succ[0];
+	return 1;
+}
+
+int opt_switch_chain(const struct ir_func *f, uint32_t b, const uint32_t *nuse, const uint32_t *npred,
+		     const uint8_t *used, struct opt_switch *s)
+{
+	if (used[b] || f->blocks[b].n < 2)
+		return 0;
+	int64_t k;
+	uint32_t hit, next, at = f->blocks[b].n - 2;
+	if (!switch_link(f, nuse, b, at, IR_NONE, &k, &hit, &next))
+		return 0;
+	const struct ir_insn *c = &f->blocks[b].ins[at];
+	s->reg = c->a[c->a[1].kind == IRO_IMM ? 0 : 1].reg;
+	struct type *t = f->regs[s->reg].ty;
+	if (!plain_int(t))
+		return 0;
+	s->n = 1;
+	s->cases[0] = (struct opt_case){k, hit, b};
+	s->end = next;
+	int64_t low = k, high = k;
+	while (s->n < OPT_SWITCH_MAX && s->end && s->end < f->nblocks && s->end != b &&
+	       !used[s->end] && npred[s->end] == 1 && f->blocks[s->end].n == 2 &&
+	       switch_link(f, nuse, s->end, 0, s->reg, &k, &hit, &next)) {
+		int dup = 0;
+		for (uint32_t q = 0; q < s->n && !dup; q++)
+			dup = s->cases[q].k == k;
+		if (dup)
+			break;
+		s->cases[s->n++] = (struct opt_case){k, hit, s->end};
+		s->end = next;
+		if (k < low)
+			low = k;
+		if (k > high)
+			high = k;
+	}
+	/* Bound both the work and the binary size. Holes count as table
+	 * entries too. Subtract as unsigned to cover the full signed range. */
+	uint64_t range = (uint64_t)high - (uint64_t)low;
+	s->low = low;
+	s->width = t->kind == TY_INT && t->bits <= 32 && s->n >= 4 && range < 3 * s->n
+		? (uint32_t)range + 1 : 0;
 	return 1;
 }
 
@@ -5062,47 +5107,23 @@ static uint32_t pass_switch(struct ir_program *ir, struct ir_func *f)
 				if (in->succ[k] < nb)
 					npred[in->succ[k]]++;
 		}
-	struct scase *cs = arena_alloc(&tmp, SWITCH_MAX * sizeof *cs);
+	struct opt_switch *chain = arena_alloc(&tmp, sizeof *chain);
+	struct opt_case *cs = chain->cases;
 	uint8_t *used = arena_alloc(&tmp, nb);
-	uint32_t *stk_blk = arena_alloc(&tmp, 2 * SWITCH_MAX * sizeof *stk_blk);
-	uint32_t *stk_lo = arena_alloc(&tmp, 2 * SWITCH_MAX * sizeof *stk_lo);
-	uint32_t *stk_hi = arena_alloc(&tmp, 2 * SWITCH_MAX * sizeof *stk_hi);
+	uint32_t *stk_blk = arena_alloc(&tmp, 2 * OPT_SWITCH_MAX * sizeof *stk_blk);
+	uint32_t *stk_lo = arena_alloc(&tmp, 2 * OPT_SWITCH_MAX * sizeof *stk_lo);
+	uint32_t *stk_hi = arena_alloc(&tmp, 2 * OPT_SWITCH_MAX * sizeof *stk_hi);
 	for (uint32_t b0 = 0; b0 < nb; b0++) {
-		if (used[b0] || f->blocks[b0].n < 2)
+		if (f->nregs + 2 * OPT_SWITCH_MAX >= IR_MAX_REGS || f->nblocks + 2 * OPT_SWITCH_MAX >= IR_MAX_BLOCKS ||
+		    !opt_switch_chain(f, b0, nuse, npred, used, chain) || chain->n < SWITCH_MIN)
 			continue;
-		int64_t k;
-		uint32_t hit, next;
-		uint32_t at = f->blocks[b0].n - 2;
-		if (!switch_link(f, nuse, b0, at, IR_NONE, &k, &hit, &next))
+		uint32_t n = chain->n, x = chain->reg, end = chain->end;
+		for (uint32_t q = 0; q < n; q++)
+			used[cs[q].from] = 1;
+		/* Keep dense matches intact for Wasm's single br_table. */
+		if (chain->width && ir->p->host_mf && ir->p->host_mf->arch == HOST_ARCH_WASM32)
 			continue;
-		const struct ir_insn *c0 = &f->blocks[b0].ins[at];
-		uint32_t x = c0->a[c0->a[1].kind == IRO_IMM ? 0 : 1].reg;
-		if (!plain_int(f->regs[x].ty) || f->nregs + 2 * SWITCH_MAX >= IR_MAX_REGS ||
-		    f->nblocks + 2 * SWITCH_MAX >= IR_MAX_BLOCKS)
-			continue;
-		uint32_t n = 0, end = next;
-		cs[n++] = (struct scase){k, hit};
-		while (n < SWITCH_MAX && end < nb && end != b0 && !used[end] && npred[end] == 1 &&
-		       f->blocks[end].n == 2 && switch_link(f, nuse, end, 0, x, &k, &hit, &next)) {
-			int dup = 0;
-			for (uint32_t q = 0; q < n && !dup; q++)
-				dup = cs[q].k == k;
-			if (dup)
-				break;
-			cs[n++] = (struct scase){k, hit};
-			end = next;
-		}
-		if (n < SWITCH_MIN)
-			continue;
-		/* the links after the first go (no edge will reach them) */
-		used[b0] = 1;
-		for (uint32_t q = 1, l = f->blocks[b0].ins[at + 1].succ[c0->op == IR_EQ ? 1 : 0]; q < n; q++) {
-			used[l] = 1;
-			const struct ir_insn *ci = &f->blocks[l].ins[0];
-			l = f->blocks[l].ins[1].succ[ci->op == IR_EQ ? 1 : 0];
-		}
 		qsort(cs, n, sizeof *cs, scase_cmp);
-		struct type *xt = f->regs[x].ty;
 		/* the first block's test goes; the search starts there */
 		f->blocks[b0].n -= 2;
 		uint32_t sp = 0;
@@ -5148,7 +5169,6 @@ static uint32_t pass_switch(struct ir_program *ir, struct ir_func *f)
 			stk_blk[sp] = left, stk_lo[sp] = lo, stk_hi[sp++] = m;
 			stk_blk[sp] = right, stk_lo[sp] = m, stk_hi[sp++] = hi;
 		}
-		(void)xt;
 		made++;
 	}
 	arena_free(&tmp);
@@ -6106,7 +6126,9 @@ static int niche_slot_ty(struct type *t)
 	if (!t || t->kind != TY_OPTION || !t->a || t->a->kind != TY_REF || t->a->b)
 		return 0;
 	type_layout(t);
-	return t->size == 8;
+	/* A wasm32 slice also occupies eight bytes, but a usize
+	 * carries only its address. Never discard the length word. */
+	return t->size == TARGET_PTR_SIZE;
 }
 
 /* A slot of type Option<&T> whose address only its tag, its payload and
@@ -7408,7 +7430,7 @@ static int nparam_direct(const struct ir_program *ir, const struct ir_func *f)
 	return 1;
 }
 
-/* A byval parameter of a niche Option<&T> (8 bytes, docs/ir.md §2: the
+/* A byval parameter of a niche Option<&T> (one word, docs/ir.md §2: the
  * reference, 0 for None) of a function only called directly is passed as
  * its word, a usize: each caller loads the word from the copy it made
  * (the payload's load, which pass_niche makes a register), and the callee
@@ -8083,6 +8105,147 @@ static void topx_place(struct ir_func *f, const uint32_t *esrc, const uint32_t *
 	arena_free(&tmp);
 }
 
+/* A checked s.len() - i >= width proves both checks of a vector
+ * load/store at i: width <= len and i <= len - width. This runs before
+ * loop-invariant motion separates the length from the subtraction.
+ * Only frozen slices have a length unchanged by calls or stores. */
+struct guard_preds {
+	uint32_t n, from[2];
+};
+
+static int reg_is(const struct ir_opnd *o, uint32_t r)
+{
+	return o->kind == IRO_REG && o->reg == r;
+}
+
+/* A single-block loop starting at zero and advancing by at most width
+ * preserves i <= len on its back edge. Its guard cannot underflow. */
+static int slice_induction(const struct ir_func *f, uint32_t head, uint32_t body,
+			   const struct guard_preds *p, uint32_t s, uint32_t i, int64_t width)
+{
+	const struct ir_block *bb = &f->blocks[body];
+	if (!head || p->n != 2 || f->blocks[head].n != 5 || bb->n < 2)
+		return 0;
+	const struct ir_insn *br = &bb->ins[bb->n - 1];
+	if (br->op != IR_BR || br->succ[0] != head)
+		return 0;
+	const struct ir_insn *step = br - 1;
+	uint32_t dst = i;
+	if (step->op == IR_COPY && step->dst == i && step->a[0].kind == IRO_REG && bb->n >= 3) {
+		dst = step->a[0].reg;
+		step--;
+	}
+	if (step->op != IR_ADD || step->dst != dst || !reg_is(&step->a[0], i) ||
+	    step->a[1].kind != IRO_IMM || step->a[1].imm < 0 || step->a[1].imm > width)
+		return 0;
+	for (const struct ir_insn *in = bb->ins; in != step; in++)
+		if (in->dst == i || in->dst == s)
+			return 0;
+	uint32_t entry = p->from[0] == body ? p->from[1] : p->from[0];
+	const struct ir_block *init = &f->blocks[entry];
+	for (uint32_t j = init->n; j-- > 0;) {
+		const struct ir_insn *in = &init->ins[j];
+		if (in->dst == i)
+			return in->op == IR_COPY && in->a[0].kind == IRO_IMM && in->a[0].imm == 0;
+	}
+	return 0;
+}
+
+static int within_width(const struct ir_opnd *a, int64_t w)
+{
+	return a->kind == IRO_IMM && a->imm >= 0 && a->imm <= w;
+}
+
+/* This edge proves i + w <= s.len() without wrapping. Track registers
+ * holding len and len - k for 0 <= k <= w. The earlier range pass may
+ * have proved just one of the two checks of a vector access. */
+static void slice_checks(struct ir_func *f, uint32_t b, uint32_t s, uint32_t i, int64_t w)
+{
+	struct ir_block *body = &f->blocks[b];
+	uint32_t n = 0, l = IR_NONE, limit = IR_NONE;
+	for (uint32_t j = 0; j < body->n; j++) {
+		const struct ir_insn *a = &body->ins[j];
+		if (a->dst == s || a->dst == i) {
+			memmove(&body->ins[n], a, (body->n - j) * sizeof *a);
+			n += body->n - j;
+			break;
+		}
+		if (a->op == IR_CHECK_LE && ((reg_is(&a->a[1], l) && within_width(&a->a[0], w)) ||
+					   (reg_is(&a->a[1], limit) && reg_is(&a->a[0], i))))
+			continue;
+		if (a->op == IR_CHECK_ADD && a->ty == t_usize && reg_is(&a->a[0], i) && within_width(&a->a[1], w))
+			continue;
+		if (a->op == IR_CHECK_SUB && a->ty == t_usize && reg_is(&a->a[0], l) &&
+		    (reg_is(&a->a[1], i) || within_width(&a->a[1], w)))
+			continue;
+		if (a->op == IR_SUB && reg_is(&a->a[0], l) && within_width(&a->a[1], w) && f->regs[a->dst].ty == t_usize)
+			limit = a->dst;
+		else if (a->dst == limit)
+			limit = IR_NONE;
+		if (a->op == IR_LEN && reg_is(&a->a[0], s))
+			l = a->dst;
+		else if (a->dst == l)
+			l = IR_NONE;
+		body->ins[n++] = *a;
+	}
+	body->n = n;
+}
+
+static void pass_slice_guards(struct ir_func *f)
+{
+	arena tmp = {0};
+	struct guard_preds *pred = NULL;
+	for (uint32_t h = 0; h < f->nblocks; h++) {
+		struct ir_block *head = &f->blocks[h];
+		if (head->n < 5)
+			continue;
+		struct ir_insn *br = &head->ins[head->n - 1];
+		struct ir_insn *cmp = br - 1, *sub = br - 2, *check = br - 3, *len = br - 4;
+		if (br->op != IR_CBR || cmp->op != IR_GE || !reg_is(&br->a[0], cmp->dst) ||
+		    cmp->a[1].kind != IRO_IMM || cmp->a[1].imm <= 0 || cmp->a[1].imm > UINT32_MAX ||
+		    !reg_is(&cmp->a[0], sub->dst) ||
+		    sub->op != IR_SUB || check->op != IR_CHECK_SUB || check->ty != t_usize ||
+		    len->op != IR_LEN || len->a[0].kind != IRO_REG || !reg_is(&sub->a[0], len->dst) ||
+		    sub->a[1].kind != IRO_REG)
+			continue;
+		uint32_t s = len->a[0].reg, i = sub->a[1].reg, b = br->succ[0];
+		const struct type *t = f->regs[s].ty;
+		if (!t || t->kind != TY_REF || !t->a || t->a->kind != TY_ARRAY || t->a->sub != ARR_FROZEN ||
+		    !reg_is(&check->a[0], len->dst) || !reg_is(&check->a[1], i) ||
+		    f->regs[i].ty != t_usize || f->regs[sub->dst].ty != t_usize ||
+		    i == len->dst || i == sub->dst || i == cmp->dst || !b || b == h)
+			continue;
+		if (!pred) {
+			pred = arena_alloc(&tmp, f->nblocks * sizeof *pred);
+			for (uint32_t a = 0; a < f->nblocks; a++) {
+				const struct ir_block *bb = &f->blocks[a];
+				if (!bb->n)
+					continue;
+				const struct ir_insn *tm = &bb->ins[bb->n - 1];
+				for (uint32_t j = 0; j < tm->nsucc; j++) {
+					struct guard_preds *p = &pred[tm->succ[j]];
+					if (p->n < 2)
+						p->from[p->n] = a;
+					p->n++;
+				}
+			}
+		}
+		if (pred[b].n != 1)
+			continue;
+		int64_t w = cmp->a[1].imm;
+		slice_checks(f, b, s, i, w);
+		/* Even the false edge proves i <= len, but no positive width. */
+		uint32_t exit = br->succ[1];
+		if (exit && exit != h && pred[exit].n == 1)
+			slice_checks(f, exit, s, i, 0);
+		if (slice_induction(f, h, b, &pred[h], s, i, w)) {
+			memmove(check, sub, 3 * sizeof *check);
+			head->n--;
+		}
+	}
+	arena_free(&tmp);
+}
+
 /* Share the host passes that simplify the lowered code. Keep the
  * original loop layout and avoid unrolling, versioning and tail
  * duplication. CSE exposes repeated checks, then range analysis can
@@ -8093,6 +8256,7 @@ void opt_size_run(struct ir_program *ir)
 		struct ir_func *f = ir->funcs[i];
 		if (!(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
 			continue;
+		pass_slice_guards(f);
 		pass_thread(ir, f);
 		pass_avail(ir, f);
 		pass_copyprop(f);
@@ -8120,6 +8284,7 @@ void opt_speed_run(struct ir_program *ir)
 		struct ir_func *f = ir->funcs[i];
 		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
 			continue;
+		pass_slice_guards(f);
 		pass_unroll(ir, f);
 		uint32_t niche = pass_niche(ir, f);
 		pass_thread(ir, f);

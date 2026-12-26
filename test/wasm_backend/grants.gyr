@@ -1,0 +1,22 @@
+// gyr: check --host wasm32-wasi
+// Both harnesses pass the environment through the same command wrapper.
+use os.env
+use std.str
+
+fn check_env() {
+    var buf: [u8; 64] = [0; 64]
+    let n = env.get("TEST_ARG", &mut buf).unwrap()
+    assert(str.eq(&buf[0..n], "a=b c'{dir}"))
+    assert(env.get("EMPTY", &mut buf).unwrap() == 0)
+    assert(env.get("UNGRANTED", &mut buf).is_none())
+}
+
+#[test]
+fn env_granted() {
+    check_env()
+}
+
+#[bench]
+fn env_read() {
+    check_env()
+}

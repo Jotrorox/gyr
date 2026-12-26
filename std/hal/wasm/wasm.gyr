@@ -1,0 +1,66 @@
+// WebAssembly linear memory and the WASI Preview 1 stream interface.
+// Only reachable imports become part of a module's interface.
+use hal.host
+use hal.host.{CpuFeatures, Errno, Fd}
+
+// memory_size and memory_grow use 64 KiB pages. memory_grow returns
+// the previous page count, or GROW_FAILED on failure. New pages are zeroed.
+pub const PAGE_SIZE: usize = 65536
+pub const GROW_FAILED: usize = 0xFFFF_FFFF
+#[intrinsic] pub fn memory_size() -> usize
+#[intrinsic] pub fn memory_grow(pages: usize) -> usize
+
+// First byte available for use by the application and its embedder,
+// after the module's statics, data stacks and call frames.
+#[intrinsic] pub fn heap_base() -> usize
+
+// Fill the whole destination, or copy all of src to the start of dst.
+// The copy checks the destination length and permits overlapping ranges.
+#[intrinsic] pub fn memory_fill(dst: &mut [u8], byte: u8)
+#[intrinsic] pub fn memory_copy(dst: &mut [u8], src: &[u8])
+
+pub const CPU: CpuFeatures = CpuFeatures {
+    neon: false, crc32: false, aes: false, sha2: false, atomics: false,
+    sve: false, sse42: false, avx2: false, avx512: false,
+}
+
+#[link("wasi_snapshot_preview1")]
+extern "C" {
+    fn fd_write(fd: i32, vec: &[usize; 2], count: usize, written: &mut usize) -> i32
+    fn fd_read(fd: i32, vec: &[usize; 2], count: usize, read: &mut usize) -> i32
+}
+
+// Translate the Preview 1 error numbers used by os.sys to its portable
+// constants. Keep other host errors distinct from those constants.
+pub fn errno(code: i32) -> Errno {
+    let n: i32 = match code {
+        0 => 0, 1 => 7, 2 => 13, 3 => 98, 6 => 11, 8 => 9, 12 => 10,
+        14 => 111, 15 => 104, 20 => 17, 26 => 115,
+        27 => 4, 28 => 22, 29 => 5, 31 => 21, 32 => 40, 33 => 24,
+        37 => 36, 44 => 2, 48 => 12, 51 => 28, 52 => 38, 54 => 20,
+        55 => 39, 58 => 95, 63 => 1, 64 => 32, 68 => 34, 69 => 30,
+        71 => 3, 73 => 110, 76 => 13,
+        _ => code +% 1000,
+    }
+    Errno { code: n }
+}
+
+pub fn write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> {
+    if data.len() == 0 { return Ok(0) }
+    let vec = [host.addr(data), data.len()]
+    var n: usize = 0
+    let e = fd_write(host.fd_raw(fd), &vec, 1, &mut n)
+    if e != 0 { return Err(errno(e)) }
+    if n == 0 || n > data.len() { return Err(errno(29)) }
+    Ok(n)
+}
+
+pub fn read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> {
+    if buf.len() == 0 { return Ok(0) }
+    let vec = [host.addr(buf), buf.len()]
+    var n: usize = 0
+    let e = fd_read(host.fd_raw(fd), &vec, 1, &mut n)
+    if e != 0 { return Err(errno(e)) }
+    if n > buf.len() { return Err(errno(29)) }
+    Ok(n)
+}

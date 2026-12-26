@@ -3418,6 +3418,11 @@ bb0:
   ret %2
 }
 
+fn os.sys.walk_removed(%0 d: &mut ram WalkDir, %1 b: &mut ram WalkBuf) {
+bb0:
+  ret
+}
+
 fn os.sys.cpath(%0 ret: &mut ram Result<CPath, Errno> sret, %1 path: &ram [u8]) -> Result<CPath, Errno> {
   var %8 i: usize
   slot $0 p: CPath

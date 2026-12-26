@@ -449,7 +449,7 @@ static void fill_tables(struct x64_ctx *C)
 	for (uint32_t i = 0; i < C->nfns; i++) {
 		const struct x64_fn *fn = &C->fns[i];
 		img->funcs[i] = (struct host_func_rec){fn->name, fn->vaddr, fn->size, fn->stack_frame,
-						       fn->is_export, fn->depth, fn->ir, 0, 0, NULL, NULL};
+						       fn->is_export, 0, fn->depth, fn->ir, 0, 0, NULL, NULL};
 		img->funcs[i].fb_off = fn->fb_off;
 		img->funcs[i].body = fn->vaddr + (fn->offs && fn->body_mi < fn->nmi ? fn->offs[fn->body_mi] : 0);
 		img->funcs[i].regs = fn->dbg_regs;

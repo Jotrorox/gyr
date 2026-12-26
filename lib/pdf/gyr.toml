@@ -2,7 +2,8 @@
 description = "Write PDF reports, invoices and vector drawings with embedded fonts and colour emoji"
 name = "pdf"
 version = "0.1.0"
-tier = 3
+tier = 2
+requires = ["ram >= 1 MB", "os", "fpu32", "fpu64"]
 
 [deps]
 gfx = { path = "../gfx" }

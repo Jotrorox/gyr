@@ -1,0 +1,7 @@
+// gyr: check --host wasm32 --no-simd
+use std.cpu
+
+fn main() {
+    // error@+1: cpu.require(simd128) conflicts with --no-simd
+    comptime cpu.require(simd128)
+}

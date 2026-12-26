@@ -1,0 +1,1 @@
+pub const PENDING: Str = "WASI Preview 1 has no signal handlers"

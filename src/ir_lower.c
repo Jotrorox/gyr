@@ -423,7 +423,7 @@ static uint32_t gview_host_len(struct type *e)
 struct type *ir_gview(struct type *t)
 {
 	if (growing(t))
-		return t_array(t->a, ARR_CAP, TARGET_PTR_SIZE == 8 ? gview_host_len(t->a) : 65535u, NULL);
+		return t_array(t->a, ARR_CAP, target_is_host ? gview_host_len(t->a) : 65535u, NULL);
 	if (t && t->kind == TY_REF && !t->b && growing(t->a))
 		return t_ref(ir_gview(t->a), t->sub & REF_MUT, t->name, NULL);
 	return t;
@@ -3134,7 +3134,7 @@ static uint32_t ds_align(uint32_t v, uint32_t a)
  * §13.1). */
 static struct type *ds_tty(struct lower *L)
 {
-	return TARGET_PTR_SIZE == 8 ? t_usize : ity(L, "u16");
+	return target_is_host ? t_usize : ity(L, "u16");
 }
 
 /* The region, made on first use: a [u8; N] in .bss holding every stack. */
@@ -3354,7 +3354,7 @@ static uint32_t ds_push_slot(struct lower *L, uint32_t h, int k, uint32_t max, s
 	if (max) {
 		struct val mx = vimm(max, t_usize);
 		check(L, IR_CHECK_LT, IRT_STACK, NULL, n, &mx, sp);
-	} else if (TARGET_PTR_SIZE == 8 && sz == 0) {
+	} else if (target_is_host && sz == 0) {
 		/* a host's length is a u32 (docs/host.md §13.1): the top's check
 		 * or the guard bounds it, but for elements of no bytes, which
 		 * never move the top */
@@ -3445,6 +3445,11 @@ static void copy_word(struct lower *L, struct val dst, struct val src, struct va
 static void copy_up(struct lower *L, struct val dst, struct val src, struct val n, int space,
 		    span sp)
 {
+	if (L->p->host_mf && L->p->host_mf->arch == HOST_ARCH_WASM32) {
+		struct ir_opnd args[] = {opnd(dst), opnd(src), opnd(n)};
+		intrinsic(L, IRI_WASM_MOVE, NULL, NULL, args, 3, IR_NONE, sp);
+		return;
+	}
 	if (n.kind == V_IMM && n.imm >= 0 && n.imm <= COPY_UNROLL) {
 		/* a known count (`xs.extend(b"…")`): the same words, unrolled */
 		uint64_t c = (uint64_t)n.imm, o = 0;
@@ -3534,7 +3539,7 @@ static struct val cap_extend(struct lower *L, uint32_t a, struct type *t, struct
 	uint32_t pb = new_block(L), nb = new_block(L), join = new_block(L);
 	cbr(L, vreg(fits, t_bool), pb, nb, sp);
 	set_cur(L, pb);
-	if (TARGET_PTR_SIZE == 8 && !L->p->check_roots && sz) {
+	if (target_is_host && !L->p->check_roots && sz) {
 		struct val ai = vreg(op1(L, IR_CAST, t_usize, vreg(elem_addr(L, a, len, sp), NULL), sp),
 				     t_usize);
 		struct val si = vreg(op1(L, IR_CAST, t_usize,
@@ -3587,7 +3592,8 @@ static void ds_extend(struct lower *L, uint32_t h, int k, uint32_t max, struct n
 	uint32_t s;
 	struct val n = extend_src(L, arg, &s, sp);
 	const struct ds_info *ds = L->p->stacks;
-	if (TARGET_PTR_SIZE != 8 || !ds || !ds->reserved || L->p->check_roots || !sz) {
+	int wasm = L->p->host_mf && L->p->host_mf->arch == HOST_ARCH_WASM32;
+	if (!ds || (!ds->reserved && !wasm) || L->p->check_roots || !sz) {
 		uint32_t i = new_reg(L, t_usize, NULL);
 		copy_to(L, i, vimm(0, t_usize), sp);
 		uint32_t head = new_block(L), body = new_block(L), exit = new_block(L);
@@ -3622,6 +3628,15 @@ static void ds_extend(struct lower *L, uint32_t h, int k, uint32_t max, struct n
 	struct val bi = vreg(op1(L, IR_CAST, t_usize, vreg(r, NULL), sp), t_usize);
 	struct val bytes = sz == 1 ? n : vreg(op2(L, IR_MUL, t_usize, n, vimm(sz, t_usize), sp), t_usize);
 	struct val o = vreg(op2(L, IR_SUB, t_usize, ai, bi, sp), t_usize);
+	if (wasm) {
+		/* No guard pages. Check n in elements before using bytes:
+		 * the product alone could have wrapped on wasm32. */
+		struct val limit = vimm(L->ir->ds_base[k] + L->ir->ds_share[k], t_usize);
+		struct val left = vreg(op2(L, IR_SUB, t_usize, limit, o, sp), t_usize);
+		if (sz > 1)
+			left = vreg(op2(L, IR_DIV, t_usize, left, vimm(sz, t_usize), sp), t_usize);
+		check(L, IR_CHECK_LE, IRT_STACK, NULL, n, &left, sp);
+	}
 	struct val o2 = vreg(op2(L, IR_ADD, t_usize, o, bytes, sp), t_usize);
 	struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
 	ds_grow(L, k, global(L, ds_top(L, k, sp), sp), o16, sp);
@@ -5831,15 +5846,36 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 	if (L->p->host_mf && fd->mod && !strncmp(fd->mod->name, "hal.hosts.", 10) &&
 	    !strncmp(fd->name, "sys_", 4))
 		return host_call(L, x, fd, slot, d, mode);
+	/* Linear memory indices count 64 KiB pages. memory.grow has a
+	 * side effect even when the caller ignores the old size. */
+	if (mode == M_CALL && fd->mod && !strcmp(fd->mod->name, "hal.wasm")) {
+		for (int op = IRI_WASM_SIZE; op <= IRI_WASM_COPY; op++) {
+			if (strcmp(fd->name, ir_intrinsic_name(op)))
+				continue;
+			if (!L->p->host_mf || L->p->host_mf->arch != HOST_ARCH_WASM32) {
+				error_at(sp, "hal.wasm.%s requires a WebAssembly target (--host wasm32 or wasm32-wasi)",
+					 fd->name);
+				stop(L);
+			}
+			struct ir_opnd args[2];
+			assert(ft->n <= 2);
+			for (uint32_t j = 0; j < ft->n; j++)
+				args[j] = opnd(rv(L, slot[j], ft->list[j]));
+			struct type *result = op == IRI_WASM_FILL || op == IRI_WASM_COPY ? NULL : t_usize;
+			uint32_t r = intrinsic(L, op, NULL, result, args, ft->n, IR_NONE, sp);
+			return result ? deliver(L, vreg(r, result), d, sp) : vnone();
+		}
+	}
 	/* hal.host's views of the process's own memory (docs/host.md §9.1):
 	 * mem_u8(a) and mem_word(a), a load at an address the OS gave (argv,
 	 * envp), as the errno of an import is read: a cast and a load. */
 	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 1 && slot[0] &&
 	    mode == M_CALL && (!strcmp(fd->name, "mem_u8") || !strcmp(fd->name, "mem_u32") ||
-			       !strcmp(fd->name, "mem_word"))) {
+			       !strcmp(fd->name, "mem_u64") || !strcmp(fd->name, "mem_word"))) {
 		/* mem_u32: one 32-bit load, an io_uring ring's index (docs/os.md §3.4) */
 		struct type *t = !strcmp(fd->name, "mem_u8") ? ity(L, "u8") :
-			!strcmp(fd->name, "mem_u32") ? ity(L, "u32") : t_usize;
+			!strcmp(fd->name, "mem_u32") ? ity(L, "u32") :
+			!strcmp(fd->name, "mem_u64") ? ity(L, "u64") : t_usize;
 		struct val a = rv(L, slot[0], t_usize);
 		uint32_t at = op1(L, IR_CAST, ref_to(L, t, IRS_RAM, 0), a, sp);
 		return deliver(L, vreg(load(L, at, sp), t), d, sp);
@@ -6906,6 +6942,20 @@ static struct val count_bits(struct lower *L, int k, struct val v, struct type *
 			     span sp)
 {
 	struct type *u32 = t_uint_bits(32);
+	if (L->p->host_mf && L->p->host_mf->arch == HOST_ARCH_WASM32) {
+		/* Preserve the original width even if the operand becomes an
+		 * immediate in a later pass. All three methods return u32. */
+		struct ir_insn in = mk(IR_INTRINSIC, sp);
+		in.aux = k == IM_COUNT_ONES ? IRI_POPCNT : k == IM_LEADING_ZEROS ? IRI_CLZ : IRI_CTZ;
+		in.ty = ut;
+		in.name = ut->name;
+		in.dst = new_reg(L, u32, NULL);
+		struct ir_opnd a = opnd(v);
+		in.a = &a;
+		in.n = 1;
+		emit(L, &in);
+		return vreg(in.dst, u32);
+	}
 	uint32_t u = new_reg(L, ut, NULL), n = new_reg(L, u32, NULL);
 	copy_to(L, u, v, sp);
 	copy_to(L, n, vimm(k == IM_COUNT_ONES ? 0 : w, u32), sp);
@@ -9625,7 +9675,8 @@ static void lower_func(struct lower *L, struct ir_func *g)
 	L->ndsm = 0;
 	if (ir_is_from_bytes(g->decl))
 		synth_from_bytes(L, g);
-	else if (attr(fn, ATTR_DISPATCH) && !(g->flags & IRF_DISPATCH))
+	else if (attr(fn, ATTR_DISPATCH) && !(g->flags & IRF_DISPATCH) &&
+		 simd_target_arch(L->p) != SIMD_ARCH_WASM32)
 		synth_dispatcher(L, g);
 	else
 		lower_body(L, fn->c);

@@ -1,0 +1,6 @@
+--- stderr
+err_main.gyr:3:4: error: wasm32: main takes no arguments and returns a scalar or nothing
+   3 | fn main(n: usize) -> usize { n }
+     |    ^~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,6 @@
+// gyr: build --host wasm32 --asm --import-memory
+extern "C" {
+    // error@+1: wasm32: function import env.memory conflicts with --import-memory
+    fn memory() -> u32
+}
+fn main() -> u32 { memory() }

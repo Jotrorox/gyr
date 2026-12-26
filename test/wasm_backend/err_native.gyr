@@ -1,0 +1,7 @@
+// gyr: ir --host linux-x86_64
+use hal.wasm
+
+fn main() -> usize {
+    // error@+1: hal.wasm.memory_size requires a WebAssembly target (--host wasm32 or wasm32-wasi)
+    wasm.memory_size()
+}

@@ -1,0 +1,15 @@
+--- stderr
+alternatives.gyr:7:23: error: 'n' is missing from the right pattern alternative
+   7 |         Item.One(n) | Item.Empty => n,
+     |                       ^~~~~~~~~~
+alternatives.gyr:15:31: error: 'n' is missing from the left pattern alternative
+  15 |         Item.Empty | Item.One(n) => n,
+     |                               ^
+alternatives.gyr:23:35: error: duplicate definition of 'n'
+  23 |         Item.One(n) | Item.Two(n, n) => n,
+     |                                   ^
+alternatives.gyr:23:18: note: 'n' is first defined here
+  23 |         Item.One(n) | Item.Two(n, n) => n,
+     |                  ^
+3 errors generated.
+--- exit 1

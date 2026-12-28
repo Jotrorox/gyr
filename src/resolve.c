@@ -215,11 +215,47 @@ static void member(struct resolver *r, struct node *x)
 
 static int upper_initial(const char *s) { return *s >= 'A' && *s <= 'Z'; }
 
+int is_binding_ident(const struct node *x)
+{
+	return x->kind == N_IDENT && x->decl && x->decl->kind == DK_LOCAL &&
+	       x->decl->name == x->name;
+}
+
+/* On the right of a | pattern, locals[next..end) are the names still
+ * needed from the left. Consume them in any order. A nested | replays
+ * only the range its own left side consumed. */
+struct alternative {
+	uint32_t next, end;
+};
+
+static struct decl *pattern_name(struct resolver *r, struct node *x, enum decl_kind k,
+				 uint32_t base, struct alternative *alt)
+{
+	span sp = x->kind == N_FIELD_INIT ? x->nsp : x->sp;
+	if (alt && x->name != r->underscore) {
+		for (uint32_t i = base; i < r->n; i++) {
+			struct local l = r->locals[i];
+			if (l.name != x->name)
+				continue;
+			if (i < alt->next || i >= alt->end) {
+				resolve_dup(l.name, sp, l.d->sp);
+			} else {
+				r->locals[i] = r->locals[alt->next];
+				r->locals[alt->next++] = l;
+			}
+			return l.d;
+		}
+		error_at(sp, "'%s' is missing from the left pattern alternative", x->name);
+	}
+	return declare_local(r, k, x->name, sp, x, base);
+}
+
 /* Declares the variables a pattern binds. A bare name is a reference when
  * it is capitalised (None, Mode, a variant) or names a constant; otherwise
  * it binds. In the right arm of `a | b` names bound on the left are
  * reused, not redeclared. */
-static void pattern(struct resolver *r, struct node *x, enum decl_kind k, uint32_t base, int alt)
+static void pattern(struct resolver *r, struct node *x, enum decl_kind k, uint32_t base,
+		    struct alternative *alt)
 {
 	if (!x)
 		return;
@@ -239,20 +275,12 @@ static void pattern(struct resolver *r, struct node *x, enum decl_kind k, uint32
 			ident(r, x);
 			return;
 		}
-		if (alt) {
-			for (uint32_t i = base; i < r->n; i++) {
-				if (r->locals[i].name == x->name) {
-					x->decl = r->locals[i].d;
-					return;
-				}
-			}
-		}
-		x->decl = declare_local(r, k, x->name, x->sp, x, base);
+		x->decl = pattern_name(r, x, k, base, alt);
 		return;
 	}
 	case N_REST:
 		if (x->name)
-			x->decl = declare_local(r, k, x->name, x->sp, x, base);
+			x->decl = pattern_name(r, x, k, base, alt);
 		return;
 	case N_PAREN:
 		pattern(r, x->a, k, base, alt);
@@ -275,7 +303,7 @@ static void pattern(struct resolver *r, struct node *x, enum decl_kind k, uint32
 			if (f->a)
 				pattern(r, f->a, k, base, alt);
 			else  /* Point { x } binds x */
-				f->decl = declare_local(r, k, f->name, f->nsp, f, base);
+				f->decl = pattern_name(r, f, k, base, alt);
 		}
 		return;
 	case N_MEMBER:
@@ -283,8 +311,13 @@ static void pattern(struct resolver *r, struct node *x, enum decl_kind k, uint32
 		return;
 	case N_BINARY:
 		if (x->op == TOK_PIPE) {
+			uint32_t start = alt ? alt->next : r->n;
 			pattern(r, x->a, k, base, alt);
-			pattern(r, x->b, k, base, 1);
+			struct alternative right = {start, alt ? alt->next : r->n};
+			pattern(r, x->b, k, base, &right);
+			for (uint32_t i = right.next; i < right.end; i++)
+				error_at(x->b->sp, "'%s' is missing from the right pattern alternative",
+					 r->locals[i].name);
 		}
 		return;
 	default:  /* literals and literal ranges */
@@ -367,12 +400,12 @@ static void expr(struct resolver *r, struct node *x)
 			expr(r, x->list[0]);
 		enum decl_kind k = x->op == TOK_KW_CONST ? DK_CONST
 			: x->op == TOK_KW_STATIC ? DK_STATIC : DK_LOCAL;
-		pattern(r, x->a, k, r->n, 0);
+		pattern(r, x->a, k, r->n, NULL);
 		return;  /* the names stay visible for the rest of the block */
 	}
 	case N_LET_COND:  /* scoped by the enclosing if or while */
 		expr(r, x->b);
-		pattern(r, x->a, DK_LOCAL, r->n, 0);
+		pattern(r, x->a, DK_LOCAL, r->n, NULL);
 		return;
 	case N_IF:
 		expr(r, x->a);
@@ -387,15 +420,15 @@ static void expr(struct resolver *r, struct node *x)
 	case N_FOR:
 		expr(r, x->b);
 		if (x->d)
-			pattern(r, x->d, DK_LOCAL, r->n, 0);
-		pattern(r, x->a, DK_LOCAL, r->n, 0);
+			pattern(r, x->d, DK_LOCAL, r->n, NULL);
+		pattern(r, x->a, DK_LOCAL, r->n, NULL);
 		expr(r, x->c);
 		break;
 	case N_MATCH:
 		expr(r, x->a);
 		for (uint32_t i = 0; i < x->n; i++) {
 			struct node *arm = x->list[i];
-			pattern(r, arm->a, DK_LOCAL, r->n, 0);
+			pattern(r, arm->a, DK_LOCAL, r->n, NULL);
 			expr(r, arm->b);
 			expr(r, arm->c);
 			r->n = mark;
@@ -405,7 +438,7 @@ static void expr(struct resolver *r, struct node *x)
 		for (uint32_t i = 0; i < x->n; i++) {
 			struct node *arm = x->list[i];
 			expr(r, arm->b);
-			pattern(r, arm->a, DK_LOCAL, r->n, 0);
+			pattern(r, arm->a, DK_LOCAL, r->n, NULL);
 			expr(r, arm->c);
 			r->n = mark;
 		}

@@ -1,0 +1,20 @@
+// gyr: check --host linux-x86_64
+// Combining the four bytes of b must preserve the shift for a's high
+// byte, even when that store immediately precedes the combined word.
+#[noinline]
+fn pack(a: u32, b: u32) -> [u8; 8] {
+    var buf: [u8; 8] = [0; 8]
+    buf[3] = (a >> 24) as u8
+    buf[4] = b as u8
+    buf[5] = (b >> 8) as u8
+    buf[6] = (b >> 16) as u8
+    buf[7] = (b >> 24) as u8
+    buf
+}
+
+fn main() {
+    for i in 0..2 {
+        let v = pack(0x12345678 +% i as u32, 0xabcdef01 +% i as u32)
+        assert(v[3] == 0x12 && v[4] == 1 + i as u8 && v[7] == 0xab)
+    }
+}

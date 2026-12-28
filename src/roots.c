@@ -916,12 +916,6 @@ static struct decl *name_decl(struct lctx *L, struct node *x)
 	return NULL;
 }
 
-static int is_bind(struct node *x)
-{
-	return x->kind == N_IDENT && x->decl && x->decl->kind == DK_LOCAL && x->decl->node &&
-	       x->decl->node->kind == N_IDENT && x->decl->node->name == x->name;
-}
-
 /* A hidden local of the current scope: a borrowed rvalue lives until the
  * end of the enclosing block. */
 static int hidden(struct lctx *L, const char *what)
@@ -1747,7 +1741,7 @@ static void bind_pat(struct lctx *L, struct node *p, int v, int l)
 		return;
 	switch (p->kind) {
 	case N_IDENT:
-		if (is_bind(p))
+		if (is_binding_ident(p))
 			bind_one(L, p->decl, p->sp, v);
 		return;
 	case N_PAREN:
@@ -1773,7 +1767,7 @@ static void bind_pat(struct lctx *L, struct node *p, int v, int l)
 			struct node *q = e->kind == N_FIELD_INIT ? e->a : e;
 			while (q && q->kind == N_PAREN)
 				q = q->a;
-			if (vm && ((q && is_bind(q) && q->decl->payload) ||
+			if (vm && ((q && is_binding_ident(q) && q->decl->payload) ||
 				   (e->kind == N_FIELD_INIT && !e->a && e->decl && e->decl->payload))) {
 				bind_one(L, q ? q->decl : e->decl, e->sp, cl);
 				continue;

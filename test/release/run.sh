@@ -7,8 +7,10 @@ root=$2
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-release.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-"$gyr" build --no-cache --release --host native "$root/test/release/casts.gyr" -o "$tmp/casts"
-"$tmp/casts"
+for name in casts byte_stores match_alternatives; do
+	"$gyr" build --no-cache --release --host native "$root/test/release/$name.gyr" -o "$tmp/$name"
+	"$tmp/$name"
+done
 
 build() {
 	echo "release: examples/$2 for $1"

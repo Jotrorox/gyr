@@ -2340,6 +2340,9 @@ void a64_combine(struct a64_cg *g)
 							lo = q + 1u;
 							break;
 						}
+						/* A different word can immediately precede the run. Only
+						 * skip its shift and index if this store joins the run. */
+						uint32_t pending = nskip;
 						uint32_t vv = ca->a[0].reg, k8 = 0;
 						int ds = def_before(bl, (uint32_t)dw, vv);
 						if (ds >= 0 && bl->ins[ds].op == IR_SHR && g->uses[vv] == 1 &&
@@ -2347,7 +2350,7 @@ void a64_combine(struct a64_cg *g)
 						    bl->ins[ds].a[1].imm >= 0 && bl->ins[ds].a[1].imm < 64 &&
 						    (bl->ins[ds].a[1].imm & 7) == 0 && nskip + 4u < 64u && nneed + 4u < 64u) {
 							k8 = (uint32_t)bl->ins[ds].a[1].imm;
-							skip[nskip++] = (uint32_t)ds;
+							skip[pending++] = (uint32_t)ds;
 							need[nneed++] = vv;
 							if ((uint32_t)ds < deep)
 								deep = (uint32_t)ds;
@@ -2368,8 +2371,8 @@ void a64_combine(struct a64_cg *g)
 								if (ad->op != IR_ADD || ad->a[0].kind != IRO_REG ||
 								    ad->a[1].kind != IRO_IMM)
 									break;
-								if (hop == 0 && g->uses[r] == 1 && nskip + 4u < 64u && nneed + 4u < 64u) {
-									skip[nskip++] = (uint32_t)da;
+								if (hop == 0 && g->uses[r] == 1 && pending + 4u < 64u && nneed + 4u < 64u) {
+									skip[pending++] = (uint32_t)da;
 									need[nneed++] = r;
 								}
 								cval += ad->a[1].imm;
@@ -2391,6 +2394,7 @@ void a64_combine(struct a64_cg *g)
 							lo = q + 1u;
 							break;
 						}
+						nskip = pending;
 						if (nskip + 4u >= 64u || nneed + 4u >= 64u) {
 							ok = 0;
 							break;

@@ -1251,12 +1251,6 @@ static struct cval *unit_val(struct ev *ev, struct node *x, struct node *recv, i
 
 /* ---- patterns ------------------------------------------------------------ */
 
-static int is_binding_ident(struct node *x)
-{
-	return x->kind == N_IDENT && x->decl && x->decl->kind == DK_LOCAL && x->decl->node &&
-	       x->decl->node->kind == N_IDENT && x->decl->node->name == x->name;
-}
-
 static int is_underscore(struct node *x)
 {
 	return x->kind == N_IDENT && x->name && x->name[0] == '_' && x->name[1] == 0;

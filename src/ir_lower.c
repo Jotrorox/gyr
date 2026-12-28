@@ -2551,14 +2551,13 @@ static void bind_val(struct lower *L, struct decl *d, struct val v, struct type 
 	if (!b || (b->kind != B_REG && b->kind != B_MEM) || b->ty != (b->kind == B_REG ? norm(t) : t)) {
 		b = new_local(L, d, t, sp);
 	} else if (b->kind == B_MEM && b->slot) {
-		/* bound again (a fn literal expanded at a second call): the same
-		 * slot, its address taken here, as the first one's need not come
-		 * before this point */
+		/* Take the address on each path (also on repeated expansions of
+		 * a fn literal). Keep one register for the binding so a guard or
+		 * body after a | pattern can use it whichever side matched. */
 		struct ir_insn in = mk(IR_ADDR, sp);
-		in.dst = new_reg(L, ref_to(L, b->ty, IRS_RAM, 1), NULL);
+		in.dst = b->reg;
 		in.k = b->slot - 1;
 		emit(L, &in);
-		b->reg = in.dst;
 	}
 	struct dest dd = {b->kind == B_REG ? D_REG : D_MEM, b->reg, b->ty};
 	deliver(L, v, &dd, sp);
@@ -8053,12 +8052,6 @@ static struct val ex(struct lower *L, struct node *x, struct dest *d)
 
 /* ---- 9. patterns --------------------------------------------------------- */
 
-static int is_binding_ident(struct node *x)
-{
-	return x->kind == N_IDENT && x->decl && x->decl->kind == DK_LOCAL && x->decl->node &&
-	       x->decl->node->kind == N_IDENT && x->decl->node->name == x->name;
-}
-
 /* v (of type t) as a scalar register or immediate. */
 static struct val scalar(struct lower *L, struct val v, struct type *t, span sp)
 {
@@ -8107,17 +8100,22 @@ static int is_wild(struct lower *L, struct node *p)
 
 /* A name bound to a payload field of a variable-mode value is the field
  * itself: a binding in memory at the field's address (docs/enums.md §5). */
-static int alias_bind(struct lower *L, struct node *p, struct decl *d, uint32_t fa, struct type *ft)
+static int alias_bind(struct lower *L, struct node *p, uint32_t fa, struct type *ft)
 {
-	if (p) {
-		p = unparen(p);
-		if (!is_binding_ident(p))
-			return 0;
-		d = real(p->decl);
-	}
+	if (p->kind == N_FIELD_INIT && p->a)
+		p = p->a;
+	p = unparen(p);
+	struct decl *d = p->decl;
 	if (!d || !d->payload)
 		return 0;
-	struct binding *b = bind(L, L->fr, d, B_MEM);
+	/* Alternatives can name fields at different offsets. Pass the
+	 * selected address through the shared binding for in-place edits. */
+	struct binding *b = lookup(L, d);
+	if (b && b->kind == B_MEM && !b->slot && rty(L, b->reg) == rty(L, fa)) {
+		copy_to(L, b->reg, vreg(fa, rty(L, fa)), p->sp);
+		return 1;
+	}
+	b = bind(L, L->fr, d, B_MEM);
 	b->ty = ft;
 	b->reg = fa;
 	return 1;
@@ -8149,7 +8147,7 @@ static void pat_fields(struct lower *L, struct node *p, uint32_t a, struct type 
 			ft = t->list[n];
 			fa = field_addr(L, a, n, NULL, ft, e->sp);
 		}
-		if (!(payload && alias_bind(L, e, NULL, fa, ft)))
+		if (!(payload && alias_bind(L, e, fa, ft)))
 			pat(L, e, vmem(fa, ft), ft, fail);
 		n++;
 	}
@@ -8178,7 +8176,7 @@ static void pat_record(struct lower *L, struct node *p, uint32_t a, struct type 
 			ft = field_type(t, fnode);
 			fa = field_addr(L, a, (uint32_t)k, fp->name, ft, fp->sp);
 		}
-		if (var >= 0 && alias_bind(L, fp->a, fp->a ? NULL : real(fp->decl), fa, ft))
+		if (var >= 0 && alias_bind(L, fp, fa, ft))
 			continue;
 		if (fp->a)
 			pat(L, fp->a, vmem(fa, ft), ft, fail);

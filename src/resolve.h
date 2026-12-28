@@ -461,6 +461,10 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
  * no lex or parse errors (p->parse_errors == 0). */
 void program_resolve(struct program *p);
 
+/* A bare name in a pattern, including one whose first declaration in an
+ * earlier alternative was a shorthand field or a slice rest. */
+int is_binding_ident(const struct node *x);
+
 /* Loads the module named by a dotted path (hal.devices.attiny85) as if a
  * file had imported it, and binds its imports. Call after program_load()
  * and before program_resolve(). Returns the module, or NULL if no

@@ -5938,50 +5938,51 @@ static struct type *element_of(struct tc *c, struct node *at, struct type *t)
 
 /* ---- patterns ------------------------------------------------------------ */
 
-/* A name a pattern binds. The right side of `a | b` reuses the left
- * side's decl, so its node is the left IDENT. */
 static void var_names(struct node *p);
-
-static int is_binding(struct node *x)
-{
-	return x->kind == N_IDENT && x->decl && x->decl->kind == DK_LOCAL && x->decl->node &&
-	       x->decl->node->kind == N_IDENT && x->decl->node->name == x->name;
-}
 
 static int is_wild(struct tc *c, struct node *x)
 {
 	while (x->kind == N_PAREN)
 		x = x->a;
-	return (x->kind == N_IDENT && x->name == c->underscore) || is_binding(x);
+	return (x->kind == N_IDENT && x->name == c->underscore) || is_binding_ident(x);
 }
 
-static void bind_decl(struct decl *d, struct type *t)
+/* Alternative patterns share a declaration. Each path must give it the
+ * same type and agree on whether it aliases a variable-mode field. */
+static void bind_decl(struct node *x, struct type *t, int payload)
 {
-	if (d)
-		d->ty = t;
+	struct decl *d = x->decl;
+	if (!d)
+		return;
+	if (d->node != x && d->ty && d->ty != t_error && t != t_error) {
+		if (d->ty != t)
+			error_at(x->sp, "pattern alternatives bind '%s' with different types: %s and %s",
+				 d->name, tys(d->ty), tys(t));
+		else if (d->payload != payload)
+			error_at(x->sp, "pattern alternatives must agree on whether '%s' is an in-place field",
+				 d->name);
+		return;
+	}
+	d->ty = t;
+	d->payload = payload;
+	if (payload)
+		d->mut = payload == 2;
 }
 
 /* A name bound to a payload field of the variable-mode value t points
  * at: the field itself, in place (docs/enums.md §5). Returns 0 when p is
  * not a plain name. */
-static int payload_bind(struct tc *c, struct node *p, struct decl *d, struct type *ft,
-			struct type *t)
+static int payload_bind(struct node *p, struct type *ft, struct type *t)
 {
-	(void)c;
-	if (p) {
-		while (p->kind == N_PAREN)
-			p = p->a;
-		if (!is_binding(p))
-			return 0;
-		p->ty = ft;
-		d = p->decl;
-	}
-	if (!d)
+	if (p->kind == N_FIELD_INIT && p->a)
+		p = p->a;
+	while (p->kind == N_PAREN)
+		p = p->a;
+	if (!is_binding_ident(p) && !(p->kind == N_FIELD_INIT && p->decl))
 		return 0;
+	p->ty = ft;
 	int mut = t->kind == TY_REF && (t->sub & REF_MUT);
-	d->ty = ft;
-	d->mut = mut;
-	d->payload = mut ? 2 : t->kind == TY_REF && t->name == sp_ram ? 1 : 3;
+	bind_decl(p, ft, mut ? 2 : t->kind == TY_REF && t->name == sp_ram ? 1 : 3);
 	return 1;
 }
 
@@ -5995,8 +5996,8 @@ static void bind_pattern(struct tc *c, struct node *x, struct type *t)
 	case N_IDENT:
 		if (x->name == c->underscore)
 			return;
-		if (is_binding(x)) {
-			bind_decl(x->decl, t);
+		if (is_binding_ident(x)) {
+			bind_decl(x, t, 0);
 			return;
 		}
 		if (x->decl && x->decl->kind == DK_BUILTIN && !strcmp(x->decl->name, "None")) {
@@ -6042,7 +6043,7 @@ static void bind_pattern(struct tc *c, struct node *x, struct type *t)
 			if (e->kind == N_REST) {
 				e->ty = t_ref(t_array(el, ARR_FROZEN, 0, NULL), 0,
 					      t->kind == TY_REF ? t->name : sp_ram, NULL);
-				bind_decl(e->decl, e->ty);
+				bind_decl(e, e->ty, 0);
 			} else {
 				bind_pattern(c, e, el);
 			}
@@ -6082,7 +6083,7 @@ static void bind_pattern(struct tc *c, struct node *x, struct type *t)
 			if (x->list[i]->kind == N_REST)
 				continue;
 			struct type *ft = k < v->n ? field_type(is_varenum(s) ? s : et, v->list[k]) : t_error;
-			if (!(is_varenum(s) && payload_bind(c, x->list[i], NULL, ft, t)))
+			if (!(is_varenum(s) && payload_bind(x->list[i], ft, t)))
 				bind_pattern(c, x->list[i], ft);
 			k++;
 		}
@@ -6111,12 +6112,12 @@ static void bind_pattern(struct tc *c, struct node *x, struct type *t)
 			struct type *ft = f ? field_type(is_varenum(s) && et ? s : st, f) : t_error;
 			if (fields && !f)
 				error_at(fp->nsp, "%s has no field '%s'", tys(st), fp->name);
-			if (is_varenum(s) && et && payload_bind(c, fp->a, fp->a ? NULL : fp->decl, ft, t))
+			if (is_varenum(s) && et && payload_bind(fp, ft, t))
 				;
 			else if (fp->a)
 				bind_pattern(c, fp->a, ft);
 			else
-				bind_decl(fp->decl, ft);
+				bind_decl(fp, ft, 0);
 			fp->ty = ft;
 		}
 		return;
@@ -6916,7 +6917,7 @@ static void local_binding(struct tc *c, struct node *x)
 			 "onto it here");
 	bind_pattern(c, x->a, t);
 	int mut = x->op == TOK_KW_VAR || (x->op == TOK_KW_STATIC && (x->flags & NF_VAR));
-	if (is_binding(x->a))
+	if (is_binding_ident(x->a))
 		x->a->decl->mut = mut;
 	else if (mut && x->op == TOK_KW_VAR)
 		var_names(x->a);  /* var (a, b) = …: a and b are both var */
@@ -6925,9 +6926,9 @@ static void local_binding(struct tc *c, struct node *x)
 	struct node *lv = x->c;
 	while (lv && lv->kind == N_PAREN)
 		lv = lv->a;
-	if (is_binding(x->a) && lv && x->op == TOK_KW_LET && lv->kind == N_STRUCT_LIT)
+	if (is_binding_ident(x->a) && lv && x->op == TOK_KW_LET && lv->kind == N_STRUCT_LIT)
 		x->a->decl->literal = lv;
-	if (is_binding(x->a) && lv && x->op != TOK_KW_STATIC && x->op != TOK_KW_CONST)
+	if (is_binding_ident(x->a) && lv && x->op != TOK_KW_STATIC && x->op != TOK_KW_CONST)
 		x->a->decl->lambda = lv->kind == N_TRAILING && lv->op == TOK_KW_FN ? lv
 			: lv->kind == N_IDENT && lv->decl ? lv->decl->lambda : NULL;
 	x->ty = t_unit;
@@ -6941,7 +6942,7 @@ static void var_names(struct node *p)
 		p = p->a;
 	if (!p)
 		return;
-	if (is_binding(p)) {
+	if (is_binding_ident(p)) {
 		p->decl->mut = 1;
 		if (p->decl->ty && p->decl->ty->kind == TY_INTLIT)
 			error_at(p->sp, "'%s' needs a type: an integer literal has no width; write "

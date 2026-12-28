@@ -1,0 +1,18 @@
+// gyr: check
+enum Item { Byte(u8), Word(u16), Nested(Option<u8>) }
+
+fn width(item: Item) -> u8 {
+    match item {
+        // error@+1: pattern alternatives bind 'n' with different types: u8 and u16
+        Item.Byte(n) | Item.Word(n) => n,
+        _ => 0,
+    }
+}
+
+fn alias(item: &mut Item..) -> u8 {
+    match item {
+        // error@+1: pattern alternatives must agree on whether 'n' is an in-place field
+        Item.Byte(n) | Item.Nested(Some(n)) => n,
+        _ => 0,
+    }
+}

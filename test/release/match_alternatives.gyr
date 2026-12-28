@@ -1,0 +1,73 @@
+// gyr: run --host native --verify
+// Every successful alternative must define the address used by the guard
+// and body, including a local whose address is taken and an in-place field.
+struct Pair {
+    key: u8,
+    value: u8,
+}
+enum Event { First(Pair), Second(u8, Pair), Third(Pair), Empty }
+enum Count { One(u8), Two { skip: u8, n: u8 } }
+
+#[noinline]
+fn read(ev: &Event) -> Option<Pair> {
+    let pair = match ev {
+        Event.First(p) | Event.Second(_, p) | Event.Third(p) if p.key > 0 => p,
+        _ => return None,
+    }
+    Some(pair)
+}
+
+fn nonzero(n: &u8) -> bool { n != 0 }
+
+fn check(c: &Count) -> bool {
+    match c {
+        Count.Two { n, .. } | Count.One(n) => nonzero(&n),
+    }
+}
+
+fn tail(xs: &[u8]) -> u8 {
+    if let [0, ..rest] | [1, _, ..rest] = xs {
+        return rest.len() as u8
+    }
+    0
+}
+
+fn nested(pair: (bool, u8, Count)) -> u8 {
+    match pair {
+        (true, a, Count.One(b)) | (false, b, Count.One(a) | Count.Two { n: a, .. }) => a - b,
+        _ => 0,
+    }
+}
+
+fn main() {
+    let a = Pair { key: 1, value: 10 }
+    let b = Pair { key: 2, value: 20 }
+    let c = Pair { key: 3, value: 30 }
+    assert(read(&Event.First(a)).unwrap().value == 10)
+    assert(read(&Event.Second(0, b)).unwrap().value == 20)
+    assert(read(&Event.Third(c)).unwrap().value == 30)
+    assert(read(&Event.First(Pair { key: 0, value: 9 })).is_none())
+    assert(read(&Event.Empty).is_none())
+    assert(check(&Count.One(7)))
+    assert(!check(&Count.Two { skip: 1, n: 0 }))
+    assert(tail(&[0, 7, 8]) == 2 && tail(&[1, 7, 8]) == 1)
+    assert(nested((true, 5, Count.One(3))) == 2)
+    assert(nested((false, 1, Count.One(5))) == 4)
+    assert(nested((false, 2, Count.Two { skip: 0, n: 5 })) == 3)
+
+    var counts: [Count..; ..16] = [Count.One(4), Count.Two { skip: 10, n: 5 }]
+    for item in &mut counts {
+        match item {
+            Count.One(n) | Count.Two { n, .. } => { n += 1 }
+        }
+    }
+    var seen: u8 = 0
+    for item in &counts {
+        match item {
+            Count.One(n) => assert(n == 5),
+            Count.Two { skip, n } => assert(skip == 10 && n == 6),
+        }
+        seen += 1
+    }
+    assert(seen == 2)
+}

@@ -63,17 +63,17 @@ bb3:
   %31: &ram P = elem %8, 0
   %32: &mut ram P = addr $6
   memcpy.ram %32, %31 : P
-  %33: &mut ram P = addr $3
-  memcpy.ram %33, %29 : P
-  %34: &mut ram P = addr $4
-  memcpy.ram %34, %32 : P
-  %36: &mut ram u32 = field %33, k
+  %18: &mut ram P = addr $3
+  memcpy.ram %18, %29 : P
+  %19: &mut ram P = addr $4
+  memcpy.ram %19, %32 : P
+  %34: &mut ram u32 = field %18, k
+  %35: u32 = load.ram %34
+  %36: &mut ram u32 = field %19, k
   %37: u32 = load.ram %36
-  %38: &mut ram u32 = field %34, k
-  %39: u32 = load.ram %38
-  %40: bool = lt %37, %39
-  %35: bool = copy %40
-  %26: bool = copy %35
+  %38: bool = lt %35, %37
+  %33: bool = copy %38
+  %26: bool = copy %33
   br bb4
 bb4:
   %10: bool = copy %26

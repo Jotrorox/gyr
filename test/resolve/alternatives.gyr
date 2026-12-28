@@ -1,0 +1,26 @@
+// gyr: check
+enum Item { One(u8), Two(u8, u8), Empty }
+
+fn missing_right(item: Item) -> u8 {
+    match item {
+        // error@+1: 'n' is missing from the right pattern alternative
+        Item.One(n) | Item.Empty => n,
+        _ => 0,
+    }
+}
+
+fn missing_left(item: Item) -> u8 {
+    match item {
+        // error@+1: 'n' is missing from the left pattern alternative
+        Item.Empty | Item.One(n) => n,
+        _ => 0,
+    }
+}
+
+fn duplicate(item: Item) -> u8 {
+    match item {
+        // error@+1: duplicate definition of 'n'
+        Item.One(n) | Item.Two(n, n) => n,
+        _ => 0,
+    }
+}

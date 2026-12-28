@@ -1,0 +1,9 @@
+--- stderr
+err_match_alternatives.gyr:7:34: error: pattern alternatives bind 'n' with different types: u8 and u16
+   7 |         Item.Byte(n) | Item.Word(n) => n,
+     |                                  ^
+err_match_alternatives.gyr:15:41: error: pattern alternatives must agree on whether 'n' is an in-place field
+  15 |         Item.Byte(n) | Item.Nested(Some(n)) => n,
+     |                                         ^
+2 errors generated.
+--- exit 1

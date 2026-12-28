@@ -1033,6 +1033,9 @@ static void combine_loads(struct x64_ctx *C, const struct ir_func *f, struct x64
 						ok = 0;
 						break;
 					}
+					/* A different word can immediately precede the run. Only
+					 * skip its shift and index if this store joins the run. */
+					uint32_t pending = nskip;
 					uint32_t z = cst->a[0].reg, k8 = 0;
 					const struct ir_insn *sr = z < nr && ndefs[z] == 1 && ucount[z] == 1 && defi[z] >= p0 &&
 						defi[z] < defi[w] ? &bb->ins[defi[z] - p0] : NULL;
@@ -1041,7 +1044,7 @@ static void combine_loads(struct x64_ctx *C, const struct ir_func *f, struct x64
 					    !x64_is_signed(f->regs[z].ty)) {
 						k8 = (uint32_t)sr->a[1].imm;
 						vv = sr->a[0].reg;
-						skip[nskip++] = defi[z];
+						skip[pending++] = defi[z];
 						need[nneed++] = z;
 					}
 					uint32_t ix = IR_NONE;
@@ -1058,7 +1061,7 @@ static void combine_loads(struct x64_ctx *C, const struct ir_func *f, struct x64
 							    f->regs[r].ty != f->regs[ad->a[0].reg].ty)
 								break;
 							if (hop == 0 && ucount[r] == 1) {
-								skip[nskip++] = defi[r];
+								skip[pending++] = defi[r];
 								need[nneed++] = r;
 							}
 							cc += ad->a[1].imm;
@@ -1077,6 +1080,7 @@ static void combine_loads(struct x64_ctx *C, const struct ir_func *f, struct x64
 						lo = q + 1u;
 						break;
 					}
+					nskip = pending;
 					c[nst] = cc;
 					sh[nst] = k8;
 					nst++;

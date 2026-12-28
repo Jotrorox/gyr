@@ -1,0 +1,16 @@
+// gyr: check
+// Re-exporting keep never passes it as a callback. Only ignore can be
+// called through f, so this call cannot store a borrow in slot.
+pub use fn_sources.keep
+
+fn ignore(dst: &mut ?&u8, src: &u8) {}
+
+fn main() -> u8 {
+    var slot: ?&u8 = None
+    {
+        let y: u8 = 5
+        let f = ignore
+        f(&mut slot, &y)
+    }
+    if let Some(r) = slot { r } else { 0 }
+}

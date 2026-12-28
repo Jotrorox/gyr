@@ -1184,7 +1184,9 @@ static void fn_value(struct rctx *R, struct decl *d, span sp)
  * The AST is bounded in depth by the parser, so plain recursion is fine. */
 static void find_fn_values(struct rctx *R, struct node *x)
 {
-	if (!x)
+	/* Import paths and re-exports have resolved names, but only their
+	 * uses in expressions can supply a function to an indirect call. */
+	if (!x || x->kind == N_USE)
 		return;
 	if (x->kind == N_IDENT || x->kind == N_MEMBER) {
 		struct decl *d = real_decl(x->decl);

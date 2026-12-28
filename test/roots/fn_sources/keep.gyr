@@ -1,0 +1,2 @@
+// gyr: check
+pub fn keep(dst: &mut ?&u8, src: &u8) { dst = Some(src) }

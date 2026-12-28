@@ -1,0 +1,141 @@
+// Alternate entry point for the chat example. Two live workers share
+// one executor with two test peers. No window, DNS, or external server.
+use exec.event
+use irc.runner
+use irc.wire
+use net
+use os.socket
+use os.socket.tcp
+use std.str
+use std.stream
+use tls
+
+const KEY: [u8] = comptime io.read_bytes("p256.key.der")
+const CERT: [u8] = comptime io.read_bytes("p256.der")
+
+fn setup_test(m: &mut Chat, listener: &socket.TcpListener, first: bool) {
+    var p = empty_profile()
+    assert(put_bytes(&mut p.host, "gyr.local"))
+    p.port = socket.local_addr(listener).unwrap().port
+    assert(put_bytes(&mut p.nick, if first { "One" } else { "Two" }))
+    assert(put_bytes(&mut p.channel, if first { "#one" } else { "#two" }))
+    if first {
+        assert(put_bytes(&mut p.account, "bot"))
+        assert(put_bytes(&mut p.secret, "demo"))
+    }
+    assert(valid_profile(&p))
+    configure(m, &p)
+}
+
+async fn expect(s: &mut tls.Conn<tcp.TcpStream>, data: &[u8]) {
+    var buf: [u8; 128] = [0; 128]
+    (await stream.read_exact(s, &mut buf[0..data.len()])).unwrap()
+    assert(str.eq(&buf[0..data.len()], data))
+}
+
+async fn register(listener: &mut socket.TcpListener, cred: &tls.Credentials, first: bool) -> tls.Conn<tcp.TcpStream> {
+    let raw = (await socket.accept(listener)).unwrap()
+    var s = (await tls.accept(raw, cred)).unwrap()
+    await expect(&mut s, "CAP LS 302\r\n")
+    await expect(&mut s, if first { "NICK One\r\n" } else { "NICK Two\r\n" })
+    await expect(&mut s, "USER gyr 0 * :Gyr IRC\r\n")
+    (await s.write(":s CAP * LS :sasl=PLAIN\r\n")).unwrap()
+    if first {
+        await expect(&mut s, "CAP REQ :sasl\r\n")
+        (await s.write(":s CAP * ACK :sasl\r\n")).unwrap()
+        await expect(&mut s, "AUTHENTICATE PLAIN\r\n")
+        (await s.write("AUTHENTICATE +\r\n")).unwrap()
+        await expect(&mut s, "AUTHENTICATE AGJvdABkZW1v\r\n")
+        (await s.write(":s 903 One :ok\r\n")).unwrap()
+    }
+    await expect(&mut s, "CAP END\r\n")
+    if first {
+        (await s.write(":s 001 One :Welcome\r\n")).unwrap()
+        await expect(&mut s, "JOIN #one\r\n")
+        (await s.write(":One!a@b JOIN #one\r\n")).unwrap()
+    } else {
+        (await s.write(":s 001 Two :Welcome\r\n")).unwrap()
+        await expect(&mut s, "JOIN #two\r\n")
+        (await s.write(":Two!a@b JOIN #two\r\n")).unwrap()
+    }
+    s
+}
+
+// Drain the same ordered queue as the window. Wait for a specific line
+// to appear in the model before advancing either peer.
+async fn displayed(m: &mut Chat, q: &mut Queues, channel: &[u8], text: &[u8]) {
+    var buf: [u8; wire.LINE_MAX] = [0; wire.LINE_MAX]
+    loop {
+        assert(m.online && m.failure.is_none())
+        drain(m, q, &mut buf)
+        if let Some(i) = find(m, channel) {
+            let t = &m.tabs[i]
+            if t.count > 0 && str.eq(&t.lines[(t.start + t.count - 1) % HISTORY].text, text) { return }
+        }
+        await q.wait()
+    }
+}
+
+async fn peers(a: &mut socket.TcpListener, b: &mut socket.TcpListener, ms: &mut [Chat], qs: &mut [Queues]) {
+    let cred = tls.credentials(&KEY, &CERT).unwrap()
+    var first = await register(a, &cred, true)
+    var second = await register(b, &cred, false)
+    (await first.write(":Al PRIVMSG #one :hello\r\n")).unwrap()
+    (await second.write(":Bo PRIVMSG #two :world\r\n")).unwrap()
+    await displayed(&mut ms[0], &mut qs[0], "#one", "hello")
+    await displayed(&mut ms[1], &mut qs[1], "#two", "world")
+    assert(ms[0].protocol.authenticated && !ms[1].protocol.authenticated)
+    assert(find(&ms[0], "#two").is_none() && find(&ms[1], "#one").is_none())
+
+    // Drop the first peer while another message is queued. The other
+    // connection must still answer PING while the first one reconnects.
+    submit(&mut ms[0], &mut qs[0], "before").unwrap()
+    submit(&mut ms[0], &mut qs[0], "stale").unwrap()
+    await expect(&mut first, "PRIVMSG #one :before\r\n")
+    await first.shutdown()
+    first.close()
+    (await second.write("PING :live\r\n")).unwrap()
+    await expect(&mut second, "PONG :live\r\n")
+
+    var fresh = await register(a, &cred, true)
+    (await fresh.write(":Al PRIVMSG #one :again\r\n")).unwrap()
+    await displayed(&mut ms[0], &mut qs[0], "#one", "again")
+    assert(ms[0].protocol.authenticated && ms[1].online)
+    let tab = &ms[0].tabs[1]
+    assert(str.eq(&tab.lines[2].text, "before") && str.eq(delivery_text(&tab.lines[2]), "Written"))
+    assert(str.eq(&tab.lines[3].text, "stale") && str.eq(delivery_text(&tab.lines[3]), "Unsent"))
+    assert(retryable_line(&tab.lines[3]))
+    submit(&mut ms[0], &mut qs[0], "after").unwrap()
+    submit(&mut ms[1], &mut qs[1], "still here").unwrap()
+    await expect(&mut fresh, "PRIVMSG #one :after\r\n")
+    await expect(&mut second, "PRIVMSG #two :still here\r\n")
+    qs[0].quit("bye").unwrap()
+    qs[1].quit("bye").unwrap()
+    await expect(&mut fresh, "QUIT :bye\r\n")
+    await expect(&mut second, "QUIT :bye\r\n")
+    fresh.close()
+    second.close()
+    while ms[0].online || ms[1].online { await event.pending() }
+    for i in 0..2 { assert(!ms[i].requested && ms[i].failure.is_none()) }
+}
+
+async fn main() {
+    var a = socket.listen(socket.localhost(0)).unwrap()
+    var b = socket.listen(socket.localhost(0)).unwrap()
+    var ms: [Chat; >..] = []
+    var qs: [Queues; >..] = []
+    for _i in 0..2 {
+        ms.push(chat())
+        qs.push(runner.queues<16, 32>())
+    }
+    setup_test(&mut ms[0], &a, true)
+    setup_test(&mut ms[1], &b, false)
+    let ip = Some(net.IpAddr.V4([127, 0, 0, 1]))
+    select {
+        _ = network(&mut ms[0], &mut qs[0], &CERT, ip) => assert(false),
+        _ = network(&mut ms[1], &mut qs[1], &CERT, ip) => assert(false),
+        _ = peers(&mut a, &mut b, &mut ms, &mut qs) => {}
+    }
+    socket.close(a)
+    socket.close(b)
+}

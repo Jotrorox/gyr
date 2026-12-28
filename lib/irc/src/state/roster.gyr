@@ -1,0 +1,123 @@
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.str
+
+// A NAMES reply can span many 353 lines. Keep users and their shared
+// account/host data live until 366. A JOIN during the reply counts as
+// seen. An interrupted or oversized reply must never purge other users.
+fn names<U: usize, C: usize, M: usize>(n: &mut Network<U, C, M>, s: &session.Session, ch: usize, list: &[u8]) -> Result<(), Error> {
+    if !n.channels[ch].syncing {
+        n.channels[ch].syncing = true
+        for i in 0..M {
+            if n.members[i].used && n.members[i].channel == ch { n.members[i].seen = false }
+        }
+    }
+    var items = str.fields(list)
+    while let Some(item) = items.next() {
+        var offset: usize = 0
+        var flags: u64 = 0
+        while offset < item.len() {
+            let at = match str.find(s.prefixes(), item[offset]) {
+                Some(at) => at,
+                None => break,
+            }
+            flags = flags | mode_bit(s.modes()[at])
+            offset += 1
+        }
+        let source = &item[offset..item.len()]
+        let bang = str.find(source, b'!').unwrap_or(source.len())
+        var ident = &source[0..0]
+        var host = &source[0..0]
+        if bang < source.len() {
+            let at = str.find_from(source, b'@', bang + 1).unwrap_or(source.len())
+            ident = &source[bang + 1..at]
+            if at < source.len() { host = &source[at + 1..source.len()] }
+        }
+        let slot = attach(n, s, ch, &source[0..bang], ident, host)?
+        n.members[slot].modes = flags
+    }
+    Ok(())
+}
+
+fn end_names<U: usize, C: usize, M: usize>(n: &mut Network<U, C, M>, ch: usize) {
+    if !n.channels[ch].syncing { return }
+    if !n.channels[ch].incomplete {
+        for i in 0..M {
+            let m = &n.members[i]
+            if m.used && m.channel == ch && !m.seen { detach(n, i) }
+        }
+    }
+    n.channels[ch].syncing = false
+    n.channels[ch].incomplete = false
+}
+
+// Store mode letters instead of the server's prefix symbols so a later
+// change to the symbol order doesn't change existing permissions.
+fn mode_bit(mode: u8) -> u64 {
+    if mode >= b'A' && mode <= b'Z' { return (1 as u64) << (mode - b'A') }
+    if mode >= b'a' && mode <= b'z' { return (1 as u64) << (mode - b'a' + 26) }
+    0
+}
+
+pub fn member_mode(m: &Member, mode: u8) -> bool { m.used && (m.modes & mode_bit(mode)) != 0 }
+pub fn channel_mode(c: &Channel, mode: u8) -> bool { c.used && (c.modes & mode_bit(mode)) != 0 }
+
+// Highest-ranking membership symbol for display in a nick list.
+pub fn highest_prefix(m: &Member, s: &session.Session) -> Option<u8> {
+    let letters = s.modes()
+    for i in 0..letters.len() {
+        if member_mode(m, letters[i]) { return Some(s.prefixes()[i]) }
+    }
+    None
+}
+
+fn update(bits: u64, mode: u8, add: bool) -> u64 {
+    if add { bits | mode_bit(mode) } else { bits & ~mode_bit(mode) }
+}
+
+fn group(s: &session.Session, mode: u8) -> usize {
+    var index: usize = 0
+    for letter in s.chanmodes() {
+        if letter == b',' { index += 1 }
+        if letter == mode { return index }
+    }
+    3
+}
+
+// MODE and numeric 324 use the same grammar after the channel name.
+// List modes consume arguments but lists and mode values (including
+// channel keys) stay out of the roster.
+fn modes<U: usize, C: usize, M: usize>(n: &mut Network<U, C, M>, s: &session.Session, msg: &wire.Message, start: usize) -> Result<(), Error> {
+    let ch = match channel(n, s, msg.param(start)) {
+        Some(i) => i,
+        None => return Ok(()),
+    }
+    var add = true
+    var arg = start + 2
+    if start == 1 { n.channels[ch].modes = 0 }
+    for mode in msg.param(start + 1) {
+        if mode == b'+' || mode == b'-' {
+            add = mode == b'+'
+            continue
+        }
+        let prefix = str.find(s.modes(), mode).is_some()
+        let kind = group(s, mode)
+        if prefix || kind < 2 || (kind == 2 && add) {
+            let value = msg.param(arg)
+            if value.len() == 0 { return Err(Error.Malformed) }
+            arg += 1
+            if prefix {
+                if let Some(who) = user(n, s, value) {
+                    if let Some(i) = membership(n, ch, who) {
+                        n.members[i].modes = update(n.members[i].modes, mode, add)
+                    }
+                }
+            }
+        }
+        if !prefix && kind > 0 {
+            n.channels[ch].modes = update(n.channels[ch].modes, mode, add)
+        }
+    }
+    Ok(())
+}

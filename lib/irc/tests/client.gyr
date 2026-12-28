@@ -1,0 +1,100 @@
+use irc.client
+use irc.commands
+use irc.events.Event
+use irc.reconnect
+use irc.session
+use irc.wire.Error
+use std.test.pipe
+use std.str
+
+#[test]
+fn welcome_and_read_ahead() {
+    // All of this fits in a single read. Vary fragmentation so every
+    // CRLF split and the transition from registration get exercised.
+    for i in 0..35 {
+        var p: pipe.Pipe<512> = pipe.new("PING :first\r\n:s CAP * LS :account-tag\r\n:s CAP * ACK :account-tag\r\n:s 001 Gyr_ :Welcome\r\n:s 005 Gyr_ CHANTYPES=#! :supported\r\nPING :second\r\n@account=alice :Al!u@host PRIVMSG !room :!ping\r\n:Al!u@host PRIVMSG Gyr_ :hi\r\n", chunk = i)
+        var s = client.new()
+        let cfg = session.config("Gyr")
+        var buf: [u8; 256] = [0; 256]
+        client.open(&mut p, &mut s, &cfg, &mut buf).block().unwrap()
+        assert(s.protocol.ready && s.protocol.has("account-tag") && str.eq(s.protocol.nick(), "Gyr_"))
+        match client.next(&mut p, &mut s, &mut buf).block().unwrap() {
+            Event.Numeric(num) => assert(num.code == 5),
+            _ => assert(false),
+        }
+        match client.next(&mut p, &mut s, &mut buf).block().unwrap() {
+            Event.Message(m) => {
+                assert(!m.private && str.eq(m.account.unwrap(), "alice"))
+                commands.reply(&mut p, &m, "pong!").block().unwrap()
+            }
+            _ => assert(false),
+        }
+        match client.next(&mut p, &mut s, &mut buf).block().unwrap() {
+            Event.Message(m) => {
+                assert(m.private && str.eq(m.text, "hi"))
+                commands.reply(&mut p, &m, "hello").block().unwrap()
+            }
+            _ => assert(false),
+        }
+        assert(str.eq(p.output(), "CAP LS 302\r\nNICK Gyr\r\nUSER gyr 0 * :Gyr IRC\r\nPONG :first\r\nCAP REQ :account-tag\r\nCAP END\r\nPONG :second\r\nPRIVMSG !room :pong!\r\nPRIVMSG Al :hello\r\n"))
+        if i == 0 { assert(p.reads == 1) }
+        match client.next(&mut p, &mut s, &mut buf).block() {
+            Err(Error.Closed) => {}
+            _ => assert(false),
+        }
+        assert(!s.protocol.ready)
+    }
+}
+
+#[test]
+fn registration_events_and_busy() {
+    var p: pipe.Pipe<256> = pipe.new(":s NOTICE * :Looking up hostname\r\n:s 001 me :Hello\r\n")
+    var c = client.new()
+    let cfg = session.config("me")
+    var buf: [u8; 128] = [0; 128]
+    match client.next(&mut p, &mut c, &mut buf).block() {
+        Err(Error.NotReady) => {}
+        _ => assert(false),
+    }
+    client.start(&mut p, &mut c, &cfg).block().unwrap()
+    match client.step(&mut p, &mut c, &cfg, &mut buf).block().unwrap() {
+        Event.Notice(m) => assert(str.eq(m.text, "Looking up hostname")),
+        _ => assert(false),
+    }
+    match client.step(&mut p, &mut c, &cfg, &mut buf).block().unwrap() {
+        Event.Ready(m) => assert(str.eq(m.param(0), "me")),
+        _ => assert(false),
+    }
+    c.running = true
+    match client.next(&mut p, &mut c, &mut buf).block() {
+        Err(Error.Busy) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn refused_login_and_reset() {
+    var p: pipe.Pipe<256> = pipe.new(":s 433 * nick :In use\r\n")
+    var c = client.new()
+    var buf: [u8; 128] = [0; 128]
+    let cfg = session.config("nick")
+    assert(client.open(&mut p, &mut c, &cfg, &mut buf).block() == Err(Error.NickInUse))
+    p.feed(":s 001 nick :Hello\r\n")
+    p.ends(pipe.End.Reset)
+    c = client.new()
+    client.open(&mut p, &mut c, &cfg, &mut buf).block().unwrap()
+    match client.next(&mut p, &mut c, &mut buf).block() {
+        Err(Error.Io) => {}
+        _ => assert(false),
+    }
+    assert(!c.protocol.ready)
+}
+
+#[test]
+fn retry_limits() {
+    var b = reconnect.backoff(reconnect.policy(3, 10, 15, false))
+    assert(b.next_delay(0) == Some(10))
+    assert(b.next_delay(0) == Some(15))
+    assert(b.next_delay(0) == Some(15))
+    assert(b.next_delay(0).is_none())
+}

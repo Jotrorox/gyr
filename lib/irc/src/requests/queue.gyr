@@ -1,0 +1,17 @@
+use irc.runner
+use irc.session
+use irc.wire.Error
+
+// Reserve and enqueue atomically. Use a request clock that allows for
+// the runner's queue spacing and any older commands still waiting.
+pub fn enqueue<R: usize, B: usize, I: usize, O: usize>(t: &mut Pending<R, B>, s: &session.Session,
+    q: &mut runner.Queues<I, O>, deadline_ms: u64, command: &[u8], params: &[&[u8]],
+    trailing: Option<&[u8]> = None) -> Result<u64, Error> {
+    if !s.has("labeled-response") || !s.has("batch") { return Err(Error.Capability) }
+    let ticket = t.start(deadline_ms)?
+    if let Err(e) = q.send_tagged(&ticket.tags, command, params, trailing) {
+        t.cancel(ticket.id)
+        return Err(e)
+    }
+    Ok(ticket.id)
+}

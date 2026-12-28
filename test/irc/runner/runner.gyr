@@ -1,0 +1,129 @@
+// gyr: check --host macos-aarch64
+// A PING arrives during a slow write, followed by three lines in one
+// read. There is only one incoming queue slot. No bytes may be lost.
+use exec.event
+use exec.full.join
+use hal.timer
+use irc.client
+use irc.events
+use irc.runner
+use irc.session
+use irc.wire.Error
+use os.clock
+use std.test.pipe
+use std.str
+use std.stream
+
+struct Peer {
+    writing: bool,
+    delivered: bool,
+    len: usize,
+    first: u64,
+    out: [u8; 256],
+}
+
+async fn read(p: &mut Peer, buf: &mut [u8]) -> Result<usize, stream.Error> {
+    while !p.writing || p.delivered { await event.pending() }
+    let input: &[u8] = "PING :token\r\n:old!a@b PRIVMSG #c :first\r\n:old!a@b NICK new\r\n:new!a@b PRIVMSG #c :last\r\n"
+    p.delivered = true
+    for i in 0..input.len() { buf[i] = input[i] }
+    Ok(input.len())
+}
+
+async fn write(p: &mut Peer, data: &[u8]) -> Result<(), stream.Error> {
+    assert(!p.writing)
+    p.writing = true
+    if str.starts_with(data, "PRIVMSG") {
+        assert(clock.monotonic_us() - p.first >= 10000)
+    }
+    if p.len == 0 {
+        // Hold the first command until the reader has seen PING. Do
+        // not depend on either task being scheduled in a time window.
+        while !p.delivered {
+            event.wake()
+            await event.pending()
+        }
+        p.first = clock.monotonic_us()
+    }
+    for b in data { p.out[p.len] = b; p.len += 1 }
+    p.writing = false
+    Ok(())
+}
+
+fn close(p: Peer) {}
+
+async fn application(q: &mut runner.Queues<1, 2>, view: &mut session.Session) {
+    var buf: [u8; 128] = [0; 128]
+    (await q.wait_writable()).unwrap()
+    q.send("AWAY", &[]).unwrap()
+    await q.wait()
+    assert(q.has_next())
+    assert(q.try_next(&mut buf[0..2]).is_err())
+    let first = q.try_next(&mut buf).unwrap().unwrap()
+    match runner.decode(view, first).unwrap() {
+        events.Event.Message(m) => assert(m.own && str.eq(m.text, "first")),
+        _ => assert(false),
+    }
+    match (await q.next_event(view, &mut buf)).unwrap() {
+        events.Event.Nick(n) => assert(n.own && str.eq(n.nick, "new")),
+        _ => assert(false),
+    }
+    match (await q.next_event(view, &mut buf)).unwrap() {
+        events.Event.Message(m) => assert(m.own && str.eq(m.text, "last")),
+        _ => assert(false),
+    }
+    q.quit("done").unwrap()
+    assert(q.say("#c", "extra") == Err(Error.Closed))
+    assert((await q.wait_writable()) == Err(Error.Closed))
+    await q.wait()
+    assert(!q.has_next() && q.try_next(&mut buf).is_err())
+}
+
+async fn exercise() {
+    var p = Peer { writing: false, delivered: false, len: 0, first: 0, out: [0; 256] }
+    var c = client.new()
+    c.protocol.set_nick("old").unwrap()
+    c.protocol.ready = true
+    var view = c.protocol
+    var q: runner.Queues<1, 2> = runner.queues()
+    let target: &[u8] = "#c"
+    q.send("JOIN", &[target], None).unwrap()
+    var text: [u8; 2] = [111, 107]
+    q.say(target, &text).unwrap()
+    text[0] = 88
+    assert(q.say(target, "full") == Err(Error.QueueFull))
+    let (result, _) = await join(runner.run(&mut p, &mut c, &mut q, 10.ms()), application(&mut q, &mut view))
+    assert(result.is_ok() && !c.running && !c.protocol.ready)
+    assert(str.eq(&p.out[0..p.len], "JOIN #c\r\nPONG :token\r\nPRIVMSG #c :ok\r\nAWAY\r\nQUIT :done\r\n"))
+}
+
+async fn lost_peer() {
+    var p: pipe.Pipe<64> = pipe.new("")
+    p.ends(pipe.End.Stall)
+    var c = client.new()
+    c.protocol.ready = true
+    var q: runner.Queues<1, 1> = runner.queues()
+    let result = await runner.run(&mut p, &mut c, &mut q, interval = 5.ms())
+    assert(result == Err(Error.Timeout) && !c.protocol.ready)
+    assert(str.eq(p.output(), "PING :gyr\r\n"))
+
+    c = client.new()
+    c.protocol.ready = true
+    var buf: [u8; 128] = [0; 128]
+    p.feed("PING :still here\r\n")
+    p.clear()
+    match await client.next(&mut p, &mut c, &mut buf, idle = 5.ms()) {
+        Err(Error.Timeout) => {}
+        _ => assert(false),
+    }
+    assert(!c.protocol.ready && str.eq(p.output(), "PONG :still here\r\n"))
+}
+
+async fn main() {
+    await lost_peer()
+    let ok: bool = select {
+        _ = exercise() => true,
+        _ = timer.after(2.s()) => false,
+    }
+    assert(ok)
+}

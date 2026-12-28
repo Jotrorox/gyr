@@ -1,0 +1,101 @@
+// Async IRC on any connected Stream. The caller owns the stream and
+// receive buffer. Keep the same Session from start through disconnect.
+use exec.full.with_timeout
+use irc.events
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.stream
+use std.stream.Stream
+
+pub struct Session {
+    pub protocol: session.Session,
+    pub reader: wire.Reader,
+    pub running: bool,
+}
+
+pub fn new() -> Session {
+    Session { protocol: session.new(), reader: wire.reader(), running: false }
+}
+
+async fn flush<T: Stream>(conn: &mut T, out: &[u8]) -> Result<(), Error> {
+    if out.len() == 0 { return Ok(()) }
+    match await conn.write(out) {
+        Ok(_) => Ok(()),
+        Err(stream.Error.Timeout) => Err(Error.Timeout),
+        Err(_) => Err(Error.Io),
+    }
+}
+
+// Use start + step instead of open to see notices and numerics during
+// registration. Never set cfg.verified on a plaintext stream.
+pub async fn start<T: Stream>(conn: &mut T, c: &mut Session, cfg: &session.Config) -> Result<(), Error> {
+    if c.running { return Err(Error.Busy) }
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let n = session.start(&mut c.protocol, cfg, &mut out)?
+    c.running = true
+    let r = await flush(conn, &out[0..n])
+    c.running = false
+    r
+}
+
+async fn read_step<T: Stream>(conn: &mut T, c: &mut Session, cfg: &session.Config,
+    buf: &mut [u8]) -> Result<events.Event, Error> {
+    let msg = (await wire.receive(conn, &mut c.reader, buf))?
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let n = session.receive(&mut c.protocol, cfg, &msg, &mut out)?
+    (await flush(conn, &out[0..n]))?
+    Ok(events.decode(&c.protocol, msg))
+}
+
+// Read one registration line. The final event is Ready. After that
+// receive with next(), which has no need for the credentials.
+pub async fn step<T: Stream>(conn: &mut T, c: &mut Session, cfg: &session.Config,
+    buf: &mut [u8]) -> Result<events.Event, Error> {
+    if c.running || c.protocol.ready { return Err(Error.Busy) }
+    if c.protocol.phase == session.Phase.Idle { return Err(Error.NotReady) }
+    c.running = true
+    let r = await read_step(conn, c, cfg, buf)
+    c.running = false
+    r
+}
+
+// Return at 001. The reader keeps any bytes that followed the welcome.
+pub async fn open<T: Stream>(conn: &mut T, c: &mut Session, cfg: &session.Config,
+    buf: &mut [u8]) -> Result<(), Error> {
+    if buf.len() == 0 { return Err(Error.BufferTooSmall) }
+    (await start(conn, c, cfg))?
+    while !c.protocol.ready { _ = (await step(conn, c, cfg, buf))? }
+    Ok(())
+}
+
+async fn receive<T: Stream>(conn: &mut T, c: &mut Session, buf: &mut [u8], idle: Duration) -> Result<events.Event, Error> {
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    loop {
+        let msg = if idle == 0.ms() {
+            (await wire.receive(conn, &mut c.reader, buf))?
+        } else {
+            match await with_timeout(idle, wire.receive(conn, &mut c.reader, buf)) {
+                Ok(r) => r?,
+                Err(_) => return Err(Error.Timeout),
+            }
+        }
+        let n = session.update(&mut c.protocol, &msg, &mut out)?
+        (await flush(conn, &out[0..n]))?
+        if !msg.is("PING") { return Ok(events.decode(&c.protocol, msg)) }
+    }
+}
+
+// Events borrow buf until its next use. After a receive error or
+// cancellation discard this session and close its transport.
+// An optional deadline applies to each incoming line, including PING.
+pub async fn next<T: Stream>(conn: &mut T, c: &mut Session, buf: &mut [u8], idle: Duration = 0.ms()) -> Result<events.Event, Error> {
+    if c.running { return Err(Error.Busy) }
+    if !c.protocol.ready { return Err(Error.NotReady) }
+    if buf.len() == 0 { return Err(Error.BufferTooSmall) }
+    c.running = true
+    let r = await receive(conn, c, buf, idle)
+    c.running = false
+    if r.is_err() { c.protocol.ready = false }
+    r
+}

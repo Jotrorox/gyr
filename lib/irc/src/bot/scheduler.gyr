@@ -1,0 +1,68 @@
+// Stable numeric IDs keep the scheduler independent of a particular event
+// loop. Pass times from the same monotonic clock, in milliseconds.
+use irc.wire.Error
+
+struct Job {
+    id: u32,
+    at: u64,
+    every: u64,
+}
+
+pub struct Jobs<N: usize> { slots: [Job; N] }
+
+pub fn jobs<N: usize>() -> Jobs<N> {
+    Jobs<N> { slots: [Job { id: 0, at: 0, every: 0 }; N] }
+}
+
+// Reusing an ID replaces the previous schedule, even when full. An
+// interval of zero means one shot. ID zero is reserved for an empty slot.
+pub fn schedule<N: usize>(j: &mut Jobs<N>, id: u32, at_ms: u64, every_ms: u64 = 0) -> Result<(), Error> {
+    if id == 0 { return Err(Error.InvalidArgument) }
+    var slot = N
+    for i in 0..N {
+        if j.slots[i].id == id { slot = i; break }
+        if j.slots[i].id == 0 && slot == N { slot = i }
+    }
+    if slot == N { return Err(Error.Limit) }
+    j.slots[slot] = Job { id: id, at: at_ms, every: every_ms }
+    Ok(())
+}
+
+pub fn cancel<N: usize>(j: &mut Jobs<N>, id: u32) -> bool {
+    if id == 0 { return false }
+    for i in 0..N {
+        if j.slots[i].id == id { j.slots[i].id = 0; return true }
+    }
+    false
+}
+
+fn earliest(slots: &[Job]) -> usize {
+    var slot = slots.len()
+    for i in 0..slots.len() {
+        if slots[i].id != 0 && (slot == slots.len() || slots[i].at < slots[slot].at) { slot = i }
+    }
+    slot
+}
+
+pub fn deadline<N: usize>(j: &Jobs<N>) -> Option<u64> {
+    let i = earliest(&j.slots)
+    if i == N { return None }
+    Some(j.slots[i].at)
+}
+
+// A late poll delivers one occurrence and skips missed periods without
+// drifting or issuing a burst. Retire if the next deadline would overflow.
+pub fn pop_due<N: usize>(j: &mut Jobs<N>, now_ms: u64) -> Option<u32> {
+    let i = earliest(&j.slots)
+    if i == N || now_ms < j.slots[i].at { return None }
+    let job = &mut j.slots[i]
+    let id = job.id
+    if job.every == 0 {
+        job.id = 0
+    } else {
+        let delay = job.every - (now_ms - job.at) % job.every
+        job.at = now_ms +% delay
+        if job.at < now_ms { job.id = 0 }
+    }
+    Some(id)
+}

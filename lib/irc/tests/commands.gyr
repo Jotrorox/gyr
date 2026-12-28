@@ -1,0 +1,177 @@
+use exec.event
+use irc.commands
+use irc.events
+use irc.session
+use irc.wire
+use std.str
+use std.stream
+use std.test.pipe
+
+#[test]
+fn commands_send() {
+    var p: pipe.Pipe<512> = pipe.new("")
+    commands.join(&mut p, "#gyr").block().unwrap()
+    commands.say(&mut p, "#gyr", "Hi there").block().unwrap()
+    commands.notice(&mut p, "sam", "Build is done").block().unwrap()
+    commands.part(&mut p, "#gyr", "Back later").block().unwrap()
+    assert(str.eq(p.output(), "JOIN #gyr\r\nPRIVMSG #gyr :Hi there\r\nNOTICE sam :Build is done\r\nPART #gyr :Back later\r\n"))
+    p.clear()
+    commands.nick(&mut p, "bot").block().unwrap()
+    commands.join(&mut p, "#gyr", "key").block().unwrap()
+    commands.topic(&mut p, "#gyr", "").block().unwrap()
+    commands.mode(&mut p, "#gyr", "+i").block().unwrap()
+    commands.mode(&mut p, "#gyr", "+o", "sam").block().unwrap()
+    commands.kick(&mut p, "#gyr", "bot2", "spam").block().unwrap()
+    commands.part(&mut p, "#gyr").block().unwrap()
+    assert(str.eq(p.output(), "NICK bot\r\nJOIN #gyr key\r\nTOPIC #gyr :\r\nMODE #gyr +i\r\nMODE #gyr +o sam\r\nKICK #gyr bot2 :spam\r\nPART #gyr\r\n"))
+    p.clear()
+    commands.away(&mut p, "Lunch time").block().unwrap()
+    commands.pong(&mut p, "abc").block().unwrap()
+    commands.away(&mut p).block().unwrap()
+    commands.whois(&mut p, "sam").block().unwrap()
+    commands.quit(&mut p).block().unwrap()
+    assert(str.eq(p.output(), "AWAY :Lunch time\r\nPONG :abc\r\nAWAY\r\nWHOIS sam\r\nQUIT\r\n"))
+}
+
+#[test]
+fn commands_reply() {
+    var p: pipe.Pipe<512> = pipe.new("")
+    var s = session.new()
+    s.set_nick("gyrbot").unwrap()
+    let inputs: [&[u8]; 3] = [":sam!u@host PRIVMSG GyrBot :hello", ":sam PRIVMSG #gyr :hey", ":gyrbot PRIVMSG joe :echo"]
+    for input in &inputs {
+        let msg = wire.parse(input).unwrap()
+        match events.decode(&s, msg) {
+            events.Event.Message(m) => commands.reply(&mut p, &m, "Hi").block().unwrap(),
+            _ => assert(false),
+        }
+    }
+    assert(str.eq(p.output(), "PRIVMSG sam :Hi\r\nPRIVMSG #gyr :Hi\r\nPRIVMSG joe :Hi\r\n"))
+}
+
+#[test]
+fn commands_ctcp() {
+    var p: pipe.Pipe<512> = pipe.new("")
+    commands.action(&mut p, "#gyr", "waves hello").block().unwrap()
+    commands.ctcp(&mut p, "sam", "VERSION").block().unwrap()
+    commands.ctcp_reply(&mut p, "sam", "VERSION", "1.0").block().unwrap()
+    assert(str.eq(p.output(), b"PRIVMSG #gyr :\x01ACTION waves hello\x01\r\nPRIVMSG sam :\x01VERSION\x01\r\nNOTICE sam :\x01VERSION 1.0\x01\r\n"))
+}
+
+#[test]
+fn commands_reject_injection() {
+    var p: pipe.Pipe<512> = pipe.new("")
+    assert(commands.join(&mut p, "0").block().is_err())
+    assert(commands.join(&mut p, "#one,#two").block().is_err())
+    assert(commands.join(&mut p, "#one", "key,key").block().is_err())
+    assert(commands.kick(&mut p, "#one", "sam,joe").block().is_err())
+    assert(commands.say(&mut p, "sam,joe", "hi").block().is_err())
+    assert(commands.say(&mut p, "sam :other", "hi").block().is_err())
+    assert(commands.say(&mut p, "$*.org", "hi").block().is_err())
+    assert(commands.say(&mut p, "#one", "hi\r\nQUIT :bye").block().is_err())
+    assert(commands.action(&mut p, "#one", b"waves\x01VERSION").block().is_err())
+    assert(commands.notice(&mut p, "#one", b"hi\0who").block().is_err())
+    assert(commands.quit(&mut p, "hi\n").block().is_err())
+    assert(commands.send_tagged(&mut p, "id=bad\r\nQUIT", "PING", &[]).block().is_err())
+    assert(p.sent == 0)
+}
+
+#[test]
+fn commands_split() {
+    var p: pipe.Pipe<1024> = pipe.new("")
+    // 497 ASCII bytes and one 3-byte euro sign. "#x" has a 498 byte budget.
+    var text: [u8; 500] = [b'x'; 500]
+    text[497] = 0xE2
+    text[498] = 0x82
+    text[499] = 0xAC
+    assert(commands.say(&mut p, "#x", &text).block().is_err())
+    assert(p.sent == 0)
+    commands.say_split(&mut p, "#x", &text).block().unwrap()
+    let out = p.output()
+    assert(p.writes == 2 && p.sent == 528)
+    assert(str.eq(&out[12..509], &text[0..497]))
+    assert(str.eq(&out[509..528], "\r\nPRIVMSG #x :€\r\n"))
+    p.clear()
+    text[499] = 0x80
+    text[498] = 10
+    text[497] = b'x'
+    assert(commands.say_split(&mut p, "#x", &text).block().is_err())
+    text[499] = b'x'
+    assert(commands.say_split(&mut p, "#x", &text).block().is_err())
+    assert(p.sent == 0)
+    commands.say_split(&mut p, "#x", &text[0..498]).block().unwrap()
+    assert(p.sent == 512)
+}
+
+#[test]
+fn commands_ircv3() {
+    var p: pipe.Pipe<512> = pipe.new("")
+    let params: [&[u8]; 1] = ["sam"]
+    commands.history(&mut p, "#gyr").block().unwrap()
+    commands.labeled(&mut p, "a b", "WHOIS", &params).block().unwrap()
+    commands.reply_to(&mut p, "#gyr", "A;B", "ok").block().unwrap()
+    commands.react(&mut p, "#gyr", "A;B", "👋").block().unwrap()
+    commands.react(&mut p, "#gyr", "A;B", "👋", remove = true).block().unwrap()
+    assert(str.eq(p.output(), "CHATHISTORY LATEST #gyr * 50\r\n@label=a\\sb WHOIS sam\r\n@+reply=A\\:B PRIVMSG #gyr :ok\r\n@+reply=A\\:B;+draft/react=👋 TAGMSG #gyr\r\n@+reply=A\\:B;+draft/unreact=👋 TAGMSG #gyr\r\n"))
+    p.clear()
+    let long: [u8; 65] = [b'x'; 65]
+    assert(commands.labeled(&mut p, &long, "WHOIS", &params).block().is_err())
+    assert(commands.history(&mut p, "#gyr", 0).block().is_err())
+    assert(commands.react(&mut p, "#gyr", "x y", "a").block().is_err())
+    assert(commands.reply_to(&mut p, "#gyr", ":bad", "ok").block().is_err())
+    assert(p.sent == 0)
+}
+
+#[test]
+fn commands_multiline() {
+    var p: pipe.Pipe<512> = pipe.new("")
+    let lines: [&[u8]; 3] = ["one", "", "two"]
+    let empty: [&[u8]; 1] = [""]
+    let bad: [&[u8]; 2] = ["one", "two\r\nQUIT"]
+    assert(commands.multiline(&mut p, "#gyr", "x7", &empty, 1).block().is_err())
+    assert(commands.multiline(&mut p, "#gyr", "x7", &bad, 128).block().is_err())
+    assert(commands.multiline(&mut p, "#gyr", "+x", &lines, 8).block().is_err())
+    assert(commands.multiline(&mut p, "#gyr", "x7", &lines, 7).block().is_err())
+    assert(commands.multiline(&mut p, "#gyr", "x7", &lines, 8, 2).block().is_err())
+    assert(p.sent == 0)
+    commands.multiline(&mut p, "#gyr", "x7", &lines, 8, 3).block().unwrap()
+    assert(str.eq(p.output(), "BATCH +x7 draft/multiline #gyr\r\n@batch=x7 PRIVMSG #gyr :one\r\n@batch=x7 PRIVMSG #gyr :\r\n@batch=x7 PRIVMSG #gyr :two\r\nBATCH -x7\r\n"))
+}
+
+struct FailAfterOne {
+    writes: usize,
+    error: stream.Error,
+}
+
+async fn read(p: &mut FailAfterOne, buf: &mut [u8]) -> Result<usize, stream.Error> {
+    // Leave the read side open while a duplex writer exercises failures.
+    loop { await event.pending() }
+}
+
+async fn write(p: &mut FailAfterOne, data: &[u8]) -> Result<(), stream.Error> {
+    p.writes += 1
+    if p.writes == 1 { return Ok(()) }
+    Err(p.error)
+}
+
+fn close(p: FailAfterOne) {}
+
+#[test]
+fn commands_write_failure_stops_split() {
+    var p = FailAfterOne { writes: 0, error: stream.Error.Timeout }
+    let text: [u8; 1000] = [b'x'; 1000]
+    match commands.say_split(&mut p, "#x", &text).block() {
+        Err(wire.Error.Timeout) => assert(p.writes == 2),
+        _ => assert(false),
+    }
+    p.error = stream.Error.Closed
+    match commands.quit(&mut p).block() {
+        Err(wire.Error.Closed) => assert(p.writes == 3),
+        _ => assert(false),
+    }
+    p.error = stream.Error.Reset
+    match commands.quit(&mut p).block() {
+        Err(wire.Error.Io) => assert(p.writes == 4),
+        _ => assert(false),
+    }
+}

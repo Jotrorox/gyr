@@ -1,0 +1,282 @@
+// Optional owned IRC network state. Tables share users across channels.
+// Slot indices stay valid until the entry leaves, then may be reused.
+// Feed live events after the session has updated its nick and ISUPPORT.
+// Keep playback (e.g. a chathistory batch) out of the live roster.
+use irc.events
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.str
+
+pub const NICK_MAX: usize = session.NICK_MAX
+pub const ACCOUNT_MAX: usize = 64
+pub const REALNAME_MAX: usize = 128
+pub const USER_MAX: usize = 64
+pub const HOST_MAX: usize = 255
+pub const CHANNEL_MAX: usize = 128
+pub const TOPIC_MAX: usize = 510
+
+pub struct User {
+    pub used: bool,
+    pub nick: [u8; ..NICK_MAX],
+    pub user: [u8; ..USER_MAX],
+    pub host: [u8; ..HOST_MAX],
+    pub realname: [u8; ..REALNAME_MAX],
+    pub account: [u8; ..ACCOUNT_MAX], // Last known. Use the actual message tag for authorization.
+    pub away: bool,
+    memberships: usize,
+}
+
+pub struct Channel {
+    pub used: bool,
+    pub name: [u8; ..CHANNEL_MAX],
+    pub topic: [u8; ..TOPIC_MAX],
+    pub syncing: bool,
+    incomplete: bool,
+    modes: u64,
+}
+
+pub struct Member {
+    pub used: bool,
+    pub channel: usize,
+    pub user: usize,
+    modes: u64,
+    seen: bool,
+}
+
+const FREE_USER: User = User { used: false, nick: [], user: [], host: [], realname: [], account: [], away: false, memberships: 0 }
+const FREE_CHANNEL: Channel = Channel { used: false, name: [], topic: [], syncing: false, incomplete: false, modes: 0 }
+const FREE_MEMBER: Member = Member { used: false, channel: 0, user: 0, modes: 0, seen: false }
+
+// U distinct users, C channels, M (channel, user) pairs. Only used
+// slots are live. Inspect the records through these arrays or look up
+// indices with user(), channel() and membership().
+pub struct Network<U: usize, C: usize, M: usize> {
+    pub users: [User; U],
+    pub channels: [Channel; C],
+    pub members: [Member; M],
+}
+
+pub fn new<U: usize, C: usize, M: usize>() -> Network<U, C, M> {
+    Network<U, C, M> { users: [FREE_USER; U], channels: [FREE_CHANNEL; C], members: [FREE_MEMBER; M] }
+}
+
+pub fn reset<U: usize, C: usize, M: usize>(n: &mut Network<U, C, M>) {
+    for i in 0..U { n.users[i] = FREE_USER }
+    for i in 0..C { n.channels[i] = FREE_CHANNEL }
+    for i in 0..M { n.members[i] = FREE_MEMBER }
+}
+
+pub fn user<U: usize, C: usize, M: usize>(n: &Network<U, C, M>, s: &session.Session, nick: &[u8]) -> Option<usize> {
+    for i in 0..U {
+        if n.users[i].used && s.eq(&n.users[i].nick, nick) { return Some(i) }
+    }
+    None
+}
+
+pub fn channel<U: usize, C: usize, M: usize>(n: &Network<U, C, M>, s: &session.Session, name: &[u8]) -> Option<usize> {
+    for i in 0..C {
+        if n.channels[i].used && s.eq(&n.channels[i].name, name) { return Some(i) }
+    }
+    None
+}
+
+pub fn membership<U: usize, C: usize, M: usize>(n: &Network<U, C, M>, ch: usize, who: usize) -> Option<usize> {
+    for i in 0..M {
+        let m = &n.members[i]
+        if m.used && m.channel == ch && m.user == who { return Some(i) }
+    }
+    None
+}
+
+fn put<N: usize>(dst: &mut [u8; ..N], value: &[u8]) {
+    dst.clear()
+    for c in value { dst.push(c) }
+}
+
+fn lookup_channel<U: usize, C: usize, M: usize>(n: &mut Network<U, C, M>, s: &session.Session, name: &[u8]) -> Result<usize, Error> {
+    if name.len() == 0 { return Err(Error.Malformed) }
+    if name.len() > CHANNEL_MAX { return Err(Error.Limit) }
+    if let Some(i) = channel(n, s, name) { return Ok(i) }
+    for i in 0..C {
+        if !n.channels[i].used {
+            n.channels[i] = FREE_CHANNEL
+            n.channels[i].used = true
+            put(&mut n.channels[i].name, name)
+            return Ok(i)
+        }
+    }
+    Err(Error.Limit)
+}
+
+// Check all limits before installing a new user and membership.
+fn attach<U: usize, C: usize, M: usize>(n: &mut Network<U, C, M>, s: &session.Session, ch: usize, nick: &[u8], ident: &[u8], host: &[u8]) -> Result<usize, Error> {
+    if nick.len() == 0 { return Err(Error.Malformed) }
+    if nick.len() > NICK_MAX || ident.len() > USER_MAX || host.len() > HOST_MAX { return Err(Error.Limit) }
+    var who = U
+    if let Some(i) = user(n, s, nick) {
+        who = i
+    } else {
+        for i in 0..U {
+            if !n.users[i].used { who = i; break }
+        }
+        if who == U { return Err(Error.Limit) }
+    }
+    var slot = M
+    if let Some(i) = membership(n, ch, who) {
+        slot = i
+    } else {
+        for i in 0..M {
+            if !n.members[i].used { slot = i; break }
+        }
+        if slot == M { return Err(Error.Limit) }
+        n.members[slot] = Member { used: true, user: who, channel: ch, seen: true, modes: 0 }
+        if !n.users[who].used {
+            n.users[who] = FREE_USER
+            n.users[who].used = true
+            put(&mut n.users[who].nick, nick)
+        }
+        n.users[who].memberships += 1
+    }
+    n.members[slot].seen = true
+    if ident.len() > 0 { put(&mut n.users[who].user, ident) }
+    if host.len() > 0 { put(&mut n.users[who].host, host) }
+    Ok(slot)
+}
+
+fn detach<U: usize, C: usize, M: usize>(n: &mut Network<U, C, M>, slot: usize) {
+    let who = n.members[slot].user
+    n.members[slot].used = false
+    n.users[who].memberships -= 1
+    if n.users[who].memberships == 0 { n.users[who].used = false }
+}
+
+fn leave<U: usize, C: usize, M: usize>(n: &mut Network<U, C, M>, s: &session.Session, name: &[u8], nick: &[u8]) {
+    if let Some(ch) = channel(n, s, name) {
+        if s.eq(s.nick(), nick) {
+            for i in 0..M {
+                if n.members[i].used && n.members[i].channel == ch { detach(n, i) }
+            }
+            n.channels[ch].used = false
+        } else if let Some(who) = user(n, s, nick) {
+            if let Some(i) = membership(n, ch, who) { detach(n, i) }
+        }
+    }
+}
+
+fn set_account(u: &mut User, account: Option<&[u8]>, escaped: bool = false) -> Result<(), Error> {
+    u.account.clear()
+    if let Some(a) = account {
+        if escaped {
+            var buf: [u8; ACCOUNT_MAX] = [0; ACCOUNT_MAX]
+            let len = match wire.unescape(a, &mut buf) {
+                Ok(len) => len,
+                Err(_) => return Err(Error.Limit),
+            }
+            if !str.eq(&buf[0..len], "*") { put(&mut u.account, &buf[0..len]) }
+        } else {
+            if a.len() > ACCOUNT_MAX { return Err(Error.Limit) }
+            if !str.eq(a, "*") { put(&mut u.account, a) }
+        }
+    }
+    Ok(())
+}
+
+// The state owns every string it retains. A capacity error leaves the
+// existing roster valid but incomplete. Increase the relevant limit and
+// request fresh state before relying on completeness.
+pub fn apply<U: usize, C: usize, M: usize>(n: &mut Network<U, C, M>, s: &session.Session, ev: &events.Event) -> Result<(), Error> {
+    match ev {
+        events.Event.Ready(_) => reset(n),
+        events.Event.Join(j) => {
+            let old = channel(n, s, j.channel)
+            let ch = lookup_channel(n, s, j.channel)?
+            let i = match attach(n, s, ch, j.sender.nick, j.sender.user, j.sender.host) {
+                Ok(i) => i,
+                Err(e) => {
+                    if old.is_none() { n.channels[ch].used = false }
+                    return Err(e)
+                }
+            }
+            let extended = j.raw.count() >= 2
+            if extended || j.raw.tag("account").is_some() || s.has("account-tag") {
+                set_account(&mut n.users[n.members[i].user], j.account, !extended)?
+            }
+            if j.raw.count() >= 3 {
+                if j.realname.len() > REALNAME_MAX { return Err(Error.Limit) }
+                put(&mut n.users[n.members[i].user].realname, j.realname)
+            }
+        }
+        events.Event.Part(p) => leave(n, s, p.channel, p.sender.nick),
+        events.Event.Kick(k) => leave(n, s, k.channel, k.nick),
+        events.Event.Quit(q) => {
+            if s.eq(s.nick(), q.sender.nick) {
+                reset(n)
+            } else if let Some(who) = user(n, s, q.sender.nick) {
+                for i in 0..M {
+                    if n.members[i].used && n.members[i].user == who { detach(n, i) }
+                }
+            }
+        }
+        events.Event.Nick(change) => {
+            if let Some(who) = user(n, s, change.sender.nick) {
+                if change.nick.len() > NICK_MAX { return Err(Error.Limit) }
+                if let Some(other) = user(n, s, change.nick) {
+                    if who != other { return Err(Error.Protocol) }
+                }
+                put(&mut n.users[who].nick, change.nick)
+            }
+        }
+        events.Event.Account(a) => {
+            if let Some(who) = user(n, s, a.sender.nick) { set_account(&mut n.users[who], a.account)? }
+        }
+        events.Event.Message(m) => {
+            if m.account.is_some() || s.has("account-tag") {
+                if let Some(who) = user(n, s, m.sender.nick) {
+                    set_account(&mut n.users[who], m.account, true)?
+                }
+            }
+        }
+        events.Event.Away(a) => {
+            if let Some(who) = user(n, s, a.sender.nick) { n.users[who].away = a.reason.is_some() }
+        }
+        events.Event.Topic(t) => {
+            if let Some(ch) = channel(n, s, t.channel) {
+                if t.text.len() > TOPIC_MAX { return Err(Error.Limit) }
+                put(&mut n.channels[ch].topic, t.text)
+            }
+        }
+        events.Event.Names(reply) => {
+            if s.is_channel(reply.channel) {
+                let ch = lookup_channel(n, s, reply.channel)?
+                if let Err(e) = names(n, s, ch, reply.names) {
+                    n.channels[ch].incomplete = true
+                    return Err(e)
+                }
+            }
+        }
+        events.Event.Mode(change) => modes(n, s, &change.raw, 0)?,
+        events.Event.Numeric(r) => {
+            if r.code == 366 {
+                if let Some(ch) = channel(n, s, r.raw.param(1)) { end_names(n, ch) }
+            } else if r.code == 324 {
+                modes(n, s, &r.raw, 1)?
+            }
+        }
+        events.Event.Host(change) => {
+            if let Some(who) = user(n, s, change.sender.nick) {
+                if change.user.len() > USER_MAX || change.host.len() > HOST_MAX { return Err(Error.Limit) }
+                put(&mut n.users[who].user, change.user)
+                put(&mut n.users[who].host, change.host)
+            }
+        }
+        events.Event.SetName(change) => {
+            if let Some(who) = user(n, s, change.sender.nick) {
+                if change.realname.len() > REALNAME_MAX { return Err(Error.Limit) }
+                put(&mut n.users[who].realname, change.realname)
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}

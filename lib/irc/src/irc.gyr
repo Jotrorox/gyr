@@ -1,0 +1,126 @@
+// Hosted IRC client with verified TLS. For a caller-owned transport
+// import irc.client and irc.commands directly.
+use exec.full.with_timeout
+use irc.client
+use irc.resolver
+use irc.session
+use irc.wire
+use net
+use tls
+
+pub use irc.events.{Event, ChatMessage}
+pub use irc.wire.Error
+pub use irc.session.Sasl
+pub const LINE_MAX: usize = wire.LINE_MAX
+
+pub struct Config {
+    server: tls.ClientConfig,
+    pub port: u16,
+    pub registration: session.Config,
+    pub address: Option<net.IpAddr>,
+    pub identity: Option<tls.Identity>,
+    pub timeout_ms: u32,
+}
+
+// Supply a DNS name even with an explicit address. Empty anchors select
+// the system roots. Account + secret request SASL PLAIN. A client
+// certificate may be paired with external = true for SASL EXTERNAL.
+pub fn config(host: &[u8], nick: &[u8], port: u16 = 6697, user: &[u8] = "gyr",
+    realname: &[u8] = "Gyr IRC", password: &[u8] = "", capabilities: &[u8] = session.DEFAULT_CAPS,
+    required: &[u8] = "", account: &[u8] = "", secret: &[u8] = "",
+    anchors: &[u8] = "", address: Option<net.IpAddr> = None, timeout_ms: u32 = 30000,
+    identity: Option<tls.Identity> = None, external: bool = false, sasl: session.Sasl = session.Sasl.Plain,
+    bouncer_network: &[u8] = "") -> Config {
+    let roots = if anchors.len() > 0 { anchors } else { system_roots().unwrap_or("") }
+    Config {
+        server: tls.ClientConfig { host: host, anchors: roots, verify: true },
+        port: port, address: address, timeout_ms: timeout_ms,
+        identity: identity, registration: session.config(nick, user, realname, password,
+            capabilities, required, account, secret, external, sasl = sasl, bouncer_network = bouncer_network),
+    }
+}
+
+// One transport and one protocol session. Close on error, cancellation,
+// or after sending QUIT. Credentials are only borrowed during connect.
+pub affine struct Client {
+    pub stream: tls.Conn<net.TcpStream>,
+    pub state: client.Session,
+}
+
+pub fn close(c: Client) {
+    let Client { stream, state: _ } = c
+    stream.close()
+}
+
+// Only the first successful load writes the root store. The lock never
+// spans an await. Custom trust bundles bypass the cache entirely.
+static ROOT_LOCK: Atomic<u32> = Atomic.new(0)
+static var ROOTS: [u8; 524288] = [0; 524288]
+static var ROOT_LEN: usize = 0
+
+fn system_roots() -> Result<&[u8], Error> {
+    while ROOT_LOCK.swap(1) != 0 {}
+    if ROOT_LEN == 0 {
+        if let Ok(n) = tls.system_roots(&mut ROOTS) { ROOT_LEN = n }
+    }
+    let n = ROOT_LEN
+    ROOT_LOCK.store(0)
+    if n == 0 { return Err(wire.Error.Tls) }
+    Ok(&ROOTS[0..n])
+}
+
+async fn establish(cfg: &Config) -> Result<Client, Error> {
+    if cfg.server.host.len() == 0 || cfg.server.host.len() > 253 || cfg.port == 0 { return Err(wire.Error.InvalidArgument) }
+    for ch in cfg.server.host {
+        if ch <= 32 || ch >= 127 { return Err(wire.Error.InvalidArgument) }
+    }
+    if cfg.server.anchors.len() == 0 { return Err(wire.Error.Tls) }
+    let result = match cfg.address {
+        Some(ip) => await net.connect_addr(net.SocketAddr { ip: ip, port: cfg.port }),
+        None => await resolver.connect(cfg.server.host, cfg.port),
+    }
+    let tcp = match result {
+        Ok(s) => s,
+        Err(net.Error.Timeout) => return Err(wire.Error.Timeout),
+        Err(_) => return Err(wire.Error.Io),
+    }
+    var stream = match await tls.connect(tcp, &cfg.server, "", cfg.identity) {
+        Ok(s) => s,
+        Err(tls.Error.Closed) | Err(tls.Error.Io) => return Err(wire.Error.Io),
+        Err(_) => return Err(wire.Error.Tls),
+    }
+    var state = client.new()
+    var buf: [u8; LINE_MAX] = [0; LINE_MAX]
+    var login = cfg.registration
+    login.verified = true
+    match await client.open(&mut stream, &mut state, &login, &mut buf) {
+        Ok(_) => Ok(Client { stream: stream, state: state }),
+        Err(e) => {
+            stream.close()
+            Err(e)
+        }
+    }
+}
+
+// Wait through RPL_WELCOME. The deadline includes system DNS on a worker,
+// connection attempts, the TLS handshake and IRC registration.
+pub async fn connect(cfg: &Config) -> Result<Client, Error> {
+    if cfg.timeout_ms == 0 { return await establish(cfg) }
+    match await with_timeout(cfg.timeout_ms.ms(), establish(cfg)) {
+        Ok(r) => r,
+        Err(_) => Err(wire.Error.Timeout),
+    }
+}
+
+// The returned event borrows buf until the next receive into that buffer.
+pub async fn next(c: &mut Client, buf: &mut [u8], idle: Duration = 0.ms()) -> Result<Event, Error> {
+    await client.next(&mut c.stream, &mut c.state, buf, idle)
+}
+
+// Discover soju networks on a control connection. Feed incoming raw
+// messages to irc.bouncer.network until the batch ends.
+pub async fn list_networks(c: &mut Client) -> Result<(), Error> {
+    if !c.state.protocol.has("soju.im/bouncer-networks") || !c.state.protocol.has("batch") { return Err(Error.Capability) }
+    let params: [&[u8]; 1] = ["LISTNETWORKS"]
+    await c.send("BOUNCER", &params)
+}

@@ -1,0 +1,47 @@
+// Shared by the protocol, client and optional helpers. Errors never
+// include the input line or credentials.
+pub enum Error {
+    Malformed,
+    TooLong,
+    BufferTooSmall,
+    Closed,
+    Io,
+    Timeout,
+    Registration,
+    NickInUse,
+    Capability,
+    Authentication,
+    Insecure,
+    Tls,
+    Protocol,
+    NotReady,
+    QueueFull,
+    Busy,
+    Limit,
+    InvalidArgument,
+}
+
+pub fn describe(err: Error) -> &flash [u8] {
+    match err {
+        Error.Malformed => "malformed IRC message",
+        Error.TooLong => "IRC message or tags too long",
+        Error.BufferTooSmall => "buffer too small",
+        Error.Closed => "connection closed",
+        Error.Io => "transport error",
+        Error.Timeout => "operation timed out",
+        Error.Registration => "registration failed",
+        Error.NickInUse => "nickname already in use",
+        Error.Capability => "required IRC capability unavailable",
+        Error.Authentication => "authentication failed",
+        Error.Insecure => "verified TLS required",
+        Error.Tls => "TLS connection failed",
+        Error.Protocol => "unexpected IRC protocol response",
+        Error.NotReady => "client not ready",
+        Error.QueueFull => "queue full",
+        Error.Busy => "operation already in progress",
+        Error.Limit => "IRC capacity exceeded",
+        Error.InvalidArgument => "invalid IRC argument",
+    }
+}
+
+pub fn display_error(err: Error) -> &flash [u8] { describe(err) }

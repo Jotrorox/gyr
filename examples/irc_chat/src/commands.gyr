@@ -1,0 +1,222 @@
+// Commands use the same bounded queue as ordinary chat. Never pass an
+// unrecognized slash command through as text or as a raw server command.
+use fmt
+use irc.client
+use irc.commands
+use irc.runner
+use irc.wire
+use std.str
+use std.test.pipe
+
+fn command_word(line: &[u8]) -> (&[u8], &[u8]) {
+    match str.split_once(line, b' ') {
+        Some((word, rest)) => (word, str.trim_start(rest)),
+        None => (line, &line[line.len()..line.len()]),
+    }
+}
+
+fn command_nick(m: &Chat, nick: &[u8]) -> bool {
+    if !valid(nick) || m.protocol.is_channel(nick) { return false }
+    for c in nick {
+        if c == b'*' || c == b'?' || c == b'!' || c == b'@' || c == b'$' || c == b':' { return false }
+    }
+    true
+}
+
+fn directed_message(m: &mut Chat, q: &mut Queues, args: &[u8], notice: bool) -> Result<(), wire.Error> {
+    let (to, text) = command_word(args)
+    commands.single(to)?
+    if !valid(to) || text.len() == 0 { return Err(wire.Error.InvalidArgument) }
+    if !m.protocol.is_channel(to) && !command_nick(m, to) { return Err(wire.Error.InvalidArgument) }
+    // Don't implicitly join or reopen a channel by messaging it. For
+    // private chats check for a free tab before committing the write.
+    let secret = sensitive_target(m, to)
+    if !secret && find(m, to).is_none() {
+        if m.protocol.is_channel(to) { return Err(wire.Error.InvalidArgument) }
+        var space = false
+        for i in 1..TABS { if name(&m.tabs[i]).len() == 0 { space = true; break } }
+        if !space { return Err(wire.Error.Limit) }
+    }
+    send_chat(m, q, to, text, false, notice, focus = true)
+}
+
+fn flag_for(verb: &[u8]) -> &[u8] {
+    if str.eq_ignore_case(verb, "/op") { return "+o" }
+    if str.eq_ignore_case(verb, "/deop") { return "-o" }
+    if str.eq_ignore_case(verb, "/voice") { return "+v" }
+    if str.eq_ignore_case(verb, "/devoice") { return "-v" }
+    if str.eq_ignore_case(verb, "/ban") { return "+b" }
+    if str.eq_ignore_case(verb, "/unban") { return "-b" }
+    ""
+}
+
+// All moderation commands are scoped to the current channel. Arguments
+// to MODE (in particular +k keys) never go to the transcript.
+fn moderate(m: &Chat, q: &mut Queues, verb: &[u8], args: &[u8]) -> Result<(), wire.Error> {
+    let channel = name(&m.tabs[m.active])
+    if !m.protocol.is_channel(channel) { return Err(wire.Error.InvalidArgument) }
+    commands.single(channel)?
+    if str.eq_ignore_case(verb, "/topic") {
+        if args.len() == 0 { return q.send("TOPIC", &[channel]) }
+        let text: &[u8] = if str.eq(args, "-") { "" } else { args }
+        return q.send("TOPIC", &[channel], Some(text))
+    }
+    let (first, rest) = command_word(args)
+    if str.eq_ignore_case(verb, "/kick") {
+        if !command_nick(m, first) { return Err(wire.Error.InvalidArgument) }
+        let reason: Option<&[u8]> = if rest.len() == 0 { None } else { Some(rest) }
+        return q.send("KICK", &[channel, first], reason)
+    }
+    if str.eq_ignore_case(verb, "/invite") {
+        if !command_nick(m, args) { return Err(wire.Error.InvalidArgument) }
+        return q.send("INVITE", &[args, channel])
+    }
+    if str.eq_ignore_case(verb, "/mode") {
+        if first.len() == 0 { return q.send("MODE", &[channel]) }
+        if first.len() < 2 || (first[0] != b'+' && first[0] != b'-') { return Err(wire.Error.InvalidArgument) }
+        for c in &first[1..first.len()] {
+            if !str.is_alpha(c) { return Err(wire.Error.InvalidArgument) }
+        }
+        if rest.len() == 0 { return q.send("MODE", &[channel, first]) }
+        if !valid(rest) { return Err(wire.Error.InvalidArgument) }
+        return q.send("MODE", &[channel, first, rest])
+    }
+    let flag = flag_for(verb)
+    if flag.len() == 0 || !valid(args) { return Err(wire.Error.InvalidArgument) }
+    if flag[1] != b'b' && !command_nick(m, args) { return Err(wire.Error.InvalidArgument) }
+    q.send("MODE", &[channel, flag, args])
+}
+
+fn extra_command(m: &mut Chat, q: &mut Queues, line: &[u8]) -> Result<(), wire.Error> {
+    for c in line {
+        if c == 0 || c == 10 || c == 13 { return Err(wire.Error.InvalidArgument) }
+    }
+    let (verb, args) = command_word(line)
+    if str.eq_ignore_case(verb, "/help") {
+        choose(m, 0)
+        append(m, 0, "Chat", "/join #channel   /query nick   /me action   /part", true)
+        append(m, 0, "Send", "/msg target text   /notice target text", true)
+        append(m, 0, "Network", "/nick name   /whois nick   /away [reason]   /away to return", true)
+        append(m, 0, "Channel", "/topic [text]   /topic - to clear   /mode [flags [argument]]", true)
+        append(m, 0, "Members", "/invite nick   /kick nick [reason]   /op nick   /deop nick   /voice nick   /devoice nick", true)
+        append(m, 0, "Bans", "/ban mask   /unban mask   /mode +b to list bans", true)
+        append(m, 0, "Browse", "/list [filter]   /accept [#channel]   /decline [#channel]", true)
+        append(m, 0, "Alerts", "/mute [target]   /unmute [target]   /ignore nick   /unignore nick", true)
+        append(m, 0, "Words", "/highlight phrase   /unhighlight phrase   /filters to view your rules", true)
+        append(m, 0, "Social", "/reply [message-id] text   /react [message-id] emoji   /unreact [message-id] emoji   /typing on|off", true)
+        append(m, 0, "History", "/older   /newer   /latest   /export   /clearhistory   /retention", true)
+        append(m, 0, "Keys", "Tab completes a command or nickname. Up and Down recall recent input. Right-click a member for actions.", true)
+        return Ok(())
+    }
+    if !m.online { return Err(wire.Error.NotReady) }
+    if str.eq_ignore_case(verb, "/list") { return list_channels(m, q, args) }
+    if str.eq_ignore_case(verb, "/accept") || str.eq_ignore_case(verb, "/decline") {
+        return handle_invite(m, q, args, str.eq_ignore_case(verb, "/accept"))
+    }
+    if str.eq_ignore_case(verb, "/nick") || str.eq_ignore_case(verb, "/whois") {
+        if !command_nick(m, args) { return Err(wire.Error.InvalidArgument) }
+        if str.eq_ignore_case(verb, "/nick") { return q.send("NICK", &[args]) }
+        return q.send("WHOIS", &[args])
+    }
+    if str.eq_ignore_case(verb, "/away") {
+        let reason: Option<&[u8]> = if args.len() == 0 { None } else { Some(args) }
+        return q.send("AWAY", &[], reason)
+    }
+    if str.eq_ignore_case(verb, "/msg") { return directed_message(m, q, args, false) }
+    if str.eq_ignore_case(verb, "/notice") { return directed_message(m, q, args, true) }
+    moderate(m, q, verb, args)
+}
+
+// WHOIS can span multiple lines and arrive after a tab change. Keep
+// its replies together on Network, each attributed to the actual nick.
+fn numeric_reply(m: &mut Chat, msg: &wire.Message, code: u16) -> bool {
+    if msg.count() < 2 { return false }
+    let who = msg.param(1)
+    if code == 305 || code == 306 {
+        append(m, 0, "Away", who, true)
+        return true
+    }
+    if msg.count() < 3 { return false }
+    let value = msg.param(2)
+    if code == 341 {
+        if let Some(i) = find(m, value) { append(m, i, "Invited", who, true) }
+        return true
+    }
+    if code == 324 || code == 367 || code == 368 {
+        if let Some(i) = find(m, who) {
+            // 324 may carry a channel key after the mode flags.
+            if code == 324 {
+                let (flags, _) = command_word(value)
+                append(m, i, "Modes", flags, true)
+            } else {
+                append(m, i, "Bans", value, true)
+            }
+        }
+        return true
+    }
+    var buf: [u8; 512] = [0; 512]
+    let last = msg.param(msg.count() - 1)
+    let size = match code {
+        311 => fmt.write(&mut buf, "{}@{}  {}", value, msg.param(3), last),
+        312 => fmt.write(&mut buf, "Server {}  {}", value, last),
+        317 => fmt.write(&mut buf, "Idle for {} seconds", value),
+        319 => fmt.write(&mut buf, "Channels  {}", value),
+        330 => fmt.write(&mut buf, "Account  {}", value),
+        301 => fmt.write(&mut buf, "Away  {}", value),
+        276 | 307 | 313 | 318 | 320 | 335 | 338 | 378 | 379 | 671 => fmt.write(&mut buf, "{}", last),
+        _ => return false,
+    }
+    append(m, 0, who, &buf[0..size.unwrap_or(buf.len())], true)
+    true
+}
+
+// Exercise the queued bytes using the same writer as an online session.
+async fn check_commands(m: &mut Chat, q: &mut Queues) {
+    q.reset()
+    let bad: [&[u8]; 11] = [
+        "/nick bad name", "/whois a,b", "/op a b", "/kick #two b", "/mode #two +i",
+        "/mode +o a,b", "/voice", "/notice $*.net hello", "/msg a,b hi", "/msg a hi\r\nQUIT", "/raw anything",
+    ]
+    for line in &bad { assert(submit(m, q, line).is_err()) }
+    submit(m, q, "/help").unwrap()
+    assert(m.active == 0 && m.tabs[0].count >= 6)
+    assert(submit(m, q, "/kick b").is_err())
+    choose(m, 1)
+    let lines: [&[u8]; 16] = [
+        "/nick gyr2", "/WHOIS b", "/away on a walk", "/away", "/topic New subject", "/mode +i",
+        "/op b", "/deop b", "/voice b", "/devoice b", "/ban *!*@bad", "/unban *!*@bad",
+        "/kick b reason here", "/notice #one hey", "/msg NickServ IDENTIFY test-only", "/msg #one hello",
+    ]
+    let count = m.tabs[1].count
+    for line in &lines { submit(m, q, line).unwrap() }
+    assert(m.active == 1 && m.tabs[1].count == count + 2 && find(m, "NickServ").is_none())
+    for _i in 0..16 { q.send("AWAY", &[]).unwrap() }
+    assert(submit(m, q, "/msg other full") == Err(wire.Error.QueueFull))
+    assert(find(m, "other").is_none())
+    q.quit("done").unwrap()
+    var c = client.new()
+    c.protocol.ready = true
+    var sink: pipe.Pipe<1024> = pipe.new("")
+    sink.ends(pipe.End.Stall)
+    (await runner.run(&mut sink, &mut c, q, 0.ms())).unwrap()
+    let out = sink.output()
+    assert(str.starts_with(out, "NICK gyr2\r\nWHOIS b\r\nAWAY :on a walk\r\nAWAY\r\nTOPIC #one :New subject\r\nMODE #one +i\r\n"))
+    assert(str.contains(out, "MODE #one +o b\r\nMODE #one -o b\r\nMODE #one +v b\r\nMODE #one -v b\r\n"))
+    assert(str.contains(out, "MODE #one +b *!*@bad\r\nMODE #one -b *!*@bad\r\nKICK #one b :reason here\r\n"))
+    assert(str.contains(out, "NOTICE #one :hey\r\nPRIVMSG NickServ :IDENTIFY test-only\r\nPRIVMSG #one :hello\r\n"))
+    assert(str.ends_with(out, "AWAY\r\nQUIT :done\r\n"))
+    q.reset()
+    submit(m, q, "/invite b").unwrap()
+    submit(m, q, "/mode").unwrap()
+    submit(m, q, "/topic").unwrap()
+    submit(m, q, "/topic -").unwrap()
+    q.reset()
+    assert(numeric_reply(m, &wire.parse(":s 311 gyr b bob example.net * :Bob").unwrap(), 311))
+    let network = &m.tabs[0]
+    let info = &network.lines[(network.start + network.count - 1) % HISTORY].text
+    assert(str.eq(&info[0..info.len()], "bob@example.net  Bob"))
+    assert(numeric_reply(m, &wire.parse(":s 324 gyr #one +nk hidden").unwrap(), 324))
+    let t = &m.tabs[1]
+    let text = &t.lines[(t.start + t.count - 1) % HISTORY].text
+    assert(str.eq(&text[0..text.len()], "+nk"))
+}

@@ -1,0 +1,28 @@
+// Borrowed soju.im/bouncer-networks notifications and LISTNETWORKS results.
+// A change may carry only some attributes. Distinguish an absent key
+// (unchanged) from Some("") (removed). Values are IRCv3 tag-escaped.
+use irc.wire
+use std.str
+
+pub const CAPABILITY: &[u8] = "soju.im/bouncer-networks"
+pub const NOTIFY: &[u8] = "soju.im/bouncer-networks-notify"
+
+pub struct Network {
+    pub id: &[u8],
+    pub removed: bool,
+    attributes: &[u8],
+}
+
+pub fn network(msg: &wire.Message) -> Option<Network> {
+    if !msg.is("BOUNCER") || !str.eq_ignore_case(msg.param(0), "NETWORK") || msg.count() != 3 { return None }
+    let id = msg.param(1)
+    if id.len() == 0 || str.eq(id, "*") { return None }
+    let attrs = msg.param(2)
+    Some(Network { id: id, removed: str.eq(attrs, "*"), attributes: attrs })
+}
+
+pub fn attribute(n: &Network, key: &[u8]) -> Option<&[u8]> {
+    if n.removed { return None }
+    let attrs = wire.Message { raw: "", tags: n.attributes, source: "", command: "BOUNCER", params: "" }
+    attrs.tag(key)
+}

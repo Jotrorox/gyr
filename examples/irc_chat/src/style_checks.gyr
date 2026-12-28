@@ -1,0 +1,65 @@
+use gfx.font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.test
+use std.str
+
+fn check_style() {
+    var line = EMPTY_LINE
+    style_line(&mut line, "Hi\x02!\x02\t\x0304,01red\x0f")
+    assert(str.eq(&line.text, "Hi! red") && line.styling.len() == 2)
+    assert(line.styling[0].start == 2 && line.styling[0].end == 3 && line.styling[1].style.fg == 0xFF0000)
+    style_line(&mut line, b"\x02\xFF")
+    assert(str.eq(&line.text, "[Invalid UTF-8]") && line.styling.len() == 0)
+    style_line(&mut line, "\x02a\x02b\x02c\x02d\x02e\x02f\x02g\x02h\x02i\x02j\x02k\x02l\x02m\x02n\x02o\x02p\x02q")
+    assert(str.eq(&line.text, "abcdefghijklmnopq") && line.styling.len() == 8)
+
+    let sample = "See (https://example.org/a_(b)), <HTTP://[::1]:8080/>."
+    let (a, b) = next_link(sample, 0).unwrap()
+    assert(str.eq(&sample[a..b], "https://example.org/a_(b)"))
+    let (c, d) = next_link(sample, b).unwrap()
+    assert(str.eq(&sample[c..d], "HTTP://[::1]:8080/"))
+    assert(next_link(sample, d).is_none())
+    assert(!web_url("file:///tmp/x") && !web_url("javascript:alert(1)") && !web_url("https:///path"))
+    assert(!web_url("https://foo@bar") && !web_url("https://@bar") && !web_url("https://bar:90000/path"))
+    assert(!web_url("https://bad\\host") && !web_url("https://bad\nhost") && !web_url("https://bad%20host"))
+    assert(web_url("https://a.test/ok?arg=x%20y&n=2#here"))
+
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var prefs = appearance(99, 0, 0x1000000)
+    assert(prefs.scheme == 0 && prefs.size == 14 && prefs.accent == 0)
+    style_line(&mut line, "\x02see\x0f https://example.org/")
+    for step in 0..6 {
+        gui.frame(&mut ui, &f, 760.0, 500.0, 1.0)
+        apply_style(&mut ui, &prefs)
+        let container = gui.fill_col(&mut ui, 2.0)
+        let ids = style_controls(&mut ui, &prefs)
+        styled_message(&mut ui, &line, prefs.size)
+        let i = ui.tree.last_node
+        let spans = layout.decorations(&ui.tree, i)
+        assert(spans.len() == 2 && spans[0].flags & layout.SPAN_BOLD != 0 && spans[1].flags & layout.SPAN_LINK != 0)
+        gui.end_of(&mut ui, container)
+        gui.arrange(&mut ui)
+        if step == 4 {
+            assert(prefs.scheme == 3 && prefs.size == 15 && ui.theme.bg_hex == 0x0C161A)
+            var rects: [[f32; 4]; >..] = []
+            let _ = layout.text_spans(&ui.tree, i, 4, line.text.len(), &mut rects)
+            test.click_at(&mut ui, rects[0][0] + 1.0, rects[0][1] + 1.0)
+        } else {
+            let click = if step == 0 { ids.edit } else if step == 1 { ids.schemes[3] } else if step == 2 { ids.larger } else if step == 3 { ids.done } else { ids.cancel }
+            assert(click != 0 && test.click_id(&mut ui, click))
+        }
+        assert(style_action(&mut ui, &mut prefs, &ids))
+        if step == 4 { assert(str.eq(&prefs.pending_link, "https://example.org/")) }
+        assert(gui.dropped(&ui) == 0 && layout.unclosed(&ui.tree) == 0)
+    }
+    assert(prefs.pending_link.len() == 0)
+    ui.high_contrast = true
+    prefs.accent = 0xFF00FF
+    apply_style(&mut ui, &prefs)
+    assert(ui.theme.bg_hex == 0 && ui.theme.accent_hex != prefs.accent)
+}

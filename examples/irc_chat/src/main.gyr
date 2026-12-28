@@ -1,0 +1,175 @@
+// gyr: check
+// Start with an editable connection form or pass HOST NICK ['#channel' ...].
+// --headless exercises the same model and widgets without sockets or a GPU.
+use exec.event
+use fmt
+use gfx
+use gfx.sysfont
+use gui
+use gui.app
+use gui.draw
+use hal.host
+use hal.timer
+use irc.runner
+use irc.wire
+use os
+use os.env
+use std.str
+use win
+
+async fn status_changed(ms: &[Chat]) {
+    loop {
+        // Iterating Chat by value copies an entire bounded transcript.
+        for i in 0..ms.len() { if ms[i].dirty { return } }
+        await event.pending()
+    }
+}
+
+async fn model_changed(ms: &[Chat]) -> u8 {
+    select {
+        _ = status_changed(ms) => 2,
+        _ = activity_deadline(ms) => 3,
+    }
+}
+
+async fn incoming_lines(m: &Chat, q: &mut Queues) {
+    while !m.online { await event.pending() }
+    await q.wait_activity()
+}
+
+fn visible(a: &Workspace, ms: &mut [Chat], focused: bool) {
+    for i in 0..ms.len() {
+        let m = &mut ms[i]
+        m.visible = i == a.current && a.editing.is_none() && focused && following(m)
+        if m.visible { mark_read(m, m.active) }
+    }
+}
+
+async fn window(a: &mut Workspace, ms: &mut [Chat], qs: &mut [Queues], w: &mut win.Window,
+    r: &mut gfx.Renderer, fonts: &gui.Fonts) {
+    var ui = gui.new()
+    app.sync_appearance(&mut ui)
+    var h = gui.host(w)
+    var buf: [u8; wire.LINE_MAX] = [0; wire.LINE_MAX]
+    loop {
+        // Only wait on readiness here. All socket readers keep their
+        // partial messages when another network or a window event wins.
+        let due: u8 = select {
+            ready = gui.wait(&mut h, &mut ui, w) => if ready { 1 } else { 0 },
+            reason = model_changed(ms) => reason,
+            _ = incoming_lines(&ms[0], &mut qs[0]) => 2,
+            _ = incoming_lines(&ms[1], &mut qs[1]) => 2,
+            _ = incoming_lines(&ms[2], &mut qs[2]) => 2,
+            _ = incoming_lines(&ms[3], &mut qs[3]) => 2,
+            _ = incoming_lines(&ms[4], &mut qs[4]) => 2,
+            _ = incoming_lines(&ms[5], &mut qs[5]) => 2,
+            _ = incoming_lines(&ms[6], &mut qs[6]) => 2,
+            _ = incoming_lines(&ms[7], &mut qs[7]) => 2,
+        }
+        if due == 0 { break }
+        if due == 3 { expire_typing(ms) }
+        visible(a, ms, ui.inp.focused)
+        for i in 0..NETWORKS {
+            let m = &mut ms[i]
+            if m.online { drain(m, &mut qs[i], &mut buf) }
+            m.dirty = false
+        }
+        if due == 3 { publish_read(&mut ms[a.current], &mut qs[a.current]) }
+        if due != 1 { gui.redraw(&mut h); continue }
+        if ui.inp.appearance_changed { app.sync_appearance(&mut ui) }
+        apply_style(&mut ui, &ms[a.current].appearance)
+        draw.begin_fonts(&mut ui, r, &h, fonts)
+        let screen = declare(&mut ui, a, ms)
+        await draw.end(&mut ui, r)
+        after(&mut ui, a, ms, qs, &screen)
+        visible(a, ms, ui.inp.focused)
+        publish_read(&mut ms[a.current], &mut qs[a.current])
+        persist_workspace(a, ms)
+    }
+    persist_workspace(a, ms, true)
+    var quitting = false
+    for i in 0..NETWORKS {
+        if ms[i].online && qs[i].quit("Window closed").is_ok() { quitting = true } else { request_connection(&mut ms[i], false) }
+    }
+    if quitting { await timer.after(800.ms()) }
+}
+
+fn from_cli(ms: &mut [Chat], argv1: &[u8]) -> bool {
+    if env.count() < 3 || env.count() > TABS + 2 { return false }
+    var p = empty_profile()
+    var buf: [u8; TARGET + 1] = [0; TARGET + 1]
+    let n = env.arg(2, &mut buf).unwrap_or(0)
+    if !put_bytes(&mut p.host, argv1) || !put_bytes(&mut p.nick, &buf[0..n]) || !valid_profile(&p) { return false }
+    configure(&mut ms[0], &p)
+    for i in 3..env.count() {
+        let end = env.arg(i, &mut buf).unwrap_or(0)
+        let channel = &buf[0..end]
+        if !valid(channel) || !ms[0].protocol.is_channel(channel) { return false }
+        if i == 3 { let _ = put_bytes(&mut ms[0].profile.channel, channel) } else { let _ = put_bytes(&mut ms[0].profile.more[i - 4], channel) }
+    }
+    true
+}
+
+async fn main() -> u8 {
+    var arg: [u8; 254] = [0; 254]
+    let n = env.arg(1, &mut arg).unwrap_or(0)
+    let testing = str.eq(&arg[0..n], "--headless")
+    // Pin the arrays at final size before any worker takes a reference.
+    var ms: [Chat; >..] = []
+    var qs: [Queues; >..] = []
+    for i in 0..NETWORKS {
+        ms.push(chat())
+        ms[i].desktop = !testing
+        qs.push(runner.queues<16, 32>())
+    }
+    if testing { await headless(&mut ms, &mut qs); return 0 }
+    var a = workspace()
+    if env.count() <= 1 {
+        if !restore_workspace(&mut a, &mut ms) { settings(&mut a, &ms, 0) }
+    } else if !from_cli(&mut ms, &arg[0..n]) {
+        fmt.eprint("Usage: irc_chat [HOST NICK ['#channel' ...]]\n")
+        os.exit(2)
+    }
+    var (w, dev) = match await gfx.open_window("Gyr IRC", 1080, 700) {
+        Ok(pair) => pair,
+        Err(e) => {
+            fmt.println("IRC chat: {}", gfx.describe(e))
+            host.end(2)
+        }
+    }
+    win.set_min_size(&w, 760, 500)
+    var r = match gfx.new(&mut dev) {
+        Ok(s) => s,
+        Err(e) => {
+            fmt.println("IRC chat: {}", gfx.describe(e))
+            gfx.close_window(dev, w)
+            host.end(3)
+        }
+    }
+    var bytes: [u8; >..] = []
+    let face = sysfont.text(&mut bytes)
+    var alternate: [u8; >..] = []
+    var fallback = sysfont.fallback(&mut alternate)
+    let mapped_fonts = sysfont.open_fallbacks()
+    var script_data: [u8; >..] = []
+    let scripts = sysfont.faces(&mapped_fonts, &mut script_data)
+    fallback.cascade = Some(&scripts)
+    var mono_bytes: [u8; >..] = []
+    let mono_face = sysfont.mono(&mut mono_bytes)
+    let fonts = gui.Fonts { text: &face, text_fallback: Some(&fallback), mono: Some(&mono_face), mono_fallback: Some(&fallback) }
+    select {
+        _ = window(&mut a, &mut ms, &mut qs, &mut w, &mut r, &fonts) => {}
+        _ = network(&mut ms[0], &mut qs[0]) => {}
+        _ = network(&mut ms[1], &mut qs[1]) => {}
+        _ = network(&mut ms[2], &mut qs[2]) => {}
+        _ = network(&mut ms[3], &mut qs[3]) => {}
+        _ = network(&mut ms[4], &mut qs[4]) => {}
+        _ = network(&mut ms[5], &mut qs[5]) => {}
+        _ = network(&mut ms[6], &mut qs[6]) => {}
+        _ = network(&mut ms[7], &mut qs[7]) => {}
+    }
+    gfx.close(r)
+    sysfont.close_fallbacks(mapped_fonts)
+    gfx.close_window(dev, w)
+    0
+}

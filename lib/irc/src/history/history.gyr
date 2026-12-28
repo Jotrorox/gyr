@@ -1,0 +1,153 @@
+// One cursor per conversation. Keep it across disconnects, schedule on
+// (re)join, then pump after receiving events. Playback follows its own
+// checkpoint so a simultaneous live message cannot skip a page.
+use fmt
+use irc.commands
+use irc.runner
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.str
+use time
+
+pub const MAX_PAGES: usize = 32
+
+pub struct Cursor {
+    pub time: [u8; ..40],
+    pub pending: bool,
+    pub waiting: bool,
+    after: [u8; ..40],
+    newest: [u8; ..40],
+    live: [u8; ..40],
+    pages: usize,
+    end: bool,
+}
+
+pub const EMPTY: Cursor = Cursor {
+    time: [], pending: false, waiting: false, after: [], newest: [], live: [], pages: 0, end: false,
+}
+
+pub fn supported(s: &session.Session) -> bool {
+    s.has("draft/chathistory") && s.has("batch") && s.has("server-time")
+}
+
+pub fn valid_time(value: &[u8]) -> bool {
+    value.len() >= 20 && value.len() <= 40 && value[10] == b'T' && value[value.len() - 1] == b'Z' &&
+        time.parse_rfc3339(value).is_ok()
+}
+
+// Compare instants, including fractions of unequal precision. Missing or
+// malformed times cannot replace valid ones.
+pub fn later(a: &[u8], b: &[u8]) -> bool {
+    if !valid_time(a) { return false }
+    if !valid_time(b) { return true }
+    let x = time.to_timestamp(time.parse_rfc3339(a).unwrap())
+    let y = time.to_timestamp(time.parse_rfc3339(b).unwrap())
+    if x.is_none() || y.is_none() { return false }
+    time.cmp_timestamp(x.unwrap(), y.unwrap()) > 0
+}
+
+fn advance(dst: &mut [u8; ..40], value: &[u8]) {
+    if !later(value, dst) { return }
+    dst.clear()
+    for b in value { dst.push(b) }
+}
+
+// Record live traffic separately until the catch-up has completed. An
+// interrupted page resumes at its original checkpoint on reconnect.
+pub fn live(c: &mut Cursor, value: &[u8]) {
+    if c.waiting || c.pending { advance(&mut c.live, value) } else { advance(&mut c.time, value) }
+}
+
+pub fn schedule(c: &mut Cursor) {
+    c.pending = true
+    c.waiting = false
+    c.after = c.time
+    c.newest.clear()
+    c.pages = 0
+    c.end = false
+}
+
+// A full queue leaves the request scheduled for the next pump. A caller
+// can also use this with no negotiated capabilities (no request is issued).
+pub fn pump<R: usize, W: usize>(c: &mut Cursor, s: &session.Session, q: &mut runner.Queues<R, W>,
+    target: &[u8], limit: u16 = 50) -> Result<bool, Error> {
+    if !c.pending { return Ok(false) }
+    if !supported(s) {
+        c.pending = false
+        advance(&mut c.time, &c.live)
+        c.live.clear()
+        return Ok(false)
+    }
+    commands.single(target)?
+    if limit == 0 { return Err(Error.InvalidArgument) }
+    var buf: [u8; 40] = [0; 40]
+    var digits: [u8; 5] = [0; 5]
+    let n = fmt.write(&mut digits, "{}", limit).unwrap()
+    buf[0] = b'*'
+    var reference: &[u8] = &buf[0..1]
+    if c.after.len() > 0 {
+        if !valid_time(&c.after) { return Err(Error.InvalidArgument) }
+        let dt = time.parse_rfc3339(&c.after).unwrap()
+        let size = time.format_rfc3339_millis(dt, &mut buf[10..buf.len()]).unwrap()
+        for i in 0..10 { buf[i] = "timestamp="[i] }
+        reference = &buf[0..10 + size]
+    }
+    let subcommand: &[u8] = if c.after.len() > 0 { "AFTER" } else { "LATEST" }
+    q.send("CHATHISTORY", &[subcommand, target, reference, &digits[0..n]])?
+    c.waiting = true
+    c.pending = false
+    c.pages += 1
+    Ok(true)
+}
+
+// Feed Start, Message and End for a single target in order, even when the
+// application has already seen a particular message ID. A short page may
+// still have a successor on a server with a lower limit.
+pub fn playback(c: &mut Cursor, item: &Item) -> Result<(), Error> {
+    if !c.waiting { return Ok(()) }
+    match item.kind {
+        Kind.Start => {
+            c.newest.clear()
+            c.end = item.end
+        }
+        Kind.Message => {
+            if !item.context { advance(&mut c.newest, item.time) }
+        }
+        Kind.End => {
+            c.waiting = false
+            let more = !c.end && c.after.len() > 0 && later(&c.newest, &c.after)
+            advance(&mut c.time, &c.newest)
+            if more {
+                if c.pages >= MAX_PAGES { return Err(Error.Limit) }
+                c.after = c.time
+                c.pending = true
+            } else {
+                advance(&mut c.time, &c.live)
+                c.live.clear()
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+// Store complete decoded IDs, including punctuation. Messages without
+// a usable ID are always accepted, even when their text is identical.
+pub struct Recent<N: usize> {
+    values: [[u8; ..128]; N],
+    next: usize,
+}
+
+pub fn recent<N: usize>() -> Recent<N> { Recent<N> { values: [[]; N], next: 0 } }
+
+pub fn duplicate<N: usize>(r: &mut Recent<N>, id: &[u8]) -> bool {
+    if N == 0 || id.len() == 0 || id.len() > 128 { return false }
+    for previous in &r.values { if str.eq(&previous, id) { return true } }
+    let slot = &mut r.values[r.next]
+    slot.clear()
+    for b in id { slot.push(b) }
+    r.next += 1
+    if r.next == N { r.next = 0 }
+    false
+}

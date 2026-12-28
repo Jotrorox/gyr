@@ -1,0 +1,49 @@
+// End-to-end exercise of the registered command table, callbacks, queues
+// and actual session parser, without any real sockets or credentials.
+use fmt
+use hal.timer
+use irc.bot
+use irc.client
+use irc.commands
+use irc.mock
+use irc.runner
+use irc.session
+
+type Peer = mock.Server<2048>
+
+async fn script(peer: &mut Peer) {
+    (await peer.expect("JOIN #gyr")).unwrap()
+    peer.send(":guest PRIVMSG #gyr :!ping").unwrap()
+    (await peer.expect("PRIVMSG #gyr :pong!")).unwrap()
+    peer.send(":sender PRIVMSG Gyr :echo hello world").unwrap()
+    (await peer.expect("PRIVMSG sender :hello world")).unwrap()
+    peer.send(":owner PRIVMSG #gyr :!stats").unwrap()
+    peer.send("@account=owner :test PRIVMSG #gyr :!stats").unwrap()
+    (await peer.expect("PRIVMSG test :Commands 3 | events this run 4 | denied 1 | throttled 0")).unwrap()
+    peer.send(":newuser PRIVMSG Gyr :help").unwrap()
+    (await peer.expect("PRIVMSG newuser :Commands: !ping, !echo, !help")).unwrap()
+}
+
+async fn headless(rules: &[bot.Rule]) {
+    let grants = [bot.Grant { account: "owner", groups: ADMIN }]
+    var b = new_bot(bot.router("!", rules, &grants).unwrap(), "", false)
+    var peer = mock.server<2048>()
+    peer.chunk = 3
+    var c = client.new()
+    var buf: [u8; 512] = [0; 512]
+    (await client.open(&mut peer, &mut c, &session.config("Gyr"), &mut buf)).unwrap()
+    peer.clear()
+    peer.ends(mock.End.Wait)
+    (await commands.join(&mut peer, "#gyr")).unwrap()
+    var view = c.protocol
+    var q = runner.queues<8, 8>()
+    select {
+        _ = runner.run(&mut peer, &mut c, &mut q, 0.ms()) => { assert(false) }
+        _ = serve(&mut b, &mut view, &mut q) => { assert(false) }
+        _ = script(&mut peer) => {}
+        _ = timer.after(5.s()) => { assert(false) }
+    }
+    peer.close()
+    assert(b.total == 3 && b.counts.denied == 1 && b.counts.help == 1)
+    fmt.println("IRC bot checks passed")
+}

@@ -1,0 +1,203 @@
+// LIST is streamed into a bounded snapshot. Apply /list's search term on
+// receipt, so even channels beyond the snapshot can be discovered.
+use fmt
+use gui
+use gui.layout
+use gui.layout.Size
+use gui.state as widget_state
+use gui.theme
+use irc.events
+use irc.format
+use irc.wire
+use os.clock
+use std.str
+use std.str.utf8
+
+const CHANNEL_ROWS: usize = 1024
+struct ListedChannel {
+    channel: [u8; ..TARGET],
+    users: u32,
+    topic: [u8; ..120],
+}
+
+struct Directory {
+    rows: [ListedChannel; ..CHANNEL_ROWS],
+    filter: [u8; ..TARGET],
+    visible_filter: [u8; ..widget_state.TEXT_MAX],
+    loading: bool,
+    updated: u64,
+    partial: bool,
+    fresh: bool,
+}
+
+fn directory() -> Directory {
+    Directory { rows: [], filter: [], visible_filter: [], loading: false, updated: 0, partial: false, fresh: false }
+}
+
+fn list_channels(m: &mut Chat, q: &mut Queues, filter: &[u8]) -> Result<(), wire.Error> {
+    if !m.online { return Err(wire.Error.NotReady) }
+    if filter.len() > TARGET || !utf8.valid(filter) { return Err(wire.Error.InvalidArgument) }
+    let dir = &mut m.flow.listing
+    let now = clock.monotonic_us()
+    if dir.loading && now -% dir.updated < 60_000_000 {
+        m.flow.browsing = true
+        return Err(wire.Error.Busy)
+    }
+    q.send("LIST", &[])?
+    dir.rows.clear()
+    let _ = put_bytes(&mut dir.filter, filter)
+    dir.loading = true
+    dir.updated = now
+    dir.partial = false
+    dir.fresh = true
+    end_search(m)
+    m.flow.browsing = true
+    Ok(())
+}
+
+fn directory_event(m: &mut Chat, n: &events.Numeric) -> bool {
+    let dir = &mut m.flow.listing
+    if !dir.loading { return false }
+    if n.code == 323 { dir.loading = false; return true }
+    if n.code == 416 || ((n.code == 263 || n.code == 421 || n.code == 461) && str.eq_ignore_case(n.raw.param(1), "LIST")) {
+        dir.loading = false
+        dir.partial = true
+        return false
+    }
+    if n.code != 322 { return n.code == 321 }
+    dir.updated = clock.monotonic_us()
+    let entry = match events.list_entry(n) { Some(e) => e, None => return true }
+    if !valid(entry.channel) || !m.protocol.is_channel(entry.channel) { return true }
+    var buf: [u8; wire.MESSAGE_MAX] = [0; wire.MESSAGE_MAX]
+    let len = format.strip(entry.topic, &mut buf).unwrap_or(0)
+    for i in 0..len { if buf[i] < 32 || buf[i] == 127 { buf[i] = 32 } }
+    let topic = &buf[0..utf8.valid_up_to(&buf[0..len])]
+    if dir.filter.len() > 0 && !folded_contains(entry.channel, &dir.filter) && !folded_contains(topic, &dir.filter) { return true }
+    if dir.rows.len() == CHANNEL_ROWS { dir.partial = true; return true }
+    var row = ListedChannel { channel: [], users: entry.users, topic: [] }
+    let _ = put_bytes(&mut row.channel, entry.channel)
+    let end = utf8.valid_up_to(&topic[0..topic.len().min(120)])
+    let _ = put_bytes(&mut row.topic, &topic[0..end])
+    dir.rows.push(row)
+    true
+}
+
+struct FlowControls {
+    list: u32,
+    mute: u32,
+    accept: u32,
+    decline: u32,
+    done: u32,
+    refresh: u32,
+    filter: u32,
+    join: [(u32, usize); ..VISIBLE_ROWS],
+}
+
+fn no_flow_controls() -> FlowControls {
+    FlowControls { list: 0, mute: 0, accept: 0, decline: 0, done: 0, refresh: 0, filter: 0, join: [] }
+}
+
+fn flow_bar(ui: &mut gui.Ui, m: &mut Chat, ids: &mut FlowControls) {
+    if !m.online && m.flow.listing.loading {
+        m.flow.listing.loading = false
+        m.flow.listing.partial = true
+    }
+    if m.flow.invites.len() == 0 { return }
+    let invite = &m.flow.invites[0]
+    var buf: [u8; 320] = [0; 320]
+    let n = fmt.write(&mut buf, "{} invited you to {}", &invite.inviter, &invite.channel).unwrap()
+    let row = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+    gui.label_clipped(ui, &buf[0..n])
+    gui.with_fg(ui, theme.accent(&ui.theme))
+    gui.tooltip(ui, gui.last(ui), &buf[0..n])
+    ids.accept = gui.button(ui, "Join")
+    gui.with_disabled(ui, !m.online)
+    ids.decline = gui.button(ui, "Decline")
+    gui.end_of(ui, row)
+}
+
+fn browser(ui: &mut gui.Ui, m: &mut Chat, ids: &mut FlowControls) {
+    let dir = &mut m.flow.listing
+    let outer = gui.open(ui, &layout.col(ui.theme.gap).grow())
+    let header = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+    gui.label(ui, "Channels")
+    ids.filter = gui.text_input(ui, "Name or topic")
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    if dir.fresh { gui.set_text(ui, ids.filter, &dir.filter) }
+    let busy = dir.loading && clock.monotonic_us() -% dir.updated < 60_000_000
+    ids.refresh = gui.button(ui, if busy { "Loading…" } else { "Refresh" })
+    gui.with_disabled(ui, !m.online || busy)
+    ids.done = gui.button(ui, "Back")
+    gui.end_of(ui, header)
+    let query = str.trim(gui.text(ui, ids.filter))
+    var rows: [usize; ..CHANNEL_ROWS] = []
+    // The full topic used during the network search may be longer than
+    // the visible preview. Retain all matches until the filter is edited.
+    let unchanged = str.eq(&dir.filter, query)
+    for i, row in &dir.rows {
+        if unchanged || query.len() == 0 || folded_contains(&row.channel, query) || folded_contains(&row.topic, query) { rows.push(i) }
+    }
+    if dir.partial {
+        gui.labelf(ui, "{} shown from a partial list. Refresh with a narrower filter.", rows.len())
+    } else { gui.labelf(ui, "{} shown. Refresh searches all server results.", rows.len()) }
+    gui.with_fg(ui, theme.dim(&ui.theme))
+    let list = gui.scroll(ui, &layout.col(0.0).grow())
+    if dir.fresh || !str.eq(&dir.visible_filter, query) {
+        gui.set_scroll(ui, list, 0.0)
+        let _ = put_bytes(&mut dir.visible_filter, query)
+        dir.fresh = false
+    }
+    let h = ui.theme.row_h
+    let (first, last) = gui.virtual_begin(ui, list, rows.len(), h, ui.tree.height)
+    let end = last.min(first + VISIBLE_ROWS)
+    for i in first..end {
+        let slot = rows[i]
+        let ch = &dir.rows[slot]
+        gui.push_id(ui, slot as u32)
+        let row = gui.open(ui, &layout.row(ui.theme.gap).grow_w().fixed_h(h).centered())
+        gui.label_clipped(ui, &ch.channel)
+        gui.with_size(ui, Size.Fixed(152.0 * ui.tree.scale), Size.Fit)
+        gui.with_fg(ui, theme.accent(&ui.theme))
+        gui.tooltip(ui, gui.last(ui), &ch.channel)
+        gui.labelf(ui, "{}", ch.users)
+        gui.with_size(ui, Size.Fixed(54.0 * ui.tree.scale), Size.Fit)
+        gui.label_clipped(ui, &ch.topic)
+        gui.tooltip(ui, gui.last(ui), &ch.topic)
+        let button = gui.button(ui, "Join")
+        gui.with_disabled(ui, !m.online)
+        ids.join.push((button, slot))
+        gui.end_of(ui, row)
+        gui.pop_id(ui)
+    }
+    gui.virtual_end(ui, rows.len(), end, h)
+    gui.end_of(ui, list)
+    gui.end_of(ui, outer)
+}
+
+fn flow_action(ui: &mut gui.Ui, m: &mut Chat, q: &mut Queues, ids: &FlowControls) -> bool {
+    if ids.list != 0 && gui.clicked(ui, ids.list) {
+        if m.flow.listing.loading { m.flow.browsing = true } else if let Err(e) = list_channels(m, q, "") { m.warning = Some(e) }
+        return true
+    }
+    if ids.mute != 0 && gui.clicked(ui, ids.mute) {
+        let verb: &[u8] = if muted(m, name(&m.tabs[m.active])) { "/unmute" } else { "/mute" }
+        if let Err(e) = filter_command(m, verb, "") { m.warning = Some(e) }
+        return true
+    }
+    if ids.accept != 0 && (gui.clicked(ui, ids.accept) || gui.clicked(ui, ids.decline)) {
+        if let Err(e) = handle_invite(m, q, "", gui.clicked(ui, ids.accept)) { m.warning = Some(e) }
+        return true
+    }
+    if ids.done != 0 && gui.clicked(ui, ids.done) { m.flow.browsing = false; m.refocus = true; return true }
+    if ids.refresh != 0 && gui.clicked(ui, ids.refresh) {
+        if let Err(e) = list_channels(m, q, str.trim(gui.text(ui, ids.filter))) { m.warning = Some(e) }
+        return true
+    }
+    for pair in &ids.join {
+        if !gui.clicked(ui, pair.0) || pair.1 >= m.flow.listing.rows.len() { continue }
+        let channel = m.flow.listing.rows[pair.1].channel
+        if let Err(e) = choose_channel(m, q, &channel) { m.warning = Some(e) }
+        return true
+    }
+    false
+}

@@ -1,0 +1,181 @@
+// Per-network preferences and transient IRC interactions. All server strings
+// are copied before the reader advances. Only the three rule lists persist.
+use fmt
+use irc.events
+use irc.format
+use irc.session
+use irc.wire
+use std.str
+use std.str.casefold
+use std.str.utf8
+
+type Rules = [[u8; ..TARGET]; ..32]
+
+struct Invitation {
+    inviter: [u8; ..TARGET],
+    channel: [u8; ..TARGET],
+}
+
+struct Workflows {
+    ignored: Rules,
+    highlights: Rules,
+    muted: Rules,
+    invites: [Invitation; ..8],
+    listing: Directory,
+    browsing: bool,
+    pending_join: [u8; ..TARGET],
+    recall: [Recall; TABS],
+    completion: Completion,
+}
+
+fn workflows() -> Workflows {
+    Workflows {
+        ignored: [], highlights: [], muted: [], invites: [],
+        listing: directory(), browsing: false, pending_join: [],
+        recall: [NO_RECALL; TABS], completion: NO_COMPLETION,
+    }
+}
+
+fn rule_index(s: &session.Session, rules: &Rules, text: &[u8], phrase: bool) -> Option<usize> {
+    for i, rule in rules {
+        if phrase {
+            if casefold.eq(&rule, text) { return Some(i) }
+        } else if s.eq(&rule, text) { return Some(i) }
+    }
+    None
+}
+
+fn ignored(m: &Chat, nick: &[u8]) -> bool {
+    rule_index(&m.protocol, &m.flow.ignored, nick, false).is_some()
+}
+
+fn muted(m: &Chat, target: &[u8]) -> bool {
+    rule_index(&m.protocol, &m.flow.muted, target, false).is_some()
+}
+
+fn highlighted(m: &Chat, text: &[u8]) -> bool {
+    if m.flow.highlights.len() == 0 { return false }
+    var buf: [u8; wire.MESSAGE_MAX] = [0; wire.MESSAGE_MAX]
+    let n = format.strip(text, &mut buf).unwrap_or(0)
+    if !utf8.valid(&buf[0..n]) { return false }
+    for rule in &m.flow.highlights {
+        if folded_contains(&buf[0..n], &rule) { return true }
+    }
+    false
+}
+
+fn change_rule(s: &session.Session, rules: &mut Rules, text: &[u8], remove: bool, phrase: bool = false) -> Result<(), wire.Error> {
+    if text.len() == 0 || text.len() > TARGET || !utf8.valid(text) { return Err(wire.Error.InvalidArgument) }
+    for c in text { if c < 32 || c == 127 { return Err(wire.Error.InvalidArgument) } }
+    if let Some(i) = rule_index(s, rules, text, phrase) {
+        if remove {
+            for j in i + 1..rules.len() { rules[j - 1] = rules[j] }
+            let _ = rules.pop()
+        }
+        return Ok(())
+    }
+    if remove { return Err(wire.Error.InvalidArgument) }
+    var word: [u8; ..TARGET] = []
+    let _ = put_bytes(&mut word, text)
+    if rules.push(word).is_none() { return Err(wire.Error.Limit) }
+    Ok(())
+}
+
+fn filter_command(m: &mut Chat, verb: &[u8], args: &[u8]) -> Result<bool, wire.Error> {
+    if str.eq_ignore_case(verb, "/filters") {
+        choose(m, 0)
+        append(m, 0, "Filters", "Network preferences", true)
+        for i in 0..m.flow.ignored.len() { let nick = m.flow.ignored[i]; append(m, 0, "Ignored", &nick, true) }
+        for i in 0..m.flow.highlights.len() { let word = m.flow.highlights[i]; append(m, 0, "Highlight", &word, true) }
+        for i in 0..m.flow.muted.len() { let target = m.flow.muted[i]; append(m, 0, "Muted", &target, true) }
+        return Ok(true)
+    }
+    if str.eq_ignore_case(verb, "/ignore") || str.eq_ignore_case(verb, "/unignore") {
+        if !command_nick(m, args) || m.protocol.eq(args, m.protocol.nick()) { return Err(wire.Error.InvalidArgument) }
+        change_rule(&m.protocol, &mut m.flow.ignored, args, str.eq_ignore_case(verb, "/unignore"))?
+    } else if str.eq_ignore_case(verb, "/highlight") || str.eq_ignore_case(verb, "/unhighlight") {
+        change_rule(&m.protocol, &mut m.flow.highlights, args, str.eq_ignore_case(verb, "/unhighlight"), true)?
+    } else if str.eq_ignore_case(verb, "/mute") || str.eq_ignore_case(verb, "/unmute") {
+        let target = if args.len() == 0 { name(&m.tabs[m.active]) } else { args }
+        if !valid(target) { return Err(wire.Error.InvalidArgument) }
+        change_rule(&m.protocol, &mut m.flow.muted, target, str.eq_ignore_case(verb, "/unmute"))?
+    } else { return Ok(false) }
+    let _ = put_bytes(&mut m.alert, "Updated alert preferences. Use /filters to view them.")
+    Ok(true)
+}
+
+// Joining from an invitation or a listing is always explicit. Wait for
+// the server's own JOIN before switching to a new channel.
+fn choose_channel(m: &mut Chat, q: &mut Queues, channel: &[u8]) -> Result<(), wire.Error> {
+    if !m.online { return Err(wire.Error.NotReady) }
+    if !valid(channel) || !m.protocol.is_channel(channel) { return Err(wire.Error.InvalidArgument) }
+    if let Some(i) = find(m, channel) {
+        if m.tabs[i].joined { choose(m, i); return Ok(()) }
+    } else {
+        var free = false
+        for i in 1..TABS { if m.tabs[i].target.len() == 0 { free = true; break } }
+        if !free { return Err(wire.Error.Limit) }
+    }
+    join(q, channel)?
+    let _ = put_bytes(&mut m.flow.pending_join, channel)
+    m.flow.browsing = false
+    Ok(())
+}
+
+fn remove_invite(f: &mut Workflows, i: usize) {
+    for j in i + 1..f.invites.len() { f.invites[j - 1] = f.invites[j] }
+    let _ = f.invites.pop()
+}
+
+fn handle_invite(m: &mut Chat, q: &mut Queues, channel: &[u8], accept: bool) -> Result<(), wire.Error> {
+    for i in 0..m.flow.invites.len() {
+        let invite = m.flow.invites[i]
+        if channel.len() > 0 && !m.protocol.eq(&invite.channel, channel) { continue }
+        if accept { choose_channel(m, q, &invite.channel)? }
+        remove_invite(&mut m.flow, i)
+        return Ok(())
+    }
+    Err(wire.Error.InvalidArgument)
+}
+
+fn invitation(m: &mut Chat, inv: &events.Invite) {
+    let nick = inv.sender.nick
+    if !m.protocol.eq(inv.nick, m.protocol.nick()) || ignored(m, nick) || !command_nick(m, nick) { return }
+    if !valid(inv.channel) || !m.protocol.is_channel(inv.channel) { return }
+    for i in &m.flow.invites { if m.protocol.eq(&i.channel, inv.channel) { return } }
+    var item = Invitation { inviter: [], channel: [] }
+    let _ = put_bytes(&mut item.inviter, nick)
+    let _ = put_bytes(&mut item.channel, inv.channel)
+    if m.flow.invites.push(item).is_none() { m.warning = Some(wire.Error.Limit); return }
+    var buf: [u8; 320] = [0; 320]
+    let n = fmt.write(&mut buf, "{} invited you to {}", nick, inv.channel).unwrap()
+    append(m, 0, "Invitation", &buf[0..n], true)
+}
+
+fn workflow_event(m: &mut Chat, ev: &events.Event) -> bool {
+    match ev {
+        events.Event.Numeric(n) => {
+            if n.code >= 400 && m.protocol.eq(n.raw.param(1), &m.flow.pending_join) { m.flow.pending_join.clear() }
+            return directory_event(m, &n)
+        }
+        events.Event.Invite(inv) => { invitation(m, &inv); return true }
+        events.Event.Join(j) => {
+            if !j.own { return false }
+            for i in 0..m.flow.invites.len() {
+                if m.protocol.eq(&m.flow.invites[i].channel, j.channel) { remove_invite(&mut m.flow, i); break }
+            }
+            if m.protocol.eq(j.channel, &m.flow.pending_join) {
+                m.flow.pending_join.clear()
+                if let Ok(i) = open_tab(m, j.channel) { choose(m, i) }
+            }
+        }
+        _ => {
+            let raw = ev.raw()
+            if raw.is("PRIVMSG") || raw.is("NOTICE") || raw.is("TAGMSG") {
+                let nick = raw.prefix().nick
+                return !m.protocol.eq(nick, m.protocol.nick()) && ignored(m, nick)
+            }
+        }
+    }
+    false
+}

@@ -1,0 +1,134 @@
+use irc.scram
+use irc.wire
+use irc.wire.Error
+use os.sys
+use std.str
+use std.encoding.base64
+
+pub const SASL_MAX: usize = scram.MAX
+pub enum Sasl { Plain, External, ScramSha256, OAuthBearer }
+
+struct Handshake {
+    nonce: [u8; 24],
+    verifier: [u8; 32],
+    used: usize,
+    chunks: [u8; 1368], // Base64 of up to 1024 raw bytes.
+}
+
+const EMPTY_HANDSHAKE: Handshake = Handshake { nonce: [0; 24], verifier: [0; 32], used: 0, chunks: [0; 1368] }
+
+fn wants_auth(cfg: &Config) -> bool {
+    cfg.external || cfg.sasl != Sasl.Plain || cfg.account.len() != 0 || cfg.secret.len() != 0
+}
+
+fn validate_auth(cfg: &Config) -> Result<(), Error> {
+    if !cfg.verified && (cfg.password.len() != 0 || wants_auth(cfg)) { return Err(Error.Insecure) }
+    if cfg.bouncer_network.len() > 0 {
+        if !wants_auth(cfg) || cfg.bouncer_network.len() > 128 || cfg.bouncer_network[0] == b':' ||
+            str.eq(cfg.bouncer_network, "*") { return Err(Error.InvalidArgument) }
+        for c in cfg.bouncer_network { if c < 33 || c > 126 { return Err(Error.InvalidArgument) } }
+    }
+    if !wants_auth(cfg) { return Ok(()) }
+    if str.find(cfg.account, 0).is_some() || str.find(cfg.secret, 0).is_some() { return Err(Error.InvalidArgument) }
+    if cfg.account.len() > SASL_MAX || cfg.secret.len() > SASL_MAX { return Err(Error.Limit) }
+    if cfg.external || cfg.sasl == Sasl.External {
+        if cfg.secret.len() != 0 || (cfg.sasl != Sasl.Plain && cfg.sasl != Sasl.External) { return Err(Error.InvalidArgument) }
+    } else if cfg.sasl == Sasl.OAuthBearer {
+        if cfg.secret.len() == 0 || !scram.printable(cfg.account) { return Err(Error.InvalidArgument) }
+        for c in cfg.secret { if c < 33 || c > 126 { return Err(Error.InvalidArgument) } }
+    } else {
+        if cfg.account.len() == 0 || cfg.secret.len() == 0 { return Err(Error.InvalidArgument) }
+        if cfg.sasl == Sasl.ScramSha256 {
+            if !scram.printable(cfg.account) || !scram.printable(cfg.secret) { return Err(Error.InvalidArgument) }
+        } else if cfg.account.len() + cfg.secret.len() + 2 > SASL_MAX { return Err(Error.Limit) }
+    }
+    Ok(())
+}
+
+fn mechanism(cfg: &Config) -> &[u8] {
+    if cfg.external { return "EXTERNAL" }
+    match cfg.sasl {
+        Sasl.External => "EXTERNAL",
+        Sasl.Plain => "PLAIN",
+        Sasl.ScramSha256 => "SCRAM-SHA-256",
+        Sasl.OAuthBearer => "OAUTHBEARER",
+    }
+}
+
+// Encode 300 raw bytes at a time. A final full 400-character chunk
+// requires a separate '+' terminator.
+fn transmit(raw: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    var buf: [u8; 400] = [0; 400]
+    var i: usize = 0
+    var sent: usize = 0
+    loop {
+        let end = (i + 300).min(raw.len())
+        let size = match base64.encode(&raw[i..end], &mut buf) {
+            Ok(k) => k,
+            Err(_) => return Err(Error.Limit),
+        }
+        let params: [&[u8]; 1] = [if size == 0 { "+" } else { &buf[0..size] }]
+        sent += wire.encode(&mut out[sent..out.len()], "AUTHENTICATE", &params, None)?
+        if size < 400 { return Ok(sent) }
+        i = end
+    }
+}
+
+fn initial(s: &mut Session, cfg: &Config, out: &mut [u8]) -> Result<usize, Error> {
+    validate_auth(cfg)?
+    var raw: [u8; SASL_MAX] = [0; SASL_MAX]
+    var n: usize = 0
+    s.phase = Phase.Authenticating
+    if cfg.external || cfg.sasl == Sasl.External {
+        n = save(&mut raw, cfg.account)?
+    } else if cfg.sasl == Sasl.OAuthBearer {
+        n = save(&mut raw, "n,")?
+        if cfg.account.len() > 0 {
+            n += save(&mut raw[n..SASL_MAX], "a=")?
+            n += scram.saslname(cfg.account, &mut raw[n..SASL_MAX])?
+        }
+        n += save(&mut raw[n..SASL_MAX], ",\x01auth=Bearer ")?
+        n += save(&mut raw[n..SASL_MAX], cfg.secret)?
+        n += save(&mut raw[n..SASL_MAX], "\x01\x01")?
+    } else if cfg.sasl == Sasl.ScramSha256 {
+        var entropy: [u8; 18] = [0; 18]
+        if sys.try_random(&mut entropy).is_err() { return Err(Error.Authentication) }
+        base64.encode(&entropy, &mut s.auth.nonce).unwrap()
+        n = scram.first(cfg.account, &s.auth.nonce, &mut raw)?
+        s.phase = Phase.ScramFirst
+    } else {
+        n = 2 + save(&mut raw[1..SASL_MAX], cfg.account)?
+        n += save(&mut raw[n..SASL_MAX], cfg.secret)?
+    }
+    transmit(&raw[0..n], out)
+}
+
+fn authenticate(s: &mut Session, cfg: &Config, payload: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if s.phase == Phase.Challenge && str.eq(payload, "+") { return initial(s, cfg, out) }
+    let oauth = s.phase == Phase.Authenticating && cfg.sasl == Sasl.OAuthBearer
+    if !oauth && s.phase != Phase.ScramFirst && s.phase != Phase.ScramFinal { return Err(Error.Authentication) }
+    if payload.len() == 0 || payload.len() > 400 { return Err(Error.Authentication) }
+    if !str.eq(payload, "+") {
+        s.auth.used += save(&mut s.auth.chunks[s.auth.used..1368], payload)?
+        if payload.len() == 400 { return Ok(0) }
+    }
+    var buf: [u8; SASL_MAX] = [0; SASL_MAX]
+    let n = base64.decode(&s.auth.chunks[0..s.auth.used], &mut buf).unwrap_or(0)
+    if n == 0 { return Err(Error.Authentication) }
+    s.auth.used = 0
+    if oauth {
+        // RFC 7628 error challenge. Acknowledge it once and fail closed.
+        s.phase = Phase.OAuthError
+        return transmit("\x01", out)
+    }
+    if s.phase == Phase.ScramFirst {
+        var raw: [u8; SASL_MAX] = [0; SASL_MAX]
+        let end = scram.answer(cfg.account, cfg.secret, &s.auth.nonce, &buf[0..n], &mut raw, &mut s.auth.verifier)?
+        s.phase = Phase.ScramFinal
+        return transmit(&raw[0..end], out)
+    }
+    if !scram.verify(&s.auth.verifier, &buf[0..n]) { return Err(Error.Authentication) }
+    s.auth = EMPTY_HANDSHAKE
+    s.phase = Phase.Authenticating
+    transmit("", out)
+}

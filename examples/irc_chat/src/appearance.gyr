@@ -1,0 +1,234 @@
+use gfx
+use gui
+use gui.layout
+use gui.theme
+use std.str
+use win
+
+const LOOK_DIALOG: u32 = 0x47595241
+const LINK_DIALOG: u32 = 0x4759524C
+
+struct Appearance {
+    scheme: u8,
+    size: u8,
+    accent: u32,
+    // These are view state only. The profile stores the three values above.
+    pending_link: [u8; ..512],
+    failed: bool,
+}
+
+const DEFAULT_APPEARANCE: Appearance = Appearance { scheme: 0, size: 14, accent: 0, pending_link: [], failed: false }
+
+fn appearance(scheme: u8, size: u8, accent: u32) -> Appearance {
+    Appearance {
+        scheme: if scheme <= 4 { scheme } else { 0 },
+        size: if size >= 11 && size <= 24 { size } else { 14 },
+        accent: if accent <= 0xFFFFFF { accent } else { 0 },
+        ..DEFAULT_APPEARANCE,
+    }
+}
+
+fn luminance(rgb: u32) -> f32 {
+    let c = theme.rgb(rgb)
+    0.2126 * gfx.linear(c.r) + 0.7152 * gfx.linear(c.g) + 0.0722 * gfx.linear(c.b)
+}
+
+fn readable(fg: u32, bg: u32) -> bool {
+    let a = luminance(fg)
+    let b = luminance(bg)
+    a.max(b) + 0.05 >= 3.0 * (a.min(b) + 0.05)
+}
+
+fn light_scheme(ui: &gui.Ui, a: &Appearance) -> bool {
+    if a.scheme == 0 { ui.theme_kind == gui.THEME_LIGHT } else { a.scheme == 2 || a.scheme == 4 }
+}
+
+fn side_color(ui: &gui.Ui, a: &Appearance) -> theme.Color {
+    if ui.high_contrast { return theme.bg(&ui.theme) }
+    if a.scheme == 3 { return theme.rgb(0x152125) }
+    if a.scheme == 4 { return theme.rgb(0xF1E9DD) }
+    theme.rgb(if light_scheme(ui, a) { 0xEEF3F9 } else { 0x202938 })
+}
+
+// Keep the system preference across switches between network palettes.
+// The window clears before it begins its frame, so this also runs before
+// draw.begin_fonts. No platform calls are needed on the paint path.
+fn apply_style(ui: &mut gui.Ui, a: &Appearance) {
+    let system = ui.theme_kind
+    let light = light_scheme(ui, a)
+    gui.set_theme(ui, if light { gui.THEME_LIGHT } else { gui.THEME_DARK })
+    palette(ui)
+    ui.theme_kind = system
+    if ui.high_contrast { return }
+    if a.scheme == 3 {
+        ui.theme.text_hex = 0xE0F1EE
+        ui.theme.dim_hex = 0xA6BEBB
+        ui.theme.bg_hex = 0x0C161A
+        ui.theme.control_hex = 0x223337
+        ui.theme.control_hover_hex = 0x31464C
+        ui.theme.control_active_hex = 0x2B4247
+        ui.theme.divider_hex = 0x354549
+        ui.theme.accent_hex = 0x71E5BE
+    } else if a.scheme == 4 {
+        ui.theme.text_hex = 0x332D28
+        ui.theme.dim_hex = 0x665549
+        ui.theme.bg_hex = 0xFFFAF1
+        ui.theme.control_hex = 0xEDE1D3
+        ui.theme.control_hover_hex = 0xE1D2BF
+        ui.theme.control_active_hex = 0xD4C1AB
+        ui.theme.divider_hex = 0xD2C0AD
+        ui.theme.accent_hex = 0x994628
+    }
+    if a.accent != 0 && readable(a.accent, ui.theme.bg_hex) && readable(a.accent, ui.theme.control_hex) {
+        ui.theme.accent_hex = a.accent
+    }
+    ui.theme.border_hex = ui.theme.divider_hex
+    ui.theme.focus_hex = ui.theme.accent_hex
+}
+
+struct StyleControls {
+    edit: u32,
+    schemes: [u32; 5],
+    smaller: u32,
+    larger: u32,
+    color: u32,
+    reset: u32,
+    done: u32,
+    launch: u32,
+    cancel: u32,
+}
+
+const NO_STYLE: StyleControls = StyleControls {
+    edit: 0, schemes: [0; 5], smaller: 0, larger: 0, color: 0,
+    reset: 0, done: 0, launch: 0, cancel: 0,
+}
+
+fn confirm_url(ui: &mut gui.Ui, a: &Appearance, ids: &mut StyleControls) {
+    if a.pending_link.len() == 0 || !gui.modal_begin(ui, LINK_DIALOG, "Open in your browser?") { return }
+    let scale = ui.tree.scale
+    let box = gui.open(ui, &layout.col(ui.theme.gap).fixed_w(440.0 * scale))
+    let uri = url_host(&a.pending_link)
+    gui.label_clipped(ui, uri)
+    gui.with_font_size(ui, 18.0 * scale)
+    let body = gui.scroll(ui, &layout.col(0.0).grow_w().fixed_h(150.0 * scale))
+    gui.label_wrapped(ui, &a.pending_link, 416.0 * scale)
+    gui.make_selectable(ui, gui.last(ui))
+    gui.end_of(ui, body)
+    if a.failed {
+        gui.label(ui, "Could not open this link. Select and copy the address.")
+        gui.with_fg(ui, gui.tone(&ui.theme, gui.Tone.Warning))
+    }
+    let actions = gui.open(ui, &layout.row(ui.theme.gap).grow_w())
+    gui.flex(ui)
+    ids.cancel = gui.button(ui, "Cancel")
+    ids.launch = gui.button(ui, "Open link")
+    accent(ui)
+    gui.end_of(ui, actions)
+    gui.end_of(ui, box)
+    gui.modal_end(ui)
+}
+
+fn style_controls(ui: &mut gui.Ui, a: &Appearance) -> StyleControls {
+    var ids = NO_STYLE
+    ids.edit = gui.button(ui, "Appearance")
+    gui.with_size(ui, gui.Size.Grow(1.0), gui.Size.Fixed(ui.theme.row_h))
+    confirm_url(ui, a, &mut ids)
+    if !gui.modal_begin(ui, LOOK_DIALOG, "Network appearance") { return ids }
+    let gap = ui.theme.gap
+    let scale = ui.tree.scale
+    let box = gui.open(ui, &layout.col(gap).fixed_w(448.0 * scale))
+    let labels: [&[u8]; 5] = ["System", "Dark", "Light", "Midnight", "Paper"]
+    let choices = gui.open(ui, &layout.row(gap).grow_w())
+    for i in 0..labels.len() {
+        ids.schemes[i] = gui.button(ui, labels[i])
+        gui.with_size(ui, gui.Size.Grow(1.0), gui.Size.Fixed(ui.theme.row_h))
+        if i == a.scheme as usize { accent(ui) }
+    }
+    gui.end_of(ui, choices)
+    let row = gui.open(ui, &layout.row(gap).grow_w().centered())
+    gui.label(ui, "Message size")
+    gui.flex(ui)
+    ids.smaller = gui.button(ui, "Smaller")
+    gui.with_disabled(ui, a.size <= 11)
+    gui.labelf(ui, "{} pt", a.size)
+    ids.larger = gui.button(ui, "Larger")
+    gui.with_disabled(ui, a.size >= 24)
+    gui.end_of(ui, row)
+    gui.separator(ui)
+    let swatch = gui.open(ui, &layout.row(gap).grow_w())
+    ids.color = gui.color_picker(ui, "Accent")
+    let selected = if a.accent == 0 { ui.theme.accent_hex } else { a.accent }
+    if accent_rgb(gui.color(ui, ids.color)) != selected { gui.set_color(ui, ids.color, theme.rgb(selected)) }
+    gui.with_disabled(ui, ui.high_contrast)
+    let preview = gui.open(ui, &layout.col(gap).grow_w())
+    gui.label(ui, "Message preview")
+    gui.with_fg(ui, theme.dim(&ui.theme))
+    gui.label(ui, "Marin")
+    gui.with_fg(ui, theme.accent(&ui.theme))
+    gui.label(ui, "See you soon!")
+    gui.with_font_size(ui, (a.size as f32 * scale).round())
+    gui.end_of(ui, preview)
+    gui.end_of(ui, swatch)
+    if ui.high_contrast {
+        gui.label(ui, "Your system’s high contrast colors take priority.")
+    } else if a.accent != 0 && ui.theme.accent_hex != a.accent {
+        gui.label(ui, "Low contrast. The theme accent is being used.")
+        gui.with_fg(ui, gui.tone(&ui.theme, gui.Tone.Warning))
+    } else {
+        gui.label(ui, "Choose an accent color for names, links and buttons.")
+        gui.with_fg(ui, theme.dim(&ui.theme))
+    }
+    let actions = gui.open(ui, &layout.row(gap).grow_w())
+    ids.reset = gui.button(ui, "Restore defaults")
+    gui.flex(ui)
+    ids.done = gui.button(ui, "Done")
+    accent(ui)
+    gui.end_of(ui, actions)
+    gui.end_of(ui, box)
+    gui.modal_end(ui)
+    ids
+}
+
+fn accent_rgb(c: theme.Color) -> u32 {
+    let red = (c.r * 255.0).round() as u32
+    let green = (c.g * 255.0).round() as u32
+    let blue = (c.b * 255.0).round() as u32
+    ((red << 16) | (green << 8) | blue).max(1)
+}
+
+fn style_action(ui: &mut gui.Ui, a: &mut Appearance, ids: &StyleControls) -> bool {
+    if gui.clicked(ui, ids.edit) {
+        gui.open_popup(ui, LOOK_DIALOG)
+        return true
+    }
+    if ids.launch != 0 {
+        if gui.clicked(ui, ids.launch) {
+            if !web_url(&a.pending_link) || !win.open_url(&a.pending_link) { a.failed = true; return true }
+        } else if !gui.clicked(ui, ids.cancel) && gui.is_open(ui, LINK_DIALOG) { return false }
+        gui.close_popup(ui, LINK_DIALOG)
+        a.pending_link.clear()
+        return true
+    }
+    if ids.done != 0 {
+        if gui.clicked(ui, ids.done) { gui.close_popup(ui, LOOK_DIALOG); return true }
+        if gui.clicked(ui, ids.reset) { a = DEFAULT_APPEARANCE; return true }
+        if gui.clicked(ui, ids.smaller) && a.size > 11 { a.size -= 1; return true }
+        if gui.clicked(ui, ids.larger) && a.size < 24 { a.size += 1; return true }
+        for i in 0..ids.schemes.len() {
+            if gui.clicked(ui, ids.schemes[i]) { a.scheme = i as u8; return true }
+        }
+        if gui.changed(ui, ids.color) {
+            a.accent = accent_rgb(gui.color(ui, ids.color))
+            return true
+        }
+        return false
+    }
+    if let Some(link) = gui.clicked_link(ui) {
+        if web_url(link) && put_bytes(&mut a.pending_link, link) {
+            gui.open_popup(ui, LINK_DIALOG)
+            a.failed = false
+            return true
+        }
+    }
+    false
+}

@@ -1,0 +1,124 @@
+// SCRAM-SHA-256 (RFC 5802 and RFC 7677) over verified TLS. These are
+// pure transcript operations. irc.session generates a fresh OS-random
+// nonce for every connection and verifies the server before CAP END.
+use irc.wire.Error
+use std.crypto.hkdf
+use std.encoding.base64
+use std.str
+
+pub const MAX: usize = 1024
+pub const MAX_ROUNDS: u32 = 65536
+
+fn copy(out: &mut [u8], data: &[u8]) -> Result<usize, Error> {
+    if data.len() > out.len() { return Err(Error.Limit) }
+    for i in 0..data.len() { out[i] = data[i] }
+    Ok(data.len())
+}
+
+// Accept the printable ASCII subset of SASLprep. Reject unsupported
+// characters instead of silently authenticating a different identity.
+pub fn printable(data: &[u8]) -> bool {
+    for ch in data { if ch < 32 || ch > 126 { return false } }
+    true
+}
+
+pub fn saslname(data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if !printable(data) { return Err(Error.InvalidArgument) }
+    var n: usize = 0
+    for ch in data {
+        if ch == b',' || ch == b'=' {
+            n += copy(&mut out[n..out.len()], if ch == b',' { "=2C" } else { "=3D" })?
+        } else {
+            if n == out.len() { return Err(Error.Limit) }
+            out[n] = ch
+            n += 1
+        }
+    }
+    Ok(n)
+}
+
+fn valid_nonce(data: &[u8]) -> bool {
+    for ch in data { if ch < 33 || ch > 126 || ch == b',' { return false } }
+    data.len() > 0
+}
+
+pub fn first(account: &[u8], nonce: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if account.len() == 0 || !valid_nonce(nonce) { return Err(Error.InvalidArgument) }
+    var n = copy(out, "n,,n=")?
+    n += saslname(account, &mut out[n..out.len()])?
+    n += copy(&mut out[n..out.len()], ",r=")?
+    n += copy(&mut out[n..out.len()], nonce)?
+    Ok(n)
+}
+
+// Hi() produces a single 32-byte block of PBKDF2-HMAC-SHA-256.
+fn salted_password(secret: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    var u = hkdf.hmac_sha256_2(secret, salt, "\0\0\0\x01")
+    var key = u
+    for _ in 1..rounds {
+        u = hkdf.hmac_sha256(secret, &u)
+        for i in 0..32 { key[i] ^= u[i] }
+    }
+    key
+}
+
+fn signature(key: &[u8], bare: &[u8], challenge: &[u8], final: &[u8]) -> [u8; 32] {
+    var h = hkdf.hmac_new(key)
+    hkdf.hmac_update(&mut h, bare)
+    hkdf.hmac_update(&mut h, ",")
+    hkdf.hmac_update(&mut h, challenge)
+    hkdf.hmac_update(&mut h, ",")
+    hkdf.hmac_update(&mut h, final)
+    hkdf.hmac_finish(&mut h)
+}
+
+// Validate the mandatory attributes in order, and include all optional
+// extensions verbatim in the signed transcript.
+pub fn answer(account: &[u8], secret: &[u8], nonce: &[u8], challenge: &[u8],
+    out: &mut [u8], expected: &mut [u8; 32]) -> Result<usize, Error> {
+    if secret.len() == 0 || !printable(secret) { return Err(Error.InvalidArgument) }
+    if challenge.len() > MAX || !printable(challenge) { return Err(Error.Authentication) }
+    var fields = str.split(challenge, b',')
+    let r = str.strip_prefix(fields.next().unwrap_or(""), "r=").unwrap_or("")
+    let s = str.strip_prefix(fields.next().unwrap_or(""), "s=").unwrap_or("")
+    let count = str.strip_prefix(fields.next().unwrap_or(""), "i=").unwrap_or("")
+    if r.len() <= nonce.len() || !str.starts_with(r, nonce) || !valid_nonce(r) || s.len() == 0 ||
+        count.len() == 0 || count[0] == b'0' { return Err(Error.Authentication) }
+    let rounds = str.parse_u32(count).unwrap_or(0)
+    if rounds < 4096 || rounds > MAX_ROUNDS { return Err(Error.Authentication) }
+    while let Some(field) = fields.next() {
+        if field.len() < 3 || !str.is_alpha(field[0]) || field[1] != b'=' ||
+            str.find("mrsi", field[0]).is_some() { return Err(Error.Authentication) }
+    }
+    var salt: [u8; MAX] = [0; MAX]
+    let salt_len = base64.decode(s, &mut salt).unwrap_or(0)
+    if salt_len == 0 { return Err(Error.Authentication) }
+    var initial: [u8; MAX] = [0; MAX]
+    let end = first(account, nonce, &mut initial)?
+    let bare = &initial[3..end]
+    var n = copy(out, "c=biws,r=")?
+    n += copy(&mut out[n..out.len()], r)?
+    if out.len() - n < 47 { return Err(Error.Limit) }
+    let salted = salted_password(secret, &salt[0..salt_len], rounds)
+    let client = hkdf.hmac_sha256(&salted, "Client Key")
+    let stored = hkdf.sha256_of(&client)
+    let server = hkdf.hmac_sha256(&salted, "Server Key")
+    var proof = signature(&stored, bare, challenge, &out[0..n])
+    for i in 0..32 { proof[i] ^= client[i] }
+    let verifier = signature(&server, bare, challenge, &out[0..n])
+    for i in 0..32 { expected[i] = verifier[i] }
+    n += copy(&mut out[n..out.len()], ",p=")?
+    n += base64.encode(&proof, &mut out[n..out.len()]).unwrap()
+    Ok(n)
+}
+
+pub fn verify(expected: &[u8; 32], final: &[u8]) -> bool {
+    var fields = str.split(final, b',')
+    let data = str.strip_prefix(fields.next().unwrap_or(""), "v=").unwrap_or("")
+    while let Some(field) = fields.next() {
+        if field.len() < 3 || !str.is_alpha(field[0]) || field[1] != b'=' ||
+            str.find("mev", field[0]).is_some() { return false }
+    }
+    var sig: [u8; 32] = [0; 32]
+    base64.decode(data, &mut sig).unwrap_or(0) == 32 && hkdf.ct_eq(expected, &sig)
+}

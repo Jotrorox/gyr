@@ -1,0 +1,90 @@
+use irc.client
+use irc.events
+use irc.runner
+use irc.session
+use irc.wire.Error
+use std.str
+use std.test.pipe
+
+#[test]
+fn runner_validation_and_reserved_quit() {
+    var q: runner.Queues<1, 1> = runner.queues()
+    var buf: [u8; 128] = [0; 128]
+    assert(q.try_next(&mut buf).unwrap().is_none())
+    assert(q.say("a,b", "hello") == Err(Error.InvalidArgument))
+    assert(q.say("$*.org", "hello") == Err(Error.InvalidArgument))
+    assert(q.say("x", "hi\r\nQUIT") == Err(Error.InvalidArgument))
+    assert(q.send("quit", &[], None) == Err(Error.InvalidArgument))
+    assert(q.quit("a\nb") == Err(Error.InvalidArgument))
+    q.say("#gyr", "hello").unwrap()
+    assert(q.say("#gyr", "again") == Err(Error.QueueFull))
+    q.quit("done").unwrap()
+    assert(q.quit("again") == Err(Error.Closed))
+    assert(q.say("#gyr", "late") == Err(Error.Closed))
+    q.reset()
+    q.say("#fresh", "new").unwrap()
+    assert(q.say("#fresh", "full") == Err(Error.QueueFull))
+}
+
+#[test]
+fn runner_drains_read_ahead_after_remote_close() {
+    var p: pipe.Pipe<512> = pipe.new(":s 001 Gyr :welcome\r\n:Gyr!a@b PRIVMSG #gyr :x\r\n:Gyr!a@b NICK New\r\nPING :still here\r\n")
+    var c = client.new()
+    var q: runner.Queues<2, 1> = runner.queues()
+    var buf: [u8; 128] = [0; 128]
+    let cfg = session.config("Gyr")
+    client.open(&mut p, &mut c, &cfg, &mut buf).block().unwrap()
+    var view = c.protocol
+    p.clear()
+    assert(runner.run(&mut p, &mut c, &mut q).block() == Err(Error.Closed))
+    assert(str.eq(p.output(), "PONG :still here\r\n"))
+    assert(!c.running && !c.protocol.ready && str.eq(c.protocol.nick(), "New"))
+    assert(str.eq(view.nick(), "Gyr"))
+    assert(q.try_next(&mut buf[0..1]).is_err())
+    match q.next_event(&mut view, &mut buf).block().unwrap() {
+        events.Event.Message(m) => assert(m.own && str.eq(m.text, "x")),
+        _ => assert(false),
+    }
+    let change = q.next(&mut buf).block().unwrap()
+    assert(change.is("NICK"))
+    _ = runner.decode(&mut view, change).unwrap()
+    assert(str.eq(view.nick(), "New"))
+    assert(q.next(&mut buf).block().is_err())
+    assert(q.say("#gyr", "too late") == Err(Error.Closed))
+}
+
+#[test]
+fn runner_reset_starts_without_pending_input_or_output() {
+    var p: pipe.Pipe<128> = pipe.new(":x PRIVMSG y :old\r\n")
+    var c = client.new()
+    c.protocol.ready = true
+    var q: runner.Queues<1, 1> = runner.queues()
+    q.say("#old", "left over").unwrap()
+    assert(runner.run(&mut p, &mut c, &mut q).block() == Err(Error.Closed))
+    assert(q.has_next())
+    q.reset()
+    assert(!q.has_next())
+    var fresh: pipe.Pipe<128> = pipe.new("")
+    fresh.ends(pipe.End.Stall)
+    c = client.new()
+    c.protocol.ready = true
+    q.say("#new", "hello").unwrap()
+    q.quit("done").unwrap()
+    runner.run(&mut fresh, &mut c, &mut q, 0.ms()).block().unwrap()
+    assert(str.eq(fresh.output(), "PRIVMSG #new :hello\r\nQUIT :done\r\n"))
+}
+
+#[test]
+fn runner_rejects_unregistered_or_busy_session() {
+    var p: pipe.Pipe<128> = pipe.new("")
+    var c = client.new()
+    var q: runner.Queues<1, 1> = runner.queues()
+    assert(runner.run(&mut p, &mut c, &mut q).block() == Err(Error.NotReady))
+    var buf: [u8; 128] = [0; 128]
+    assert(q.next(&mut buf).block().is_err())
+    assert(q.wait_writable().block() == Err(Error.Closed))
+    c.running = true
+    q = runner.queues()
+    assert(runner.run(&mut p, &mut c, &mut q).block() == Err(Error.Busy))
+    assert(p.reads == 0 && p.writes == 0)
+}

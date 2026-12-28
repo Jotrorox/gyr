@@ -1,0 +1,88 @@
+// Owned WHOIS accumulator. Use one per nickname. Feed only responses
+// matched to this request if labeled responses are available.
+use irc.commands
+use irc.events
+use irc.session
+use irc.wire.Error
+use std.str
+
+pub struct Whois {
+    pub nick: [u8; ..session.NICK_MAX],
+    pub user: [u8; ..128],
+    pub host: [u8; ..255],
+    pub realname: [u8; ..510],
+    pub account: [u8; ..128],
+    pub server: [u8; ..255],
+    pub server_info: [u8; ..510],
+    pub channels: [u8; ..2048],
+    pub away: [u8; ..510],
+    pub idle_seconds: Option<u64>,
+    pub signon_seconds: Option<u64>,
+    pub operator: bool,
+    pub secure: bool,
+    pub complete: bool,
+    pub error: Option<u16>,
+}
+
+fn copy<N: usize>(buf: &mut [u8; ..N], value: &[u8]) -> Result<(), Error> {
+    if value.len() > N { return Err(Error.Limit) }
+    buf.clear()
+    for b in value { buf.push(b) }
+    Ok(())
+}
+
+pub fn whois(nick: &[u8]) -> Result<Whois, Error> {
+    commands.single(nick)?
+    var info = Whois {
+        nick: [], user: [], host: [], realname: [], account: [], server: [], server_info: [],
+        channels: [], away: [], idle_seconds: None, signon_seconds: None, operator: false,
+        secure: false, complete: false, error: None,
+    }
+    copy(&mut info.nick, nick)?
+    Ok(info)
+}
+
+// Return false for another user's response or an unrecognized numeric.
+// Standard server extensions such as account, TLS and idle time are optional.
+pub fn apply(info: &mut Whois, s: &session.Session, n: &events.Numeric) -> Result<bool, Error> {
+    let msg = &n.raw
+    if info.complete || !s.eq(msg.param(1), &info.nick) { return Ok(false) }
+    let value = msg.param(2)
+    match n.code {
+        301 => copy(&mut info.away, value)?,
+        311 => {
+            if msg.count() < 6 { return Err(Error.Malformed) }
+            copy(&mut info.nick, msg.param(1))?
+            copy(&mut info.user, value)?
+            copy(&mut info.host, msg.param(3))?
+            copy(&mut info.realname, msg.param(5))?
+        }
+        312 => {
+            if msg.count() < 4 { return Err(Error.Malformed) }
+            copy(&mut info.server, value)?
+            copy(&mut info.server_info, msg.param(3))?
+        }
+        313 => { info.operator = true }
+        317 => {
+            info.idle_seconds = str.parse_u64(value)
+            if info.idle_seconds.is_none() { return Err(Error.Malformed) }
+            info.signon_seconds = str.parse_u64(msg.param(3))
+        }
+        318 => { info.complete = true }
+        319 => {
+            if value.len() == 0 { return Err(Error.Malformed) }
+            let separator: usize = if info.channels.len() == 0 { 0 } else { 1 }
+            if info.channels.len() + separator + value.len() > 2048 { return Err(Error.Limit) }
+            if separator > 0 { info.channels.push(b' ') }
+            for b in value { info.channels.push(b) }
+        }
+        330 => copy(&mut info.account, value)?,
+        401 | 402 | 406 => {
+            info.error = Some(n.code)
+            info.complete = true
+        }
+        671 => { info.secure = true }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}

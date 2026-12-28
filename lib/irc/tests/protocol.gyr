@@ -1,0 +1,292 @@
+use irc.commands
+use irc.events
+use irc.runner
+use irc.session
+use irc.state
+use std.test.pipe
+use irc.requests
+use irc.wire
+use std.str
+
+#[test]
+fn response_routes() {
+    var table = requests.labels<2>()
+    let open = wire.parse("@label=t :srv BATCH +outer labeled-response").unwrap()
+    assert(str.eq(table.observe(&open).unwrap(), "t"))
+    let nested = wire.parse("@batch=outer :srv BATCH +inner draft/multiline #room").unwrap()
+    assert(str.eq(table.observe(&nested).unwrap(), "t"))
+    let response = wire.parse("@batch=inner :user PRIVMSG #room :test").unwrap()
+    assert(str.eq(table.observe(&response).unwrap(), "t"))
+    assert(table.observe(&wire.parse(":nick PRIVMSG #room :live").unwrap()).is_none())
+    assert(str.eq(table.observe(&wire.parse("@batch=outer :srv BATCH -inner").unwrap()).unwrap(), "t"))
+    assert(table.observe(&response).is_none())
+    assert(str.eq(table.observe(&wire.parse(":srv BATCH -outer").unwrap()).unwrap(), "t"))
+    assert(!table.incomplete)
+    let _ = table.observe(&open)
+    let _ = table.observe(&nested)
+    assert(table.observe(&wire.parse("@label=over :srv BATCH +x labeled-response").unwrap()).is_none())
+    assert(table.incomplete)
+}
+
+fn received(s: &session.Session, line: &[u8]) -> events.Event {
+    let ev = events.decode(s, wire.parse(line).unwrap())
+    assert(str.eq(ev.raw().raw, line))
+    ev
+}
+
+#[test]
+fn typing_replies_and_reactions() {
+    var s = session.new()
+    s.set_nick("me").unwrap()
+    match received(&s, "@+typing=active :Me!name@host TAGMSG #room") {
+        events.Event.Typing(t) => {
+            assert(t.own && str.eq(t.target, "#room") && t.state == events.TypingState.Active)
+            assert(t.state.typing_ttl_ms() == 6000)
+        }
+        _ => assert(false),
+    }
+    match received(&s, "@+typing=paused :guest TAGMSG me") {
+        events.Event.Typing(t) => assert(!t.own && t.state.typing_ttl_ms() == 30000),
+        _ => assert(false),
+    }
+    match received(&s, "@+typing=done :guest TAGMSG me") {
+        events.Event.Typing(t) => assert(t.state.typing_ttl_ms() == 0),
+        _ => assert(false),
+    }
+    let reply = received(&s, "@+reply=123 :user PRIVMSG me :hi").reply().unwrap()
+    assert(str.eq(reply.message.text, "hi") && str.eq(reply.id, "123"))
+    let notice = received(&s, "@+reply=456 :user NOTICE me :hi").reply().unwrap()
+    assert(str.eq(notice.message.text, "hi") && str.eq(notice.id, "456"))
+    let action = received(&s, "@+reply=789 :user PRIVMSG me :\x01ACTION waves\x01").reply().unwrap()
+    assert(str.eq(action.message.text, "waves") && str.eq(action.id, "789"))
+    match received(&s, "@+reply=a\\:b;+draft/react=👍 :adam TAGMSG me") {
+        events.Event.Reaction(r) => {
+            assert(str.eq(r.sender.nick, "adam") && str.eq(r.target, "me") && !r.own && !r.remove)
+            assert(str.eq(r.id, "a\\:b") && str.eq(r.emoji, "👍"))
+        }
+        _ => assert(false),
+    }
+    match received(&s, "@+draft/reply=123;+draft/unreact=hi :me TAGMSG #room") {
+        events.Event.Reaction(r) => assert(r.own && r.remove && str.eq(r.id, "123")),
+        _ => assert(false),
+    }
+    let invalid: [&[u8]; 6] = [
+        "@+typing=bogus :nick TAGMSG me", "@+typing=paused TAGMSG me",
+        "@+draft/react=hi :nick TAGMSG me", "@+reply=a;+draft/react=x;+draft/unreact=y :nick TAGMSG me",
+        "MARKREAD #room timestamp=*", "MARKREAD #room timestamp=2026-02-31T12:00:00.001Z",
+    ]
+    for line in &invalid {
+        match received(&s, line) {
+            events.Event.Raw(_) => {}
+            _ => assert(false),
+        }
+    }
+}
+
+#[test]
+fn monitor_and_read_marker() {
+    var s = session.new()
+    assert(!s.supports_monitor() && !s.supports_whox())
+    s.isupport(&wire.parse(":srv 005 me MONITOR WHOX :features").unwrap()).unwrap()
+    assert(s.supports_monitor() && s.supports_whox() && s.monitor_limit().is_none())
+    s.isupport(&wire.parse(":srv 005 me MONITOR=20 :features").unwrap()).unwrap()
+    assert(s.monitor_limit().unwrap() == 20)
+    s.isupport(&wire.parse(":srv 005 me -MONITOR -WHOX :features").unwrap()).unwrap()
+    assert(!s.supports_monitor() && !s.supports_whox() && s.monitor_limit().is_none())
+    match received(&s, ":srv 730 me :amy!u@host,bob") {
+        events.Event.Monitor(m) => assert(m.kind == events.MonitorKind.Online && str.eq(m.targets, "amy!u@host,bob")),
+        _ => assert(false),
+    }
+    match received(&s, ":srv 734 me 20 amy,bob :Monitor list is full") {
+        events.Event.Monitor(m) => assert(m.kind == events.MonitorKind.Full && m.limit.unwrap() == 20 && str.eq(m.targets, "amy,bob")),
+        _ => assert(false),
+    }
+    match received(&s, "MARKREAD #dev timestamp=2026-03-26T14:15:16.000Z") {
+        events.Event.MarkRead(r) => assert(str.eq(r.target, "#dev") && str.eq(r.timestamp, "2026-03-26T14:15:16.000Z")),
+        _ => assert(false),
+    }
+    match received(&s, ":server MARKREAD user *") {
+        events.Event.MarkRead(r) => assert(str.eq(r.timestamp, "*")),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn roster_tracks_host_and_name() {
+    let s = session.new()
+    var network = state.new<2, 1, 2>()
+    network.apply(&s, &received(&s, ":nick!a@b JOIN #gyr * :Old Name")).unwrap()
+    let who = network.user(&s, "Nick").unwrap()
+    assert(str.eq(&network.users[who].realname, "Old Name"))
+    network.apply(&s, &received(&s, ":nick!a@b SETNAME :New Name")).unwrap()
+    network.apply(&s, &received(&s, ":nick!a@b CHGHOST ident new.host")).unwrap()
+    assert(str.eq(&network.users[who].realname, "New Name"))
+    assert(str.eq(&network.users[who].user, "ident") && str.eq(&network.users[who].host, "new.host"))
+}
+
+#[test]
+fn extended_commands() {
+    var p: pipe.Pipe<512> = pipe.new("")
+    commands.whox(&mut p, "#room", "007").block().unwrap()
+    commands.list(&mut p).block().unwrap()
+    commands.list(&mut p, ">100").block().unwrap()
+    commands.typing(&mut p, "amy", events.TypingState.Active).block().unwrap()
+    commands.monitor(&mut p, commands.MonitorAction.Add, "a,b").block().unwrap()
+    commands.monitor(&mut p, commands.MonitorAction.Remove, "a").block().unwrap()
+    commands.monitor(&mut p, commands.MonitorAction.Status).block().unwrap()
+    commands.monitor(&mut p, commands.MonitorAction.List).block().unwrap()
+    commands.monitor(&mut p, commands.MonitorAction.Clear).block().unwrap()
+    assert(str.eq(p.output(), "WHO #room %tcuhnfar,007\r\nLIST\r\nLIST >100\r\n@+typing=active TAGMSG amy\r\nMONITOR + a,b\r\nMONITOR - a\r\nMONITOR S\r\nMONITOR L\r\nMONITOR C\r\n"))
+    p.clear()
+    commands.markread(&mut p, "amy").block().unwrap()
+    commands.markread(&mut p, "#room", "*").block().unwrap()
+    commands.markread(&mut p, "#room", "2026-03-26T14:15:16.000Z").block().unwrap()
+    commands.setname(&mut p, "Test User").block().unwrap()
+    assert(str.eq(p.output(), "MARKREAD amy\r\nMARKREAD #room *\r\nMARKREAD #room timestamp=2026-03-26T14:15:16.000Z\r\nSETNAME :Test User\r\n"))
+    p.clear()
+    assert(commands.markread(&mut p, "#room", "2026-01-01").block().is_err())
+    assert(commands.whox(&mut p, "#room", "7x").block().is_err())
+    assert(commands.whox(&mut p, "#room", "1234").block().is_err())
+    assert(commands.monitor(&mut p, commands.MonitorAction.List, "a").block().is_err())
+    assert(commands.monitor(&mut p, commands.MonitorAction.Add, "a,").block().is_err())
+    assert(commands.monitor(&mut p, commands.MonitorAction.Add, "").block().is_err())
+    assert(commands.typing(&mut p, "a,b", events.TypingState.Paused).block().is_err())
+    assert(commands.setname(&mut p, "a\nQUIT").block().is_err())
+    assert(p.sent == 0)
+}
+
+#[test]
+fn response_expiry_and_interleaving() {
+    var p = requests.pending<2, 2>()
+    let a = p.start(200).unwrap()
+    let b = p.start(105).unwrap()
+    assert(str.eq(a.label(), "gyr-q-1") && str.eq(&b.tags, "label=gyr-q-2"))
+    assert(p.start(106).is_err() && p.next_deadline().unwrap() == 105)
+    let open = wire.parse("@label=gyr-q-1 :srv BATCH +x labeled-response").unwrap()
+    assert(p.respond(&open, 10).unwrap().status == requests.Status.Pending)
+    let first = wire.parse("@batch=x :srv 311 me amy user host * :Real Name").unwrap()
+    let row = p.respond(&first, 11).unwrap()
+    assert(row.id == a.id && row.status == requests.Status.Pending)
+    let other = wire.parse("@label=gyr-q-2 :srv ACK").unwrap()
+    let ack = p.respond(&other, 20).unwrap()
+    assert(ack.id == b.id && ack.status == requests.Status.Complete)
+    assert(p.respond(&other, 21).is_none())
+    assert(p.respond(&wire.parse(":amy PRIVMSG me :hi").unwrap(), 25).is_none())
+    assert(p.respond(&wire.parse("@batch=x :srv BATCH +sub custom").unwrap(), 26).unwrap().status == requests.Status.Pending)
+    assert(p.respond(&wire.parse("@batch=sub :srv 401 me amy :No such nick").unwrap(), 27).unwrap().id == a.id)
+    assert(p.respond(&wire.parse("@batch=x :srv BATCH -sub").unwrap(), 28).unwrap().status == requests.Status.Pending)
+    assert(p.respond(&wire.parse(":srv BATCH -x").unwrap(), 29).unwrap().status == requests.Status.Failed)
+    assert(p.next_deadline().is_none())
+    let c = p.start(50).unwrap()
+    let d = p.start(60).unwrap()
+    assert(p.expire(49).is_none() && p.expire(50).unwrap().id == c.id)
+    assert(p.respond(&wire.parse("@label=gyr-q-3 :srv ACK").unwrap(), 51).is_none())
+    assert(p.respond(&wire.parse("@label=gyr-q-4 :srv ACK").unwrap(), 60).unwrap().status == requests.Status.TimedOut)
+    assert(p.next_deadline().is_none())
+    p.cancel(d.id)
+    let _ = p.start(70).unwrap()
+    assert(p.respond(&wire.parse("@label=gyr-q-5 :srv FAIL LIST TEST :Error").unwrap(), 61).unwrap().status == requests.Status.Failed)
+}
+
+#[test]
+fn queue_reservation_rollback() {
+    var p = requests.pending<2, 2>()
+    var s = session.new()
+    var q = runner.queues<1, 1>()
+    assert(p.enqueue(&s, &mut q, 100, "LIST", &[]).is_err())
+    let cfg = session.config("bot", capabilities = "batch labeled-response")
+    var buf: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    _ = session.start(&mut s, &cfg, &mut buf).unwrap()
+    _ = session.receive(&mut s, &cfg, &wire.parse(":srv CAP * LS :batch labeled-response").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut s, &cfg, &wire.parse(":srv CAP * ACK :batch labeled-response").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut s, &cfg, &wire.parse(":srv 001 bot :welcome").unwrap(), &mut buf).unwrap()
+    assert(p.enqueue(&s, &mut q, 100, "WHOIS", &["bad name"]).is_err())
+    assert(p.next_deadline().is_none())
+    let id = p.enqueue(&s, &mut q, 100, "WHOIS", &["amy"]).unwrap()
+    assert(p.enqueue(&s, &mut q, 50, "LIST", &[]).is_err())
+    assert(p.next_deadline().unwrap() == 100)
+    p.cancel(id)
+    assert(p.next_deadline().is_none())
+}
+
+fn number(line: &[u8]) -> events.Numeric {
+    match received(&session.new(), line) {
+        events.Event.Numeric(n) => n,
+        _ => {
+            assert(false)
+            events.Numeric { code: 0, raw: wire.parse("ACK").unwrap() }
+        }
+    }
+}
+
+#[test]
+fn structured_results() {
+    let list = number(":srv 322 me #gyr 300 :Topic of the day").list_entry().unwrap()
+    assert(str.eq(list.channel, "#gyr") && list.users == 300 && str.eq(list.topic, "Topic of the day"))
+    assert(number(":srv 322 me #empty 0 :").list_entry().is_some())
+    assert(number(":srv 322 me #gyr -3 :topic").list_entry().is_none())
+    assert(number(":srv 323 me :End").list_entry().is_none())
+    let who = number(":srv 354 me 007 #gyr u host amy H@ account :Amy User").whox_entry().unwrap()
+    assert(str.eq(who.token, "007") && str.eq(who.account.unwrap(), "account"))
+    assert(str.eq(who.nick, "amy") && str.eq(who.host, "host") && str.eq(who.flags, "H@"))
+    assert(str.eq(who.channel, "#gyr") && str.eq(who.realname, "Amy User"))
+    assert(number(":srv 354 me 1 * u h n G 0 :User").whox_entry().unwrap().account.is_none())
+    assert(number(":srv 354 me bad * u h n G 0 :User").whox_entry().is_none())
+    assert(number(":srv 354 me 1 * u h n G 0").whox_entry().is_none())
+}
+
+#[test]
+fn collect_whois() {
+    let s = session.new()
+    var w = requests.whois("aMy").unwrap()
+    assert(!w.apply(&s, &number(":srv 318 me bob :done")).unwrap())
+    assert(!w.complete)
+    let lines: [&[u8]; 10] = [
+        ":srv 311 me Amy usr example.net * :Amy User",
+        ":srv 312 me Amy irc.example.net :Example server",
+        ":srv 313 me Amy :IRC operator",
+        ":srv 317 me Amy 123 1700000000 :idle time and signon",
+        ":srv 330 me Amy account :logged in",
+        ":srv 301 me Amy :at lunch",
+        ":srv 671 me Amy :secure connection",
+        ":srv 319 me Amy :@#gyr +#other",
+        ":srv 319 me Amy :#last",
+        ":srv 318 me Amy :done",
+    ]
+    for line in &lines { assert(w.apply(&s, &number(line)).unwrap()) }
+    assert(w.complete && w.operator && w.secure && w.error.is_none())
+    assert(str.eq(&w.nick, "Amy") && str.eq(&w.realname, "Amy User") && str.eq(&w.user, "usr"))
+    assert(str.eq(&w.server, "irc.example.net") && str.eq(&w.server_info, "Example server"))
+    assert(str.eq(&w.account, "account") && str.eq(&w.host, "example.net") && str.eq(&w.away, "at lunch"))
+    assert(str.eq(&w.channels, "@#gyr +#other #last"))
+    assert(w.signon_seconds.unwrap() == 1700000000 && w.idle_seconds.unwrap() == 123)
+    assert(!w.apply(&s, &number(":srv 319 me Amy :#late")).unwrap())
+    var missing = requests.whois("amy").unwrap()
+    assert(missing.apply(&s, &number(":srv 401 me Amy :No such nick")).unwrap())
+    assert(missing.complete && missing.error.unwrap() == 401)
+}
+
+#[test]
+fn response_expiry_releases_abandoned_routes() {
+    var p = requests.pending<1, 1>()
+    let a = p.start(20).unwrap()
+    assert(p.respond(&wire.parse("@label=gyr-q-1 BATCH +a labeled-response").unwrap(), 10).unwrap().id == a.id)
+    assert(p.expire(21).unwrap().id == a.id)
+    let b = p.start(50).unwrap()
+    assert(p.respond(&wire.parse("@label=gyr-q-1 BATCH +late labeled-response").unwrap(), 22).is_none())
+    assert(p.respond(&wire.parse("@label=gyr-send-1 BATCH +other labeled-response").unwrap(), 23).is_none())
+    assert(p.respond(&wire.parse("@label=gyr-q-2 BATCH +b labeled-response").unwrap(), 24).unwrap().id == b.id)
+    assert(p.respond(&wire.parse("@batch=a :srv 401 me amy :No such nick").unwrap(), 25).is_none())
+    assert(p.respond(&wire.parse("BATCH -b").unwrap(), 26).unwrap().status == requests.Status.Complete)
+}
+
+#[test]
+fn response_batch_capacity_marks_incomplete() {
+    var p = requests.pending<1, 1>()
+    let a = p.start(20).unwrap()
+    assert(p.respond(&wire.parse("@label=gyr-q-1 BATCH +a labeled-response").unwrap(), 10).unwrap().id == a.id)
+    let overflow = p.respond(&wire.parse("@batch=a BATCH +b custom").unwrap(), 11).unwrap()
+    assert(overflow.id == a.id && overflow.status == requests.Status.Incomplete)
+    assert(p.respond(&wire.parse("BATCH -a").unwrap(), 12).is_none())
+    assert(p.next_deadline().is_none())
+}

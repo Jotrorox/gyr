@@ -1,0 +1,11 @@
+[project]
+name = "irc_runner"
+
+[target]
+host = "native"
+
+[deps]
+irc = { path = "../../../lib/irc" }
+
+[build]
+mono_budget = 120000

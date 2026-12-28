@@ -1,0 +1,141 @@
+// Command fields borrow the received message. Copy data needed after the
+// next read. Command names compare with ASCII case folding, nicks with the
+// network's casemapping, and authenticated account names byte for byte.
+use irc.events.ChatMessage
+use irc.session.Session
+use irc.wire
+use std.str
+
+pub struct Command {
+    pub name: &[u8],
+    pub args: &[u8],
+}
+
+fn space(c: u8) -> bool { c == b' ' || c == b'\t' }
+
+fn skip(text: &[u8], start: usize) -> usize {
+    var i = start
+    while i < text.len() && space(text[i]) { i += 1 }
+    i
+}
+
+fn end(text: &[u8], start: usize) -> usize {
+    var i = start
+    while i < text.len() && !space(text[i]) { i += 1 }
+    i
+}
+
+// Never auto-reply to NOTICE, CTCP, our own echoes or batch playback.
+// A batch may carry chat history. Applications that track batch types
+// can opt into specific ones by calling parse on the text themselves.
+fn eligible(m: &ChatMessage) -> bool {
+    !m.own && m.sender.nick.len() > 0 && m.raw.is("PRIVMSG") &&
+        !str.starts_with(m.raw.param(1), "\x01") && m.raw.tag("batch").is_none()
+}
+
+// Split a command body after removing its prefix or addressing the bot.
+// Only leading separators are removed from args, preserving free-form text.
+pub fn parse(text: &[u8]) -> Option<Command> {
+    let first = skip(text, 0)
+    if first == text.len() { return None }
+    let last = end(text, first)
+    Some(Command { name: &text[first..last], args: &text[skip(text, last)..text.len()] })
+}
+
+// Prefix-only dispatch. An empty prefix disables this form.
+pub fn command(m: &ChatMessage, prefix: &[u8]) -> Option<Command> {
+    if !eligible(m) || prefix.len() == 0 || !str.starts_with(m.text, prefix) { return None }
+    parse(&m.text[prefix.len()..m.text.len()])
+}
+
+// Also accept "Bot: help", "Bot, help" and unprefixed direct messages.
+// The optional command prefix can follow a mention.
+pub fn addressed(s: &Session, m: &ChatMessage, prefix: &[u8]) -> Option<Command> {
+    if !eligible(m) { return None }
+    let text = m.text
+    let nick = s.nick()
+    let n = nick.len()
+    var i: usize = 0
+    if n > 0 && n < text.len() && (text[n] == b':' || text[n] == b',') && s.eq(&text[0..n], nick) {
+        i = skip(text, n + 1)
+    }
+    if prefix.len() != 0 && str.starts_with(&text[i..text.len()], prefix) {
+        i += prefix.len()
+    } else if i == 0 && (!m.private || !s.eq(m.target, nick)) {
+        return None
+    }
+    parse(&text[i..text.len()])
+}
+
+pub fn is(c: &Command, name: &[u8]) -> bool { str.eq_ignore_case(c.name, name) }
+
+struct Part {
+    text: &[u8],
+    rest: &[u8],
+}
+
+// Arguments are space/tab separated. Single or double quotes may surround
+// an entire argument. Quotes embedded within an unquoted word are literal.
+fn part(c: &Command, index: usize) -> Option<Part> {
+    let args = c.args
+    var i: usize = 0
+    var k: usize = 0
+    while i < args.len() {
+        let q = args[i]
+        let quoted = q == b'"' || q == b'\''
+        if quoted { i += 1 }
+        let start = i
+        if quoted {
+            while i < args.len() && args[i] != q { i += 1 }
+            if i == args.len() { return None }
+        } else {
+            i = end(args, i)
+        }
+        let text = &args[start..i]
+        if quoted {
+            i += 1
+            if i < args.len() && !space(args[i]) { return None }
+        }
+        i = skip(args, i)
+        if k == index { return Some(Part { text: text, rest: &args[i..args.len()] }) }
+        k += 1
+    }
+    None
+}
+
+// Zero based. Use argument to distinguish an empty quoted argument from
+// an absent or malformed one.
+pub fn argument(c: &Command, index: usize) -> Option<&[u8]> {
+    if let Some(p) = part(c, index) { return Some(p.text) }
+    None
+}
+
+pub fn arg(c: &Command, index: usize) -> &[u8] {
+    argument(c, index).unwrap_or(&c.args[0..0])
+}
+
+// The unparsed tail after argument index, excluding separating spaces.
+pub fn rest_after(c: &Command, index: usize) -> &[u8] {
+    if let Some(p) = part(c, index) { return p.rest }
+    &c.args[0..0]
+}
+
+// Only the server's account-tag establishes an identity. A nick or a
+// client-only +account tag never grants access. Fail closed on oversize.
+fn account(s: &Session, m: &ChatMessage, out: &mut [u8]) -> Option<usize> {
+    if !s.ready || !s.has("account-tag") { return None }
+    if let Some(value) = m.account {
+        if let Ok(n) = wire.unescape(value, out) {
+            if n > 0 && !str.eq(&out[0..n], "*") { return Some(n) }
+        }
+    }
+    None
+}
+
+// Compare the decoded account with the expected name on this network.
+// Only authorize commands from an authenticated server connection.
+pub fn authorized(s: &Session, m: &ChatMessage, expected: &[u8]) -> bool {
+    var out: [u8; KEY_MAX] = [0; KEY_MAX]
+    if let Some(n) = account(s, m, &mut out) { return str.eq(&out[0..n], expected) }
+    false
+}

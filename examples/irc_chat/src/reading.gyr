@@ -1,0 +1,260 @@
+// Scrolling away from the live edge pins a bounded snapshot. Even if the
+// live ring wraps, the current row heights and the reader's offset stay put.
+use fmt
+use gui
+use gui.layout
+use gui.layout.Size
+use gui.theme
+use irc.wire
+use os.clock
+use std.str
+
+struct Reading {
+    frozen: bool,
+    manage: bool,
+    confirm: bool,
+}
+
+fn no_reading() -> Reading { Reading { frozen: false, manage: false, confirm: false } }
+
+fn following(m: &Chat) -> bool {
+    !m.flow.browsing && !m.reading.frozen && m.query.len() == 0 && m.timeline.page == 0
+}
+
+fn reading_tab(m: &Chat) -> &Tab {
+    if m.reading.frozen || m.query.len() > 0 || m.timeline.page > 0 { return &m.results }
+    &m.tabs[m.active]
+}
+
+fn follow_latest(m: &mut Chat) {
+    latest_page(m)
+    end_search(m)
+    mark_read(m, m.active)
+}
+
+fn history_action(m: &mut Chat, verb: &[u8]) -> bool {
+    if str.eq_ignore_case(verb, "/latest") { follow_latest(m); return true }
+    if str.eq_ignore_case(verb, "/older") {
+        older_page(m)
+    } else if str.eq_ignore_case(verb, "/newer") {
+        newer_page(m)
+    } else if str.eq_ignore_case(verb, "/export") {
+        export_history(m)
+    } else if str.eq_ignore_case(verb, "/retention") {
+        cycle_retention(m)
+    } else if str.eq_ignore_case(verb, "/clearhistory") {
+        m.reading.manage = true
+        m.reading.confirm = true
+    } else { return false }
+    true
+}
+
+fn local_command(m: &mut Chat, line: &[u8]) -> Option<Result<(), wire.Error>> {
+    if !str.starts_with(line, "/") { return None }
+    let (verb, args) = command_word(line)
+    match filter_command(m, verb, args) {
+        Ok(true) => return Some(Ok(())),
+        Err(e) => return Some(Err(e)),
+        Ok(false) => {}
+    }
+    if str.eq_ignore_case(verb, "/typing") {
+        let on = str.eq_ignore_case(args, "on")
+        if !on && !str.eq_ignore_case(args, "off") { return Some(Err(wire.Error.InvalidArgument)) }
+        m.social.typing_enabled = on
+        let _ = put_bytes(&mut m.timeline.note, if on { "Sharing typing activity" } else { "Typing activity is private" })
+        return Some(Ok(()))
+    }
+    if args.len() == 0 && history_action(m, verb) { return Some(Ok(())) }
+    None
+}
+
+struct ReadingControls {
+    log: u32,
+    manage: u32,
+    older: u32,
+    newer: u32,
+    latest: u32,
+    export: u32,
+    retention: u32,
+    delete: u32,
+    cancel: u32,
+    confirm: u32,
+    cancel_reply: u32,
+    menu: u32,
+    reply: u32,
+    react: u32,
+    remove: bool,
+    id: [u8; ..128],
+    retries: [(u32, u64); ..PAGE],
+}
+
+fn reading_controls() -> ReadingControls {
+    ReadingControls { log: 0, manage: 0, older: 0, newer: 0, latest: 0, export: 0, retention: 0,
+        delete: 0, cancel: 0, confirm: 0, cancel_reply: 0, menu: 0, reply: 0, react: 0, remove: false, id: [], retries: [] }
+}
+
+fn history_bar(ui: &mut gui.Ui, m: &Chat, ids: &mut ReadingControls) {
+    if m.reading.manage {
+        let actions = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+        if m.reading.confirm {
+            gui.label_clipped(ui, "Delete this conversation’s local history?")
+            ids.cancel = gui.button(ui, "Cancel")
+            ids.confirm = gui.button(ui, "Delete")
+            gui.with_fg(ui, gui.tone(&ui.theme, gui.Tone.Danger))
+        } else {
+            if archived(m, m.active) {
+                var buf: [u8; 60] = [0; 60]
+                let n = fmt.write(&mut buf, "Keep {} KiB", m.archive.keep).unwrap()
+                ids.retention = gui.button(ui, &buf[0..n])
+                gui.tooltip(ui, ids.retention, "Cycle the maximum log size per conversation on this network")
+                ids.export = gui.button(ui, "Export")
+            } else {
+                gui.label_clipped(ui, "In memory only")
+                gui.with_fg(ui, theme.dim(&ui.theme))
+            }
+            ids.delete = gui.button(ui, "Clear history…")
+        }
+        gui.end_of(ui, actions)
+    }
+    if m.timeline.note.len() > 0 {
+        gui.label_clipped(ui, &m.timeline.note)
+        gui.tooltip(ui, gui.last(ui), &m.timeline.note)
+    }
+}
+
+fn paging_bar(ui: &mut gui.Ui, m: &Chat, ids: &mut ReadingControls) {
+    let t = reading_tab(m)
+    let older = archived(m, m.active) || t.count > PAGE || m.timeline.page > 0
+    if !older && following(m) { return }
+    let row = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+    if older { ids.older = gui.button(ui, "Older") }
+    if m.timeline.page > 0 { ids.newer = gui.button(ui, "Newer") }
+    let unread = m.tabs[m.active].unread_count
+    if unread > 0 { gui.labelf(ui, "{} new", unread); gui.with_fg(ui, theme.accent(&ui.theme)) }
+    if !following(m) { ids.latest = gui.button(ui, "Jump to latest"); accent(ui) }
+    gui.end_of(ui, row)
+}
+
+fn above_bottom(ui: &gui.Ui, log: u32) -> bool {
+    if log == 0 { return false }
+    for b in &ui.tree.nodes {
+        if b.id == log && b.h > 0.0 {
+            let view = b.h - b.pad[1] - b.pad[3]
+            return gui.scroll_offset(ui, log) + view + 2.0 * ui.tree.scale < b.content_h
+        }
+    }
+    false
+}
+
+fn save_scroll(ui: &mut gui.Ui, m: &mut Chat, log: u32) {
+    if log == 0 || m.query.len() > 0 || m.timeline.page > 0 { return }
+    let above = above_bottom(ui, log)
+    if above && !m.reading.frozen {
+        m.results = m.tabs[m.active]
+        m.reading.frozen = true
+        ui.changed = true
+    } else if !above && m.reading.frozen {
+        follow_latest(m)
+        ui.changed = true
+    }
+}
+
+fn pressed(ui: &gui.Ui, id: u32) -> bool { id != 0 && gui.clicked(ui, id) }
+
+fn reading_after(ui: &mut gui.Ui, m: &mut Chat, q: &mut Queues, ids: &ReadingControls) -> bool {
+    if pressed(ui, ids.older) { return history_action(m, "/older") }
+    if pressed(ui, ids.newer) { return history_action(m, "/newer") }
+    if pressed(ui, ids.latest) { return history_action(m, "/latest") }
+    if pressed(ui, ids.manage) {
+        m.reading.manage = !m.reading.manage
+        m.reading.confirm = false
+        return true
+    }
+    if pressed(ui, ids.export) { return history_action(m, "/export") }
+    if pressed(ui, ids.retention) { return history_action(m, "/retention") }
+    if pressed(ui, ids.delete) { return history_action(m, "/clearhistory") }
+    if pressed(ui, ids.cancel) { m.reading.confirm = false; return true }
+    if pressed(ui, ids.confirm) && m.reading.confirm {
+        end_search(m)
+        delete_history(m)
+        return true
+    }
+    if pressed(ui, ids.cancel_reply) { m.tabs[m.active].replying.clear(); return true }
+    if pressed(ui, ids.reply) || pressed(ui, ids.react) {
+        gui.context_menu_close(ui, ids.menu)
+        if pressed(ui, ids.reply) {
+            m.tabs[m.active].replying = ids.id
+            m.refocus = true
+        } else if let Err(e) = send_reaction(m, q, &ids.id, "👍", ids.remove) { m.warning = Some(e) }
+        return true
+    }
+    for (button, ticket) in &ids.retries {
+        if pressed(ui, button) {
+            if let Err(e) = retry_line(m, q, ticket) { m.warning = Some(e) } else { follow_latest(m) }
+            return true
+        }
+    }
+    false
+}
+
+fn reply_preview(ui: &mut gui.Ui, m: &Chat, id: &[u8]) {
+    let page = reading_tab(m)
+    if let Some(k) = tagged_line(page, id) {
+        let parent = &page.lines[k]
+        gui.labelf(ui, "↳ {}", &parent.sender)
+        gui.with_fg(ui, theme.accent(&ui.theme))
+        gui.label_clipped(ui, &parent.text)
+    } else {
+        gui.label_clipped(ui, "↳ Earlier message")
+        gui.tooltip(ui, gui.last(ui), id)
+    }
+    gui.with_fg(ui, theme.dim(&ui.theme))
+}
+
+fn activity_bar(ui: &mut gui.Ui, m: &Chat, ids: &mut ReadingControls) {
+    let t = &m.tabs[m.active]
+    if t.replying.len() > 0 {
+        let row = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+        reply_preview(ui, m, &t.replying)
+        ids.cancel_reply = gui.button(ui, "Cancel reply")
+        gui.end_of(ui, row)
+        return
+    }
+    if !m.online { return }
+    for s in &m.social.speakers {
+        if s.serial == t.serial && s.until > clock.monotonic_us() {
+            gui.labelf(ui, "{} {}", &s.nick, if s.paused { "paused typing" } else { "is typing…" })
+            gui.with_fg(ui, theme.dim(&ui.theme))
+            return
+        }
+    }
+}
+
+fn line_actions(ui: &mut gui.Ui, m: &Chat, line: &Line, ids: &mut ReadingControls, row: u32) {
+    if line.msgid.len() == 0 { return }
+    let serial = m.tabs[m.active].serial
+    var names: [u8; ..384] = []
+    for r in &m.social.reactions {
+        if r.serial != serial || !str.eq(&r.id, &line.msgid) { continue }
+        if names.len() + r.emoji.len() + r.nick.len() + 4 > 384 { break }
+        if names.len() > 0 { names.push(32); names.push(32) }
+        for b in &r.emoji { names.push(b) }
+        names.push(32)
+        for b in &r.nick { names.push(b) }
+    }
+    if names.len() > 0 {
+        gui.label_clipped(ui, &names)
+        gui.with_fg(ui, theme.accent(&ui.theme))
+        gui.tooltip(ui, gui.last(ui), &names)
+    }
+    if !m.online || !m.protocol.has("message-tags") || m.active == 0 { return }
+    let menu = row ^ 0x7A331FC1
+    if gui.context_menu_begin(ui, menu, row) {
+        ids.menu = menu
+        ids.id = line.msgid
+        ids.remove = reaction_slot(m, serial, m.protocol.nick(), &line.msgid, "👍").is_some()
+        ids.reply = gui.menu_item(ui, "Reply", "")
+        ids.react = gui.menu_item(ui, if ids.remove { "Remove 👍" } else { "React 👍" }, "")
+        gui.context_menu_end(ui)
+    }
+}

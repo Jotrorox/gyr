@@ -1,0 +1,150 @@
+// One tracker per connection. Replies and expiry are driven from the
+// application event loop, with no second reader or per-request timers.
+use fmt
+use irc.wire
+use irc.wire.Error
+use std.str
+
+pub enum Status { Pending, Complete, Failed, TimedOut, Incomplete }
+
+pub struct Response {
+    pub id: u64,
+    pub status: Status,
+}
+
+pub struct Ticket {
+    pub id: u64,
+    pub tags: [u8; ..32], // label=gyr-q-<u64> for send_tagged
+}
+
+pub fn label(ticket: &Ticket) -> &[u8] { &ticket.tags[6..ticket.tags.len()] }
+
+struct Request {
+    id: u64,
+    deadline_ms: u64,
+    failed: bool,
+}
+
+const FREE: Request = Request { id: 0, deadline_ms: 0, failed: false }
+
+pub struct Pending<R: usize, B: usize> {
+    requests: [Request; R],
+    last: u64,
+    routes: Labels<B>,
+}
+
+pub fn pending<R: usize, B: usize>() -> Pending<R, B> {
+    Pending<R, B> { requests: [FREE; R], last: 0, routes: labels<B>() }
+}
+
+// Reserve a label before sending. The clock uses absolute monotonic
+// milliseconds. Use a single tracker per connection to keep labels unique.
+pub fn start<R: usize, B: usize>(t: &mut Pending<R, B>, deadline_ms: u64) -> Result<Ticket, Error> {
+    for i in 0..R {
+        if t.requests[i].id != 0 { continue }
+        t.last = match t.last +? 1 {
+            Some(id) => id,
+            None => return Err(Error.Limit),
+        }
+        t.requests[i] = Request { id: t.last, deadline_ms: deadline_ms, failed: false }
+        var ticket = Ticket { id: t.last, tags: [] }
+        var buf: [u8; 32] = [0; 32]
+        let n = fmt.write(&mut buf, "label=gyr-q-{}", t.last).unwrap()
+        for b in &buf[0..n] { ticket.tags.push(b) }
+        return Ok(ticket)
+    }
+    Err(Error.Limit)
+}
+
+// The server may never close an interrupted batch. Release all inherited
+// routes as well, so future requests can still receive replies.
+fn release<R: usize, B: usize>(t: &mut Pending<R, B>, i: usize) {
+    let id = t.requests[i].id
+    t.requests[i] = FREE
+    for j in 0..B {
+        let route = &mut t.routes.routes[j]
+        if route.id.len() != 0 && request_id(&route.label).unwrap_or(0) == id { route.id.clear() }
+    }
+}
+
+// Cancel the reservation after a local send failure or when the caller
+// no longer needs a reply. This cannot recall a message on the wire.
+pub fn cancel<R: usize, B: usize>(t: &mut Pending<R, B>, id: u64) {
+    for i in 0..R {
+        if t.requests[i].id == id { release(t, i); return }
+    }
+}
+
+pub fn next_deadline<R: usize, B: usize>(t: &Pending<R, B>) -> Option<u64> {
+    var nearest: Option<u64> = None
+    for request in &t.requests {
+        if request.id != 0 { nearest = Some(request.deadline_ms.min(nearest.unwrap_or(request.deadline_ms))) }
+    }
+    nearest
+}
+
+// Drain until None on timer wakeups, including while the socket is idle.
+pub fn expire<R: usize, B: usize>(t: &mut Pending<R, B>, now_ms: u64) -> Option<Response> {
+    for i in 0..R {
+        let request = t.requests[i]
+        if request.id != 0 && now_ms >= request.deadline_ms {
+            release(t, i)
+            return Some(Response { id: request.id, status: Status.TimedOut })
+        }
+    }
+    None
+}
+
+fn request_id(label: &[u8]) -> Option<u64> {
+    if let Some(digits) = str.strip_prefix(label, "gyr-q-") {
+        if digits.len() > 0 && digits[0] != b'0' { return str.parse_u64(digits) }
+    }
+    None
+}
+
+fn failure(m: &wire.Message) -> bool {
+    if m.is("FAIL") { return true }
+    let code = str.parse_u32(m.command).unwrap_or(0)
+    (code >= 400 && code < 600) || code == 734
+}
+
+// Call once per line, including batch boundaries. Pending responses
+// stream rows to the caller. Only a direct reply (including ACK) or the
+// end of the outer labeled batch finishes a request. Unrelated messages
+// return None and remain available for the application to handle.
+pub fn respond<R: usize, B: usize>(t: &mut Pending<R, B>, msg: &wire.Message, now_ms: u64) -> Option<Response> {
+    // Never consume scarce routing slots for late, cancelled or unrelated
+    // labels (for instance those used to track PRIVMSG delivery).
+    var expected: u64 = 0
+    if msg.is("BATCH") {
+        if let Some(value) = msg.tag("label") {
+            expected = request_id(value).unwrap_or(0)
+            if expected == 0 { return None }
+            var live = false
+            for entry in &t.requests { if entry.id == expected { live = true; break } }
+            if !live { return None }
+        } else if let Some(value) = inherited(&t.routes, msg) {
+            expected = request_id(value).unwrap_or(0)
+        }
+    }
+    let observed = t.routes.observe(msg)
+    let id = match observed {
+        Some(label) => request_id(label).unwrap_or(0),
+        None => expected,
+    }
+    if id == 0 { return None }
+    for i in 0..R {
+        let request = &mut t.requests[i]
+        if request.id != id { continue }
+        request.failed = request.failed || failure(msg)
+        let status = if now_ms >= request.deadline_ms { Status.TimedOut } else if observed.is_none() {
+            // A malformed or untracked child may hide error responses.
+            Status.Incomplete
+        } else if !t.routes.ended {
+            Status.Pending
+        } else if request.failed { Status.Failed } else { Status.Complete }
+        if status != Status.Pending { release(t, i) }
+        return Some(Response { id: id, status: status })
+    }
+    None
+}

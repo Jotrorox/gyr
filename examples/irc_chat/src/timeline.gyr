@@ -1,0 +1,210 @@
+// Each conversation has a resumable checkpoint. The tracker belongs to
+// this connection, since a reconnect invalidates outstanding batch IDs.
+use irc.events
+use irc.history
+use irc.session
+use irc.wire
+use std.str
+
+type Catchup = history.Cursor
+const EMPTY_CATCHUP: Catchup = history.EMPTY
+
+struct Timeline {
+    tracker: history.Tracker<32>,
+    recent: history.Recent<256>,
+    synced: [u32; TABS],
+    page: usize,
+    note: [u8; ..256],
+    memory_count: usize,
+    snapshot_end: usize,
+    snapshot_tail: [u8; ..64],
+    from_disk: bool,
+}
+
+fn empty_timeline() -> Timeline {
+    Timeline {
+        tracker: history.tracker<32>(), recent: history.recent<256>(), synced: [0; TABS],
+        page: 0, note: [], memory_count: 0, snapshot_end: 0, snapshot_tail: [], from_disk: false,
+    }
+}
+
+fn timeline_reset(m: &mut Chat) {
+    m.timeline.tracker = history.tracker<32>()
+    m.timeline.synced = [0; TABS]
+    for i in 1..TABS {
+        let t = &mut m.tabs[i]
+        // A channel is scheduled only after its successful JOIN echo.
+        t.cursor.pending = false
+        t.cursor.waiting = false
+        if name(t).len() > 0 && !m.protocol.is_channel(name(t)) {
+            t.cursor.schedule()
+            m.timeline.synced[i] = t.serial
+        }
+    }
+}
+
+fn timeline_pump(m: &mut Chat, q: &mut Queues) {
+    if !m.online { return }
+    for i in 1..TABS {
+        let t = &mut m.tabs[i]
+        let target = name(t)
+        if target.len() == 0 || sensitive_target(m, target) { continue }
+        if !m.protocol.is_channel(target) && m.timeline.synced[i] != t.serial {
+            t.cursor.schedule()
+            m.timeline.synced[i] = t.serial
+        }
+        if !t.cursor.pending { continue }
+        if let Err(e) = t.cursor.pump(&m.protocol, q, name(t), PAGE as u16) {
+            if e == wire.Error.QueueFull { break }
+            t.cursor.pending = false
+            m.warning = Some(e)
+        }
+    }
+}
+
+// Use decoded message IDs so replay across restarts can be compared
+// with archived tags. Missing IDs must not conflate repeated messages.
+fn timeline_duplicate(m: &mut Chat, i: usize, msg: &events.ChatMessage) -> bool {
+    var id: [u8; ..128] = []
+    if let Some(value) = msg.id { decode_tag(&mut id, value) }
+    if id.len() == 0 { return false }
+    m.timeline.recent.duplicate(&id) || tagged_line(&m.tabs[i], &id).is_some()
+}
+
+fn timeline_live(m: &mut Chat, msg: &events.ChatMessage) -> Result<bool, wire.Error> {
+    if !msg.own && ignored(m, msg.sender.nick) { return Ok(true) }
+    let target: &[u8] = if !msg.private { m.protocol.channel(msg.target) } else if msg.own { msg.target } else { msg.sender.nick }
+    if sensitive_target(m, target) { return Ok(false) }
+    let i = match find(m, target) {
+        Some(k) => k,
+        None => {
+            if msg.own { return Ok(false) }
+            open_tab(m, target)?
+        }
+    }
+    let tab = &mut m.tabs[i]
+    if let Some(at) = msg.time { tab.cursor.live(at) }
+    let duplicate = timeline_duplicate(m, i, msg)
+    // Each live own echo must still reach the outbox for confirmation.
+    Ok(duplicate && !msg.own)
+}
+
+// A live line can arrive while a history request is pending. Insert older
+// playback before those later messages, keeping equal timestamps stable.
+fn order_last(t: &mut Tab) {
+    if t.count < 2 { return }
+    var j = t.count - 1
+    let line = t.lines[(t.start + j) % HISTORY]
+    if !history.valid_time(&line.server_time) { return }
+    while j > 0 {
+        let prior = (t.start + j - 1) % HISTORY
+        if !history.later(&t.lines[prior].server_time, &line.server_time) { break }
+        t.lines[(t.start + j) % HISTORY] = t.lines[prior]
+        j -= 1
+    }
+    t.lines[(t.start + j) % HISTORY] = line
+}
+
+fn replay_chat(m: &mut Chat, i: usize, msg: &events.ChatMessage, meta: bool) {
+    if ignored(m, msg.sender.nick) || timeline_duplicate(m, i, msg) { return }
+    let target = name(&m.tabs[i])
+    if msg.private {
+        if !m.protocol.eq(target, msg.sender.nick) && !m.protocol.eq(target, msg.target) { return }
+    } else if !m.protocol.eq(target, m.protocol.channel(msg.target)) { return }
+    let highlight = !msg.own && (msg.private || mentioned(&m.protocol, msg.text))
+    append(m, i, msg.sender.nick, msg.text, meta, msg.time, highlight, msg.id, reply = msg.reply_to())
+    order_last(&mut m.tabs[i])
+}
+
+// Return true for a consumed event. Playback never updates the live
+// roster, sends alerts, triggers typing indicators or resolves sends.
+fn timeline_event(m: &mut Chat, ev: &events.Event) -> Result<bool, wire.Error> {
+    let item = m.timeline.tracker.observe(ev)?
+    if item.kind != history.Kind.Live {
+        if let Some(i) = find(m, item.target) {
+            if !sensitive_target(m, item.target) && m.tabs[i].cursor.waiting {
+                m.tabs[i].cursor.playback(&item)?
+                if item.kind == history.Kind.Message {
+                    match ev {
+                        events.Event.Message(msg) => replay_chat(m, i, &msg, false),
+                        events.Event.Action(msg) => replay_chat(m, i, &msg, true),
+                        events.Event.Notice(msg) => replay_chat(m, i, &msg, true),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        return Ok(true)
+    }
+    match ev {
+        events.Event.Join(j) => {
+            if j.own {
+                let i = open_tab(m, j.channel)?
+                m.tabs[i].cursor.schedule()
+                m.timeline.synced[i] = m.tabs[i].serial
+            }
+        }
+        events.Event.Message(msg) => return timeline_live(m, &msg),
+        events.Event.Action(msg) => return timeline_live(m, &msg),
+        _ => {}
+    }
+    let raw = ev.raw()
+    if raw.is("FAIL") && str.eq_ignore_case(raw.param(0), "CHATHISTORY") {
+        if let Some(i) = find(m, raw.param(3)) { m.tabs[i].cursor.waiting = false }
+        let _ = put_bytes(&mut m.timeline.note, "Server history unavailable for this conversation")
+    }
+    Ok(false)
+}
+
+fn check_timeline(m: &mut Chat, q: &mut Queues) {
+    // Restore previous identity and capabilities after this local replay.
+    let old_protocol = m.protocol
+    m.protocol = session.new()
+    let cfg = session.config("gyr", capabilities = "draft/chathistory server-time batch")
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    _ = session.start(&mut m.protocol, &cfg, &mut out).unwrap()
+    _ = session.receive(&mut m.protocol, &cfg, &wire.parse("CAP * LS :draft/chathistory server-time batch").unwrap(), &mut out).unwrap()
+    _ = session.receive(&mut m.protocol, &cfg, &wire.parse("CAP * ACK :draft/chathistory server-time batch").unwrap(), &mut out).unwrap()
+    _ = session.receive(&mut m.protocol, &cfg, &wire.parse("001 gyr :welcome").unwrap(), &mut out).unwrap()
+    timeline_reset(m)
+    receive(m, &wire.parse(":gyr JOIN #two").unwrap()).unwrap()
+    timeline_pump(m, q)
+    let tab = &m.tabs[2]
+    assert(tab.cursor.waiting && m.tabs[3].cursor.waiting)
+    let count = tab.count
+    let mentions = tab.mentions
+    receive(m, &wire.parse("@draft/chathistory-end BATCH +h chathistory #two").unwrap()).unwrap()
+    receive(m, &wire.parse("@msgid=live;time=2026-03-26T01:10:08.000Z :b PRIVMSG #two :live").unwrap()).unwrap()
+    receive(m, &wire.parse("@batch=h;msgid=prior;time=2026-03-26T01:09:08.000Z :b PRIVMSG #two :gyr: older").unwrap()).unwrap()
+    receive(m, &wire.parse("@batch=h;msgid=live;time=2026-03-26T01:10:08.000Z :b PRIVMSG #two :live").unwrap()).unwrap()
+    receive(m, &wire.parse("@batch=h :gyr PART #two :stale").unwrap()).unwrap()
+    receive(m, &wire.parse("BATCH -h").unwrap()).unwrap()
+    assert(!tab.cursor.waiting && !tab.cursor.pending && tab.mentions == mentions)
+    assert(tab.joined && tab.count == count + 2)
+    assert(str.eq(&tab.lines[count].text, "gyr: older") && str.eq(&tab.lines[count + 1].text, "live"))
+    assert(str.eq(&tab.cursor.time, "2026-03-26T01:10:08.000Z"))
+    receive(m, &wire.parse("@msgid=prior :b PRIVMSG #two :duplicate").unwrap()).unwrap()
+    assert(tab.count == count + 2)
+    choose(m, 2)
+    for _i in 0..PAGE * 2 { append(m, 2, "tester", "x", false) }
+    older_page(m)
+    assert(m.timeline.page == 1 && m.results.count == count + 2 + PAGE)
+    append(m, 2, "tester", "new", false)
+    older_page(m)
+    assert(m.timeline.page == 2 && m.results.count == count + 2)
+    older_page(m)
+    assert(m.timeline.page == 2 && m.timeline.note.len() > 0)
+    newer_page(m)
+    assert(m.timeline.page == 1)
+    newer_page(m)
+    assert(m.timeline.page == 0 && following(m))
+    run_search(m, "tester").unwrap()
+    older_page(m)
+    assert(m.timeline.page == 1 && m.results.count == PAGE + 1)
+    end_search(m)
+    delete_history(m)
+    assert(tab.joined && tab.count == 0 && !tab.unread && tab.cursor.time.len() > 0)
+    m.protocol = old_protocol
+    q.reset()
+    choose(m, 1)
+}

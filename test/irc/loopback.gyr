@@ -1,0 +1,135 @@
+// gyr: check --host macos-aarch64
+// A private TLS peer. Verify registration, PING handling, replies, a
+// reconnect without replay, certificate rejection and deadline cleanup.
+use exec.full.join
+use irc
+use irc.bot
+use irc.reconnect
+use irc.runner
+use irc.session
+use net
+use os.socket
+use std.str
+use std.stream
+use tls
+
+const KEY: [u8] = comptime io.read_bytes("../tls/certs/p256.key.der")
+const CERT: [u8] = comptime io.read_bytes("../tls/certs/p256.der")
+
+struct Bot { visits: usize }
+
+// Switch from synchronous command handling to a queued application on
+// the same stream. The reader may already hold the next two lines.
+async fn queued(q: &mut runner.Queues<2, 1>, view: &mut session.Session) {
+    var buf: [u8; 128] = [0; 128]
+    match (await q.next_event(view, &mut buf)).unwrap() {
+        irc.Event.Notice(n) => assert(str.eq(n.text, "switch")),
+        _ => assert(false),
+    }
+    q.say("#room", "queued").unwrap()
+    q.quit("done").unwrap()
+}
+
+async fn opened(b: &mut Bot, c: &mut irc.Client) -> Result<(), irc.Error> {
+    b.visits += 1
+    assert((await c.quit("bad\nreason")) == Err(irc.Error.InvalidArgument))
+    assert((await c.say("a,b", "oops")) == Err(irc.Error.InvalidArgument))
+    assert(c.state.protocol.ready && !c.state.running)
+    assert(c.state.protocol.authenticated)
+    assert(c.state.protocol.has("account-tag"))
+    var buf: [u8; irc.LINE_MAX] = [0; irc.LINE_MAX]
+    loop {
+        let ev = (await c.next(&mut buf))?
+        match ev {
+            irc.Event.Message(m) => {
+                let cmd = bot.command(&m, "!").unwrap()
+                assert(bot.authorized(&c.state.protocol, &m, "alice"))
+                if cmd.is("ping") {
+                    assert(b.visits == 1)
+                    let large: [&[u8]; 2] = ["hello", "world"]
+                    assert((await c.multiline("#room", "m", &large)) == Err(irc.Error.Limit))
+                    let lines: [&[u8]; 2] = ["one", "two"]
+                    (await c.multiline("#room", "m", &lines))?
+                    (await c.reply(&m, "pong"))?
+                } else {
+                    assert(cmd.is("stop") && b.visits == 2 && m.private)
+                    (await c.reply(&m, "bye"))?
+                    var q = runner.queues<2, 1>()
+                    var view = c.state.protocol
+                    let (result, _) = await join(runner.run(&mut c.stream, &mut c.state, &mut q, 1.ms(), 30.s()), queued(&mut q, &mut view))
+                    return result
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn client(port: u16) {
+    let ip = Some(net.IpAddr.V4([127, 0, 0, 1]))
+    let channels: [&[u8]; 1] = ["#room"]
+    var b = Bot { visits: 0 }
+    let short = irc.config("gyr.local", "Bot", port, address = ip, anchors = &CERT, timeout_ms = 80)
+    assert((await reconnect.run(&mut b, &short, &channels, reconnect.policy(0))) == Err(irc.Error.Timeout))
+    let cfg = irc.config("gyr.local", "Bot", port, address = ip, anchors = &CERT,
+        required = "account-tag draft/multiline", account = "bot", secret = "demo")
+    (await reconnect.run(&mut b, &cfg, &channels, reconnect.policy(1, 2))).unwrap()
+    assert(b.visits == 2)
+    let wrong = irc.config("wrong.example", "Bot", port, address = ip, anchors = &CERT)
+    assert((await reconnect.run(&mut b, &wrong, &channels, reconnect.policy())) == Err(irc.Error.Tls))
+    assert(b.visits == 2)
+}
+
+async fn expect<T: stream.Stream>(s: &mut T, text: &[u8]) {
+    var buf: [u8; 256] = [0; 256]
+    (await stream.read_exact(s, &mut buf[0..text.len()])).unwrap()
+    assert(str.eq(&buf[0..text.len()], text))
+}
+
+async fn server(l: &mut socket.TcpListener) {
+    let cred = tls.credentials(&KEY, &CERT).unwrap()
+    var stalled = (await socket.accept(l)).unwrap()
+    var buf: [u8; 512] = [0; 512]
+    while (await stalled.read(&mut buf)).unwrap() > 0 {}
+    stalled.close()
+    for attempt in 0..2 {
+        let raw = (await socket.accept(l)).unwrap()
+        var s = (await tls.accept(raw, &cred)).unwrap()
+        await expect(&mut s, "CAP LS 302\r\nNICK Bot\r\nUSER gyr 0 * :Gyr IRC\r\n")
+        (await s.write(":s CAP * LS * :account-tag\r\nPING :early\r\n:s CAP * LS :sasl=PLAIN batch draft/multiline=max-bytes=8,max-lines=2\r\n")).unwrap()
+        await expect(&mut s, "PONG :early\r\nCAP REQ :account-tag batch draft/multiline sasl\r\n")
+        (await s.write(":s CAP * ACK :account-tag batch draft/multiline sasl\r\n")).unwrap()
+        await expect(&mut s, "AUTHENTICATE PLAIN\r\n")
+        (await s.write("AUTHENTICATE +\r\n")).unwrap()
+        await expect(&mut s, "AUTHENTICATE AGJvdABkZW1v\r\n")
+        (await s.write(":s 903 Bot :ok\r\n")).unwrap()
+        await expect(&mut s, "CAP END\r\n")
+        (await s.write(":s 001 Bot :Welcome\r\n:s 005 Bot CASEMAPPING=ascii :supported\r\nPING :late\r\n")).unwrap()
+        await expect(&mut s, "JOIN #room\r\nPONG :late\r\n")
+        if attempt == 0 {
+            (await s.write("@account=alice :Al!u@host PRIVMSG #room :!ping\r\n")).unwrap()
+            await expect(&mut s, "BATCH +m draft/multiline #room\r\n@batch=m PRIVMSG #room :one\r\n@batch=m PRIVMSG #room :two\r\nBATCH -m\r\n")
+            await expect(&mut s, "PRIVMSG #room :pong\r\n")
+        } else {
+            (await s.write("@account=alice :Al!u@host PRIVMSG Bot :!stop\r\nPING :handoff\r\n:s NOTICE Bot :switch\r\n")).unwrap()
+            await expect(&mut s, "PRIVMSG Al :bye\r\nPONG :handoff\r\nPRIVMSG #room :queued\r\nQUIT :done\r\n")
+        }
+        await s.shutdown()
+        s.close()
+    }
+    let raw = (await socket.accept(l)).unwrap()
+    match await tls.accept(raw, &cred) {
+        Ok(s) => {
+            s.close()
+            assert(false)
+        }
+        Err(_) => {}
+    }
+}
+
+async fn main() {
+    var listener = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&listener).unwrap().port
+    let _ = await join(server(&mut listener), client(port))
+    socket.close(listener)
+}

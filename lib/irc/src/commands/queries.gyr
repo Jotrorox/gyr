@@ -1,0 +1,67 @@
+use fmt
+use irc.events
+use irc.wire.Error
+use std.str
+use std.stream.Stream
+
+pub enum MonitorAction { Add, Remove, Clear, List, Status }
+
+// Adds and removals take an explicit comma-delimited list. All other
+// actions operate on the entire subscription and have no arguments.
+pub async fn monitor<T: Stream>(conn: &mut T, action: MonitorAction, targets: &[u8] = "") -> Result<(), Error> {
+    let code: &[u8] = match action {
+        MonitorAction.Add => "+",
+        MonitorAction.Remove => "-",
+        MonitorAction.Clear => "C",
+        MonitorAction.List => "L",
+        MonitorAction.Status => "S",
+    }
+    let params: [&[u8]; 2] = [code, targets]
+    if action == MonitorAction.Add || action == MonitorAction.Remove {
+        if targets.len() == 0 || targets[targets.len() - 1] == b',' { return Err(Error.InvalidArgument) }
+        var names = str.split(targets, b',')
+        while let Some(nick) = names.next() { single(nick)? }
+        return await send(conn, "MONITOR", &params)
+    }
+    if targets.len() > 0 { return Err(Error.InvalidArgument) }
+    await send(conn, "MONITOR", &params[0..1])
+}
+
+pub async fn setname<T: Stream>(conn: &mut T, realname: &[u8]) -> Result<(), Error> {
+    if realname.len() == 0 { return Err(Error.InvalidArgument) }
+    await send(conn, "SETNAME", &[], Some(realname))
+}
+
+// Omitting the timestamp requests the current server marker. Supply
+// the raw server-time timestamp or "*" to set it.
+pub async fn markread<T: Stream>(conn: &mut T, target: &[u8], timestamp: &[u8] = "") -> Result<(), Error> {
+    single(target)?
+    if timestamp.len() == 0 { return await send(conn, "MARKREAD", &[target]) }
+    if !events.valid_marker(timestamp) { return Err(Error.InvalidArgument) }
+    if str.eq(timestamp, "*") { return await send(conn, "MARKREAD", &[target, "*"]) }
+    var buf: [u8; 34] = [0; 34]
+    let n = fmt.write(&mut buf, "timestamp={}", timestamp).unwrap()
+    await send(conn, "MARKREAD", &[target, &buf[0..n]])
+}
+
+// Keep the token textual to distinguish "007" from "7". The reply
+// field order is decoded by events.whox_entry.
+pub fn whox_fields(buf: &mut [u8], token: &[u8]) -> Result<usize, Error> {
+    if token.len() > 3 || str.parse_u32(token).is_none() { return Err(Error.InvalidArgument) }
+    match fmt.write(buf, "%tcuhnfar,{}", token) {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.BufferTooSmall),
+    }
+}
+
+pub async fn whox<T: Stream>(conn: &mut T, mask: &[u8], token: &[u8] = "1") -> Result<(), Error> {
+    single(mask)?
+    var buf: [u8; 13] = [0; 13]
+    let n = whox_fields(&mut buf, token)?
+    await send(conn, "WHO", &[mask, &buf[0..n]])
+}
+
+pub async fn list<T: Stream>(conn: &mut T, filter: &[u8] = "") -> Result<(), Error> {
+    if filter.len() == 0 { return await send(conn, "LIST", &[]) }
+    await send(conn, "LIST", &[filter])
+}

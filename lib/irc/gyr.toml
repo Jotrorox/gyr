@@ -1,0 +1,6 @@
+[package]
+name = "irc"
+version = "0.1.0"
+description = "IRCv3 clients, chat applications, bots and wire protocol"
+tier = 3
+features = ["net.tls"]

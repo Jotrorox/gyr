@@ -1,0 +1,112 @@
+// Small, single-writer snapshots of non-secret bot data. A failed load
+// never modifies the caller's state. Missing files mean a new store.
+use encoding.json
+use os.file
+use os.sys
+use os.temp
+use std.str
+use std.str.utf8
+
+pub const CAPACITY: usize = 32
+pub const KEY_MAX: usize = 128
+pub const VALUE_MAX: usize = 512
+// Six output bytes per input byte covers every possible JSON escape.
+const FILE_MAX: usize = CAPACITY * (6 * (KEY_MAX + VALUE_MAX) + 6) + 2
+const NODES: usize = CAPACITY * 2 + 1
+
+pub enum Error { Io, Malformed, InvalidKey, InvalidValue, Limit }
+
+struct Entry {
+    key: [u8; ..KEY_MAX],
+    value: [u8; ..VALUE_MAX],
+}
+
+pub struct State { entries: [Entry; CAPACITY] }
+
+pub fn new() -> State { State { entries: [Entry { key: [], value: [] }; CAPACITY] } }
+
+fn lookup(s: &State, key: &[u8]) -> usize {
+    if key.len() == 0 { return CAPACITY }
+    for i in 0..CAPACITY {
+        if str.eq(&s.entries[i].key, key) { return i }
+    }
+    CAPACITY
+}
+
+// Borrows the value until the next mutation of this state.
+pub fn get(s: &State, key: &[u8]) -> Option<&[u8]> {
+    let i = lookup(s, key)
+    if i == CAPACITY { return None }
+    let value = &s.entries[i].value
+    Some(&value[0..value.len()])
+}
+
+pub fn set(s: &mut State, key: &[u8], value: &[u8]) -> Result<(), Error> {
+    if key.len() == 0 || key.len() > KEY_MAX || !utf8.valid(key) { return Err(Error.InvalidKey) }
+    if value.len() > VALUE_MAX || !utf8.valid(value) { return Err(Error.InvalidValue) }
+    var i = lookup(s, key)
+    if i == CAPACITY {
+        for j in 0..CAPACITY { if s.entries[j].key.len() == 0 { i = j; break } }
+    }
+    if i == CAPACITY { return Err(Error.Limit) }
+    var entry = Entry { key: [], value: [] }
+    for b in key { entry.key.push(b) }
+    for b in value { entry.value.push(b) }
+    s.entries[i] = entry
+    Ok(())
+}
+
+pub fn remove(s: &mut State, key: &[u8]) -> bool {
+    let i = lookup(s, key)
+    if i == CAPACITY { return false }
+    s.entries[i] = Entry { key: [], value: [] }
+    true
+}
+
+pub fn save(s: &State, path: &[u8]) -> Result<(), Error> {
+    var buf: [u8; FILE_MAX] = [0; FILE_MAX]
+    var w = json.writer(&mut buf)
+    w.begin_object()
+    for e in &s.entries {
+        if e.key.len() != 0 { w.key(&e.key).str(&e.value) }
+    }
+    let n = match w.finish() { Ok(size) => size, Err(_) => return Err(Error.Limit) }
+    if file.write_atomic_mode(path, &buf[0..n], temp.FILE_MODE).is_err() { return Err(Error.Io) }
+    Ok(())
+}
+
+fn parse(data: &[u8]) -> Result<State, Error> {
+    var nodes: [json.Node; NODES] = [json.NODE; NODES]
+    let root = match json.parse(data, &mut nodes) { Ok(v) => v, Err(_) => return Err(Error.Malformed) }
+    if !root.is_object() { return Err(Error.Malformed) }
+    var s = new()
+    var it = root.iter()
+    var key: [u8; KEY_MAX] = [0; KEY_MAX]
+    var value: [u8; VALUE_MAX] = [0; VALUE_MAX]
+    while let Some(member) = it.next() {
+        let k = match member.key().text(&mut key) { Some(v) => v, None => return Err(Error.Malformed) }
+        let v = match member.text(&mut value) { Some(text) => text, None => return Err(Error.Malformed) }
+        if s.get(k).is_some() { return Err(Error.Malformed) }
+        s.set(k, v)?
+    }
+    Ok(s)
+}
+
+// Read one extra byte so a valid prefix can never hide a truncated file.
+pub fn load(s: &mut State, path: &[u8]) -> Result<bool, Error> {
+    var f = match file.open(path) {
+        Ok(v) => v,
+        Err(e) => {
+            if e.code == sys.ENOENT { return Ok(false) }
+            return Err(Error.Io)
+        }
+    }
+    var buf: [u8; FILE_MAX + 1] = [0; FILE_MAX + 1]
+    let result = file.read_all(&mut f, &mut buf)
+    if file.close(f).is_err() { return Err(Error.Io) }
+    let n = match result { Ok(size) => size, Err(_) => return Err(Error.Io) }
+    if n > FILE_MAX { return Err(Error.Limit) }
+    let loaded = parse(&buf[0..n])?
+    s.entries = loaded.entries
+    Ok(true)
+}

@@ -1,0 +1,258 @@
+// Keep transient IRCv3 metadata separate from the durable transcript.
+// Tab serials prevent a reopened conversation from inheriting stale activity.
+use exec.event
+use fmt
+use hal.timer
+use irc.commands
+use irc.events
+use irc.wire
+use os.clock
+use std.str
+use std.str.utf8
+
+struct Speaker {
+    serial: u32,
+    nick: [u8; ..TARGET],
+    until: u64,
+    paused: bool,
+}
+
+struct Reacted {
+    serial: u32,
+    nick: [u8; ..TARGET],
+    id: [u8; ..128],
+    emoji: [u8; ..64],
+}
+
+const NOBODY: Speaker = Speaker { serial: 0, nick: [], until: 0, paused: false }
+const NO_REACTION: Reacted = Reacted { serial: 0, nick: [], id: [], emoji: [] }
+
+struct Social {
+    typing_enabled: bool,
+    marker_after: u64,
+    marker_pending: bool,
+    speakers: [Speaker; 32],
+    reactions: [Reacted; 128],
+    next: usize,
+}
+
+fn empty_social() -> Social {
+    Social { typing_enabled: false, marker_after: 0, marker_pending: false, speakers: [NOBODY; 32], reactions: [NO_REACTION; 128], next: 0 }
+}
+
+fn decode_tag<N: usize>(dst: &mut [u8; ..N], value: &[u8]) {
+    dst.clear()
+    var buf: [u8; N] = [0; N]
+    let n = wire.unescape(value, &mut buf).unwrap_or(0)
+    if !utf8.valid(&buf[0..n]) { return }
+    for c in &buf[0..n] { if c < 32 || c == 127 { return } }
+    let _ = put_bytes(dst, &buf[0..n])
+}
+
+fn tagged_line(t: &Tab, id: &[u8]) -> Option<usize> {
+    if id.len() == 0 { return None }
+    for j in 0..t.count {
+        let i = (t.start + t.count - 1 - j) % HISTORY
+        if str.eq(&t.lines[i].msgid, id) { return Some(i) }
+    }
+    None
+}
+
+fn reaction_slot(m: &Chat, serial: u32, nick: &[u8], id: &[u8], emoji: &[u8]) -> Option<usize> {
+    for k in 0..m.social.reactions.len() {
+        let r = &m.social.reactions[k]
+        if r.serial == serial && str.eq(&r.id, id) && str.eq(&r.emoji, emoji) && m.protocol.eq(&r.nick, nick) {
+            return Some(k)
+        }
+    }
+    None
+}
+
+fn set_reaction(m: &mut Chat, i: usize, nick: &[u8], id: &[u8], emoji: &[u8], remove: bool) {
+    let serial = m.tabs[i].serial
+    if !valid(nick) || id.len() == 0 || emoji.len() == 0 { return }
+    if let Some(k) = reaction_slot(m, serial, nick, id, emoji) {
+        if remove { m.social.reactions[k] = NO_REACTION }
+        return
+    }
+    if remove { return }
+    var r = Reacted { serial: serial, ..NO_REACTION }
+    if !put_bytes(&mut r.nick, nick) || !put_bytes(&mut r.id, id) || !put_bytes(&mut r.emoji, emoji) { return }
+    m.social.reactions[m.social.next] = r
+    m.social.next = (m.social.next + 1) % m.social.reactions.len()
+}
+
+fn stop_typing(m: &mut Chat, i: usize, nick: &[u8]) {
+    for j in 0..m.social.speakers.len() {
+        let s = &mut m.social.speakers[j]
+        if s.serial == m.tabs[i].serial && m.protocol.eq(&s.nick, nick) { s.until = 0 }
+    }
+}
+
+fn typing_update(m: &mut Chat, i: usize, nick: &[u8], state: events.TypingState) {
+    if !command_nick(m, nick) { return }
+    stop_typing(m, i, nick)
+    let ttl = events.typing_ttl_ms(state)
+    if ttl == 0 { return }
+    let now = clock.monotonic_us()
+    for j in 0..m.social.speakers.len() {
+        let s = &mut m.social.speakers[j]
+        if s.until > now { continue }
+        s.serial = m.tabs[i].serial
+        s.until = now + ttl * 1000
+        s.paused = state == events.TypingState.Paused
+        let _ = put_bytes(&mut s.nick, nick)
+        return
+    }
+}
+
+async fn activity_deadline(ms: &[Chat]) {
+    var next: u64 = 0
+    for i in 0..ms.len() {
+        let m = &ms[i]
+        if m.online && m.outbox.next != 0 && (next == 0 || m.outbox.next < next) { next = m.outbox.next }
+        if m.visible && m.online && m.social.marker_pending && (next == 0 || m.social.marker_after < next) {
+            next = m.social.marker_after
+        }
+        for s in &m.social.speakers {
+            if s.until != 0 && (next == 0 || s.until < next) { next = s.until }
+        }
+    }
+    if next == 0 { loop { await event.pending() } }
+    let now = clock.monotonic_us()
+    if next > now {
+        let ms_left = ((next - now + 999) / 1000) as u32
+        await timer.after(ms_left.ms())
+    }
+}
+
+fn expire_typing(ms: &mut [Chat]) {
+    let now = clock.monotonic_us()
+    for i in 0..ms.len() {
+        for j in 0..ms[i].social.speakers.len() {
+            if ms[i].social.speakers[j].until <= now { ms[i].social.speakers[j].until = 0 }
+        }
+    }
+}
+
+// Active notifications are opt-in, rate limited per target, and triggered
+// only by edits. Idle clients can let the server's short TTL expire.
+fn typing_edit(m: &mut Chat, q: &mut Queues, text: &[u8]) {
+    let t = &mut m.tabs[m.active]
+    if !m.online || !m.social.typing_enabled || m.active == 0 || !m.protocol.has("message-tags") ||
+        sensitive_target(m, name(t)) || (m.protocol.is_channel(name(t)) && !t.joined) { return }
+    let now = clock.monotonic_us()
+    let last = t.last_typing
+    if last != 0 && now -% last < events.TYPING_INTERVAL_MS * 1000 { return }
+    let body = str.trim_start(text)
+    let active = body.len() != 0 && body[0] != b'/'
+    if !active && (last == 0 || now -% last >= 6_000_000) { return }
+    let state = if active { events.TypingState.Active } else { events.TypingState.Done }
+    if q.send_tagged(commands.typing_tags(state), "TAGMSG", &[name(t)], None).is_ok() { t.last_typing = now }
+}
+
+fn marker_received(m: &mut Chat, i: usize, at: &[u8]) {
+    let t = &mut m.tabs[i]
+    if at.len() != 24 || !str.less(&t.last_read, at) { return }
+    let _ = put_bytes(&mut t.last_read, at)
+    for j in 0..t.count {
+        let line = &t.lines[(t.start + t.count - j - 1) % HISTORY]
+        if line.server_time.len() != 24 { continue }
+        if !str.less(at, &line.server_time) { mark_read(m, i) }
+        break
+    }
+}
+
+// Send at most one marker for the active tab when the user has read to
+// the bottom. A server echo never triggers another write.
+fn publish_read(m: &mut Chat, q: &mut Queues) {
+    m.social.marker_pending = false
+    if !m.visible || m.active == 0 || !m.online || !m.protocol.has("draft/read-marker") { return }
+    let t = &mut m.tabs[m.active]
+    if sensitive_target(m, name(t)) { return }
+    for j in 0..t.count {
+        let at = &t.lines[(t.start + t.count - j - 1) % HISTORY].server_time
+        if at.len() != 24 || !events.valid_marker(at) { continue }
+        if !str.less(&t.last_read, at) { return }
+        // On busy channels send only the most recent marker, leaving
+        // capacity for actual chat in the rate-limited output queue.
+        let now = clock.monotonic_us()
+        if now < m.social.marker_after { m.social.marker_pending = true; return }
+        m.social.marker_after = now + 3_000_000
+        var buf: [u8; 40] = [0; 40]
+        let n = fmt.write(&mut buf, "timestamp={}", at).unwrap()
+        if q.send("MARKREAD", &[name(t), &buf[0..n]]).is_ok() {
+            let _ = put_bytes(&mut t.last_read, at)
+        } else { m.social.marker_pending = true }
+        return
+    }
+}
+
+fn social_event(m: &mut Chat, ev: &events.Event) -> Result<bool, wire.Error> {
+    match ev {
+        events.Event.Typing(t) => {
+            if t.own || t.raw.tag("batch").is_some() { return Ok(true) }
+            let target = if m.protocol.is_channel(t.target) { m.protocol.channel(t.target) } else { t.sender.nick }
+            if let Some(i) = find(m, target) {
+                if !muted(m, target) { typing_update(m, i, t.sender.nick, t.state) }
+            }
+        }
+        events.Event.Reaction(r) => {
+            let target = if m.protocol.is_channel(r.target) { m.protocol.channel(r.target) } else if r.own { r.target } else { r.sender.nick }
+            if let Some(i) = find(m, target) {
+                var id: [u8; ..128] = []
+                var emoji: [u8; ..64] = []
+                decode_tag(&mut id, r.id)
+                decode_tag(&mut emoji, r.emoji)
+                set_reaction(m, i, r.sender.nick, &id, &emoji, r.remove)
+            }
+        }
+        events.Event.MarkRead(mark) => {
+            if let Some(i) = find(m, mark.target) { marker_received(m, i, mark.timestamp) }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn send_reaction(m: &mut Chat, q: &mut Queues, id: &[u8], emoji: &[u8], remove: bool) -> Result<(), wire.Error> {
+    let t = &m.tabs[m.active]
+    if !m.online || (m.protocol.is_channel(name(t)) && !t.joined) { return Err(wire.Error.NotReady) }
+    if m.active == 0 || sensitive_target(m, name(t)) || emoji.len() > 64 || emoji.len() == 0 || !utf8.valid(emoji) {
+        return Err(wire.Error.InvalidArgument)
+    }
+    for c in emoji { if c <= 32 || c == 127 { return Err(wire.Error.InvalidArgument) } }
+    if !m.protocol.has("message-tags") { return Err(wire.Error.Capability) }
+    var buf: [u8; 512] = [0; 512]
+    let n = commands.reaction_tags(&mut buf, id, emoji, remove)?
+    q.send_tagged(&buf[0..n], "TAGMSG", &[name(t)], None)?
+    set_reaction(m, m.active, m.protocol.nick(), id, emoji, remove)
+    Ok(())
+}
+
+fn social_command(m: &mut Chat, q: &mut Queues, line: &[u8]) -> Option<Result<(), wire.Error>> {
+    let (verb, args) = command_word(line)
+    let reply = str.eq_ignore_case(verb, "/reply")
+    let remove = str.eq_ignore_case(verb, "/unreact")
+    if !reply && !remove && !str.eq_ignore_case(verb, "/react") { return None }
+    let t = &m.tabs[m.active]
+    if m.active == 0 || sensitive_target(m, name(t)) || args.len() == 0 { return Some(Err(wire.Error.InvalidArgument)) }
+    if m.protocol.is_channel(name(t)) && !t.joined { return Some(Err(wire.Error.NotReady)) }
+    if !m.protocol.has("message-tags") { return Some(Err(wire.Error.Capability)) }
+    let (first, rest) = command_word(args)
+    // An optional explicit id selects an older message. Without one,
+    // target the latest message with an identifier in the visible page.
+    let page = reading_tab(m)
+    var selected = tagged_line(page, first)
+    let body = if selected.is_some() && rest.len() > 0 { rest } else { args }
+    if selected.is_none() || rest.len() == 0 {
+        for j in 0..page.count {
+            let k = (page.start + page.count - j - 1) % HISTORY
+            if page.lines[k].msgid.len() > 0 { selected = Some(k); break }
+        }
+    }
+    let k = match selected { Some(v) => v, None => return Some(Err(wire.Error.InvalidArgument)) }
+    let id = page.lines[k].msgid
+    if reply { return Some(send_chat(m, q, name(t), body, false, false, reply = &id)) }
+    Some(send_reaction(m, q, &id, body, remove))
+}

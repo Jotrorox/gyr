@@ -1,0 +1,86 @@
+// A small router for clients interested only in response labels. Unlike
+// events.batches, this does not assemble or buffer message fragments.
+use irc.events
+use irc.wire
+use std.str
+
+struct Route {
+    id: [u8; ..wire.MESSAGE_MAX],
+    label: [u8; ..128], // up to 64 escaped bytes
+    root: bool,
+}
+
+const FREE_ROUTE: Route = Route { id: [], label: [], root: false }
+
+pub struct Labels<N: usize> {
+    routes: [Route; N],
+    // Set on malformed boundaries or capacity exhaustion. A lost
+    // response may time out. Reset on a new connection.
+    pub incomplete: bool,
+    ended: bool,
+}
+
+pub fn labels<N: usize>() -> Labels<N> {
+    Labels<N> { routes: [FREE_ROUTE; N], incomplete: false, ended: false }
+}
+
+fn lookup(routes: &[Route], id: &[u8]) -> usize {
+    for i in 0..routes.len() {
+        if str.eq(&routes[i].id, id) { return i }
+    }
+    routes.len()
+}
+
+fn inherited<N: usize>(t: &Labels<N>, msg: &wire.Message) -> Option<&[u8]> {
+    if let Some(id) = msg.tag("batch") {
+        if id.len() > 0 {
+            let parent = lookup(&t.routes, id)
+            if parent < N { return Some(&t.routes[parent].label) }
+        }
+    }
+    None
+}
+
+// Pass every message in arrival order, including both batch boundaries.
+// Results retain wire escaping and borrow msg or the table until reuse.
+pub fn observe<N: usize>(t: &mut Labels<N>, msg: &wire.Message) -> Option<&[u8]> {
+    let direct = msg.tag("label")
+    t.ended = direct.is_some()
+    let label = if direct.is_some() { direct } else { inherited(t, msg) }
+    if !msg.is("BATCH") { return label }
+    let signed = match events.batch_reference(msg) {
+        Some(id) => id,
+        None => {
+            t.incomplete = true
+            return None
+        }
+    }
+    let id = &signed[1..signed.len()]
+    let i = lookup(&t.routes, id)
+    if signed[0] == b'-' {
+        if i == N { return None }
+        // Keep the label bytes intact for the caller of this observation.
+        t.ended = t.routes[i].root
+        t.routes[i].id.clear()
+        return Some(&t.routes[i].label)
+    }
+    t.ended = false
+    if i < N {
+        t.routes[i].id.clear()
+        t.incomplete = true
+        return None
+    }
+    if let Some(value) = label {
+        let index = lookup(&t.routes, "")
+        if index == N || id.len() > wire.MESSAGE_MAX || value.len() > 128 || value.len() == 0 {
+            t.incomplete = true
+            return None
+        }
+        let route = &mut t.routes[index]
+        route.root = direct.is_some()
+        route.label.clear()
+        for b in id { route.id.push(b) }
+        for b in value { route.label.push(b) }
+    }
+    label
+}

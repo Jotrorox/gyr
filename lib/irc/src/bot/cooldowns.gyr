@@ -1,0 +1,64 @@
+use irc.events.ChatMessage
+use irc.session.Session
+use std.str
+
+pub const KEY_MAX: usize = 128
+
+enum Kind { Account, Nick, Channel }
+
+struct Entry {
+    kind: Kind,
+    key: [u8; ..KEY_MAX],
+    since: u64,
+}
+
+// Storage is owned, so receive buffers can be reused after each command.
+// Use one table per network and per policy. User and channel keys can
+// share a table when they have the same interval.
+pub struct Cooldowns<n: usize> {
+    delay_ms: u64,
+    entries: [Entry; n],
+}
+
+pub fn cooldowns<n: usize>(delay_ms: u64) -> Cooldowns<n> {
+    Cooldowns { delay_ms: delay_ms, entries: [Entry { kind: Kind.Nick, key: [], since: 0 }; n] }
+}
+
+// A denied request never extends the cooldown. Recycle expired slots,
+// rejecting new keys when every slot is live. Times are monotonic ms.
+fn allow<n: usize>(c: &mut Cooldowns<n>, s: &Session, kind: Kind, key: &[u8], now_ms: u64) -> bool {
+    if c.delay_ms == 0 { return true }
+    if key.len() == 0 || key.len() > KEY_MAX { return false }
+    var free = n
+    for i in 0..n {
+        let e = &c.entries[i]
+        if e.key.len() == 0 || (now_ms >= e.since && now_ms - e.since >= c.delay_ms) {
+            free = i
+        } else if e.kind == kind {
+            let same = if kind == Kind.Account { str.eq(&e.key, key) } else { s.eq(&e.key, key) }
+            if same { return false }
+        }
+    }
+    if free == n { return false }
+    let e = &mut c.entries[free]
+    e.kind = kind
+    e.since = now_ms
+    e.key.clear()
+    for b in key { e.key.push(b) }
+    true
+}
+
+// Prefer a verified account, falling back to the sender's nick. User
+// throttling is separate from authentication and authorization.
+pub fn allow_user<n: usize>(c: &mut Cooldowns<n>, s: &Session, m: &ChatMessage, now_ms: u64) -> bool {
+    var out: [u8; KEY_MAX] = [0; KEY_MAX]
+    if let Some(k) = account(s, m, &mut out) {
+        return allow(c, s, Kind.Account, &out[0..k], now_ms)
+    }
+    allow(c, s, Kind.Nick, m.sender.nick, now_ms)
+}
+
+// A private message has no channel and consumes no slot.
+pub fn allow_channel<n: usize>(c: &mut Cooldowns<n>, s: &Session, m: &ChatMessage, now_ms: u64) -> bool {
+    m.private || allow(c, s, Kind.Channel, s.channel(m.target), now_ms)
+}

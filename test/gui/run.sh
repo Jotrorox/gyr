@@ -34,7 +34,7 @@ fail=0
 ran=0
 
 # the examples and the benchmark, type-checked on every machine
-for dir in examples/datagrid examples/widgets examples/workspace examples/hud examples/studio examples/windows examples/code examples/charts lib/gui/bench; do
+for dir in examples/datagrid examples/widgets examples/workspace examples/irc_chat examples/hud examples/studio examples/windows examples/code examples/charts lib/gui/bench; do
 	ex=${dir##*/}
 	ran=$((ran + 1))
 	if (cd "$root/$dir" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
@@ -65,7 +65,7 @@ if [ "$native" = windows-x86_64 ] && [ -n "${GYR_GUI_SWIFTSHADER:-}" ]; then
 fi
 
 # build and link the desktop demos into $tmp to catch regressions
-demos="studio code workspace"
+demos="studio code workspace irc_chat"
 if [ "$native" = macos-aarch64 ]; then demos="$demos datagrid windows charts"; fi
 for ex in $demos; do
 	ran=$((ran + 1))
@@ -123,9 +123,11 @@ for module in $modules; do
     fi
 done
 
-for demo in studio workspace; do
+for demo in studio workspace irc_chat; do
     ran=$((ran + 1))
-    if bounded 45 "$tmp/$demo$ext" --headless; then
+    set -- --headless
+    if [ "$demo" = irc_chat ]; then set -- "$@" "$tmp"; fi
+    if bounded 45 "$tmp/$demo$ext" "$@"; then
         echo "ok    gui $demo interactions"
     else
         echo "FAIL  gui $demo interactions"

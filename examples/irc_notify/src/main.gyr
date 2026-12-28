@@ -1,0 +1,71 @@
+// Post one notification. Wait for our own JOIN and check for server
+// errors through a PING round trip. Never retry a possibly delivered post.
+use exec.full.with_timeout
+use fmt
+use irc
+use os.env
+use os
+use std.str
+
+async fn post(c: &mut irc.Client, channel: &[u8], text: &[u8]) -> Result<(), irc.Error> {
+    var buf: [u8; irc.LINE_MAX] = [0; irc.LINE_MAX]
+    (await c.join(channel))?
+    var sent = false
+    loop {
+        let ev = (await c.next(&mut buf))?
+        match ev {
+            irc.Event.Join(j) => {
+                if !sent && j.own && c.state.protocol.eq(j.channel, channel) {
+                    (await c.say_split(channel, text))?
+                    (await c.send("PING", &[], Some("notify")))?
+                    sent = true
+                }
+            }
+            irc.Event.Numeric(n) => {
+                if n.code >= 400 && n.code != 422 {
+                    fmt.eprint("IRC server returned {}\n", n.code)
+                    return Err(irc.Error.Protocol)
+                }
+            }
+            irc.Event.Raw(msg) => {
+                if msg.is("FAIL") { return Err(irc.Error.Protocol) }
+                if sent && msg.is("PONG") && msg.count() > 0 && str.eq(msg.param(msg.count() - 1), "notify") {
+                    return await c.quit("Notification sent")
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn notify(cfg: &irc.Config, channel: &[u8], text: &[u8]) -> Result<(), irc.Error> {
+    var c = (await irc.connect(cfg))?
+    let result = match await with_timeout(30.s(), post(&mut c, channel, text)) {
+        Ok(r) => r,
+        Err(_) => Err(irc.Error.Timeout),
+    }
+    if result.is_ok() { await c.stream.shutdown() }
+    c.close()
+    result
+}
+
+async fn main() {
+    var host: [u8; 254] = [0; 254]
+    var nick: [u8; 129] = [0; 129]
+    var channel: [u8; 129] = [0; 129]
+    var text: [u8; 1025] = [0; 1025]
+    let h = env.arg(1, &mut host).unwrap_or(0)
+    let n = env.arg(2, &mut nick).unwrap_or(0)
+    let k = env.arg(3, &mut channel).unwrap_or(0)
+    let t = env.arg(4, &mut text).unwrap_or(0)
+    if env.count() != 5 || h == 0 || h == host.len() || n == 0 || n == nick.len() ||
+        k == 0 || k == channel.len() || t == 0 || t == text.len() {
+        fmt.eprint("Usage: irc_notify HOST NICK '#channel' 'message' (up to 1024 bytes)\n")
+        os.exit(2)
+    }
+    let cfg = irc.config(&host[0..h], &nick[0..n])
+    if let Err(e) = await notify(&cfg, &channel[0..k], &text[0..t]) {
+        fmt.eprint("IRC notification failed: {}\n", e)
+        os.exit(1)
+    }
+}

@@ -1,0 +1,72 @@
+use std.str
+use std.str.utf8
+
+// Keys are case-sensitive. For repeated keys the last value wins.
+// Empty and valueless tags return Some(""). Decode only when needed.
+pub fn tag(m: &Message, key: &[u8]) -> Option<&[u8]> { lookup(m.tags, key) }
+
+fn lookup(data: &[u8], key: &[u8]) -> Option<&[u8]> {
+    if key.len() == 0 { return None }
+    var result: Option<&[u8]> = None
+    var tags = str.split(data, b';')
+    while let Some(t) = tags.next() {
+        let end = str.find(t, b'=').unwrap_or(t.len())
+        if str.eq(&t[0..end], key) {
+            let at = if end < t.len() { end + 1 } else { end }
+            let value = &t[at..t.len()]
+            result = if utf8.valid(value) { Some(value) } else { None }
+        }
+    }
+    result
+}
+
+// IRCv3 ignores a dangling backslash and drops the slash on unknown
+// escapes. The result may contain CR and LF and is not wire-safe.
+pub fn unescape(value: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    var i: usize = 0
+    var n: usize = 0
+    while i < value.len() {
+        var c = value[i]
+        i += 1
+        if c == 92 {
+            if i == value.len() { break }
+            c = match value[i] {
+                b':' => b';',
+                b's' => b' ',
+                b'r' => 13,
+                b'n' => 10,
+                _ => value[i],
+            }
+            i += 1
+        }
+        if n == out.len() { return Err(Error.BufferTooSmall) }
+        out[n] = c
+        n += 1
+    }
+    Ok(n)
+}
+
+pub fn escape(value: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if !utf8.valid(value) { return Err(Error.InvalidArgument) }
+    var n: usize = 0
+    for c in value {
+        let escaped: u8 = match c {
+            0 => return Err(Error.InvalidArgument),
+            b';' => b':',
+            b' ' => b's',
+            13 => b'r',
+            10 => b'n',
+            92 => 92,
+            _ => 0,
+        }
+        if escaped != 0 {
+            if n == out.len() { return Err(Error.BufferTooSmall) }
+            out[n] = 92
+            n += 1
+        }
+        if n == out.len() { return Err(Error.BufferTooSmall) }
+        out[n] = if escaped != 0 { escaped } else { c }
+        n += 1
+    }
+    Ok(n)
+}

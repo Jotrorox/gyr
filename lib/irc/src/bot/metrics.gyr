@@ -1,0 +1,58 @@
+// Logs are deliberately limited to trusted status names, stable command
+// IDs and counters. They never include chat content or credentials.
+use encoding.json.write
+
+pub struct Metrics {
+    pub events: u64,
+    pub handled: u64,
+    pub help: u64,
+    pub denied: u64,
+    pub blocked: u64,
+    pub unknown: u64,
+    pub failed: u64,
+}
+
+pub fn metrics() -> Metrics {
+    Metrics { events: 0, handled: 0, help: 0, denied: 0, blocked: 0, unknown: 0, failed: 0 }
+}
+
+fn record(counts: &mut Metrics, r: &Report) {
+    counts.events +%= 1
+    match r.status {
+        Status.Event => {}
+        Status.Handled => { counts.handled +%= 1 }
+        Status.Help => { counts.help +%= 1 }
+        Status.Denied => { counts.denied +%= 1 }
+        Status.Blocked => { counts.blocked +%= 1 }
+        Status.Unknown => { counts.unknown +%= 1 }
+        Status.Failed => { counts.failed +%= 1 }
+    }
+}
+
+fn label(status: Status) -> &[u8] {
+    match status {
+        Status.Event => "event",
+        Status.Handled => "handled",
+        Status.Help => "help",
+        Status.Denied => "denied",
+        Status.Blocked => "blocked",
+        Status.Unknown => "unknown",
+        Status.Failed => "failed",
+    }
+}
+
+pub fn log_json(r: &Report, now_ms: u64, out: &mut [u8]) -> Result<usize, write.Full> {
+    var w = write.writer(out)
+    w.begin_object().key("time_ms").uint(now_ms).key("status").str(label(r.status))
+    w.key("id").uint(r.id as u64).key("bytes").uint(r.bytes as u64)
+    if let Some(e) = r.error { w.key("error").str(e.describe()) }
+    w.finish()
+}
+
+pub fn metrics_json(c: &Metrics, out: &mut [u8]) -> Result<usize, write.Full> {
+    var w = write.writer(out)
+    w.begin_object().key("events").uint(c.events).key("handled").uint(c.handled)
+    w.key("help").uint(c.help).key("denied").uint(c.denied).key("blocked").uint(c.blocked)
+    w.key("unknown").uint(c.unknown).key("failed").uint(c.failed)
+    w.finish()
+}

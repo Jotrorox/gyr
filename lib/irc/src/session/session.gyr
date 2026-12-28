@@ -1,0 +1,204 @@
+// IRC registration and protocol state, independent of the transport.
+// Send exactly out[0..n] after start and after each receive. A session
+// error is terminal: discard the connection and start with a fresh one.
+use irc.wire
+use irc.wire.Error
+use std.str
+
+// Four full commands during registration. Also fits SASL with chunking.
+pub const TX_MAX: usize = 2048
+pub const NICK_MAX: usize = 128
+
+// The caller keeps these slices alive through registration. Password is
+// the optional IRC server password. Account + secret select SASL PLAIN,
+// external selects SASL EXTERNAL with an optional authorization identity.
+// Set verified only on a transport with a verified TLS server identity.
+pub struct Config {
+    pub nick: &[u8],
+    pub user: &[u8],
+    pub realname: &[u8],
+    pub password: &[u8],
+    pub capabilities: &[u8],
+    pub required: &[u8],
+    pub account: &[u8],
+    pub secret: &[u8],
+    pub external: bool,
+    pub verified: bool,
+    pub sasl: Sasl,
+    pub bouncer_network: &[u8],
+}
+
+pub const DEFAULT_CAPS: &[u8] = "message-tags server-time account-tag extended-join multi-prefix account-notify away-notify batch chghost setname draft/read-marker"
+pub const CHAT_CAPS: &[u8] = "message-tags server-time account-tag extended-join multi-prefix account-notify away-notify batch chghost setname draft/read-marker echo-message labeled-response draft/chathistory"
+
+pub fn config(nick: &[u8], user: &[u8] = "gyr", realname: &[u8] = "Gyr IRC",
+    password: &[u8] = "", capabilities: &[u8] = DEFAULT_CAPS,
+    required: &[u8] = "", account: &[u8] = "", secret: &[u8] = "",
+    external: bool = false, verified: bool = false, sasl: Sasl = Sasl.Plain,
+    bouncer_network: &[u8] = "") -> Config {
+    Config {
+        nick: nick, user: user, realname: realname, password: password,
+        capabilities: capabilities, required: required, account: account,
+        secret: secret, external: external, verified: verified, sasl: sasl,
+        bouncer_network: bouncer_network,
+    }
+}
+
+pub enum Phase { Idle, Listing, Requesting, Challenge, ScramFirst, ScramFinal, OAuthError, Authenticating, Registering, Ready }
+
+pub struct Session {
+    pub ready: bool,
+    pub phase: Phase,
+    pub authenticated: bool, // Successful SASL registration, not ongoing account status.
+    pub casemapping: Casemapping,
+    nickname: [u8; NICK_MAX],
+    nick_len: usize,
+    activity: bool,
+    probing: bool,
+    caps: Caps,
+    support: Support,
+    auth: Handshake,
+}
+
+pub fn new() -> Session {
+    Session {
+        ready: false, phase: Phase.Idle, authenticated: false,
+        casemapping: Casemapping.Rfc1459, nickname: [0; NICK_MAX],
+        nick_len: 0, activity: false, probing: false, caps: empty_caps(), support: defaults(), auth: EMPTY_HANDSHAKE,
+    }
+}
+
+pub fn nick(s: &Session) -> &[u8] { &s.nickname[0..s.nick_len] }
+
+pub fn set_nick(s: &mut Session, name: &[u8]) -> Result<(), Error> {
+    if name.len() == 0 { return Err(Error.InvalidArgument) }
+    s.nick_len = save(&mut s.nickname, name)?
+    Ok(())
+}
+
+fn save(buf: &mut [u8], data: &[u8]) -> Result<usize, Error> {
+    if data.len() > buf.len() { return Err(Error.Limit) }
+    for i in 0..data.len() { buf[i] = data[i] }
+    Ok(data.len())
+}
+
+pub fn start(s: &mut Session, cfg: &Config, out: &mut [u8]) -> Result<usize, Error> {
+    if s.phase != Phase.Idle { return Err(Error.Busy) }
+    validate_auth(cfg)?
+    s.set_nick(cfg.nick)?
+    configure(&mut s.caps, cfg)?
+    let ls: [&[u8]; 2] = ["LS", "302"]
+    var n = wire.encode(out, "CAP", &ls, None)?
+    if cfg.password.len() != 0 {
+        n += wire.encode(&mut out[n..out.len()], "PASS", &[], Some(cfg.password))?
+    }
+    let nn: [&[u8]; 1] = [cfg.nick]
+    n += wire.encode(&mut out[n..out.len()], "NICK", &nn, None)?
+    let user: [&[u8]; 3] = [cfg.user, "0", "*"]
+    n += wire.encode(&mut out[n..out.len()], "USER", &user, Some(cfg.realname))?
+    s.phase = Phase.Listing
+    Ok(n)
+}
+
+// Call once per heartbeat interval after registration. Inbound traffic
+// suppresses a probe. A second quiet interval after PING ends the session.
+// The caller supplies the clock. Outbound chat never counts as activity.
+pub fn tick(s: &mut Session, out: &mut [u8]) -> Result<usize, Error> {
+    if !s.ready { return Err(Error.NotReady) }
+    if s.activity {
+        s.activity = false
+        return Ok(0)
+    }
+    if s.probing {
+        s.ready = false
+        return Err(Error.Timeout)
+    }
+    let n = wire.encode(out, "PING", &[], Some("gyr"))?
+    s.probing = true
+    Ok(n)
+}
+
+// Once registered there is no need to retain config or credentials.
+pub fn update(s: &mut Session, msg: &wire.Message, out: &mut [u8]) -> Result<usize, Error> {
+    if !s.ready { return Err(Error.NotReady) }
+    receive(s, &config(""), msg, out)
+}
+
+// Deliver protocol traffic during registration as well as after 001.
+// A server can select a different nick from the one requested.
+pub fn receive(s: &mut Session, cfg: &Config, msg: &wire.Message, out: &mut [u8]) -> Result<usize, Error> {
+    if s.ready {
+        s.activity = true
+        s.probing = false
+    }
+    if msg.is("PING") {
+        if msg.count() == 0 { return Err(Error.Protocol) }
+        let token = msg.param(0)
+        if token.len() > wire.MESSAGE_MAX - 8 {
+            let one: [&[u8]; 1] = [token]
+            return wire.encode(out, "PONG", &one, None)
+        }
+        return wire.encode(out, "PONG", &[], Some(token))
+    }
+    if msg.is("ERROR") { return Err(Error.Closed) }
+    if msg.is("CAP") { return capability(s, cfg, msg, out) }
+    if msg.is("005") { s.isupport(msg)? }
+    if msg.is("NICK") && s.eq(msg.prefix().nick, s.nick()) {
+        s.set_nick(msg.param(0))?
+    }
+    if s.ready { return Ok(0) }
+    if msg.is("AUTHENTICATE") {
+        if msg.count() != 1 { return Err(Error.Authentication) }
+        return authenticate(s, cfg, msg.param(0), out)
+    }
+    if msg.is("903") {
+        if s.phase != Phase.Authenticating || s.auth.used != 0 { return Err(Error.Authentication) }
+        s.authenticated = true
+        if cfg.bouncer_network.len() > 0 {
+            s.support.bound_len = save(&mut s.support.bound, cfg.bouncer_network)?
+            s.support.require_bound = true
+            let bind: [&[u8]; 2] = ["BIND", cfg.bouncer_network]
+            let n = wire.encode(out, "BOUNCER", &bind, None)?
+            return Ok(n + finish(s, &mut out[n..out.len()])?)
+        }
+        return finish(s, out)
+    }
+    if cfg.bouncer_network.len() > 0 && ((msg.is("FAIL") && str.eq_ignore_case(msg.param(0), "BOUNCER")) ||
+        (msg.is("421") && str.eq_ignore_case(msg.param(1), "BOUNCER"))) { return Err(Error.Registration) }
+    if msg.is("902") || msg.is("904") || msg.is("905") || msg.is("906") || msg.is("907") {
+        return Err(Error.Authentication)
+    }
+    if msg.is("433") || msg.is("436") || msg.is("437") { return Err(Error.NickInUse) }
+    if msg.is("464") { return Err(Error.Authentication) }
+    if msg.is("431") || msg.is("432") || msg.is("451") || msg.is("461") ||
+        msg.is("462") || msg.is("463") || msg.is("465") || msg.is("466") {
+        return Err(Error.Registration)
+    }
+    // Old servers may ignore CAP entirely, or return ERR_UNKNOWNCOMMAND.
+    if msg.is("421") && str.eq_ignore_case(msg.param(1), "CAP") {
+        if s.phase != Phase.Listing { return Err(Error.Protocol) }
+        require(s, cfg)?
+        s.phase = Phase.Registering
+    }
+    if msg.is("001") {
+        require(s, cfg)?
+        if s.phase != Phase.Registering && s.phase != Phase.Listing { return Err(Error.Protocol) }
+        s.set_nick(msg.param(0))?
+        s.phase = Phase.Ready
+        s.ready = true
+        return request_added(s, out)
+    }
+    Ok(0)
+}
+
+fn require(s: &Session, cfg: &Config) -> Result<(), Error> {
+    if wants_auth(cfg) && !s.authenticated { return Err(Error.Authentication) }
+    if (s.caps.required & ~s.caps.enabled) != 0 { return Err(Error.Capability) }
+    Ok(())
+}
+
+fn finish(s: &mut Session, out: &mut [u8]) -> Result<usize, Error> {
+    s.phase = Phase.Registering
+    let params: [&[u8]; 1] = ["END"]
+    wire.encode(out, "CAP", &params, None)
+}

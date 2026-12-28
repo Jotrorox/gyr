@@ -1,0 +1,115 @@
+use gfx.font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.test
+use irc.wire
+use std.str
+use win
+use win.Key
+
+fn check_composer_key(ui: &mut gui.Ui, m: &mut Chat, field: u32, key: Key, expected: &[u8]) {
+    gui.feed(ui, win.Event.KeyDown { key: key, mods: win.NO_MODS, repeat: false })
+    flow_keys(ui, m, field)
+    assert(str.eq(gui.text(ui, field), expected))
+}
+
+fn check_workflows(m: &mut Chat, q: &mut Queues) {
+    q.reset()
+    assert(m.active == 1)
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 960.0, 620.0, 1.0)
+    let field = gui.text_input(&mut ui, "Message")
+    gui.set_focus(&mut ui, field)
+    gui.set_text(&mut ui, field, "/re")
+    check_composer_key(&mut ui, m, field, Key.Tab, "/react ")
+    check_composer_key(&mut ui, m, field, Key.Tab, "/reply ")
+    gui.set_text(&mut ui, field, "B")
+    check_composer_key(&mut ui, m, field, Key.Tab, "b: ")
+    gui.set_text(&mut ui, field, "hi @c")
+    check_composer_key(&mut ui, m, field, Key.Tab, "hi @c ")
+    gui.set_text(&mut ui, field, "draft")
+    remember_input(m, 1, "hello")
+    remember_input(m, 1, "/mSg NickServ identify secret")
+    remember_input(m, 1, "/mode +k secret")
+    remember_input(m, 1, "/whois b")
+    check_composer_key(&mut ui, m, field, Key.Up, "/whois b")
+    check_composer_key(&mut ui, m, field, Key.Up, "hello")
+    check_composer_key(&mut ui, m, field, Key.Down, "/whois b")
+    check_composer_key(&mut ui, m, field, Key.Down, "draft")
+
+    // Use a real context menu and an item click. Membership is checked
+    // again when handling the command, including after a roster change.
+    gui.frame(&mut ui, &f, 960.0, 620.0, 1.0)
+    let _ = members(&mut ui, m)
+    gui.arrange(&mut ui)
+    let id = test.hover(&mut ui, "+b")
+    assert(id != 0)
+    let (x, y, w, h) = gui.rect(&ui, id)
+    gui.feed(&mut ui, win.Event.MouseDown { button: win.Button.Right, x: x + w * 0.5, y: y + h * 0.5, clicks: 1, mods: win.NO_MODS })
+    gui.frame(&mut ui, &f, 960.0, 620.0, 1.0)
+    let menu = members(&mut ui, m)
+    gui.arrange(&mut ui)
+    assert(str.eq(&menu.nick, "b") && test.click(&mut ui, "Ignore") != 0)
+    members_after(&mut ui, m, q, &menu)
+    assert(ignored(m, "B") && !ignored(m, "bob"))
+    assert(member_action(m, q, "/voice", "absent").is_err())
+    member_action(m, q, "/voice", "c").unwrap()
+    member_action(m, q, "/ban", "c").unwrap()
+    let count = m.tabs[3].count
+    receive(m, &wire.parse(":b PRIVMSG gyr :ignore this").unwrap()).unwrap()
+    receive(m, &wire.parse(":b INVITE gyr #secret").unwrap()).unwrap()
+    assert(m.tabs[3].count == count && m.flow.invites.len() == 0)
+    submit(m, q, "/unignore b").unwrap()
+    assert(!ignored(m, "b"))
+    submit(m, q, "/highlight Go Live").unwrap()
+    assert(highlighted(m, "Let's GO \x02live\x02 today"))
+    submit(m, q, "/mute").unwrap()
+    assert(muted(m, "#ONE") && !sample_alert(m, 1, ":b PRIVMSG #one :gyr, go live"))
+    submit(m, q, "/unmute #one").unwrap()
+    assert(sample_alert(m, 1, ":b PRIVMSG #one :Go live"))
+    submit(m, q, "/unhighlight go live").unwrap()
+    assert(!highlighted(m, "go live"))
+    assert(submit(m, q, "/highlight bad\tword").is_err())
+
+    receive(m, &wire.parse(":b INVITE GYR :#games").unwrap()).unwrap()
+    receive(m, &wire.parse(":b INVITE gyr :#GAMES").unwrap()).unwrap()
+    receive(m, &wire.parse(":c INVITE gyr :#games,#another").unwrap()).unwrap()
+    receive(m, &wire.parse(":c INVITE other :#ignored").unwrap()).unwrap()
+    assert(m.flow.invites.len() == 1)
+    var ids = no_flow_controls()
+    gui.frame(&mut ui, &f, 960.0, 620.0, 1.0)
+    flow_bar(&mut ui, m, &mut ids)
+    gui.arrange(&mut ui)
+    assert(test.click_id(&mut ui, ids.decline))
+    assert(flow_action(&mut ui, m, q, &ids) && m.flow.invites.len() == 0)
+    receive(m, &wire.parse(":c INVITE gyr :#games").unwrap()).unwrap()
+    submit(m, q, "/accept #games").unwrap()
+    assert(m.flow.invites.len() == 0 && str.eq(&m.flow.pending_join, "#games"))
+    receive(m, &wire.parse(":s 473 gyr #games :Invite only").unwrap()).unwrap()
+    assert(m.flow.pending_join.len() == 0)
+
+    submit(m, q, "/list MUSIC").unwrap()
+    assert(m.flow.browsing && submit(m, q, "/list") == Err(wire.Error.Busy))
+    receive(m, &wire.parse(":s 321 gyr Channel :Users Name").unwrap()).unwrap()
+    receive(m, &wire.parse(":s 322 gyr #two 12 :Chat").unwrap()).unwrap()
+    receive(m, &wire.parse(":s 322 gyr #one 7 :Live \x02music\x02").unwrap()).unwrap()
+    receive(m, &wire.parse(":s 322 gyr #bad,#invalid 0 :Music").unwrap()).unwrap()
+    receive(m, &wire.parse(":s 323 gyr :End").unwrap()).unwrap()
+    assert(!m.flow.listing.loading && m.flow.listing.rows.len() == 1)
+    assert(m.flow.listing.rows[0].users == 7 && str.eq(&m.flow.listing.rows[0].topic, "Live music"))
+    ids = no_flow_controls()
+    gui.frame(&mut ui, &f, 960.0, 620.0, 1.0)
+    browser(&mut ui, m, &mut ids)
+    gui.arrange(&mut ui)
+    assert(ids.join.len() == 1 && test.click_id(&mut ui, ids.join[0].0))
+    assert(flow_action(&mut ui, m, q, &ids))
+    assert(!m.flow.browsing && m.active == 1 && gui.dropped(&ui) == 0 && layout.unclosed(&ui.tree) == 0)
+    choose(m, 1)
+    q.reset()
+    m.flow = workflows()
+    m.alert.clear()
+}

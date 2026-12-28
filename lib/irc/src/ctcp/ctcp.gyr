@@ -1,0 +1,51 @@
+// CTCP rides inside the last parameter of PRIVMSG (request or action)
+// and NOTICE (reply). Decoding never triggers an automatic reply.
+use irc.wire
+use std.str
+
+pub struct Message {
+    pub command: &[u8],
+    pub args: &[u8],
+}
+
+fn valid(s: &[u8]) -> bool {
+    for c in s {
+        if c == 0 || c == 1 || c == 10 || c == 13 { return false }
+    }
+    true
+}
+
+// Accept a missing final SOH, e.g. when a server truncated an ACTION.
+// Embedded delimiters are ambiguous and left as ordinary text.
+pub fn parse(text: &[u8]) -> Option<Message> {
+    if text.len() < 2 || text[0] != 1 { return None }
+    let n = text.len()
+    let end = if text[n - 1] == 1 { n - 1 } else { n }
+    let body = &text[1..end]
+    if body.len() == 0 || body[0] == b' ' || !valid(body) { return None }
+    let sep = str.find(body, b' ').unwrap_or(body.len())
+    let at = if sep < body.len() { sep + 1 } else { sep }
+    Some(Message { command: &body[0..sep], args: &body[at..body.len()] })
+}
+
+// Encode the CTCP parameter, including both delimiters. Pass the resulting
+// bytes as the trailing argument of PRIVMSG or NOTICE.
+pub fn encode(command: &[u8], args: &[u8], out: &mut [u8]) -> Result<usize, wire.Error> {
+    if command.len() == 0 || str.find(command, b' ').is_some() || !valid(command) || !valid(args) {
+        return Err(wire.Error.InvalidArgument)
+    }
+    let overhead: usize = if args.len() == 0 { 2 } else { 3 }
+    if command.len() > wire.MESSAGE_MAX - overhead || args.len() > wire.MESSAGE_MAX - overhead - command.len() {
+        return Err(wire.Error.TooLong)
+    }
+    let n = overhead + command.len() + args.len()
+    if out.len() < n { return Err(wire.Error.BufferTooSmall) }
+    out[0] = 1
+    for i in 0..command.len() { out[i + 1] = command[i] }
+    if args.len() > 0 {
+        out[1 + command.len()] = b' '
+        for i in 0..args.len() { out[2 + command.len() + i] = args[i] }
+    }
+    out[n - 1] = 1
+    Ok(n)
+}

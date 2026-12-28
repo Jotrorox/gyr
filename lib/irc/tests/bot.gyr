@@ -1,0 +1,122 @@
+use irc.bot
+use irc.events
+use irc.session
+use irc.wire
+use std.str
+
+fn chat(s: &session.Session, line: &[u8]) -> events.ChatMessage {
+    let m: Option<events.ChatMessage> = match events.decode(s, wire.parse(line).unwrap()) {
+        events.Event.Message(msg) => Some(msg),
+        events.Event.Action(msg) => Some(msg),
+        events.Event.Notice(msg) => Some(msg),
+        _ => None,
+    }
+    m.unwrap()
+}
+
+#[test]
+fn bot_arguments() {
+    assert(bot.parse("\t  ").is_none())
+    let cmd = bot.parse("  Help\t  'two   words'\t\"gyr bot\"   it's  '' ").unwrap()
+    assert(cmd.is("HELP") && str.eq(cmd.name, "Help"))
+    assert(str.eq(cmd.args, "'two   words'\t\"gyr bot\"   it's  '' "))
+    assert(str.eq(cmd.arg(0), "two   words"))
+    assert(str.eq(cmd.arg(1), "gyr bot"))
+    assert(str.eq(cmd.arg(2), "it's"))
+    assert(cmd.argument(3).unwrap().len() == 0)
+    assert(cmd.argument(4).is_none())
+    assert(str.eq(cmd.rest_after(0), "\"gyr bot\"   it's  '' "))
+    assert(cmd.rest_after(8).len() == 0)
+    assert(bot.parse("say 'open").unwrap().argument(0).is_none())
+    assert(bot.parse("say \"hi\"x").unwrap().argument(0).is_none())
+}
+
+#[test]
+fn bot_dispatch() {
+    var s = session.new()
+    s.set_nick("Gyr[Bot]").unwrap()
+    let chan = chat(&s, ":guest!me@example PRIVMSG #gyr :!!say hello")
+    assert(bot.command(&chan, "!!").unwrap().is("say"))
+    assert(bot.command(&chan, "").is_none())
+    assert(bot.command(&chan, "/").is_none())
+    assert(bot.addressed(&s, &chan, "!!").unwrap().is("say"))
+    let mention = chat(&s, ":guest PRIVMSG #gyr :gyr{bot}: help")
+    assert(bot.addressed(&s, &mention, "!").unwrap().is("help"))
+    let comma = chat(&s, ":guest PRIVMSG #gyr :GYR[BOT], !ping")
+    assert(bot.addressed(&s, &comma, "!").unwrap().is("ping"))
+    let near = chat(&s, ":guest PRIVMSG #gyr :Gyr[Bot]1: help")
+    assert(bot.addressed(&s, &near, "!").is_none())
+    let dm = chat(&s, ":guest PRIVMSG Gyr[Bot] :help")
+    assert(bot.command(&dm, "!").is_none())
+    assert(bot.addressed(&s, &dm, "!").unwrap().is("help"))
+    let other = chat(&s, ":guest PRIVMSG elsewhere :help")
+    assert(bot.addressed(&s, &other, "!").is_none())
+    let own = chat(&s, ":gyr{bot} PRIVMSG #gyr :!help")
+    let notice = chat(&s, ":guest NOTICE #gyr :!help")
+    let action = chat(&s, ":guest PRIVMSG #gyr :\x01ACTION !help\x01")
+    let history = chat(&s, "@batch=1 :guest PRIVMSG #gyr :!help")
+    assert(bot.command(&own, "!").is_none())
+    assert(bot.command(&notice, "!").is_none())
+    assert(bot.command(&action, "!").is_none())
+    assert(bot.command(&history, "!").is_none())
+}
+
+fn registered() -> session.Session {
+    var s = session.new()
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let cfg = session.config("bot", capabilities = "account-tag")
+    let _ = session.start(&mut s, &cfg, &mut out).unwrap()
+    let ls = wire.parse(":server CAP * LS :account-tag").unwrap()
+    let ack = wire.parse(":server CAP bot ACK :account-tag").unwrap()
+    let welcome = wire.parse(":server 001 bot :Welcome").unwrap()
+    let _ = session.receive(&mut s, &cfg, &ls, &mut out).unwrap()
+    let _ = session.receive(&mut s, &cfg, &ack, &mut out).unwrap()
+    let _ = session.receive(&mut s, &cfg, &welcome, &mut out).unwrap()
+    s
+}
+
+#[test]
+fn bot_identity() {
+    let guest = session.new()
+    var s = registered()
+    let admin = chat(&s, "@account=alice :someone PRIVMSG #gyr :!admin")
+    assert(!bot.authorized(&guest, &admin, "alice"))
+    assert(bot.authorized(&s, &admin, "alice"))
+    assert(!bot.authorized(&s, &admin, "Alice"))
+    let spoof = chat(&s, "@+account=alice :alice PRIVMSG #gyr :!admin")
+    assert(!bot.authorized(&s, &spoof, "alice"))
+    let star = chat(&s, "@account=* :alice PRIVMSG #gyr :!admin")
+    assert(!bot.authorized(&s, &star, "*"))
+    let escaped = chat(&s, "@account=a\\:b :alice PRIVMSG #gyr :!admin")
+    assert(bot.authorized(&s, &escaped, "a;b"))
+    let del = wire.parse(":server CAP bot DEL :account-tag").unwrap()
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let cfg = session.config("bot", capabilities = "account-tag")
+    let _ = session.receive(&mut s, &cfg, &del, &mut out).unwrap()
+    assert(!bot.authorized(&s, &admin, "alice"))
+}
+
+#[test]
+fn bot_cooldowns() {
+    var s = registered()
+    let info = wire.parse(":server 005 bot STATUSMSG=@ :supported").unwrap()
+    s.isupport(&info).unwrap()
+    let a = chat(&s, "@account=alice :nick PRIVMSG #gyr :!test")
+    let b = chat(&s, "@account=alice :newnick PRIVMSG #else :!test")
+    let other = chat(&s, ":alice PRIVMSG @#GyR :!test")
+    let dm = chat(&s, ":Alice PRIVMSG bot :!test")
+    var limit = bot.cooldowns<2>(100)
+    assert(limit.allow_user(&s, &a, 0))
+    assert(!limit.allow_user(&s, &b, 10))
+    assert(limit.allow_user(&s, &other, 20))
+    assert(!limit.allow_user(&s, &dm, 30))
+    assert(limit.allow_channel(&s, &dm, 30))
+    assert(!limit.allow_channel(&s, &a, 99))
+    assert(limit.allow_channel(&s, &a, 100))
+    assert(!limit.allow_channel(&s, &other, 120))
+    assert(limit.allow_user(&s, &b, 120))
+    assert(!limit.allow_channel(&s, &a, 99))
+    assert(limit.allow_channel(&s, &other, 200))
+    var off = bot.cooldowns<1>(0)
+    assert(off.allow_user(&s, &a, 0) && off.allow_user(&s, &a, 0))
+}

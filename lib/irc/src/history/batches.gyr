@@ -1,0 +1,89 @@
+// Resolve CHATHISTORY batches separately from live traffic. A nested
+// batch inherits its parent's target. Only opening/closing the root
+// starts/finishes a page. Consume the returned slices before reusing
+// the input or the tracker.
+use irc.events
+use irc.wire
+use irc.wire.Error
+use std.str
+
+pub enum Kind { Live, Start, Message, End, Skip }
+
+pub struct Item {
+    pub kind: Kind,
+    pub target: &[u8],
+    pub time: &[u8],
+    pub end: bool,
+    pub context: bool,
+}
+
+struct Batch {
+    id: [u8; ..wire.MESSAGE_MAX],
+    target: [u8; ..wire.MESSAGE_MAX],
+    root: bool,
+    parent: usize,
+}
+
+const FREE: Batch = Batch { id: [], target: [], root: false, parent: 0 }
+
+pub struct Tracker<N: usize> { slots: [Batch; N] }
+
+pub fn tracker<N: usize>() -> Tracker<N> { Tracker<N> { slots: [FREE; N] } }
+
+fn lookup<N: usize>(t: &Tracker<N>, id: &[u8]) -> usize {
+    for i in 0..N { if str.eq(&t.slots[i].id, id) { return i } }
+    N
+}
+
+pub fn observe<N: usize>(t: &mut Tracker<N>, ev: &events.Event) -> Result<Item, Error> {
+    let msg = ev.raw()
+    var item = Item {
+        kind: Kind.Live, target: "", time: msg.tag("time").unwrap_or(""),
+        end: msg.tag("draft/chathistory-end").is_some(), context: msg.tag("draft/chathistory-context").is_some(),
+    }
+    var parent = N
+    if let Some(id) = ev.batch_id() {
+        if id.len() == 0 { return Err(Error.Protocol) }
+        parent = lookup(t, id)
+        if parent == N { return Err(Error.Protocol) }
+    }
+    match ev {
+        events.Event.Batch(b) => {
+            let at = lookup(t, b.id)
+            if b.id.len() == 0 { return Err(Error.Protocol) }
+            if b.start {
+                if at != N { return Err(Error.Protocol) }
+                let index = lookup(t, "")
+                if index == N { return Err(Error.Limit) }
+                let root = str.eq(b.kind, "chathistory")
+                let target: &[u8] = if root { msg.param(2) } else if parent < N { &t.slots[parent].target } else { "" }
+                if root && target.len() == 0 { return Err(Error.Protocol) }
+                if target.len() > wire.MESSAGE_MAX || b.id.len() > wire.MESSAGE_MAX { return Err(Error.Limit) }
+                let slot = &mut t.slots[index]
+                slot.target.clear()
+                slot.parent = parent
+                slot.root = root
+                for c in b.id { slot.id.push(c) }
+                for c in target { slot.target.push(c) }
+                item.target = &slot.target
+                if root { item.kind = Kind.Start } else if target.len() > 0 { item.kind = Kind.Skip }
+            } else {
+                if at == N || t.slots[at].parent != parent { return Err(Error.Protocol) }
+                for child in &t.slots {
+                    if child.id.len() > 0 && child.parent == at { return Err(Error.Protocol) }
+                }
+                let slot = &mut t.slots[at]
+                slot.id.clear()
+                item.target = &slot.target
+                if slot.root { item.kind = Kind.End } else if slot.target.len() > 0 { item.kind = Kind.Skip }
+            }
+        }
+        _ => {
+            if parent < N && t.slots[parent].target.len() > 0 {
+                item.target = &t.slots[parent].target
+                item.kind = if msg.is("PRIVMSG") || msg.is("NOTICE") { Kind.Message } else { Kind.Skip }
+            }
+        }
+    }
+    Ok(item)
+}

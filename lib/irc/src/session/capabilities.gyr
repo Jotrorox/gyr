@@ -1,0 +1,236 @@
+use irc.wire
+use irc.wire.Error
+use std.str
+
+// Store only the configured capability names and a mask for each set.
+// Thus a server may split LS over arbitrarily many lines without growing
+// the session. All requested capabilities must fit a single CAP REQ.
+pub const CAPS_MAX: usize = 64
+pub const CAP_BYTES: usize = 500
+
+struct Caps {
+    names: [u8; CAP_BYTES],
+    len: usize,
+    count: usize,
+    required: u64,
+    available: u64,
+    enabled: u64,
+    pending: u64,
+    acked: u64,
+    notify: bool,
+    multiline: Option<MultilineLimits>,
+}
+
+fn empty_caps() -> Caps {
+    Caps {
+        names: [0; CAP_BYTES], len: 0, count: 0, required: 0, available: 0,
+        enabled: 0, pending: 0, acked: 0, notify: false, multiline: None,
+    }
+}
+
+fn lookup(c: &Caps, name: &[u8]) -> u64 {
+    var it = str.fields(&c.names[0..c.len])
+    var i: u32 = 0
+    while let Some(word) = it.next() {
+        if str.eq(word, name) { return (1 as u64) << i }
+        i += 1
+    }
+    0
+}
+
+pub fn has(s: &Session, name: &[u8]) -> bool {
+    if str.eq(name, "cap-notify") { return s.caps.notify }
+    (s.caps.enabled & lookup(&s.caps, name)) != 0
+}
+
+fn add_caps(c: &mut Caps, names: &[u8], required: bool) -> Result<(), Error> {
+    for ch in names {
+        if ch < 32 || ch >= 127 { return Err(Error.InvalidArgument) }
+    }
+    var it = str.fields(names)
+    while let Some(word) = it.next() {
+        if word[0] == b'-' || str.find(word, b'=').is_some() {
+            return Err(Error.InvalidArgument)
+        }
+        var bit = lookup(c, word)
+        if bit == 0 {
+            if c.count == CAPS_MAX { return Err(Error.Limit) }
+            if c.len > 0 {
+                if c.len == CAP_BYTES { return Err(Error.Limit) }
+                c.names[c.len] = b' '
+                c.len += 1
+            }
+            c.len += save(&mut c.names[c.len..CAP_BYTES], word)?
+            bit = (1 as u64) << (c.count as u32)
+            c.count += 1
+        }
+        if required { c.required |= bit }
+    }
+    Ok(())
+}
+
+fn configure(c: &mut Caps, cfg: &Config) -> Result<(), Error> {
+    add_caps(c, cfg.capabilities, false)?
+    add_caps(c, cfg.required, true)?
+    if wants_auth(cfg) { add_caps(c, "sasl", true)? }
+    if cfg.bouncer_network.len() > 0 { add_caps(c, "soju.im/bouncer-networks", true)? }
+    Ok(())
+}
+
+fn request(s: &mut Session, mask: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if mask == 0 {
+        if s.ready || s.phase == Phase.Registering { return Ok(0) }
+        return finish(s, out)
+    }
+    var buf: [u8; CAP_BYTES] = [0; CAP_BYTES]
+    var it = str.fields(&s.caps.names[0..s.caps.len])
+    var i: u32 = 0
+    var n: usize = 0
+    while let Some(name) = it.next() {
+        if (mask & ((1 as u64) << i)) != 0 {
+            if n > 0 {
+                buf[n] = b' '
+                n += 1
+            }
+            n += save(&mut buf[n..CAP_BYTES], name)?
+        }
+        i += 1
+    }
+    if s.phase == Phase.Listing { s.phase = Phase.Requesting }
+    s.caps.pending = mask
+    let params: [&[u8]; 1] = ["REQ"]
+    wire.encode(out, "CAP", &params, Some(&buf[0..n]))
+}
+
+// These limits are part of the advertised capability value. Keep them
+// across registration, which otherwise consumes the CAP LS replies.
+pub struct MultilineLimits {
+    pub max_bytes: usize,
+    pub max_lines: usize, // 0 when absent
+}
+
+pub fn multiline_limits(s: &Session) -> Option<MultilineLimits> {
+    if !s.has("batch") || !s.has("draft/multiline") { return None }
+    s.caps.multiline
+}
+
+fn limits(value: &[u8]) -> Option<MultilineLimits> {
+    var fields = str.split(value, b',')
+    var result = MultilineLimits { max_bytes: 0, max_lines: 0 }
+    while let Some(field) = fields.next() {
+        if let Some(v) = str.strip_prefix(field, "max-bytes=") {
+            result.max_bytes = str.parse_u32(v).unwrap_or(0) as usize
+        } else if let Some(v) = str.strip_prefix(field, "max-lines=") {
+            result.max_lines = str.parse_u32(v).unwrap_or(0) as usize
+            if result.max_lines == 0 { return None }
+        }
+    }
+    if result.max_bytes == 0 { return None }
+    Some(result)
+}
+
+fn advertised(c: &mut Caps, names: &[u8], cfg: &Config, listing: bool) -> u64 {
+    var it = str.fields(names)
+    var mask: u64 = 0
+    while let Some(word) = it.next() {
+        let n = str.find(word, b'=').unwrap_or(word.len())
+        let name = &word[0..n]
+        if listing && str.eq(name, "draft/multiline") {
+            c.multiline = limits(&word[(n + 1).min(word.len())..word.len()])
+            if c.multiline.is_none() { continue }
+        }
+        if str.eq(name, "sasl") && wants_auth(cfg) && n < word.len() {
+            var methods = str.split(&word[n + 1..word.len()], b',')
+            var found = false
+            while let Some(method) = methods.next() {
+                if str.eq(method, mechanism(cfg)) { found = true }
+            }
+            if !found { continue }
+        }
+        mask |= lookup(c, name)
+    }
+    mask
+}
+
+fn missing(s: &Session, cfg: &Config, missing_mask: u64) -> Error {
+    if wants_auth(cfg) && (lookup(&s.caps, "sasl") & missing_mask) != 0 {
+        return Error.Authentication
+    }
+    Error.Capability
+}
+
+// At most one CAP REQ is in flight. Coalesce NEW announcements which
+// arrive during a request and issue the next one after its ACK or NAK.
+fn request_added(s: &mut Session, out: &mut [u8]) -> Result<usize, Error> {
+    if !s.ready || s.caps.pending != 0 { return Ok(0) }
+    request(s, s.caps.available & ~s.caps.enabled, out)
+}
+
+fn acknowledged(s: &mut Session, cfg: &Config, out: &mut [u8]) -> Result<usize, Error> {
+    // Split ACKs need not carry the LS continuation marker. Wait for
+    // every member of this one request before making any change visible.
+    if s.caps.acked != s.caps.pending { return Ok(0) }
+    s.caps.enabled |= s.caps.acked
+    s.caps.pending = 0
+    s.caps.acked = 0
+    if s.phase != Phase.Requesting { return request_added(s, out) }
+    if wants_auth(cfg) {
+        s.phase = Phase.Challenge
+        let params: [&[u8]; 1] = [mechanism(cfg)]
+        return wire.encode(out, "AUTHENTICATE", &params, None)
+    }
+    finish(s, out)
+}
+
+fn capability(s: &mut Session, cfg: &Config, msg: &wire.Message, out: &mut [u8]) -> Result<usize, Error> {
+    let sub = msg.param(1)
+    let more = msg.count() >= 4 && str.eq(msg.param(2), "*")
+    let names = msg.param(if more { 3 } else { 2 })
+    let listing = str.eq_ignore_case(sub, "LS")
+    if listing && s.phase != Phase.Listing { return Ok(0) }
+    let mask = advertised(&mut s.caps, names, cfg, listing || str.eq_ignore_case(sub, "NEW"))
+    if listing {
+        s.caps.available |= mask
+        if more { return Ok(0) }
+        // CAP 302 implicitly enables cap-notify.
+        s.caps.notify = true
+        s.caps.enabled |= lookup(&s.caps, "cap-notify")
+        let absent = s.caps.required & ~(s.caps.available | s.caps.enabled)
+        if absent != 0 { return Err(missing(s, cfg, absent)) }
+        return request(s, s.caps.available & ~s.caps.enabled, out)
+    }
+    if str.eq_ignore_case(sub, "DEL") {
+        s.caps.enabled &= ~mask
+        s.caps.available &= ~mask
+        if (s.caps.required & mask) != 0 { return Err(missing(s, cfg, mask)) }
+        if (s.caps.pending & mask) == 0 { return Ok(0) }
+        s.caps.pending &= ~mask
+        s.caps.acked &= ~mask
+        return acknowledged(s, cfg, out)
+    }
+    if str.eq_ignore_case(sub, "NEW") {
+        s.caps.available |= mask
+        return request_added(s, out)
+    }
+    if s.caps.pending == 0 { return Ok(0) }
+    if str.eq_ignore_case(sub, "NAK") {
+        // A delayed NAK for a removed capability cannot reject a later request.
+        if (mask & s.caps.pending) == 0 && names.len() > 0 { return Ok(0) }
+        // A NAK rejects the whole request. Retry just the required subset
+        // once if a mixed request was rejected.
+        let previous = s.caps.pending
+        s.caps.pending = 0
+        s.caps.acked = 0
+        let must = previous & s.caps.required
+        if must == previous { return Err(missing(s, cfg, must)) }
+        s.caps.available &= ~(previous & ~must)
+        if s.ready { return request_added(s, out) }
+        return request(s, must, out)
+    }
+    if str.eq_ignore_case(sub, "ACK") {
+        s.caps.acked |= mask & s.caps.pending
+        if more { return Ok(0) }
+        return acknowledged(s, cfg, out)
+    }
+    Ok(0)
+}

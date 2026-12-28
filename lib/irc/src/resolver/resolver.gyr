@@ -1,0 +1,135 @@
+// The system resolver is blocking and cannot be cancelled portably. Give
+// it owned input and output on a worker. Cancellation retires its slot,
+// never a reference into a cancelled future. Reap completed workers on
+// the next lookup or poll, including workers whose callers timed out.
+use hal.timer
+use net
+use os.socket
+use thread
+
+pub const CAPACITY: usize = 16
+const WORKERS: usize = 8
+
+struct Request {
+    slot: usize,
+    host: [u8; ..253],
+}
+
+struct Slot {
+    owner: Option<thread.Thread>,
+    complete: bool,
+    cancelled: bool,
+    ips: [net.IpAddr; CAPACITY],
+    count: usize,
+}
+
+const FREE: Slot = Slot {
+    owner: None, complete: false, cancelled: false,
+    ips: [net.IpAddr.V4([0; 4]); CAPACITY], count: 0,
+}
+
+// A single, process-wide queue token protects the table. No network
+// operation, sleep, or wait for a resolver runs while holding this token.
+struct Table { slots: [Slot; WORKERS] }
+
+fn take() -> Table { thread.take_or_init(Table { slots: [FREE; WORKERS] }) }
+
+#[thread]
+fn worker() {
+    let job = thread.receive_start<Request>()
+    var ips: [net.IpAddr; CAPACITY] = [net.IpAddr.V4([0; 4]); CAPACITY]
+    let n = socket.resolve(&job.host, &mut ips).unwrap_or(0)
+    var table = take()
+    table.slots[job.slot].ips = ips
+    table.slots[job.slot].count = n
+    table.slots[job.slot].complete = true
+    thread.qput(table)
+}
+
+fn launch() -> Result<thread.Thread, thread.Full> { thread.spawn(worker) }
+
+affine struct Ticket { slot: usize }
+
+fn reap(table: &mut Table) {
+    for i in 0..WORKERS {
+        let s = &mut table.slots[i]
+        if s.complete && s.cancelled {
+            thread.join(s.owner.unwrap())
+            table.slots[i] = FREE
+        }
+    }
+}
+
+fn start(host: &[u8]) -> Result<Ticket, net.Error> {
+    if host.len() == 0 || host.len() > 253 { return Err(net.Error.NoRoute) }
+    var req = Request { slot: 0, host: [] }
+    for ch in host { req.host.push(ch) }
+    var table = take()
+    reap(&mut table)
+    for i in 0..WORKERS {
+        if table.slots[i].owner.is_some() { continue }
+        req.slot = i
+        // Pair the request with its own handle even when two executors
+        // start lookups at the same time.
+        match thread.handoff(launch, req) {
+            Ok(t) => {
+                table.slots[i].owner = Some(t)
+                thread.qput(table)
+                return Ok(Ticket { slot: i })
+            }
+            Err(_) => break,
+        }
+    }
+    thread.qput(table)
+    Err(net.Error.NoRoute)
+}
+
+fn close(ticket: Ticket) {
+    let Ticket { slot } = ticket
+    var table = take()
+    table.slots[slot].cancelled = true
+    reap(&mut table)
+    thread.qput(table)
+}
+
+fn poll(ticket: &Ticket, out: &mut [net.IpAddr]) -> Option<usize> {
+    var table = take()
+    reap(&mut table)
+    let s = &table.slots[ticket.slot]
+    var done: Option<usize> = None
+    if s.complete {
+        let n = s.count.min(out.len())
+        for i in 0..n { out[i] = s.ips[i] }
+        done = Some(n)
+    }
+    thread.qput(table)
+    done
+}
+
+// Await host resolution without parking the cooperative executor. Returned
+// addresses preserve getaddrinfo order. A full table fails immediately.
+pub async fn lookup(host: &[u8], out: &mut [net.IpAddr]) -> Result<usize, net.Error> {
+    if out.len() == 0 { return Err(net.Error.NoRoute) }
+    let ticket = start(host)?
+    loop {
+        await timer.after(2.ms())
+        if let Some(n) = poll(&ticket, out) {
+            close(ticket)
+            if n == 0 { return Err(net.Error.NoRoute) }
+            return Ok(n)
+        }
+    }
+}
+
+pub async fn connect(host: &[u8], port: u16) -> Result<net.TcpStream, net.Error> {
+    var ips: [net.IpAddr; CAPACITY] = [net.IpAddr.V4([0; 4]); CAPACITY]
+    let n = (await lookup(host, &mut ips))?
+    var last = net.Error.NoRoute
+    for i in 0..n {
+        match await net.connect_addr(net.SocketAddr { ip: ips[i], port: port }) {
+            Ok(s) => return Ok(s),
+            Err(e) => { last = e }
+        }
+    }
+    Err(last)
+}

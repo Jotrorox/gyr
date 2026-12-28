@@ -1,0 +1,275 @@
+// Display state is small enough to live on each transcript line. Keep the
+// exact original IRC payload separately, so a retry never transmits rendered
+// text (with CTCP, formatting or a reply tag lost) or a different target.
+use fmt
+use irc.client
+use irc.commands
+use irc.ctcp
+use irc.requests
+use irc.runner
+use irc.runner.Status
+use irc.session
+use irc.wire
+use os.clock
+use std.collections.ring.Ring
+use std.str
+use std.test.pipe
+
+struct Delivery {
+    ticket: u64,
+    status: Status,
+    retry: bool,
+}
+
+const NO_DELIVERY: Delivery = Delivery { ticket: 0, status: Status.Queued, retry: false }
+
+struct Flight {
+    receipt: runner.Receipt,
+    tab: usize,
+    serial: u32,
+    active: bool,
+    deadline: u64,
+}
+
+struct Outbox {
+    records: Ring<Flight, 64>,
+    labels: requests.Labels<8>,
+    next: u64,
+}
+
+fn empty_outbox() -> Outbox {
+    Outbox { records: Ring.new(), labels: requests.labels<8>(), next: 0 }
+}
+
+fn delivery_text(line: &Line) -> &[u8] {
+    if line.delivery.ticket == 0 { return "" }
+    match line.delivery.status {
+        Status.Queued => "Queued",
+        Status.Writing => "Sending",
+        Status.Written => "Written",
+        Status.Acknowledged => "Acknowledged",
+        Status.Echoed => "Echoed",
+        Status.Rejected => "Rejected",
+        Status.Unsent => "Unsent",
+        Status.Unknown => "Unknown",
+    }
+}
+
+fn retryable_line(line: &Line) -> bool { line.delivery.retry }
+
+fn locate_delivery(t: &Tab, ticket: u64) -> Option<usize> {
+    for i in 0..t.count {
+        let slot = (t.start + t.count - 1 - i) % HISTORY
+        if t.lines[slot].delivery.ticket == ticket { return Some(slot) }
+    }
+    None
+}
+
+fn new_delivery(m: &mut Chat, i: usize, slot: usize, receipt: runner.Receipt) {
+    let line = &mut m.tabs[i].lines[slot]
+    line.delivery = Delivery { ticket: receipt.ticket, status: Status.Queued, retry: false }
+    let entry = Flight { receipt: receipt, tab: i, serial: m.tabs[i].serial, active: true, deadline: 0 }
+    // More than the maximum number of queued writes. Eviction removes
+    // the retry affordance too, so no button can address a stale record.
+    if let Some(old) = m.outbox.records.push_over(entry) {
+        let tab = &mut m.tabs[old.tab]
+        if let Some(j) = locate_delivery(tab, old.receipt.ticket) {
+            let state = &mut tab.lines[j].delivery
+            state.retry = false
+            if old.active { state.status = Status.Unknown }
+        }
+    }
+}
+
+fn queue_payload(m: &Chat, q: &mut Queues, target: &[u8], body: &[u8], notice: bool, reply: &[u8]) -> Result<runner.Receipt, wire.Error> {
+    if reply.len() > 128 { return Err(wire.Error.TooLong) }
+    var tags: [u8; 264] = [0; 264]
+    let n = if reply.len() > 0 { commands.reply_tags(&mut tags, reply)? } else { 0 }
+    q.track(&m.protocol, target, body, notice, &tags[0..n])
+}
+
+fn send_chat(m: &mut Chat, q: &mut Queues, target: &[u8], text: &[u8], action: bool, notice: bool,
+    focus: bool = false, reply: &[u8] = "") -> Result<(), wire.Error> {
+    if !m.online { return Err(wire.Error.NotReady) }
+    if !valid(target) || text.len() == 0 { return Err(wire.Error.InvalidArgument) }
+    commands.single(target)?
+    if m.protocol.is_channel(target) {
+        let i = find(m, target).unwrap_or(0)
+        if i == 0 || !m.tabs[i].joined { return Err(wire.Error.NotReady) }
+    }
+    var buf: [u8; wire.MESSAGE_MAX] = [0; wire.MESSAGE_MAX]
+    let body: &[u8] = if action { &buf[0..ctcp.encode("ACTION", text, &mut buf)?] } else { text }
+    // Never retain an IDENTIFY or other service command in transcript,
+    // retry records or disk history, even if the server supports echoes.
+    if sensitive_target(m, target) {
+        if notice { return q.send("NOTICE", &[target], Some(body)) }
+        return q.say(target, body)
+    }
+    // Check space before committing to either the queue or a new tab.
+    if find(m, target).is_none() {
+        var free = false
+        for i in 1..TABS { if m.tabs[i].target.len() == 0 { free = true; break } }
+        if !free { return Err(wire.Error.Limit) }
+    }
+    let receipt = queue_payload(m, q, target, body, notice, reply)?
+    let i = open_tab(m, target)?
+    if focus { choose(m, i) }
+    append(m, i, m.protocol.nick(), text, action || notice, persist = false)
+    let tab = &mut m.tabs[i]
+    let slot = (tab.start + tab.count - 1) % HISTORY
+    let _ = put_bytes(&mut tab.lines[slot].reply_id, reply)
+    new_delivery(m, i, slot, receipt)
+    Ok(())
+}
+
+// Only explicit user action can requeue a message. The original line is
+// updated in place, and the original payload bypasses slash-command parsing.
+fn retry_line(m: &mut Chat, q: &mut Queues, ticket: u64) -> Result<(), wire.Error> {
+    if !m.online { return Err(wire.Error.NotReady) }
+    let tab = &mut m.tabs[m.active]
+    let slot = match locate_delivery(tab, ticket) { Some(j) => j, None => return Err(wire.Error.InvalidArgument) }
+    let line = &mut tab.lines[slot]
+    if !retryable_line(line) { return Err(wire.Error.InvalidArgument) }
+    if m.protocol.is_channel(name(tab)) && !tab.joined { return Err(wire.Error.NotReady) }
+    for k in 0..m.outbox.records.len() {
+        let record = m.outbox.records.at(k)
+        let old = &record.receipt
+        if old.ticket != ticket { continue }
+        if tab.serial != record.serial || record.tab != m.active || !m.protocol.eq(name(tab), &old.target) {
+            return Err(wire.Error.InvalidArgument)
+        }
+        let receipt = queue_payload(m, q, &old.target, &old.body, old.notice, &line.reply_id)?
+        record.active = false
+        let _ = put_bytes(&mut line.sender, m.protocol.nick())
+        line.stamp = time_stamp(None)
+        new_delivery(m, m.active, slot, receipt)
+        return Ok(())
+    }
+    Err(wire.Error.InvalidArgument)
+}
+
+fn update_delivery(m: &mut Chat, record: &mut Flight, msg: Option<&wire.Message>) {
+    let r = &record.receipt
+    let confirmed = r.status == Status.Echoed || r.status == Status.Acknowledged
+    let save = confirmed || (r.status == Status.Written && !r.labeled && !r.echo)
+    let failed = r.status == Status.Rejected || r.status == Status.Unsent || r.status == Status.Unknown
+    if save || failed { record.active = false }
+    let tab = &mut m.tabs[record.tab]
+    if tab.serial != record.serial { record.active = false; return }
+    let slot = match locate_delivery(tab, r.ticket) { Some(j) => j, None => { record.active = false; return } }
+    let line = &mut tab.lines[slot]
+    line.delivery.status = r.status
+    line.delivery.retry = failed && m.protocol.eq(&r.target, name(tab))
+    if let Some(echo) = msg {
+        if r.status == Status.Echoed {
+            if let Some(id) = echo.tag("msgid") { decode_tag(&mut line.msgid, id) }
+            if let Some(at) = echo.tag("time") {
+                let _ = put_bytes(&mut line.server_time, at)
+                line.stamp = time_stamp(Some(at))
+            }
+        }
+    }
+    if save && archived(m, record.tab) && !save_line(&mut m.archive, name(tab), line) { m.disk_error = true }
+}
+
+fn refresh_delivery(m: &mut Chat, q: &mut Queues, disconnected: bool = false) {
+    let _ = q.take_progress()
+    let now = clock.monotonic_us()
+    m.outbox.next = 0
+    for i in 0..m.outbox.records.len() {
+        let record = m.outbox.records.at(i)
+        if !record.active { continue }
+        let before = record.receipt.status
+        record.receipt.refresh(q, disconnected)
+        if record.receipt.status == Status.Written {
+            if record.deadline == 0 { record.deadline = now + 60_000_000 }
+            if now >= record.deadline && !q.has_next() { record.receipt.status = Status.Unknown }
+        }
+        if before != record.receipt.status { update_delivery(m, record, None) }
+        if record.active && record.deadline != 0 && (m.outbox.next == 0 || record.deadline < m.outbox.next) {
+            m.outbox.next = record.deadline
+        }
+    }
+    if disconnected { m.outbox.labels = requests.labels<8>() }
+}
+
+fn observe_delivery(m: &mut Chat, msg: &wire.Message) {
+    let label = m.outbox.labels.observe(msg)
+    if label.is_none() && !msg.is("NOTICE") && !msg.is("PRIVMSG") { return }
+    for i in 0..m.outbox.records.len() {
+        let record = m.outbox.records.at(i)
+        if !record.active { continue }
+        if record.receipt.observe(&m.protocol, msg, label) {
+            update_delivery(m, record, Some(msg))
+            return
+        }
+    }
+}
+
+// A local stream exercises real writes, server confirmations and explicit
+// retries without sending chat to a public network.
+async fn check_delivery(m: &mut Chat, q: &mut Queues) {
+    let old_protocol = m.protocol
+    let old_online = m.online
+    let old_active = m.active
+    let history = m.profile.history
+    m.profile.history = false
+    m.online = true
+    m.protocol = session.new()
+    m.outbox = empty_outbox()
+    q.reset()
+    let cfg = session.config("tester", capabilities = session.CHAT_CAPS)
+    var buf: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    _ = session.start(&mut m.protocol, &cfg, &mut buf).unwrap()
+    _ = session.receive(&mut m.protocol, &cfg, &wire.parse(":s CAP * LS :message-tags batch echo-message labeled-response").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut m.protocol, &cfg, &wire.parse(":s CAP * ACK :message-tags batch echo-message labeled-response").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut m.protocol, &cfg, &wire.parse(":s 001 tester :hi").unwrap(), &mut buf).unwrap()
+    send_chat(m, q, "Probe", "waves", true, false, focus = true, reply = "abc").unwrap()
+    let tab = &mut m.tabs[m.active]
+    let line = &mut tab.lines[0]
+    let ticket = line.delivery.ticket
+    assert(ticket != 0 && tab.count == 1 && str.eq(delivery_text(line), "Queued"))
+    assert(retry_line(m, q, ticket).is_err())
+    refresh_delivery(m, q, true)
+    assert(retryable_line(line) && str.eq(delivery_text(line), "Unsent"))
+    q.reset()
+    assert(!q.take_progress())
+    retry_line(m, q, ticket).unwrap()
+    assert(tab.count == 1 && line.delivery.ticket != ticket && !retryable_line(line))
+    assert(retry_line(m, q, ticket).is_err())
+    send_chat(m, q, "Probe", "other", false, false).unwrap()
+    send_chat(m, q, "Probe", "missing", false, false).unwrap()
+    send_chat(m, q, "NickServ", "IDENTIFY test-only", false, false).unwrap()
+    assert(find(m, "NickServ").is_none() && m.outbox.records.len() == 4)
+    q.quit().unwrap()
+    var c = client.new()
+    c.protocol = m.protocol
+    var sink: pipe.Pipe<512> = pipe.new("")
+    sink.ends(pipe.End.Stall)
+    (await runner.run(&mut sink, &mut c, q, 0.ms())).unwrap()
+    assert(str.contains(sink.output(), ";+reply=abc PRIVMSG Probe :\x01ACTION waves\x01\r\n"))
+    refresh_delivery(m, q)
+    assert(line.delivery.status == Status.Written)
+    let n = fmt.write(&mut buf, "@label=gyr-send-{};msgid=child;time=2026-03-26T01:07:08Z :tester!u@host PRIVMSG Probe :\x01ACTION waves\x01", line.delivery.ticket).unwrap()
+    observe_delivery(m, &wire.parse(&buf[0..n]).unwrap())
+    assert(line.delivery.status == Status.Echoed && str.eq(&line.msgid, "child") && str.eq(&line.reply_id, "abc"))
+    let j = fmt.write(&mut buf, "@label=gyr-send-{} :s BATCH +a labeled-response", tab.lines[1].delivery.ticket).unwrap()
+    observe_delivery(m, &wire.parse(&buf[0..j]).unwrap())
+    observe_delivery(m, &wire.parse("@batch=a :s 401 tester Probe :no such nick").unwrap())
+    observe_delivery(m, &wire.parse(":s BATCH -a").unwrap())
+    assert(tab.lines[1].delivery.status == Status.Rejected && retryable_line(&tab.lines[1]))
+    assert(m.outbox.next != 0)
+    m.outbox.records.at(3).deadline = 1
+    refresh_delivery(m, q)
+    assert(m.outbox.next == 0 && tab.lines[2].delivery.status == Status.Unknown)
+    refresh_delivery(m, q, true)
+    assert(tab.lines[2].delivery.status == Status.Unknown && retryable_line(&tab.lines[2]))
+    assert(!retryable_line(line) && tab.count == 3)
+    close_tab(m, m.active)
+    choose(m, old_active)
+    q.reset()
+    m.protocol = old_protocol
+    m.online = old_online
+    m.profile.history = history
+    m.outbox = empty_outbox()
+}

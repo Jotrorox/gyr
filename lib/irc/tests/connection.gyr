@@ -1,0 +1,130 @@
+use fmt
+use irc
+use irc.bouncer
+use irc.scram
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.encoding.base64
+use std.str
+
+#[test]
+fn irc_scram_rfc7677() {
+    // The full client/server transcript from RFC 7677, section 3.
+    let nonce = "rOprNGfwEbeRWgbNEkqO"
+    let challenge = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+    var expected: [u8; 32] = [0; 32]
+    var out: [u8; 1024] = [0; 1024]
+    let start = scram.first("user", nonce, &mut out).unwrap()
+    assert(str.eq(&out[0..start], "n,,n=user,r=rOprNGfwEbeRWgbNEkqO"))
+    let n = scram.answer("user", "pencil", nonce, challenge, &mut out, &mut expected).unwrap()
+    assert(str.eq(&out[0..n], "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="))
+    assert(scram.verify(&expected, "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="))
+    assert(!scram.verify(&expected, "v=7rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="))
+    assert(!scram.verify(&expected, "e=invalid-proof"))
+    assert(scram.answer("user", "pencil", "different", challenge, &mut out, &mut expected).is_err())
+    assert(scram.answer("user", "pencil", "abc", "r=abc,s=cw==,i=4096", &mut out, &mut expected).is_err())
+    assert(scram.answer("user", "pencil", "abc", "r=abcd,s=cw==,i=10", &mut out, &mut expected).is_err())
+    assert(scram.answer("user", "pencil", "abc", "r=abcd,s=cw==,i=9000000", &mut out, &mut expected).is_err())
+    assert(scram.answer("user", "pencil", "abc", "r=abcd,s=***,i=4096", &mut out, &mut expected).is_err())
+}
+
+fn challenge_line(data: &[u8], buf: &mut [u8]) -> wire.Message {
+    var encoded: [u8; 400] = [0; 400]
+    let n = base64.encode(data, &mut encoded).unwrap()
+    let k = fmt.write(buf, "AUTHENTICATE {}", &encoded[0..n]).unwrap()
+    wire.parse(&buf[0..k]).unwrap()
+}
+
+#[test]
+fn irc_scram_chunked_authentication() {
+    let cfg = session.config("bot", account = "a,b=c", secret = "demo", sasl = irc.Sasl.ScramSha256, verified = true)
+    var s = begin(&cfg)
+    step(&mut s, &cfg, "CAP * LS :sasl=PLAIN,SCRAM-SHA-256", "CAP REQ :sasl\r\n")
+    step(&mut s, &cfg, "CAP * ACK :sasl", "AUTHENTICATE SCRAM-SHA-256\r\n")
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    var buf: [u8; 512] = [0; 512]
+    let start = wire.parse("AUTHENTICATE +").unwrap()
+    let n = session.receive(&mut s, &cfg, &start, &mut out).unwrap()
+    let encoded = wire.parse(&out[0..n]).unwrap()
+    var raw: [u8; 128] = [0; 128]
+    let end = base64.decode(encoded.param(0), &mut raw).unwrap()
+    assert(str.starts_with(&raw[0..end], "n,,n=a=2Cb=3Dc,r="))
+    let nonce = &raw[end - 24..end]
+    var challenge: [u8; 300] = [97; 300]
+    fmt.write(&mut challenge, "r={}tail,s=cw==,i=4096,x=", nonce).unwrap()
+    let part = challenge_line(&challenge, &mut buf)
+    assert(session.receive(&mut s, &cfg, &part, &mut out).unwrap() == 0)
+    step(&mut s, &cfg, "PING :token", "PONG :token\r\n")
+    let k = session.receive(&mut s, &cfg, &start, &mut out).unwrap()
+    assert(s.phase == session.Phase.ScramFinal)
+    let reply = wire.parse(&out[0..k]).unwrap()
+    var proof: [u8; 128] = [0; 128]
+    let proof_len = base64.decode(reply.param(0), &mut proof).unwrap()
+    var signature: [u8; 32] = [0; 32]
+    let p = scram.answer(cfg.account, cfg.secret, nonce, &challenge, &mut out, &mut signature).unwrap()
+    assert(str.eq(&proof[0..proof_len], &out[0..p]))
+    var early = s
+    fails(&mut early, &cfg, "903 bot :success", Error.Authentication)
+    var bad = s
+    fails(&mut bad, &cfg, "AUTHENTICATE dj1BQkNE", Error.Authentication)
+    let size = base64.encode(&signature, &mut out[2..out.len()]).unwrap()
+    out[0] = b'v'
+    out[1] = b'='
+    let final = challenge_line(&out[0..2 + size], &mut buf)
+    let sent = session.receive(&mut s, &cfg, &final, &mut out).unwrap()
+    assert(str.eq(&out[0..sent], "AUTHENTICATE +\r\n"))
+    step(&mut s, &cfg, "903 bot :success", "CAP END\r\n")
+    assert(s.authenticated)
+}
+
+#[test]
+fn irc_oauth_errors_do_not_downgrade() {
+    var cfg = session.config("bot", account = "a,b=c", secret = "demo-token", sasl = irc.Sasl.OAuthBearer)
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    var s = session.new()
+    assert(session.start(&mut s, &cfg, &mut out) == Err(Error.Insecure))
+    cfg.verified = true
+    s = begin(&cfg)
+    fails(&mut s, &cfg, "CAP * LS :sasl=PLAIN", Error.Authentication)
+    s = begin(&cfg)
+    step(&mut s, &cfg, "CAP * LS :sasl=OAUTHBEARER", "CAP REQ :sasl\r\n")
+    step(&mut s, &cfg, "CAP * ACK :sasl", "AUTHENTICATE OAUTHBEARER\r\n")
+    step(&mut s, &cfg, "AUTHENTICATE +", "AUTHENTICATE bixhPWE9MkNiPTNEYywBYXV0aD1CZWFyZXIgZGVtby10b2tlbgEB\r\n")
+    var ok = s
+    step(&mut ok, &cfg, "903 bot :ok", "CAP END\r\n")
+    step(&mut s, &cfg, "AUTHENTICATE e30=", "AUTHENTICATE AQ==\r\n")
+    fails(&mut s, &cfg, "903 bot :ok", Error.Authentication)
+    cfg.secret = "bad\x01token"
+    s = session.new()
+    assert(session.start(&mut s, &cfg, &mut out) == Err(Error.InvalidArgument))
+}
+
+#[test]
+fn irc_bouncer_bind_and_discovery() {
+    var cfg = session.config("bot", verified = true, external = true, bouncer_network = "42")
+    var s = begin(&cfg)
+    fails(&mut s, &cfg, "CAP * LS :sasl", Error.Capability)
+    s = begin(&cfg)
+    step(&mut s, &cfg, "CAP * LS :sasl soju.im/bouncer-networks", "CAP REQ :sasl soju.im/bouncer-networks\r\n")
+    step(&mut s, &cfg, "CAP * ACK :sasl soju.im/bouncer-networks", "AUTHENTICATE EXTERNAL\r\n")
+    step(&mut s, &cfg, "AUTHENTICATE +", "AUTHENTICATE +\r\n")
+    step(&mut s, &cfg, "903 bot :ok", "BOUNCER BIND 42\r\nCAP END\r\n")
+    var denied = s
+    fails(&mut denied, &cfg, "FAIL BOUNCER INVALID_NETID BIND 42 :unknown", Error.Registration)
+    step(&mut s, &cfg, "001 bot :welcome", "")
+    step(&mut s, &cfg, "005 bot BOUNCER_NETID=42 :supported", "")
+    assert(str.eq(s.bouncer_network(), "42"))
+    fails(&mut s, &cfg, "005 bot BOUNCER_NETID=1 :supported", Error.Registration)
+    var out: [u8; 2048] = [0; 2048]
+    cfg.bouncer_network = "42\r\nQUIT"
+    s = session.new()
+    assert(session.start(&mut s, &cfg, &mut out) == Err(Error.InvalidArgument))
+    let msg = wire.parse(":b BOUNCER NETWORK 42 :name=A\\sB;state=connected;error").unwrap()
+    let net = bouncer.network(&msg).unwrap()
+    assert(str.eq(net.id, "42") && !net.removed && net.attribute("tls").is_none())
+    let n = wire.unescape(net.attribute("name").unwrap(), &mut out).unwrap()
+    assert(str.eq(&out[0..n], "A B") && net.attribute("error").unwrap().len() == 0)
+    let gone = wire.parse("BOUNCER NETWORK 42 *").unwrap()
+    assert(bouncer.network(&gone).unwrap().removed)
+}

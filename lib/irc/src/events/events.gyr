@@ -1,0 +1,304 @@
+// Typed, borrowed views of one IRC line. All slices, including the raw
+// wire message, expire when the caller reuses the input buffer.
+use irc.ctcp
+use irc.session
+use irc.wire
+use std.str
+
+pub struct ChatMessage {
+    pub sender: wire.Prefix,
+    pub target: &[u8],
+    pub text: &[u8], // For Action, only the action text. For Ctcp, the whole framed parameter.
+    pub account: Option<&[u8]>,
+    pub time: Option<&[u8]>,
+    pub id: Option<&[u8]>,
+    pub private: bool,
+    pub own: bool, // Echo of an outgoing message.
+    pub raw: wire.Message,
+}
+
+pub struct Join {
+    pub sender: wire.Prefix,
+    pub channel: &[u8],
+    pub account: Option<&[u8]>,
+    pub realname: &[u8],
+    pub own: bool,
+    pub raw: wire.Message,
+}
+
+pub struct Part {
+    pub sender: wire.Prefix,
+    pub channel: &[u8],
+    pub reason: &[u8],
+    pub own: bool,
+    pub raw: wire.Message,
+}
+
+pub struct Quit {
+    pub sender: wire.Prefix,
+    pub reason: &[u8],
+    pub own: bool,
+    pub raw: wire.Message,
+}
+
+pub struct Kick {
+    pub sender: wire.Prefix,
+    pub channel: &[u8],
+    pub nick: &[u8],
+    pub reason: &[u8],
+    pub own: bool, // We were kicked.
+    pub raw: wire.Message,
+}
+
+pub struct NickChange {
+    pub sender: wire.Prefix,
+    pub nick: &[u8],
+    pub own: bool,
+    pub raw: wire.Message,
+}
+
+pub struct Topic {
+    pub sender: wire.Prefix,
+    pub channel: &[u8],
+    pub text: &[u8],
+    pub raw: wire.Message,
+}
+
+pub struct ModeChange {
+    pub sender: wire.Prefix,
+    pub target: &[u8],
+    pub modes: &[u8], // Arguments begin with raw.param(2).
+    pub raw: wire.Message,
+}
+
+pub struct Invite {
+    pub sender: wire.Prefix,
+    pub nick: &[u8],
+    pub channel: &[u8],
+    pub raw: wire.Message,
+}
+
+pub struct AccountChange {
+    pub sender: wire.Prefix,
+    pub account: Option<&[u8]>, // None on logout.
+    pub raw: wire.Message,
+}
+
+pub struct AwayChange {
+    pub sender: wire.Prefix,
+    pub reason: Option<&[u8]>, // None on return.
+    pub raw: wire.Message,
+}
+
+pub struct Names {
+    pub channel: &[u8],
+    pub names: &[u8], // One chunk of the reply. Numeric 366 completes it.
+    pub raw: wire.Message,
+}
+
+pub struct Numeric {
+    pub code: u16,
+    pub raw: wire.Message,
+}
+
+pub struct Batch {
+    pub id: &[u8], // Without the leading sign. Compare case-sensitively.
+    pub start: bool,
+    pub kind: &[u8], // Empty on end. Additional parameters begin at raw.param(2).
+    pub raw: wire.Message,
+}
+
+pub enum Event {
+    Ready(wire.Message),
+    Message(ChatMessage),
+    Notice(ChatMessage),
+    Action(ChatMessage),
+    Ctcp(ChatMessage),
+    Join(Join),
+    Part(Part),
+    Quit(Quit),
+    Kick(Kick),
+    Nick(NickChange),
+    Topic(Topic),
+    Mode(ModeChange),
+    Invite(Invite),
+    Account(AccountChange),
+    Away(AwayChange),
+    Host(HostChange),
+    SetName(NameChange),
+    Monitor(Monitor),
+    MarkRead(MarkRead),
+    Reaction(Reaction),
+    Typing(Typing),
+    Names(Names),
+    Numeric(Numeric),
+    Batch(Batch),
+    Raw(wire.Message),
+}
+
+pub fn raw(ev: &Event) -> wire.Message {
+    match ev {
+        Event.Ready(m) => m,
+        Event.Message(m) => m.raw,
+        Event.Notice(m) => m.raw,
+        Event.Action(m) => m.raw,
+        Event.Ctcp(m) => m.raw,
+        Event.Join(m) => m.raw,
+        Event.Part(m) => m.raw,
+        Event.Quit(m) => m.raw,
+        Event.Kick(m) => m.raw,
+        Event.Nick(m) => m.raw,
+        Event.Topic(m) => m.raw,
+        Event.Mode(m) => m.raw,
+        Event.Invite(m) => m.raw,
+        Event.Account(m) => m.raw,
+        Event.Away(m) => m.raw,
+        Event.Host(m) => m.raw,
+        Event.SetName(m) => m.raw,
+        Event.Monitor(m) => m.raw,
+        Event.MarkRead(m) => m.raw,
+        Event.Reaction(m) => m.raw,
+        Event.Typing(m) => m.raw,
+        Event.Names(m) => m.raw,
+        Event.Numeric(m) => m.raw,
+        Event.Batch(m) => m.raw,
+        Event.Raw(m) => m,
+    }
+}
+
+// Tag views retain wire escaping. Use wire.unescape for decoded bytes.
+// On nested BATCH start/end events this is the parent batch id.
+pub fn batch_id(ev: &Event) -> Option<&[u8]> { raw(ev).tag("batch") }
+pub fn label(ev: &Event) -> Option<&[u8]> { raw(ev).tag("label") }
+
+fn reply_tag(msg: wire.Message) -> Option<&[u8]> {
+    if let Some(id) = msg.tag("+reply") { return Some(id) }
+    msg.tag("+draft/reply")
+}
+
+pub fn reply_to(m: &ChatMessage) -> Option<&[u8]> { reply_tag(m.raw) }
+// In particular for TAGMSG reactions, which have no ChatMessage body.
+pub fn reply_id(ev: &Event) -> Option<&[u8]> { reply_tag(raw(ev)) }
+pub fn reaction(ev: &Event) -> Option<&[u8]> { raw(ev).tag("+draft/react") }
+pub fn unreaction(ev: &Event) -> Option<&[u8]> { raw(ev).tag("+draft/unreact") }
+pub fn concat(m: &ChatMessage) -> bool { m.raw.tag("draft/multiline-concat").is_some() }
+
+fn account(value: &[u8]) -> Option<&[u8]> {
+    if value.len() == 0 || str.eq(value, "*") { return None }
+    Some(value)
+}
+
+fn account_tag(m: wire.Message) -> Option<&[u8]> {
+    if let Some(value) = m.tag("account") { return account(value) }
+    None
+}
+
+fn own(s: &session.Session, nick: &[u8]) -> bool { nick.len() > 0 && s.eq(s.nick(), nick) }
+
+fn chat(s: &session.Session, m: wire.Message) -> Event {
+    let sender = m.prefix()
+    let target = m.param(0)
+    var c = ChatMessage {
+        sender: sender, target: target, text: m.param(1), account: account_tag(m),
+        time: m.tag("time"), id: m.tag("msgid"), private: !s.is_channel(target),
+        own: own(s, sender.nick), raw: m,
+    }
+    if let Some(frame) = ctcp.parse(c.text) {
+        if m.is("PRIVMSG") && str.eq_ignore_case(frame.command, "ACTION") {
+            c.text = frame.args
+            return Event.Action(c)
+        }
+        return Event.Ctcp(c)
+    }
+    if m.is("NOTICE") { return Event.Notice(c) }
+    Event.Message(c)
+}
+
+// Signed reference on a valid BATCH boundary, for trackers that only
+// need routing information and do not assemble multiline bodies.
+pub fn batch_reference(m: &wire.Message) -> Option<&[u8]> {
+    if !m.is("BATCH") { return None }
+    let id = m.param(0)
+    if id.len() < 2 { return None }
+    let start = id[0] == b'+'
+    if start {
+        if m.param(1).len() == 0 { return None }
+    } else if id[0] != b'-' || m.count() != 1 {
+        return None
+    }
+    for c in &id[1..id.len()] {
+        if c != b'-' && !str.is_alnum(c) { return None }
+    }
+    Some(id)
+}
+
+fn batch(m: wire.Message) -> Event {
+    if let Some(id) = batch_reference(&m) {
+        return Event.Batch(Batch { id: &id[1..id.len()], start: id[0] == b'+', kind: m.param(1), raw: m })
+    }
+    Event.Raw(m)
+}
+
+// Decode after session.receive has applied any changes to our nickname.
+// Unknown commands or commands missing required fields stay available as Raw.
+pub fn decode(s: &session.Session, m: wire.Message) -> Event {
+    let p = m.param(0)
+    let q = m.param(1)
+    let n = m.count()
+    if let Some(code) = str.parse_u32(m.command) {
+        if code == 1 && p.len() > 0 { return Event.Ready(m) }
+        if code >= 730 && code <= 734 { return monitor(m, code as u16) }
+        if code == 353 && n >= 4 {
+            return Event.Names(Names { channel: m.param(2), names: m.param(3), raw: m })
+        }
+        if (code == 331 || code == 332) && n >= 3 {
+            let topic = if code == 332 { m.param(2) } else { &q[0..0] }
+            return Event.Topic(Topic { sender: m.prefix(), channel: q, text: topic, raw: m })
+        }
+        return Event.Numeric(Numeric { code: code as u16, raw: m })
+    }
+    if m.is("BATCH") { return batch(m) }
+    if m.is("MARKREAD") && n == 2 && p.len() != 0 { return marker(m, p, q) }
+    if (m.is("PRIVMSG") || m.is("NOTICE")) && p.len() > 0 && n >= 2 { return chat(s, m) }
+    let sender = m.prefix()
+    if sender.nick.len() == 0 { return Event.Raw(m) }
+    let mine = own(s, sender.nick)
+    if m.is("SETNAME") && n == 1 { return Event.SetName(NameChange { sender: sender, realname: p, raw: m }) }
+    if m.is("QUIT") { return Event.Quit(Quit { sender: sender, reason: p, own: mine, raw: m }) }
+    if m.is("AWAY") {
+        let reason: Option<&[u8]> = if n > 0 { Some(p) } else { None }
+        return Event.Away(AwayChange { sender: sender, reason: reason, raw: m })
+    }
+    if p.len() == 0 { return Event.Raw(m) }
+    if m.is("TAGMSG") && n == 1 { return tag_message(m, sender, p, mine) }
+    if m.is("JOIN") {
+        let logged_in = if n > 1 { account(q) } else { account_tag(m) }
+        return Event.Join(Join {
+            sender: sender, channel: p, account: logged_in, realname: m.param(2), own: mine, raw: m,
+        })
+    }
+    if m.is("PART") {
+        return Event.Part(Part { sender: sender, channel: p, reason: q, own: mine, raw: m })
+    }
+    if m.is("NICK") {
+        return Event.Nick(NickChange { sender: sender, nick: p, own: own(s, p), raw: m })
+    }
+    if m.is("ACCOUNT") {
+        return Event.Account(AccountChange { sender: sender, account: account(p), raw: m })
+    }
+    if m.is("TOPIC") && n >= 2 {
+        return Event.Topic(Topic { sender: sender, channel: p, text: q, raw: m })
+    }
+    if q.len() == 0 { return Event.Raw(m) }
+    if m.is("CHGHOST") && n == 2 {
+        return Event.Host(HostChange { sender: sender, user: p, host: q, raw: m })
+    }
+    if m.is("KICK") {
+        return Event.Kick(Kick { sender: sender, channel: p, nick: q, reason: m.param(2), own: own(s, q), raw: m })
+    }
+    if m.is("MODE") {
+        return Event.Mode(ModeChange { sender: sender, target: p, modes: q, raw: m })
+    }
+    if m.is("INVITE") { return Event.Invite(Invite { sender: sender, nick: p, channel: q, raw: m }) }
+    Event.Raw(m)
+}

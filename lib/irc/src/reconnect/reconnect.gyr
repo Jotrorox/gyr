@@ -1,0 +1,54 @@
+// Reuse the standard capped, jittered exponential backoff. Only a
+// transport loss may start a fresh registration. Never replay a message.
+use irc
+use irc.wire.Error
+use std.ws.reconnect as delays
+
+pub trait Handler {
+    async fn opened(&mut self, c: &mut irc.Client) -> Result<(), Error>
+}
+
+pub struct Policy {
+    pub max_retries: u32,
+    pub initial_ms: u32,
+    pub ceiling_ms: u32,
+    pub jitter: bool,
+}
+
+pub fn policy(max_retries: u32 = 6, initial_ms: u32 = 500, ceiling_ms: u32 = 30000,
+    jitter: bool = true) -> Policy {
+    Policy { max_retries: max_retries, initial_ms: initial_ms, ceiling_ms: ceiling_ms, jitter: jitter }
+}
+
+pub fn backoff(p: Policy) -> delays.Backoff {
+    delays.backoff(delays.policy(p.max_retries, p.initial_ms, p.ceiling_ms, p.jitter))
+}
+
+async fn connected<H: Handler>(handler: &mut H, c: &mut irc.Client, channels: &[&[u8]]) -> Result<(), Error> {
+    for name in channels { (await c.join(name))? }
+    await handler.opened(c)
+}
+
+async fn attempt<H: Handler>(handler: &mut H, cfg: &irc.Config, channels: &[&[u8]]) -> Result<(), Error> {
+    var c = (await irc.connect(cfg))?
+    let result = await connected(handler, &mut c, channels)
+    if result.is_ok() { await c.stream.shutdown() }
+    c.close()
+    result
+}
+
+// JOIN each configured channel after every welcome. The handler receives
+// the JOIN replies and can decide how to deal with individual refusals.
+// Ok ends the run. The retry budget covers all attempts across the run.
+pub async fn run<H: Handler>(handler: &mut H, cfg: &irc.Config, channels: &[&[u8]], p: Policy) -> Result<(), Error> {
+    var retry = backoff(p)
+    loop {
+        let result = await attempt(handler, cfg, channels)
+        match result {
+            Err(Error.Closed) | Err(Error.Io) | Err(Error.Timeout) => {
+                if !(await retry.pause()) { return result }
+            }
+            _ => return result,
+        }
+    }
+}

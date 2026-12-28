@@ -1,0 +1,341 @@
+// Opt-in local history. Only rendered lines are saved, never protocol
+// messages or registration configuration. Files are plaintext, named by
+// the digest of the server, port, local identity and conversation.
+use fmt
+use irc.history
+use os.dir
+use os.file
+use os.path as paths
+use os.sys
+use os.temp
+use std.crypto.sha256
+use std.encoding.hex
+use std.str
+use std.str.casefold
+use std.str.utf8
+
+const LOG_BYTES: usize = 131072
+const LOG_MAX: usize = 4 * 1024 * 1024
+const RECORD_MAX: usize = TARGET + 832
+const LOG_FILES: usize = 128
+
+struct Archive {
+    root: [u8; ..4096],
+    network: [u8; 32],
+    keep: usize, // KiB per conversation, clamped to 128–4096.
+}
+
+fn empty_archive() -> Archive { Archive { root: [], network: [0; 32], keep: 1024 } }
+
+fn archive_at(a: &mut Archive, root: &[u8], host: &[u8], port: u16, identity: &[u8], account: bool = false) -> bool {
+    a.root.clear()
+    if root.len() == 0 || root.len() > 4000 || host.len() > 253 || identity.len() > TARGET { return false }
+    var key: [u8; >..] = []
+    str.push_lower(&mut key, host)
+    key.push(0)
+    key.push((port >> 8) as u8)
+    key.push(port as u8)
+    if account { key.push(1); key.extend(identity) } else { key.push(0); str.push_lower(&mut key, identity) }
+    a.network = sha256.digest_of(&key)
+    for c in root { _ = a.root.push(c) }
+    true
+}
+
+fn init_archive(a: &mut Archive, host: &[u8], port: u16, identity: &[u8], account: bool) -> bool {
+    a.root.clear()
+    var home: [u8; >..] = []
+    if paths.home_dir(&mut home).is_none() || !paths.is_abs(&home) { return false }
+    var root: [u8; >..] = []
+    paths.join(&mut root, &home, ".gyr-irc")
+    let p = match sys.cpath(&root) { Ok(v) => v, Err(_) => return false }
+    if let Err(e) = sys.mkdir(sys.first(&p), temp.DIR_MODE) {
+        if e.code != sys.EEXIST { return false }
+    }
+    let st = match file.lstat(&root) { Ok(v) => v, Err(_) => return false }
+    if st.kind != file.Kind.Dir { return false }
+    archive_at(a, &root, host, port, identity, account)
+}
+
+// Fold the ASCII part of names so a case-only rename retains history.
+// Never include user- or server-provided path components.
+fn log_path(a: &Archive, target: &[u8], out: &mut [u8; >..]) {
+    var key: [u8; >..] = []
+    key.extend(&a.network)
+    str.push_lower(&mut key, target)
+    var id: [u8; 64] = [0; 64]
+    _ = hex.encode(&sha256.digest_of(&key), &mut id).unwrap()
+    paths.join(out, &a.root, &id)
+    out.extend(".log")
+}
+
+// Refuse new conversations at the limit. Existing logs remain writable.
+fn room_for_log(root: &[u8]) -> bool {
+    var d = match dir.open(root) { Ok(v) => v, Err(_) => return false }
+    var name_buf: [u8; 256] = [0; 256]
+    var count: usize = 0
+    var room = false
+    while count < LOG_FILES {
+        match dir.next(&mut d, &mut name_buf) {
+            Ok(Some(entry)) => { if str.ends_with(&name_buf[0..entry.len], ".log") { count += 1 } }
+            Ok(None) => { room = true; break }
+            Err(_) => break,
+        }
+    }
+    dir.close(d).is_ok() && room
+}
+
+fn log_limit(a: &Archive) -> usize {
+    if a.keep < 128 { return 128 * 1024 }
+    a.keep.min(4096) * 1024
+}
+
+// Read exactly the previously inspected size, even if a writer appends
+// more data. Large files use heap storage, never the window task's stack.
+fn log_data(path: &[u8], data: &mut [u8; >..]) -> bool {
+    let st = match file.lstat(path) {
+        Ok(v) => v,
+        Err(e) => return e.code == sys.ENOENT,
+    }
+    if st.kind != file.Kind.File || st.size > LOG_MAX as u64 { return false }
+    let f = match file.open(path) { Ok(v) => v, Err(_) => return false }
+    var buf: [u8; 16384] = [0; 16384]
+    var pos: usize = 0
+    while pos < st.size as usize {
+        let n = (st.size as usize - pos).min(buf.len())
+        if file.read_exact_at(&f, &mut buf[0..n], pos as u64).is_err() { break }
+        data.extend(&buf[0..n])
+        pos += n
+    }
+    file.close(f).is_ok() && pos == st.size as usize
+}
+
+// Drop a partial final record and, at the retention limit, keep the
+// newest three quarters. Always trim at a complete record boundary.
+fn rewrite_log(path: &[u8], record: &[u8], limit: usize) -> bool {
+    var data: [u8; >..] = []
+    if !log_data(path, &mut data) { return false }
+    let end = match str.rfind(&data, 10) { Some(i) => i + 1, None => 0 }
+    var start: usize = 0
+    if end + record.len() > limit {
+        start = str.find_from(&data[0..end], 10, end - limit * 3 / 4).unwrap_or(end - 1) + 1
+    }
+    var kept: [u8; >..] = []
+    kept.extend(&data[start..end])
+    kept.extend(record)
+    file.write_atomic_mode(path, &kept, temp.FILE_MODE).is_ok()
+}
+
+fn log_text(data: &[u8]) -> bool {
+    for c in data { if c < 32 || c == 127 { return false } }
+    utf8.valid(data)
+}
+
+fn log_stamp(stamp: &[u8]) -> bool {
+    if stamp.len() == 0 { return true }
+    if stamp.len() != 5 || stamp[2] != b':' { return false }
+    let hour = str.parse_u32(&stamp[0..2]).unwrap_or(24)
+    let minute = str.parse_u32(&stamp[3..5]).unwrap_or(60)
+    hour < 24 && minute < 60
+}
+
+fn save_line(a: &mut Archive, target: &[u8], line: &Line) -> bool {
+    if a.root.len() == 0 { return true }
+    if !log_text(&line.sender) || !log_text(&line.text) || !log_stamp(&line.stamp) { return false }
+    var path: [u8; >..] = []
+    log_path(a, target, &mut path)
+    var record: [u8; RECORD_MAX] = [0; RECORD_MAX]
+    let flags: u8 = 4 | (if line.meta { 1 } else { 0 }) | (if line.mention { 2 } else { 0 })
+    if !log_text(&line.msgid) || !log_text(&line.reply_id) { return false }
+    let date: &[u8] = if history.valid_time(&line.server_time) { &line.server_time } else { "" }
+    let n = fmt.write(&mut record, "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        flags, &line.stamp, &line.sender, &line.text, date, &line.msgid, &line.reply_id).unwrap()
+    var mode = sys.O_RDWR | sys.O_APPEND
+    var size: u64 = 0
+    match file.lstat(&path) {
+        Ok(st) => {
+            if st.kind != file.Kind.File || st.size > LOG_MAX as u64 { return false }
+            if st.size + n as u64 > log_limit(a) as u64 { return rewrite_log(&path, &record[0..n], log_limit(a)) }
+            size = st.size
+        }
+        Err(e) => {
+            if e.code != sys.ENOENT || !room_for_log(&a.root) { return false }
+            mode |= sys.O_CREAT | sys.O_EXCL
+        }
+    }
+    var f = match file.open_with(&path, mode, temp.FILE_MODE) { Ok(v) => v, Err(_) => return false }
+    var last: [u8; 1] = [10]
+    if size != 0 && file.read_exact_at(&f, &mut last, size - 1).is_err() {
+        _ = file.close(f)
+        return false
+    }
+    if last[0] != 10 {
+        if file.close(f).is_err() { return false }
+        return rewrite_log(&path, &record[0..n], log_limit(a))
+    }
+    let ok = file.write(&mut f, &record[0..n]).is_ok()
+    file.close(f).is_ok() && ok
+}
+
+fn folded_contains(text: &[u8], query: &[u8]) -> bool {
+    var needle = casefold.chars(query)
+    let first = match needle.next() { Some(c) => c, None => return true }
+    var haystack = casefold.chars(text)
+    while let Some(c) = haystack.next() {
+        if c != first { continue }
+        var rest = haystack
+        var check = needle
+        loop {
+            let x = match check.next() { Some(v) => v, None => return true }
+            if rest.next() != Some(x) { break }
+        }
+    }
+    false
+}
+
+fn line_matches(line: &Line, query: &[u8]) -> bool {
+    query.len() == 0 || folded_contains(&line.sender, query) || folded_contains(&line.text, query)
+}
+
+// Records 0–3 predate message tags. New records use the same fields,
+// followed by an optional UTC timestamp, decoded message ID and reply ID.
+fn log_record(record: &[u8], line: &mut Line) -> bool {
+    if record.len() < 4 || record.len() >= RECORD_MAX || record[0] < b'0' || record[0] > b'7' || record[1] != 9 { return false }
+    let flags = record[0] - b'0'
+    let (stamp, rest) = match str.split_once(&record[2..record.len()], 9) { Some(v) => v, None => return false }
+    let (sender, body) = match str.split_once(rest, 9) { Some(v) => v, None => return false }
+    var text = body
+    line.server_time.clear()
+    line.msgid.clear()
+    line.reply_id.clear()
+    if flags & 4 != 0 {
+        let (msg, tags) = match str.split_once(body, 9) { Some(v) => v, None => return false }
+        let (date, ids) = match str.split_once(tags, 9) { Some(v) => v, None => return false }
+        let (id, reply) = match str.split_once(ids, 9) { Some(v) => v, None => return false }
+        if (date.len() > 0 && !history.valid_time(date)) || !log_text(id) || !log_text(reply) { return false }
+        if !put_bytes(&mut line.server_time, date) || !put_bytes(&mut line.msgid, id) || !put_bytes(&mut line.reply_id, reply) { return false }
+        text = msg
+    }
+    if !log_stamp(stamp) || !log_text(sender) || !log_text(text) { return false }
+    line.meta = flags & 1 != 0
+    line.mention = flags & 2 != 0
+    put_bytes(&mut line.stamp, stamp) && put_bytes(&mut line.sender, sender) && put_bytes(&mut line.text, text)
+}
+
+fn log_load(a: &Archive, target: &[u8], data: &mut [u8; >..]) -> bool {
+    if a.root.len() == 0 { return true }
+    var path: [u8; >..] = []
+    log_path(a, target, &mut path)
+    log_data(&path, data)
+}
+
+// Walk backwards until the requested page is full. A partial record
+// after the last newline is ignored. Leave unread state untouched.
+fn scan_page(data: &[u8], t: &mut Tab, query: &[u8], skip: usize, limit: usize) {
+    var pos = str.rfind(data, 10).unwrap_or(0)
+    var line = EMPTY_LINE
+    var remaining = skip
+    t.count = 0
+    t.start = 0
+    while pos > 0 && t.count < limit {
+        let end = pos
+        let start = match str.rfind(&data[0..end], 10) { Some(p) => p + 1, None => 0 }
+        pos = if start > 0 { start - 1 } else { 0 }
+        if !log_record(&data[start..end], &mut line) || !line_matches(&line, query) { continue }
+        if remaining > 0 { remaining -= 1; continue }
+        t.lines[t.count] = line
+        t.count += 1
+        if query.len() == 0 { t.cursor.live(&line.server_time) }
+    }
+    for i in 0..t.count / 2 {
+        let j = t.count - 1 - i
+        let previous = t.lines[i]
+        t.lines[i] = t.lines[j]
+        t.lines[j] = previous
+    }
+}
+
+fn load_lines(a: &mut Archive, t: &mut Tab, query: &[u8]) -> bool {
+    var data: [u8; >..] = []
+    if !log_load(a, name(t), &mut data) { return false }
+    scan_page(&data, t, query, 0, HISTORY)
+    true
+}
+
+// Exercise only a unique subdirectory of the caller's test directory.
+fn check_archive(path: &[u8]) {
+    var root: [u8; >..] = []
+    temp.create_dir_in(path, "irc-", &mut root).unwrap()
+    var a = empty_archive()
+    var t = EMPTY
+    for c in "#../A" { _ = t.target.push(c) }
+    var line = Line { meta: true, mention: true, ..EMPTY_LINE }
+    for c in "13:45" { _ = line.stamp.push(c) }
+    for c in "Alice" { _ = line.sender.push(c) }
+    for c in "Straße" { _ = line.text.push(c) }
+    assert(save_line(&mut a, name(&t), &line))
+    assert(archive_at(&mut a, &root, "example.org", 6697, "User"))
+    assert(load_lines(&mut a, &mut t, "") && t.count == 0)
+    assert(save_line(&mut a, "#../a", &line))
+    t.unread = true
+    assert(load_lines(&mut a, &mut t, "LIC") && t.count == 1 && t.unread)
+    assert(t.lines[0].mention && t.lines[0].meta && str.eq(&t.lines[0].stamp, "13:45"))
+    assert(line_matches(&t.lines[0], "STRASSE"))
+    var log: [u8; >..] = []
+    log_path(&a, name(&t), &mut log)
+    assert(str.eq(paths.dirname(&log), &root))
+    line.text.clear()
+    _ = line.text.push(b'X')
+    for _i in 0..HISTORY { assert(save_line(&mut a, name(&t), &line)) }
+    assert(load_lines(&mut a, &mut t, "") && t.count == HISTORY && t.start == 0 && str.eq(&t.lines[0].text, "X"))
+    assert(load_lines(&mut a, &mut t, "strasse") && t.count == 1)
+    var pages: [u8; >..] = []
+    assert(log_load(&a, name(&t), &mut pages))
+    scan_page(&pages, &mut t, "", PAGE * 2, PAGE)
+    assert(t.count == HISTORY + 1 - PAGE * 2 && str.eq(&t.lines[0].text, "Straße"))
+    scan_page(&pages, &mut t, "Alice", PAGE, PAGE)
+    assert(t.count == PAGE && str.eq(&t.lines[0].text, "X"))
+    assert(archive_at(&mut a, &root, "example.org", 6697, "User", true))
+    assert(load_lines(&mut a, &mut t, "") && t.count == 0)
+    assert(archive_at(&mut a, &root, "different.org", 6697, "User"))
+    assert(load_lines(&mut a, &mut t, "") && t.count == 0)
+    assert(archive_at(&mut a, &root, "example.org", 6697, "other"))
+    assert(load_lines(&mut a, &mut t, "") && t.count == 0)
+    assert(archive_at(&mut a, &root, "example.org", 6698, "User"))
+    assert(load_lines(&mut a, &mut t, "") && t.count == 0)
+    assert(archive_at(&mut a, &root, "EXAMPLE.ORG", 6697, "User"))
+    file.append_all(&log, b"garbage\n0\t25:00\tname\tlate\n0\t\tname\t\xFF\n0\t\tname\ttruncated").unwrap()
+    assert(load_lines(&mut a, &mut t, "name") && t.count == 0)
+    line.text.clear()
+    _ = line.text.push(b'Z')
+    assert(save_line(&mut a, name(&t), &line))
+    assert(load_lines(&mut a, &mut t, "Z") && t.count == 1)
+    assert(load_lines(&mut a, &mut t, "name") && t.count == 0)
+    a.keep = 128
+    var full: [u8; LOG_BYTES] = [65; LOG_BYTES]
+    full[LOG_BYTES / 2] = 10
+    let tail = "0\t\tvalid\tretained\n"
+    for i in 0..tail.len() { full[LOG_BYTES - tail.len() + i] = tail[i] }
+    full[LOG_BYTES - tail.len() - 1] = 10
+    file.write_all(&log, &full).unwrap()
+    assert(save_line(&mut a, name(&t), &line))
+    assert(file.stat(&log).unwrap().size < LOG_BYTES as u64)
+    assert(load_lines(&mut a, &mut t, "") && t.count == 2)
+    assert(str.eq(&t.lines[0].text, "retained") && str.eq(&t.lines[1].text, "Z"))
+    assert(put_bytes(&mut line.msgid, "this") && put_bytes(&mut line.reply_id, "that"))
+    assert(put_bytes(&mut line.server_time, "2026-03-01T13:45:00.123Z"))
+    assert(save_line(&mut a, name(&t), &line))
+    assert(load_lines(&mut a, &mut t, "") && t.count == 3)
+    assert(str.eq(&t.lines[2].msgid, "this") && str.eq(&t.lines[2].reply_id, "that"))
+    assert(str.eq(&t.cursor.time, "2026-03-01T13:45:00.123Z"))
+    var filename: [u8; >..] = []
+    assert(write_export(&a, name(&t), &mut filename))
+    var export_path: [u8; >..] = []
+    paths.join(&mut export_path, &root, &filename)
+    var body: [u8; >..] = []
+    _ = file.read_to(&export_path, &mut body).unwrap()
+    assert(str.contains(&body, "valid  retained") && str.contains(&body, "2026-03-01T13:45:00.123Z  * Alice  Z"))
+    assert(!str.contains(&body, "this") && !str.contains(&body, "that"))
+    assert(erase_log(&a, name(&t)) && erase_log(&a, name(&t)))
+    assert(file.stat(&export_path).is_ok() && load_lines(&mut a, &mut t, "") && t.count == 0)
+    dir.remove_all(&root).unwrap()
+}

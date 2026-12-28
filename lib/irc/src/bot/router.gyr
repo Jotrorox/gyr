@@ -1,0 +1,178 @@
+// Commands use stable application-defined IDs. The router borrows its tables,
+// so keeping a registry requires no allocation and no escaping callbacks.
+use irc.events.ChatMessage
+use irc.events.Event
+use irc.session.Session
+use irc.wire.Error
+use std.str
+
+pub struct Rule {
+    pub id: u32,
+    pub name: &[u8],
+    pub usage: &[u8],
+    pub summary: &[u8],
+    pub groups: u32,
+}
+
+// Group zero means public. Any one shared bit grants a restricted command.
+pub fn rule(id: u32, name: &[u8], summary: &[u8], usage: &[u8] = "", groups: u32 = 0) -> Rule {
+    Rule { id: id, name: name, usage: usage, summary: summary, groups: groups }
+}
+
+pub struct Grant {
+    pub account: &[u8],
+    pub groups: u32,
+}
+
+pub struct Router {
+    prefix: &[u8],
+    rules: &[Rule],
+    grants: &[Grant],
+}
+
+fn printable(text: &[u8], word: bool) -> bool {
+    for c in text { if c < 32 || c == 127 || (word && c == 32) { return false } }
+    true
+}
+
+// Zero is reserved for automatic help. Reject ambiguous registrations before
+// receiving messages, including colliding names under ASCII case folding.
+pub fn router(prefix: &[u8], rules: &[Rule], grants: &[Grant] = &[]) -> Result<Router, Error> {
+    if !printable(prefix, true) { return Err(Error.InvalidArgument) }
+    for i in 0..rules.len() {
+        let r = &rules[i]
+        if r.id == 0 || r.name.len() == 0 || str.eq_ignore_case(r.name, "help") ||
+            !printable(r.name, true) || !printable(r.usage, false) || !printable(r.summary, false) {
+            return Err(Error.InvalidArgument)
+        }
+        for j in 0..i {
+            if rules[j].id == r.id || str.eq_ignore_case(rules[j].name, r.name) { return Err(Error.InvalidArgument) }
+        }
+    }
+    for grant in grants {
+        if grant.account.len() == 0 || grant.account.len() > KEY_MAX || str.eq(grant.account, "*") || grant.groups == 0 {
+            return Err(Error.InvalidArgument)
+        }
+    }
+    Ok(Router { prefix: prefix, rules: rules, grants: grants })
+}
+
+// Never cache the previous message's identity, even within a connection.
+pub fn permissions(r: &Router, s: &Session, m: &ChatMessage) -> u32 {
+    var buf: [u8; KEY_MAX] = [0; KEY_MAX]
+    var groups: u32 = 0
+    if let Some(n) = account(s, m, &mut buf) {
+        for grant in r.grants {
+            if str.eq(grant.account, &buf[0..n]) { groups |= grant.groups }
+        }
+    }
+    groups
+}
+
+fn allowed(rule: &Rule, groups: u32) -> bool {
+    rule.groups == 0 || (rule.groups & groups) != 0
+}
+
+// A handler can use this helper for a literal or borrowed reply. Returning
+// zero bytes means no reply. The caller chooses how to send a reply.
+pub fn respond(out: &mut [u8], text: &[u8]) -> Result<usize, Error> {
+    if text.len() > out.len() { return Err(Error.BufferTooSmall) }
+    for i in 0..text.len() { out[i] = text[i] }
+    Ok(text.len())
+}
+
+fn add(out: &mut [u8], i: usize, text: &[u8]) -> Result<usize, Error> {
+    Ok(i + respond(&mut out[i..out.len()], text)?)
+}
+
+fn help(r: &Router, groups: u32, subject: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    var n: usize = 0
+    if subject.len() == 0 {
+        n = add(out, n, "Commands: ")?
+        for rule in r.rules {
+            if !allowed(rule, groups) { continue }
+            n = add(out, n, r.prefix)?
+            n = add(out, n, rule.name)?
+            n = add(out, n, ", ")?
+        }
+        n = add(out, n, r.prefix)?
+        return add(out, n, "help")
+    }
+    for rule in r.rules {
+        if !allowed(rule, groups) || !str.eq_ignore_case(rule.name, subject) { continue }
+        n = add(out, n, r.prefix)?
+        n = add(out, n, rule.name)?
+        if rule.usage.len() != 0 {
+            n = add(out, n, " ")?
+            n = add(out, n, rule.usage)?
+        }
+        n = add(out, n, " - ")?
+        return add(out, n, rule.summary)
+    }
+    if str.eq_ignore_case(subject, "help") {
+        n = add(out, n, r.prefix)?
+        return add(out, n, "help [command] - List commands or show usage")
+    }
+    respond(out, "Unknown command")
+}
+
+pub trait Handler {
+    // All events, even when they are ineligible for command handling.
+    // Return false to consume an event and stop dispatch.
+    fn on_event(&mut self, s: &Session, ev: &Event) -> bool
+    // Middleware for addressed commands, including help and unknown names.
+    fn before_command(&mut self, s: &Session, m: &ChatMessage, cmd: &Command, now_ms: u64) -> bool
+    // Only for commands authorized by the registry.
+    fn on_command(&mut self, id: u32, m: &ChatMessage, cmd: &Command, out: &mut [u8]) -> Result<usize, Error>
+}
+
+pub enum Status { Event, Blocked, Unknown, Denied, Help, Handled, Failed }
+
+pub struct Report {
+    pub status: Status,
+    pub id: u32,
+    pub bytes: usize,
+    pub error: Option<Error>,
+}
+
+fn report(status: Status, id: u32 = 0) -> Report {
+    Report { status: status, id: id, bytes: 0, error: None }
+}
+
+fn result(status: Status, id: u32, reply: Result<usize, Error>, limit: usize) -> Report {
+    let err = match reply {
+        Ok(n) => {
+            if n <= limit { return Report { status: status, id: id, bytes: n, error: None } }
+            Error.BufferTooSmall
+        }
+        Err(e) => e,
+    }
+    Report { status: Status.Failed, id: id, bytes: 0, error: Some(err) }
+}
+
+fn route<H: Handler>(r: &Router, h: &mut H, s: &Session, ev: &Event, now_ms: u64, out: &mut [u8]) -> Report {
+    if !h.on_event(s, ev) { return report(Status.Blocked) }
+    if let Event.Message(m) = ev {
+        if let Some(cmd) = addressed(s, &m, r.prefix) {
+            if !h.before_command(s, &m, &cmd, now_ms) { return report(Status.Blocked) }
+            let groups = permissions(r, s, &m)
+            if cmd.is("help") {
+                return result(Status.Help, 0, help(r, groups, cmd.arg(0), out), out.len())
+            }
+            for rule in r.rules {
+                if !cmd.is(rule.name) { continue }
+                if !allowed(rule, groups) { return report(Status.Denied, rule.id) }
+                return result(Status.Handled, rule.id, h.on_command(rule.id, &m, &cmd, out), out.len())
+            }
+            return report(Status.Unknown)
+        }
+    }
+    report(Status.Event)
+}
+
+pub fn dispatch<H: Handler>(r: &Router, h: &mut H, s: &Session, ev: &Event, now_ms: u64,
+    out: &mut [u8], counts: &mut Metrics) -> Report {
+    let rep = route(r, h, s, ev, now_ms, out)
+    record(counts, &rep)
+    rep
+}

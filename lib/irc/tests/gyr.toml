@@ -1,0 +1,14 @@
+[project]
+name = "irc_tests"
+
+[target]
+host = "native"
+
+[deps]
+irc = { path = ".." }
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 120000

@@ -1,0 +1,74 @@
+use irc.format
+use std.str
+
+fn check_strip(input: &[u8], expected: &[u8]) {
+    var out: [u8; 64] = [0; 64]
+    let n = format.strip(input, &mut out).unwrap()
+    assert(str.eq(&out[0..n], expected))
+}
+
+#[test]
+fn format_strip() {
+    check_strip("", "")
+    check_strip("\x02a\x0f\x11b\x16\x1dc\x1e\x1f", "abc")
+    check_strip("\x033,1hi\x03! \x03993\x03,9\x0312,", "hi! 3,9,")
+    check_strip("\x04FFA012,001a0b€\x04A23\x04abcdef,abcd", "€A23,abcd")
+    check_strip("\x03\x04", "")
+    var short: [u8; 2] = [0; 2]
+    assert(format.strip("abc", &mut short).is_err())
+}
+
+#[test]
+fn format_write() {
+    var out: [u8; 64] = [0; 64]
+    var n = format.style("hi", format.BOLD, &mut out).unwrap()
+    assert(str.eq(&out[0..n], "\x02hi\x02"))
+    check_strip(&out[0..n], "hi")
+    n = format.color("4", 3, &mut out, Some(99)).unwrap()
+    assert(str.eq(&out[0..n], "\x0303,994\x0f"))
+    check_strip(&out[0..n], "4")
+    n = format.color(",13", 3, &mut out).unwrap()
+    check_strip(&out[0..n], ",13")
+    n = format.hex_color("!", 0x1122FF, &mut out, Some(0x66)).unwrap()
+    assert(str.eq(&out[0..n], "\x041122FF,000066!\x0f"))
+    check_strip(&out[0..n], "!")
+    n = format.hex_color(",abcdef", 0, &mut out).unwrap()
+    let m = format.strip(&out[0..n], &mut out).unwrap()
+    assert(str.eq(&out[0..m], ",abcdef"))
+    assert(format.style("hi", format.RESET, &mut out).is_err())
+    assert(format.color("", 100, &mut out).is_err())
+    assert(format.hex_color("", 2, &mut out, Some(0x1000000)).is_err())
+    assert(format.color("hi", 1, &mut out[0..5]).is_err())
+    assert(format.style("hi", format.BOLD, &mut out[0..3]).is_err())
+}
+
+#[test]
+fn format_styles_follow_controls() {
+    var runs = format.runs("\x02bold\x1D\x1F\x0304,01+\x16\x02-\x04aF0012🦊\x0399,99!\x0fok")
+    let a = runs.next().unwrap()
+    assert(str.eq(a.text, "bold") && a.style.flags == format.STRONG)
+    let b = runs.next().unwrap()
+    assert(str.eq(b.text, "+") && b.style.flags == (format.STRONG | format.EMPHASIS | format.UNDERLINED))
+    assert(b.style.fg == 0xFF0000 && b.style.bg == 0)
+    let c = runs.next().unwrap()
+    assert(str.eq(c.text, "-") && c.style.flags == (format.EMPHASIS | format.UNDERLINED | format.INVERTED))
+    let d = runs.next().unwrap()
+    assert(str.eq(d.text, "🦊") && d.style.fg == 0xAF0012 && d.style.bg == 0)
+    let e = runs.next().unwrap()
+    assert(e.style.fg == format.DEFAULT_COLOR && e.style.bg == format.DEFAULT_COLOR)
+    let f = runs.next().unwrap()
+    assert(str.eq(f.text, "ok") && f.style.flags == 0 && runs.next().is_none())
+}
+
+#[test]
+fn format_runs_preserve_stripped_text() {
+    let cases: [&[u8]; 6] = ["", "hi\x03,9", "\x04ab12,\x0318hi\x03", "\x04abcdef,0011ffé", "\x1e\x11a\x11\x0f", "\x0398,98test\x0399,9!"]
+    for input in cases {
+        var visible: [u8; >..] = []
+        var runs = format.runs(input)
+        while let Some(r) = runs.next() { visible.extend(r.text) }
+        var plain: [u8; 64] = [0; 64]
+        let n = format.strip(input, &mut plain).unwrap()
+        assert(str.eq(&visible, &plain[0..n]))
+    }
+}

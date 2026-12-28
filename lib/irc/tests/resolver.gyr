@@ -1,0 +1,32 @@
+use exec.full.join
+use exec.full.with_timeout
+use irc.resolver
+use net
+
+async fn check_lookup(host: &[u8], last: u8) {
+    var ips: [net.IpAddr; 16] = [net.IpAddr.V4([0; 4]); 16]
+    assert((await resolver.lookup(host, &mut ips)).unwrap() > 0)
+    match ips[0] {
+        net.IpAddr.V4(addr) => assert(addr[0] == 127 && addr[1] == 0 && addr[2] == 0 && addr[3] == last),
+        _ => assert(false),
+    }
+}
+
+async fn concurrent_lookups() {
+    // Loopback literals exercise the host resolver without needing a DNS server.
+    for _ in 0..3 {
+        _ = await join(check_lookup("127.0.0.1", 1), check_lookup("127.0.0.2", 2))
+    }
+    var ips: [net.IpAddr; 1] = [net.IpAddr.V4([0; 4]); 1]
+    assert((await resolver.lookup("", &mut ips)).is_err())
+    assert((await resolver.lookup("127.0.0.1\0bad", &mut ips)).is_err())
+    // Cancel more requests than slots. A subsequent lookup must not
+    // inherit an address or lose its worker to a cancelled operation.
+    for _ in 0..12 {
+        _ = await with_timeout(1.ms(), resolver.lookup("127.0.0.2", &mut ips))
+    }
+    await check_lookup("127.0.0.1", 1)
+}
+
+#[test]
+fn irc_dns_worker_isolation_and_cancellation() { concurrent_lookups().block() }

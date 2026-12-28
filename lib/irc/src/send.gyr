@@ -1,0 +1,204 @@
+// Convenience methods on the hosted TLS client. A runner owns all I/O
+// while active. Other transports use irc.commands directly.
+use irc.commands
+use irc.events
+use irc.requests
+use irc.wire
+
+fn begin_write(c: &mut Client) -> Result<(), Error> {
+    if c.state.running { return Err(wire.Error.Busy) }
+    if !c.state.protocol.ready { return Err(wire.Error.NotReady) }
+    c.state.running = true
+    Ok(())
+}
+
+// The encoder checks local arguments before writing. A failed transport
+// can have written part of a line, so it must never be reused.
+fn finish_write(c: &mut Client, result: Result<(), Error>) -> Result<(), Error> {
+    c.state.running = false
+    match result {
+        Err(Error.Io) | Err(Error.Timeout) | Err(Error.Closed) => { c.state.protocol.ready = false }
+        _ => {}
+    }
+    result
+}
+
+pub async fn send(c: &mut Client, command: &[u8], params: &[&[u8]], trailing: Option<&[u8]> = None) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.send(&mut c.stream, command, params, trailing))
+}
+
+pub async fn send_tagged(c: &mut Client, tags: &[u8], command: &[u8], params: &[&[u8]], trailing: Option<&[u8]> = None) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.send_tagged(&mut c.stream, tags, command, params, trailing))
+}
+
+pub async fn join(c: &mut Client, channel: &[u8], key: &[u8] = "") -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.join(&mut c.stream, channel, key))
+}
+
+pub async fn part(c: &mut Client, channel: &[u8], reason: &[u8] = "") -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.part(&mut c.stream, channel, reason))
+}
+
+pub async fn say(c: &mut Client, target: &[u8], text: &[u8]) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.say(&mut c.stream, target, text))
+}
+
+pub async fn say_split(c: &mut Client, target: &[u8], text: &[u8]) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.say_split(&mut c.stream, target, text))
+}
+
+pub async fn reply(c: &mut Client, m: &events.ChatMessage, text: &[u8]) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.reply(&mut c.stream, m, text))
+}
+
+pub async fn notice(c: &mut Client, target: &[u8], text: &[u8]) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.notice(&mut c.stream, target, text))
+}
+
+pub async fn ctcp(c: &mut Client, target: &[u8], command: &[u8], args: &[u8] = "") -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.ctcp(&mut c.stream, target, command, args))
+}
+
+pub async fn ctcp_reply(c: &mut Client, target: &[u8], command: &[u8], args: &[u8] = "") -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.ctcp_reply(&mut c.stream, target, command, args))
+}
+
+pub async fn action(c: &mut Client, target: &[u8], text: &[u8]) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.action(&mut c.stream, target, text))
+}
+
+pub async fn nick(c: &mut Client, name: &[u8]) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.nick(&mut c.stream, name))
+}
+
+pub async fn topic(c: &mut Client, channel: &[u8], text: &[u8]) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.topic(&mut c.stream, channel, text))
+}
+
+pub async fn kick(c: &mut Client, channel: &[u8], name: &[u8], reason: &[u8] = "") -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.kick(&mut c.stream, channel, name, reason))
+}
+
+pub async fn mode(c: &mut Client, target: &[u8], flags: &[u8], arg: &[u8] = "") -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.mode(&mut c.stream, target, flags, arg))
+}
+
+pub async fn whois(c: &mut Client, name: &[u8]) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.whois(&mut c.stream, name))
+}
+
+pub async fn away(c: &mut Client, reason: &[u8] = "") -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.away(&mut c.stream, reason))
+}
+
+pub async fn quit(c: &mut Client, reason: &[u8] = "") -> Result<(), Error> {
+    begin_write(c)?
+    let result = await commands.quit(&mut c.stream, reason)
+    if result.is_ok() { c.state.protocol.ready = false }
+    finish_write(c, result)
+}
+
+pub async fn pong(c: &mut Client, token: &[u8]) -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.pong(&mut c.stream, token))
+}
+
+pub async fn reply_to(c: &mut Client, target: &[u8], id: &[u8], text: &[u8]) -> Result<(), Error> {
+    if !c.state.protocol.has("message-tags") { return Err(Error.Capability) }
+    begin_write(c)?
+    finish_write(c, await commands.reply_to(&mut c.stream, target, id, text))
+}
+
+pub async fn react(c: &mut Client, target: &[u8], id: &[u8], emoji: &[u8], remove: bool = false) -> Result<(), Error> {
+    if !c.state.protocol.has("message-tags") { return Err(Error.Capability) }
+    begin_write(c)?
+    finish_write(c, await commands.react(&mut c.stream, target, id, emoji, remove))
+}
+
+pub async fn labeled(c: &mut Client, label: &[u8], command: &[u8], params: &[&[u8]], trailing: Option<&[u8]> = None) -> Result<(), Error> {
+    if !c.state.protocol.has("labeled-response") { return Err(Error.Capability) }
+    begin_write(c)?
+    finish_write(c, await commands.labeled(&mut c.stream, label, command, params, trailing))
+}
+
+pub async fn history(c: &mut Client, target: &[u8], limit: u16 = 50) -> Result<(), Error> {
+    if !c.state.protocol.has("draft/chathistory") { return Err(Error.Capability) }
+    begin_write(c)?
+    finish_write(c, await commands.history(&mut c.stream, target, limit))
+}
+
+// Enforce the negotiated limits even though the CAP exchange was
+// consumed by connect. Each slice is one complete message line.
+pub async fn multiline(c: &mut Client, target: &[u8], id: &[u8], lines: &[&[u8]]) -> Result<(), Error> {
+    let limits = match c.state.protocol.multiline_limits() {
+        Some(v) => v,
+        None => return Err(Error.Capability),
+    }
+    begin_write(c)?
+    finish_write(c, await commands.multiline(&mut c.stream, target, id, lines, limits.max_bytes, limits.max_lines))
+}
+
+pub async fn typing(c: &mut Client, target: &[u8], state: events.TypingState) -> Result<(), Error> {
+    if !c.state.protocol.has("message-tags") { return Err(Error.Capability) }
+    begin_write(c)?
+    finish_write(c, await commands.typing(&mut c.stream, target, state))
+}
+
+pub async fn monitor(c: &mut Client, action: commands.MonitorAction, targets: &[u8] = "") -> Result<(), Error> {
+    if !c.state.protocol.supports_monitor() { return Err(Error.Capability) }
+    begin_write(c)?
+    finish_write(c, await commands.monitor(&mut c.stream, action, targets))
+}
+
+pub async fn markread(c: &mut Client, target: &[u8], timestamp: &[u8] = "") -> Result<(), Error> {
+    if !c.state.protocol.has("draft/read-marker") { return Err(Error.Capability) }
+    begin_write(c)?
+    finish_write(c, await commands.markread(&mut c.stream, target, timestamp))
+}
+
+pub async fn setname(c: &mut Client, realname: &[u8]) -> Result<(), Error> {
+    if !c.state.protocol.has("setname") { return Err(Error.Capability) }
+    begin_write(c)?
+    finish_write(c, await commands.setname(&mut c.stream, realname))
+}
+
+pub async fn whox(c: &mut Client, mask: &[u8], token: &[u8] = "1") -> Result<(), Error> {
+    if !c.state.protocol.supports_whox() { return Err(Error.Capability) }
+    begin_write(c)?
+    finish_write(c, await commands.whox(&mut c.stream, mask, token))
+}
+
+pub async fn list(c: &mut Client, filter: &[u8] = "") -> Result<(), Error> {
+    begin_write(c)?
+    finish_write(c, await commands.list(&mut c.stream, filter))
+}
+
+// Reserve a correlation ID and write a labeled command. The caller
+// stays in control of the event loop and can await several replies.
+pub async fn request<R: usize, B: usize>(c: &mut Client, pending: &mut requests.Pending<R, B>,
+    deadline_ms: u64, command: &[u8], params: &[&[u8]], trailing: Option<&[u8]> = None) -> Result<u64, Error> {
+    if !c.state.protocol.has("batch") { return Err(Error.Capability) }
+    let ticket = pending.start(deadline_ms)?
+    if let Err(e) = await c.labeled(ticket.label(), command, params, trailing) {
+        pending.cancel(ticket.id)
+        return Err(e)
+    }
+    Ok(ticket.id)
+}

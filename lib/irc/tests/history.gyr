@@ -1,0 +1,113 @@
+use irc.client
+use irc.events
+use irc.history
+use irc.runner
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.str
+use std.test.pipe
+
+fn history_session() -> session.Session {
+    var s = session.new()
+    let cfg = session.config("bot", capabilities = "batch server-time draft/chathistory")
+    var buf: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    _ = session.start(&mut s, &cfg, &mut buf).unwrap()
+    _ = session.receive(&mut s, &cfg, &wire.parse("CAP * LS :batch server-time draft/chathistory").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut s, &cfg, &wire.parse("CAP * ACK :batch server-time draft/chathistory").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut s, &cfg, &wire.parse("001 bot :welcome").unwrap(), &mut buf).unwrap()
+    s
+}
+
+fn history_event(line: &[u8]) -> events.Event { events.decode(&session.new(), wire.parse(line).unwrap()) }
+
+#[test]
+fn history_caps_queue_and_checkpoint() {
+    var q = runner.queues<1, 1>()
+    var c = history.EMPTY
+    c.schedule()
+    assert(!c.pump(&session.new(), &mut q, "#chat").unwrap())
+    let s = history_session()
+    c.schedule()
+    assert(c.pump(&s, &mut q, "#chat").unwrap())
+    assert(!c.pump(&s, &mut q, "#chat").unwrap())
+    c.schedule()
+    assert(c.pump(&s, &mut q, "#chat") == Err(Error.QueueFull) && c.pending)
+    assert(c.pump(&s, &mut q, "#chat,#other") == Err(Error.InvalidArgument))
+    assert(c.pump(&s, &mut q, "#chat", 0) == Err(Error.InvalidArgument))
+    q.quit().unwrap()
+    var p: pipe.Pipe<256> = pipe.new("")
+    p.ends(pipe.End.Stall)
+    var conn = client.new()
+    conn.protocol = s
+    runner.run(&mut p, &mut conn, &mut q, 0.ms()).block().unwrap()
+    assert(str.eq(p.output(), "CHATHISTORY LATEST #chat * 50\r\nQUIT :\r\n"))
+    assert(!history.valid_time("2026-03-26 14:15:16Z"))
+    assert(!history.valid_time("2026-02-29T14:15:16Z"))
+    assert(!history.valid_time("2026-03-26T14:15:16Z\r\n"))
+    assert(history.valid_time("2026-03-26T14:15:16.999Z"))
+    assert(history.later("2026-03-26T14:15:16.1Z", "2026-03-26T14:15:16.099Z"))
+    assert(!history.later("2026-03-26T14:15:16Z", "2026-03-26T14:15:16.100Z"))
+}
+
+#[test]
+fn history_next_page_ignores_interleaved_live() {
+    var q = runner.queues<1, 3>()
+    let s = history_session()
+    var c = history.EMPTY
+    c.live("2026-01-01T10:00:00Z")
+    c.schedule()
+    assert(c.pump(&s, &mut q, "#a", 3).unwrap())
+    var t = history.tracker<2>()
+    c.playback(&t.observe(&history_event("BATCH +a chathistory #a")).unwrap()).unwrap()
+    let live = t.observe(&history_event("@time=2026-01-01T12:00:00Z :x PRIVMSG #a :live")).unwrap()
+    assert(live.kind == history.Kind.Live)
+    c.live(live.time)
+    let msg = t.observe(&history_event("@batch=a;time=2026-01-01T10:10:00.123Z :x PRIVMSG #a :backlog")).unwrap()
+    assert(msg.kind == history.Kind.Message && str.eq(msg.target, "#a"))
+    c.playback(&msg).unwrap()
+    c.playback(&t.observe(&history_event("@batch=a;draft/chathistory-context;time=2026-01-01T13:00:00Z :x NOTICE #a :extra")).unwrap()).unwrap()
+    c.playback(&t.observe(&history_event("BATCH -a")).unwrap()).unwrap()
+    assert(c.pending && str.eq(&c.time, "2026-01-01T10:10:00.123Z"))
+    assert(c.pump(&s, &mut q, "#a", 3).unwrap())
+    c.playback(&t.observe(&history_event("@draft/chathistory-end BATCH +b chathistory #a")).unwrap()).unwrap()
+    c.playback(&t.observe(&history_event("@batch=b;time=2026-01-01T11:00:00.456Z :x PRIVMSG #a :second")).unwrap()).unwrap()
+    c.playback(&t.observe(&history_event("BATCH -b")).unwrap()).unwrap()
+    assert(!c.pending && !c.waiting && str.eq(&c.time, "2026-01-01T12:00:00Z"))
+    q.quit().unwrap()
+    var p: pipe.Pipe<256> = pipe.new("")
+    p.ends(pipe.End.Stall)
+    var conn = client.new()
+    conn.protocol = s
+    runner.run(&mut p, &mut conn, &mut q, 0.ms()).block().unwrap()
+    assert(str.eq(p.output(), "CHATHISTORY AFTER #a timestamp=2026-01-01T10:00:00.000Z 3\r\nCHATHISTORY AFTER #a timestamp=2026-01-01T10:10:00.123Z 3\r\nQUIT :\r\n"))
+}
+
+#[test]
+fn history_nested_and_interleaved_batches() {
+    var t = history.tracker<3>()
+    assert(t.observe(&history_event("BATCH +a chathistory #a")).unwrap().kind == history.Kind.Start)
+    assert(t.observe(&history_event("BATCH +b chathistory #b")).unwrap().kind == history.Kind.Start)
+    assert(t.observe(&history_event("@batch=a BATCH +c custom")).unwrap().kind == history.Kind.Skip)
+    assert(t.observe(&history_event("BATCH +d chathistory #d")).is_err())
+    assert(t.observe(&history_event("BATCH -a")).is_err())
+    assert(t.observe(&history_event("@batch=z :x PRIVMSG #a :who")).is_err())
+    assert(str.eq(t.observe(&history_event("@batch=c :x PRIVMSG #a :nested")).unwrap().target, "#a"))
+    assert(str.eq(t.observe(&history_event("@batch=b :x PRIVMSG #b :other")).unwrap().target, "#b"))
+    assert(t.observe(&history_event("@batch=a :x JOIN #a")).unwrap().kind == history.Kind.Skip)
+    assert(t.observe(&history_event("@batch=a BATCH -c")).unwrap().kind == history.Kind.Skip)
+    assert(t.observe(&history_event("BATCH -a")).unwrap().kind == history.Kind.End)
+    assert(t.observe(&history_event("BATCH +a labeled-response")).unwrap().kind == history.Kind.Live)
+    assert(t.observe(&history_event("@batch=a :x PRIVMSG #a :live")).unwrap().kind == history.Kind.Live)
+}
+
+#[test]
+fn history_dedup_bounded_case_sensitive() {
+    var recent = history.recent<2>()
+    assert(!recent.duplicate("") && !recent.duplicate(""))
+    assert(!recent.duplicate("x") && !recent.duplicate("X"))
+    assert(recent.duplicate("x") && recent.duplicate("X"))
+    assert(!recent.duplicate("other") && !recent.duplicate("x"))
+    var none = history.recent<0>()
+    assert(!none.duplicate("x"))
+}

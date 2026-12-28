@@ -1,0 +1,120 @@
+// IRCv3 helpers for applications that negotiated the corresponding
+// capabilities. Values passed here are decoded, including message IDs.
+// For a borrowed tag with escape sequences, use wire.unescape first.
+use fmt
+use irc.events
+use irc.wire
+use irc.wire.Error
+use std.str
+use std.str.utf8
+use std.stream.Stream
+
+const TAG_DATA_MAX: usize = wire.CLIENT_TAGS_MAX - 2
+
+fn tag(buf: &mut [u8], key: &[u8], value: &[u8]) -> Result<usize, Error> {
+    if key.len() > buf.len() { return Err(Error.TooLong) }
+    for i in 0..key.len() { buf[i] = key[i] }
+    match wire.escape(value, &mut buf[key.len()..buf.len()]) {
+        Ok(n) => Ok(key.len() + n),
+        Err(Error.BufferTooSmall) => Err(Error.TooLong),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn reply_tags(buf: &mut [u8], id: &[u8]) -> Result<usize, Error> {
+    if id.len() == 0 || id[0] == b':' { return Err(Error.InvalidArgument) }
+    for c in id {
+        if c == 32 || c == 13 || c == 10 { return Err(Error.InvalidArgument) }
+    }
+    tag(buf, "+reply=", id)
+}
+
+pub async fn reply_to<T: Stream>(conn: &mut T, target: &[u8], id: &[u8], text: &[u8]) -> Result<(), Error> {
+    single(target)?
+    var tags: [u8; TAG_DATA_MAX] = [0; TAG_DATA_MAX]
+    let n = reply_tags(&mut tags, id)?
+    let params: [&[u8]; 1] = [target]
+    await send_tagged(conn, &tags[0..n], "PRIVMSG", &params, Some(text))
+}
+
+pub fn reaction_tags(tags: &mut [u8], id: &[u8], emoji: &[u8], remove: bool = false) -> Result<usize, Error> {
+    if emoji.len() == 0 { return Err(Error.InvalidArgument) }
+    let n = reply_tags(tags, id)?
+    let key: &[u8] = if remove { ";+draft/unreact=" } else { ";+draft/react=" }
+    let k = tag(&mut tags[n..tags.len()], key, emoji)?
+    Ok(n + k)
+}
+
+pub async fn react<T: Stream>(conn: &mut T, target: &[u8], id: &[u8], emoji: &[u8], remove: bool = false) -> Result<(), Error> {
+    single(target)?
+    var tags: [u8; TAG_DATA_MAX] = [0; TAG_DATA_MAX]
+    let n = reaction_tags(&mut tags, id, emoji, remove)?
+    let params: [&[u8]; 1] = [target]
+    await send_tagged(conn, &tags[0..n], "TAGMSG", &params)
+}
+
+pub fn typing_tags(state: events.TypingState) -> &[u8] {
+    match state {
+        events.TypingState.Active => "+typing=active",
+        events.TypingState.Paused => "+typing=paused",
+        events.TypingState.Done => "+typing=done",
+    }
+}
+
+pub async fn typing<T: Stream>(conn: &mut T, target: &[u8], state: events.TypingState) -> Result<(), Error> {
+    single(target)?
+    let params: [&[u8]; 1] = [target]
+    await send_tagged(conn, typing_tags(state), "TAGMSG", &params)
+}
+
+pub async fn labeled<T: Stream>(conn: &mut T, label: &[u8], command: &[u8], params: &[&[u8]], trailing: Option<&[u8]> = None) -> Result<(), Error> {
+    if label.len() == 0 || label.len() > 64 { return Err(Error.InvalidArgument) }
+    var tags: [u8; 134] = [0; 134] // "label=" and 64 doubled bytes
+    let n = tag(&mut tags, "label=", label)?
+    await send_tagged(conn, &tags[0..n], command, params, trailing)
+}
+
+pub async fn history<T: Stream>(conn: &mut T, target: &[u8], limit: u16 = 50) -> Result<(), Error> {
+    single(target)?
+    if limit == 0 { return Err(Error.InvalidArgument) }
+    var digits: [u8; 5] = [0; 5]
+    let n = fmt.write(&mut digits, "{}", limit).unwrap()
+    let params: [&[u8]; 4] = ["LATEST", target, "*", &digits[0..n]]
+    await send(conn, "CHATHISTORY", &params)
+}
+
+// One PRIVMSG per line in a draft/multiline batch. Supply a unique
+// reference and the server's advertised limits. Omit max_lines if the
+// server didn't specify one. Check every line before starting the batch.
+pub async fn multiline<T: Stream>(conn: &mut T, target: &[u8], id: &[u8], lines: &[&[u8]],
+    max_bytes: usize, max_lines: usize = 0) -> Result<(), Error> {
+    single(target)?
+    if id.len() == 0 || lines.len() == 0 { return Err(Error.InvalidArgument) }
+    if max_lines != 0 && lines.len() > max_lines { return Err(Error.Limit) }
+    if id.len() > wire.MESSAGE_MAX - 6 { return Err(Error.TooLong) }
+    for c in id {
+        if !str.is_alnum(c) && c != b'-' { return Err(Error.InvalidArgument) }
+    }
+    let params: [&[u8]; 1] = [target]
+    var buf: [u8; wire.MESSAGE_MAX] = [0; wire.MESSAGE_MAX]
+    var size = lines.len() - 1
+    var blank = true
+    for line in lines {
+        if line.len() != 0 { blank = false }
+        if size > max_bytes || line.len() > max_bytes - size { return Err(Error.Limit) }
+        size += line.len()
+        if !utf8.valid(line) { return Err(Error.InvalidArgument) }
+        _ = wire.encode(&mut buf, "PRIVMSG", &params, Some(line))?
+    }
+    if blank { return Err(Error.InvalidArgument) }
+    let n = fmt.write(&mut buf, "+{}", id).unwrap()
+    let open: [&[u8]; 3] = [&buf[0..n], "draft/multiline", target]
+    (await send(conn, "BATCH", &open))?
+    let k = fmt.write(&mut buf, "batch={}", id).unwrap()
+    for line in lines {
+        (await send_tagged(conn, &buf[0..k], "PRIVMSG", &params, Some(line)))?
+    }
+    _ = fmt.write(&mut buf, "-{}", id).unwrap()
+    let close: [&[u8]; 1] = [&buf[0..n]]
+    await send(conn, "BATCH", &close)
+}

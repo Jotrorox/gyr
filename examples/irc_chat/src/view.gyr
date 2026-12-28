@@ -1,0 +1,494 @@
+use fmt
+use gui
+use gui.desktop
+use gui.layout
+use gui.layout.Size
+use gui.theme
+use irc.wire
+use std.str
+use std.str.utf8
+use win
+use win.Key
+
+struct Workspace {
+    current: usize,
+    editing: Option<usize>,
+    form: ConnectForm,
+    profiles: ProfileStore,
+}
+
+fn workspace() -> Workspace { Workspace { current: 0, editing: None, form: new_form(), profiles: profile_store() } }
+
+struct Controls {
+    networks: [u32; NETWORKS],
+    tabs: [u32; TABS],
+    add: u32,
+    edit: u32,
+    remove: u32,
+    connection: u32,
+    notifications: u32,
+    members_toggle: u32,
+    people: MemberControls,
+    flow: FlowControls,
+    style: StyleControls,
+    reading: ReadingControls,
+    search: u32,
+    filter: u32,
+    find: u32,
+    field: u32,
+    send: u32,
+    leave: u32,
+    help: u32,
+    key: u32,
+}
+
+enum Screen { Setup(FormControls), Conversations(Controls) }
+
+fn palette(ui: &mut gui.Ui) {
+    if ui.high_contrast { return }
+    let light = ui.theme_kind == gui.THEME_LIGHT
+    ui.theme.text_hex = if light { 0x182338 } else { 0xF0F4FA }
+    ui.theme.dim_hex = if light { 0x46576C } else { 0xB6C5D8 }
+    ui.theme.bg_hex = if light { 0xFAFBFD } else { 0x181E29 }
+    ui.theme.control_hex = if light { 0xE6ECF4 } else { 0x293445 }
+    ui.theme.control_hover_hex = if light { 0xD5E1F2 } else { 0x394D65 }
+    ui.theme.control_active_hex = if light { 0xBDD2EB } else { 0x253247 }
+    ui.theme.divider_hex = if light { 0xC8D1DD } else { 0x39495D }
+    ui.theme.border_hex = ui.theme.divider_hex
+    ui.theme.accent_hex = if light { 0x155AB8 } else { 0x81C4FF }
+    ui.theme.focus_hex = ui.theme.accent_hex
+}
+
+fn accent(ui: &mut gui.Ui) {
+    gui.with_bg(ui, theme.accent(&ui.theme))
+    gui.with_fg(ui, theme.bg(&ui.theme))
+}
+
+fn available(ms: &[Chat]) -> Option<usize> {
+    for i in 0..ms.len() { if !configured(&ms[i]) { return Some(i) } }
+    None
+}
+
+fn settings(a: &mut Workspace, ms: &[Chat], i: usize) {
+    a.editing = Some(i)
+    prepare_form(&mut a.form, &profile_to_edit(&ms[i]), a.profiles.path.len() != 0)
+}
+
+fn unread(m: &Chat) -> bool {
+    for i in 0..TABS { if m.tabs[i].unread { return true } }
+    false
+}
+
+fn badge(ui: &mut gui.Ui, count: usize) {
+    gui.labelf(ui, "{}", count)
+    gui.with_fg(ui, theme.accent(&ui.theme))
+}
+
+fn section_title(ui: &mut gui.Ui, label: &[u8]) {
+    gui.label(ui, label)
+    gui.with_fg(ui, theme.dim(&ui.theme))
+    gui.with_font_size(ui, 12.0 * ui.tree.scale)
+}
+
+// Leave space for the unread indicator, and keep the full name available
+// without making a long server, channel or nickname stretch the sidebar.
+fn nav_button(ui: &mut gui.Ui, text: &[u8], selected: bool, marked: bool) -> u32 {
+    let width = 128.0 * ui.tree.scale
+    var end = utf8.valid_up_to(&text[0..text.len().min(64)])
+    var buf: [u8; ..68] = []
+    if end < text.len() || layout.text_w(&ui.tree, text, ui.theme.font_size) > width {
+        while end > 0 && layout.text_w(&ui.tree, &text[0..end], ui.theme.font_size) > width - ui.theme.font_size {
+            end = utf8.valid_up_to(&text[0..end - 1])
+        }
+        for c in &text[0..end] { buf.push(c) }
+        for c in "…" { buf.push(c) }
+    }
+    let id = gui.button(ui, if buf.len() > 0 { &buf[0..buf.len()] } else { text })
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    if selected { accent(ui) } else if marked { gui.with_border(ui, theme.accent(&ui.theme), 2.0 * ui.tree.scale) }
+    if buf.len() > 0 { gui.tooltip(ui, id, text) }
+    id
+}
+
+fn sidebar(ui: &mut gui.Ui, a: &Workspace, ms: &[Chat], ids: &mut Controls) {
+    let m = &ms[a.current]
+    let gap = ui.theme.gap
+    let scale = ui.tree.scale
+    let side = gui.open(ui, &layout.col(gap).grow_h().fixed_w(220.0 * scale).padded(12.0 * scale))
+    gui.with_bg(ui, side_color(ui, &m.appearance))
+    let head = gui.open(ui, &layout.row(gap).grow_w().centered())
+    gui.label_clipped(ui, "Networks")
+    gui.with_font_size(ui, 17.0 * scale)
+    ids.add = gui.button(ui, "+ Add")
+    gui.with_disabled(ui, available(ms).is_none())
+    gui.end_of(ui, head)
+    let list = gui.scroll(ui, &layout.col(gap).grow())
+    for i in 0..ms.len() {
+        let n = &ms[i]
+        if !configured(n) { continue }
+        gui.push_id(ui, i as u32 + 100)
+        let row = gui.open(ui, &layout.row(gap).grow_w().centered())
+        gui.label(ui, "●")
+        gui.with_fg(ui, if n.online { gui.tone(&ui.theme, gui.Tone.Success) } else if n.requested { theme.accent(&ui.theme) } else { theme.dim(&ui.theme) })
+        ids.networks[i] = nav_button(ui, &n.profile.host, a.current == i, unread(n))
+        var count: usize = 0
+        for j in 0..TABS { count += n.tabs[j].mentions }
+        if count > 0 { badge(ui, count) }
+        gui.end_of(ui, row)
+        gui.pop_id(ui)
+    }
+    gui.spacer(ui, gap)
+    section_title(ui, "CONVERSATIONS")
+    for i in 0..TABS {
+        let t = &m.tabs[i]
+        if i != 0 && t.target.len() == 0 { continue }
+        gui.push_id(ui, i as u32)
+        let row = gui.open(ui, &layout.row(gap).grow_w().centered())
+        ids.tabs[i] = nav_button(ui, if i == 0 { "Network" } else { name(t) }, i == m.active, t.unread)
+        if t.mentions > 0 { badge(ui, t.mentions) }
+        gui.end_of(ui, row)
+        gui.pop_id(ui)
+    }
+    gui.end_of(ui, list)
+    gui.separator(ui)
+    gui.label_clipped(ui, &m.profile.nick)
+    gui.with_font_size(ui, 16.0 * scale)
+    if m.online {
+        gui.label(ui, if m.protocol.authenticated { "Online  •  TLS  •  SASL" } else { "Online  •  TLS" })
+        gui.with_fg(ui, gui.tone(&ui.theme, gui.Tone.Success))
+    } else if m.retry > 0 {
+        gui.labelf(ui, "Reconnecting  •  attempt {}", m.retry)
+    } else { gui.label(ui, if m.requested { "Connecting…" } else { "Offline" }) }
+    ids.style = style_controls(ui, &m.appearance)
+    ids.notifications = gui.button(ui, if m.notifications { "Notifications on" } else { "Notifications off" })
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    let account = gui.open(ui, &layout.row(gap).grow_w())
+    ids.edit = gui.button(ui, "Edit")
+    ids.connection = gui.button(ui, if m.online { "Disconnect" } else if m.requested { "Cancel" } else { "Reconnect" })
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    gui.end_of(ui, account)
+    if !m.requested && !m.online {
+        ids.remove = gui.button(ui, "Remove network")
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    }
+    gui.end_of(ui, side)
+}
+
+fn header(ui: &mut gui.Ui, m: &mut Chat, ids: &mut Controls) {
+    let t = &m.tabs[m.active]
+    let top = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+    gui.label_clipped(ui, if m.active == 0 { "Network" } else { name(t) })
+    gui.with_font_size(ui, 20.0 * ui.tree.scale)
+    if m.active != 0 {
+        if m.protocol.is_channel(name(t)) {
+            var buf: [u8; 40] = [0; 40]
+            let n = fmt.write(&mut buf, "{} members", member_count(m)).unwrap()
+            ids.members_toggle = gui.button(ui, &buf[0..n])
+            if m.members_open { gui.with_border(ui, theme.accent(&ui.theme), ui.tree.scale) }
+        }
+        ids.flow.mute = gui.button(ui, if muted(m, name(t)) { "Unmute" } else { "Mute" })
+        ids.leave = gui.button(ui, if m.protocol.is_channel(name(t)) { "Leave" } else { "Close" })
+    } else {
+        ids.flow.list = gui.button(ui, "Channels")
+        gui.with_disabled(ui, !m.online)
+        ids.help = gui.button(ui, "Commands")
+    }
+    ids.reading.manage = gui.button(ui, if m.reading.manage { "Close history" } else { "History" })
+    ids.search = gui.button(ui, if m.searching { "Done" } else { "Search" })
+    gui.end_of(ui, top)
+    gui.separator(ui)
+    history_bar(ui, m, &mut ids.reading)
+    if m.searching {
+        let bar = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+        ids.filter = gui.text_input(ui, if archived(m, m.active) { "Search saved history" } else { "Search messages or senders" })
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+        if m.focus_search {
+            gui.set_text(ui, ids.filter, "")
+            gui.set_focus(ui, ids.filter)
+            m.focus_search = false
+        }
+        ids.find = gui.button(ui, "Find")
+        gui.end_of(ui, bar)
+        if m.query.len() > 0 {
+            gui.labelf(ui, "{} matches shown  •  page {}", m.results.count.min(PAGE), m.timeline.page + 1)
+            gui.with_fg(ui, theme.dim(&ui.theme))
+        }
+    }
+}
+
+fn display_line(ui: &mut gui.Ui, m: &Chat, line: &Line, ids: &mut ReadingControls) {
+    if line.reply_id.len() > 0 {
+        let quote = gui.open(ui, &layout.row(ui.theme.gap).grow_w())
+        reply_preview(ui, m, &line.reply_id)
+        gui.end_of(ui, quote)
+    }
+    let scale = ui.tree.scale
+    let row = gui.open(ui, &layout.row(ui.theme.gap).grow_w())
+    if line.mention { gui.with_bg(ui, theme.control(&ui.theme)) }
+    gui.label(ui, &line.stamp)
+    gui.with_fg(ui, theme.dim(&ui.theme))
+    gui.with_size(ui, Size.Fixed(3.5 * ui.theme.font_size), Size.Fit)
+    if line.msgid.len() > 0 { gui.tooltip(ui, gui.last(ui), &line.msgid) } else if line.server_time.len() > 0 { gui.tooltip(ui, gui.last(ui), &line.server_time) }
+    gui.label_clipped(ui, &line.sender)
+    let width: f32 = if ui.tree.width < 950.0 * scale { 74.0 } else { 108.0 }
+    gui.with_size(ui, Size.Fixed(width * scale), Size.Fit)
+    gui.with_fg(ui, if line.meta && !line.mention { theme.dim(&ui.theme) } else { theme.accent(&ui.theme) })
+    gui.tooltip(ui, gui.last(ui), &line.sender)
+    styled_message(ui, line, m.appearance.size)
+    gui.end_of(ui, row)
+    let status = delivery_text(line)
+    if status.len() > 0 {
+        let sent = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+        gui.spacer(ui, width * scale + 3.5 * ui.theme.font_size + ui.theme.gap)
+        gui.label_clipped(ui, status)
+        gui.with_font_size(ui, 12.0 * scale)
+        gui.with_fg(ui, if retryable_line(line) { gui.tone(&ui.theme, gui.Tone.Warning) } else { theme.dim(&ui.theme) })
+        if retryable_line(line) {
+            let retry = gui.button(ui, "Retry")
+            gui.with_disabled(ui, !m.online)
+            gui.tooltip(ui, retry, "Send again. A message without confirmation may have reached the server.")
+            ids.retries.push((retry, line.delivery.ticket))
+        }
+        gui.end_of(ui, sent)
+    }
+    line_actions(ui, m, line, ids, row)
+}
+
+fn transcript(ui: &mut gui.Ui, m: &mut Chat, ids: &mut ReadingControls) {
+    let gap = ui.theme.gap
+    let t = reading_tab(m)
+    let log = gui.scroll(ui, &layout.col(gap).grow())
+    ids.log = log
+    if m.bottom { gui.set_scroll(ui, log, 1000000.0); m.bottom = false }
+    if m.query.len() == 0 && m.active == 0 {
+        gui.label_clipped(ui, &m.profile.host)
+        gui.with_font_size(ui, 18.0 * ui.tree.scale)
+        gui.labelf(ui, "TLS port {}  •  UTC timestamps", m.profile.port)
+        gui.with_fg(ui, theme.dim(&ui.theme))
+        gui.label_wrapped(ui, "Use /join #channel to join a room or /query nickname to open a private chat. Type /help for more commands.", 0.0)
+        gui.label(ui, if m.profile.history { "Local history enabled" } else { "Local history off" })
+        gui.with_fg(ui, theme.dim(&ui.theme))
+        gui.spacer(ui, gap)
+    } else if t.count == 0 {
+        gui.label(ui, if m.query.len() > 0 { "No messages found" } else { "Start a private conversation below." })
+        gui.with_fg(ui, theme.dim(&ui.theme))
+    }
+    let start = t.count - t.count.min(PAGE)
+    for i in start..t.count {
+        if t.divider > 0 && t.count - i == t.divider {
+            gui.separator(ui)
+            section_title(ui, "NEW MESSAGES")
+            gui.with_fg(ui, theme.accent(&ui.theme))
+        }
+        let k = (t.start + i) % HISTORY
+        gui.push_id(ui, k as u32)
+        let line = &t.lines[k]
+        gui.push_id(ui, str.hash(&line.msgid) as u32)
+        display_line(ui, m, line, ids)
+        gui.pop_id(ui)
+        gui.pop_id(ui)
+    }
+    gui.end_of(ui, log)
+    paging_bar(ui, m, ids)
+}
+
+fn compose(ui: &mut gui.Ui, m: &mut Chat, ids: &mut Controls) {
+    if let Some(e) = m.failure {
+        if e == wire.Error.NickInUse {
+            gui.label_wrapped(ui, "Nickname in use. Choose Edit to try another nickname.", 0.0)
+        } else if e == wire.Error.Authentication {
+            gui.label_wrapped(ui, "SASL sign-in failed. Choose Edit to check your credentials.", 0.0)
+        } else { gui.labelf(ui, "Disconnected  •  {}", wire.describe(e)) }
+        gui.with_fg(ui, gui.tone(&ui.theme, gui.Tone.Danger))
+    } else if let Some(e) = m.warning {
+        gui.label(ui, wire.describe(e))
+        gui.with_fg(ui, gui.tone(&ui.theme, gui.Tone.Warning))
+    } else if m.disk_error {
+        gui.label_wrapped(ui, "Local history unavailable. Search covers recent messages only.", 0.0)
+        gui.with_fg(ui, gui.tone(&ui.theme, gui.Tone.Warning))
+    } else if m.alert.len() > 0 {
+        gui.label_clipped(ui, &m.alert)
+        gui.with_fg(ui, theme.accent(&ui.theme))
+    }
+    activity_bar(ui, m, &mut ids.reading)
+    // Give the draft its own ID scope. Search, invite and reply rows
+    // above it can appear or disappear between keystrokes.
+    gui.push_id(ui, 0xDFAF7)
+    let row = gui.open(ui, &layout.row(ui.theme.gap).grow_w())
+    ids.field = gui.text_input(ui, if m.active == 0 { "/join #channel" } else { "Write a message" })
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    if m.refocus && !m.searching { gui.set_focus(ui, ids.field); m.refocus = false }
+    ids.send = gui.button(ui, "Send")
+    accent(ui)
+    gui.end_of(ui, row)
+    gui.pop_id(ui)
+    let enter = desktop.Command { scope: ids.field, ..desktop.shortcut(1, Key.Return, win.NO_MODS) }
+    let find = desktop.Command { scope: ids.filter, ..desktop.shortcut(2, Key.Return, win.NO_MODS) }
+    let search = desktop.shortcut(3, Key.F, win.Mods { cmd: true, ..win.NO_MODS })
+    let done = desktop.shortcut(4, Key.Escape, win.NO_MODS)
+    if !ui.inp.preedit_on {
+        ids.key = if m.searching { desktop.route(ui, &[enter, find, search, done]).unwrap_or(0) } else { desktop.route(ui, &[enter, search]).unwrap_or(0) }
+    }
+    flow_keys(ui, m, ids.field)
+}
+
+fn declare(ui: &mut gui.Ui, a: &mut Workspace, ms: &mut [Chat]) -> Screen {
+    apply_style(ui, &ms[a.current].appearance)
+    if let Some(i) = a.editing {
+        gui.push_id(ui, 900 + i as u32)
+        if a.profiles.error.len() > 0 && a.form.error.len() == 0 { a.form.error = a.profiles.error }
+        let form = connect_view(ui, &mut a.form, configured(&ms[a.current]))
+        gui.pop_id(ui)
+        return Screen.Setup(form)
+    }
+    var ids = Controls { networks: [0; NETWORKS], tabs: [0; TABS], add: 0, edit: 0, remove: 0, connection: 0,
+        notifications: 0, members_toggle: 0, people: no_members(), flow: no_flow_controls(), style: NO_STYLE, reading: reading_controls(), search: 0, filter: 0, find: 0, field: 0,
+        send: 0, leave: 0, help: 0, key: 0 }
+    let across = gui.fill_row(ui, 0.0)
+    let m = &mut ms[a.current]
+    gui.push_id(ui, a.current as u32 + 1)
+    gui.push_id(ui, m.identity)
+    sidebar(ui, a, ms, &mut ids)
+    let body = gui.open(ui, &layout.col(ui.theme.gap).grow().padded(14.0 * ui.tree.scale))
+    gui.push_id(ui, m.tabs[m.active].serial)
+    header(ui, m, &mut ids)
+    flow_bar(ui, m, &mut ids.flow)
+    if m.flow.browsing { browser(ui, m, &mut ids.flow) } else {
+        gui.push_id(ui, 0x71061)
+        let middle = gui.open(ui, &layout.row(ui.theme.gap * 1.5).grow())
+        let column = gui.open(ui, &layout.col(ui.theme.gap).grow())
+        transcript(ui, m, &mut ids.reading)
+        gui.end_of(ui, column)
+        if m.members_open && m.active != 0 && m.protocol.is_channel(name(&m.tabs[m.active])) {
+            ids.people = members(ui, m)
+        }
+        gui.end_of(ui, middle)
+        gui.pop_id(ui)
+    }
+    if a.profiles.error.len() > 0 { gui.label_wrapped(ui, a.profiles.error, 0.0) }
+    compose(ui, m, &mut ids)
+    gui.pop_id(ui)
+    gui.end_of(ui, body)
+    gui.pop_id(ui)
+    gui.pop_id(ui)
+    gui.end_of(ui, across)
+    Screen.Conversations(ids)
+}
+
+fn focus_network(a: &mut Workspace, ms: &mut [Chat], i: usize) {
+    a.current = i
+    a.editing = None
+    ms[i].refocus = true
+    if following(&ms[i]) { mark_read(&mut ms[i], ms[i].active) }
+}
+
+fn action(ui: &mut gui.Ui, a: &mut Workspace, ms: &mut [Chat], q: &mut Queues, ids: &Controls) {
+    let m = &mut ms[a.current]
+    save_scroll(ui, m, ids.reading.log)
+    let changed = ui.changed
+    ui.changed = true
+    if reading_after(ui, m, q, &ids.reading) { return }
+    if flow_action(ui, m, q, &ids.flow) { return }
+    if style_action(ui, &mut m.appearance, &ids.style) { return }
+    if gui.clicked(ui, ids.add) {
+        if let Some(i) = available(ms) { settings(a, ms, i) }
+        return
+    }
+    if gui.clicked(ui, ids.edit) { settings(a, ms, a.current); return }
+    if ids.remove != 0 && gui.clicked(ui, ids.remove) {
+        if !remove_profile(m) {
+            a.profiles.error = "Could not delete the OS keychain entry. Check permissions and retry."
+            return
+        }
+        for i in 0..ms.len() {
+            if configured(&ms[i]) { focus_network(a, ms, i); return }
+        }
+        settings(a, ms, a.current)
+        return
+    }
+    if gui.clicked(ui, ids.connection) {
+        if !m.requested && needs_password(m) { settings(a, ms, a.current); return }
+        request_connection(m, !m.requested)
+        return
+    }
+    if gui.clicked(ui, ids.notifications) { m.notifications = !m.notifications; return }
+    for i in 0..ms.len() {
+        if ids.networks[i] != 0 && gui.clicked(ui, ids.networks[i]) {
+            focus_network(a, ms, i)
+            return
+        }
+    }
+    for i in 0..TABS {
+        if ids.tabs[i] != 0 && gui.clicked(ui, ids.tabs[i]) { choose(m, i); return }
+    }
+    if ids.members_toggle != 0 && gui.clicked(ui, ids.members_toggle) {
+        m.members_open = !m.members_open
+        return
+    }
+    if ids.help != 0 && gui.clicked(ui, ids.help) {
+        if let Err(e) = submit(m, q, "/help") { m.warning = Some(e) }
+        return
+    }
+    if gui.clicked(ui, ids.search) || ids.key == 3 || ids.key == 4 {
+        if m.searching { end_search(m) } else {
+            m.flow.browsing = false
+            m.searching = true
+            m.focus_search = true
+            m.refocus = false
+        }
+        return
+    }
+    if m.searching && (ids.key == 2 || gui.clicked(ui, ids.find)) {
+        m.warning = None
+        if let Err(e) = run_search(m, str.trim(gui.text(ui, ids.filter))) { m.warning = Some(e) }
+        gui.set_focus(ui, ids.filter)
+        return
+    }
+    let leave = ids.leave != 0 && gui.clicked(ui, ids.leave)
+    if leave && !m.online { close_tab(m, m.active); return }
+    if !leave && ids.key != 1 && !gui.clicked(ui, ids.send) {
+        ui.changed = changed
+        if gui.changed(ui, ids.field) { typing_edit(m, q, gui.text(ui, ids.field)) }
+        members_after(ui, m, q, &ids.people)
+        return
+    }
+    let line: &[u8] = if leave { "/part" } else { str.trim(gui.text(ui, ids.field)) }
+    let prior_tab = m.active
+    let was_searching = m.searching
+    match submit(m, q, line) {
+        Ok(_) => {
+            if !leave {
+                remember_input(m, prior_tab, line)
+                if was_searching && !str.starts_with(line, "/") { end_search(m) }
+                gui.set_text(ui, ids.field, "")
+            }
+            m.warning = None
+        }
+        Err(e) => { m.warning = Some(e) }
+    }
+    gui.set_focus(ui, ids.field)
+}
+
+fn after(ui: &mut gui.Ui, a: &mut Workspace, ms: &mut [Chat], qs: &mut [Queues], screen: &Screen) {
+    match screen {
+        Screen.Setup(ids) => {
+            match connect_after(ui, &mut a.form, &ids) {
+                FormAction.None => return,
+                FormAction.Cancel => {
+                    a.editing = None
+                    ms[a.current].refocus = true
+                }
+                FormAction.Connect(p) => {
+                    let i = a.editing.unwrap()
+                    apply_profile(&mut ms[i], &p)
+                    focus_network(a, ms, i)
+                }
+            }
+            ui.changed = true
+        }
+        Screen.Conversations(ids) => {
+            let i = a.current
+            action(ui, a, ms, &mut qs[i], &ids)
+        }
+    }
+}

@@ -1,0 +1,187 @@
+// Page through a stable snapshot. In-memory paging reuses the result
+// ring. Saved history pins an end offset and checks for log rotation.
+use fmt
+use os.file
+use os.path as paths
+use os.sys
+use os.temp
+use std.encoding.hex
+use std.str
+
+fn latest_page(m: &mut Chat) {
+    m.timeline.page = 0
+    m.timeline.note.clear()
+    m.reading.frozen = false
+    m.bottom = true
+}
+
+fn page_from_log(m: &mut Chat, page: usize) -> bool {
+    var data: [u8; >..] = []
+    let t = &m.tabs[m.active]
+    if !log_load(&m.archive, name(t), &mut data) {
+        m.disk_error = true
+        return false
+    }
+    let v = &mut m.timeline
+    if v.page == 0 {
+        v.snapshot_end = data.len()
+        let n = data.len().min(64)
+        let _ = put_bytes(&mut v.snapshot_tail, &data[data.len() - n..data.len()])
+    }
+    let end = v.snapshot_end
+    if end > data.len() || !str.eq(&data[end - v.snapshot_tail.len()..end], &v.snapshot_tail) {
+        let _ = put_bytes(&mut v.note, "History changed. Jump to latest to start again.")
+        return false
+    }
+    var next = EMPTY
+    next.target = t.target
+    scan_page(&data[0..end], &mut next, &m.query, page * PAGE, PAGE)
+    if next.count == 0 { return false }
+    m.results = next
+    true
+}
+
+fn show_page(m: &mut Chat, page: usize) {
+    m.timeline.note.clear()
+    if page == 0 {
+        latest_page(m)
+        if m.query.len() > 0 {
+            let query = m.query
+            let _ = run_search(m, &query)
+        }
+        return
+    }
+    let v = &mut m.timeline
+    if v.page == 0 {
+        v.from_disk = archived(m, m.active) && !m.disk_error
+        if !v.from_disk {
+            if m.query.len() == 0 && !m.reading.frozen { m.results = m.tabs[m.active] }
+            v.memory_count = m.results.count
+        }
+    }
+    if v.from_disk {
+        if !page_from_log(m, page) {
+            if v.note.len() == 0 { let _ = put_bytes(&mut v.note, "No earlier saved messages") }
+            return
+        }
+    } else {
+        if v.memory_count <= page * PAGE {
+            let _ = put_bytes(&mut v.note, "No earlier messages in memory")
+            return
+        }
+        m.results.count = v.memory_count - page * PAGE
+    }
+    v.page = page
+    m.reading.frozen = false
+    m.bottom = true
+}
+
+fn older_page(m: &mut Chat) { show_page(m, m.timeline.page + 1) }
+
+fn newer_page(m: &mut Chat) {
+    if m.timeline.page > 0 { show_page(m, m.timeline.page - 1) }
+}
+
+fn write_export(a: &Archive, target: &[u8], filename: &mut [u8; >..]) -> bool {
+    var data: [u8; >..] = []
+    if !log_load(a, target, &mut data) { return false }
+    var body: [u8; >..] = []
+    var at: usize = 0
+    var line = EMPTY_LINE
+    for i in 0..data.len() {
+        if data[i] != 10 { continue }
+        let record = &data[at..i]
+        at = i + 1
+        if !log_record(record, &mut line) { continue }
+        if line.server_time.len() > 0 { body.extend(&line.server_time) } else { body.extend(&line.stamp) }
+        body.extend("  ")
+        if line.meta { body.extend("* ") }
+        body.extend(&line.sender)
+        body.extend("  ")
+        body.extend(&line.text)
+        body.push(10)
+    }
+    if body.len() == 0 { return false }
+    var random: [u8; 8] = [0; 8]
+    sys.random(&mut random)
+    var suffix: [u8; 16] = [0; 16]
+    _ = hex.encode(&random, &mut suffix).unwrap()
+    filename.extend("export-")
+    filename.extend(&suffix)
+    filename.extend(".txt")
+    var path: [u8; >..] = []
+    paths.join(&mut path, &a.root, filename)
+    var f = match file.open_with(&path, sys.O_WRONLY | sys.O_CREAT | sys.O_EXCL, temp.FILE_MODE) {
+        Ok(v) => v,
+        Err(_) => return false,
+    }
+    let ok = file.write(&mut f, &body).is_ok()
+    if file.close(f).is_err() || !ok {
+        let _ = file.remove(&path)
+        return false
+    }
+    true
+}
+
+fn export_history(m: &mut Chat) {
+    if !archived(m, m.active) {
+        let _ = put_bytes(&mut m.timeline.note, "Export requires saved local history")
+        return
+    }
+    var filename: [u8; >..] = []
+    if !write_export(&m.archive, name(&m.tabs[m.active]), &mut filename) {
+        let _ = put_bytes(&mut m.timeline.note, "No saved messages or unable to write export")
+        return
+    }
+    var buf: [u8; 128] = [0; 128]
+    let n = fmt.write(&mut buf, "Exported to ~/.gyr-irc/{}", &filename).unwrap()
+    let _ = put_bytes(&mut m.timeline.note, &buf[0..n])
+}
+
+fn erase_log(a: &Archive, target: &[u8]) -> bool {
+    var path: [u8; >..] = []
+    log_path(a, target, &mut path)
+    match file.lstat(&path) {
+        Ok(st) => st.kind == file.Kind.File && file.remove(&path).is_ok(),
+        Err(e) => e.code == sys.ENOENT,
+    }
+}
+
+// Keep the checkpoint to avoid silently downloading deleted data on the
+// very next reconnect. Do not remove exports or other conversations.
+fn delete_history(m: &mut Chat) {
+    let i = m.active
+    let t = &mut m.tabs[i]
+    if archived(m, i) && !erase_log(&m.archive, name(t)) {
+        let _ = put_bytes(&mut m.timeline.note, "Cannot remove saved history")
+        return
+    }
+    mark_read(m, i)
+    t.lines = [EMPTY_LINE; HISTORY]
+    t.count = 0
+    t.start = 0
+    t.divider = 0
+    t.cursor.waiting = false
+    t.cursor.pending = false
+    t.replying.clear()
+    m.flow.recall[i] = NO_RECALL
+    m.flow.completion = NO_COMPLETION
+    for j in 0..m.social.reactions.len() {
+        if m.social.reactions[j].serial == t.serial { m.social.reactions[j] = NO_REACTION }
+    }
+    m.results = EMPTY
+    latest_page(m)
+    let _ = put_bytes(&mut m.timeline.note, "Local history cleared")
+}
+
+fn cycle_retention(m: &mut Chat) {
+    if !archived(m, m.active) {
+        let _ = put_bytes(&mut m.timeline.note, "Enable local history to set the retention limit")
+        return
+    }
+    let current = m.archive.keep
+    m.archive.keep = if current == 128 { 512 } else if current == 512 { 1024 } else if current == 1024 { 4096 } else { 128 }
+    var buf: [u8; 128] = [0; 128]
+    let n = fmt.write(&mut buf, "Keep up to {} KiB per log on this network. Applies on the next write.", m.archive.keep).unwrap()
+    let _ = put_bytes(&mut m.timeline.note, &buf[0..n])
+}

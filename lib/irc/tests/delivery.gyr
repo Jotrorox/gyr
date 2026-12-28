@@ -1,0 +1,133 @@
+use irc.client
+use irc.runner
+use irc.runner.Status
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.str
+use std.stream
+use std.test.pipe
+
+fn delivery_session(caps: &[u8]) -> session.Session {
+    var s = session.new()
+    var buf: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let cfg = session.config("Gyr", capabilities = caps)
+    _ = session.start(&mut s, &cfg, &mut buf).unwrap()
+    _ = session.receive(&mut s, &cfg, &wire.parse(":s CAP * LS :message-tags echo-message batch labeled-response").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut s, &cfg, &wire.parse(":s CAP * ACK :message-tags echo-message batch labeled-response").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut s, &cfg, &wire.parse(":s 001 Gyr :welcome").unwrap(), &mut buf).unwrap()
+    s
+}
+
+#[test]
+fn deliveries_track_server_responses() {
+    var q: runner.Queues<2, 4> = runner.queues()
+    let s = delivery_session("message-tags echo-message batch labeled-response")
+    assert(q.track(&s, "#one", "bad\r\nQUIT").is_err())
+    assert(q.track(&s, "a,b", "bad").is_err())
+    assert(q.track(&s, "#one", "x", tags = "label=duplicate").is_err())
+    var a = q.track(&s, "#one", "hi", tags = "+reply=parent").unwrap()
+    var b = q.track(&s, "#one", "hi").unwrap()
+    var d = q.track(&s, "friend", "notice", notice = true).unwrap()
+    q.send_tagged("+typing=active", "TAGMSG", &["friend"]).unwrap()
+    assert(q.track(&s, "#one", "full").is_err())
+    assert(a.ticket == 1 && a.status == Status.Queued && b.ticket == 2 && d.ticket == 3)
+    q.quit().unwrap()
+    var c = client.new()
+    c.protocol = s
+    var sink: pipe.Pipe<512> = pipe.new("")
+    sink.ends(pipe.End.Stall)
+    runner.run(&mut sink, &mut c, &mut q, 0.ms()).block().unwrap()
+    q.wait_activity().block()
+    assert(q.take_progress() && !q.take_progress())
+    assert(str.eq(sink.output(), "@label=gyr-send-1;+reply=parent PRIVMSG #one :hi\r\n@label=gyr-send-2 PRIVMSG #one :hi\r\n@label=gyr-send-3 NOTICE friend :notice\r\n@+typing=active TAGMSG friend\r\nQUIT :\r\n"))
+    a.refresh(&q)
+    b.refresh(&q)
+    d.refresh(&q)
+    assert(a.status == Status.Written && b.status == Status.Written && d.status == Status.Written)
+    assert(!a.observe(&s, &wire.parse("@label=gyr-send-2 :Gyr PRIVMSG #one :hi").unwrap()))
+    assert(!a.observe(&s, &wire.parse("@label=gyr-send-1 :other PRIVMSG #one :hi").unwrap()))
+    assert(!a.observe(&s, &wire.parse(":Gyr PRIVMSG #one :hi").unwrap()))
+    assert(!a.observe(&s, &wire.parse(":s 404 Gyr #one :can't send").unwrap()))
+    assert(b.observe(&s, &wire.parse(":s 404 Gyr #one :can't send").unwrap(), Some("gyr-send-2")))
+    assert(a.observe(&s, &wire.parse("@label=gyr-send-1 :gyr!u@host PRIVMSG #ONE :hi").unwrap()))
+    assert(d.observe(&s, &wire.parse("@label=gyr-send-3 :s ACK").unwrap()))
+    a.refresh(&q, true)
+    assert(a.status == Status.Echoed && b.status == Status.Rejected && d.status == Status.Acknowledged)
+}
+
+#[test]
+fn deliveries_without_labels_match_the_exact_echo() {
+    var q: runner.Queues<1, 2> = runner.queues()
+    let s = delivery_session("echo-message")
+    assert(q.track(&s, "#room", "x", tags = "+reply=x").is_err())
+    var a = q.track(&s, "#room", "hi").unwrap()
+    var b = q.track(&s, "#room", "missing").unwrap()
+    var c = client.new()
+    c.protocol = s
+    var sink: pipe.Pipe<256> = pipe.new("")
+    sink.ends(pipe.End.Stall)
+    q.quit().unwrap()
+    runner.run(&mut sink, &mut c, &mut q, 0.ms()).block().unwrap()
+    a.refresh(&q)
+    b.refresh(&q, true)
+    assert(a.status == Status.Written && b.status == Status.Unknown)
+    assert(!b.observe(&s, &wire.parse(":Gyr PRIVMSG #room :missing").unwrap()))
+    assert(!a.observe(&s, &wire.parse(":Gyr NOTICE #room :hi").unwrap()))
+    assert(!a.observe(&s, &wire.parse(":Gyr PRIVMSG #other :hi").unwrap()))
+    assert(!a.observe(&s, &wire.parse(":Gyr PRIVMSG #room :bye").unwrap()))
+    assert(a.observe(&s, &wire.parse(":Gyr PRIVMSG #room :hi").unwrap()))
+    assert(!a.observe(&s, &wire.parse(":Gyr PRIVMSG #room :hi").unwrap()))
+    assert(a.status == Status.Echoed)
+    q.reset()
+    let next = q.track(&s, "#room", "fresh").unwrap()
+    assert(next.ticket > b.ticket)
+}
+
+// The first write finishes, the second fails after it starts. A third
+// message remains in the queue, so we know it never reached the stream.
+#[test]
+fn deliveries_distinguish_partial_and_unsent_writes() {
+    var q: runner.Queues<2, 3> = runner.queues()
+    var sink = FailAfterOne { writes: 0, error: stream.Error.Closed }
+    var c = client.new()
+    c.protocol.ready = true
+    var a = q.track(&c.protocol, "#test", "one").unwrap()
+    var b = q.track(&c.protocol, "#test", "two").unwrap()
+    var d = q.track(&c.protocol, "#test", "three").unwrap()
+    assert(runner.run(&mut sink, &mut c, &mut q, 0.ms()).block() == Err(Error.Closed))
+    a.refresh(&q, true)
+    b.refresh(&q, true)
+    d.refresh(&q, true)
+    assert(sink.writes == 2)
+    assert(a.status == Status.Written && b.status == Status.Unknown && d.status == Status.Unsent)
+    q.reset()
+    a.refresh(&q)
+    assert(a.status == Status.Written)
+    var lost = q.track(&c.protocol, "#test", "never").unwrap()
+    q.reset()
+    lost.refresh(&q)
+    assert(lost.status == Status.Unknown)
+}
+
+#[test]
+fn deliveries_keep_independent_tag_and_command_limits() {
+    var q: runner.Queues<1, 1> = runner.queues()
+    let s = delivery_session("message-tags")
+    assert(q.track(&s, "#one", "bad", tags = "label=invalid").is_err())
+    var tags: [u8; wire.CLIENT_TAGS_MAX - 1] = [b'x'; wire.CLIENT_TAGS_MAX - 1]
+    tags[0] = b'+'
+    tags[1] = b'a'
+    tags[2] = b'='
+    let body: [u8; 499] = [b'y'; 499]
+    assert(q.send_tagged(&tags, "PRIVMSG", &["x"], Some(&body)) == Err(Error.TooLong))
+    q.send_tagged(&tags[0..tags.len() - 1], "PRIVMSG", &["x"], Some(&body)).unwrap()
+    q.quit().unwrap()
+    var c = client.new()
+    c.protocol = s
+    var sink: pipe.Pipe<16> = pipe.new("")
+    sink.ends(pipe.End.Stall)
+    runner.run(&mut sink, &mut c, &mut q, 0.ms()).block().unwrap()
+    assert(sink.sent == wire.MESSAGE_MAX + wire.CLIENT_TAGS_MAX + 8)
+    assert(str.starts_with(sink.output(), "@+a="))
+}

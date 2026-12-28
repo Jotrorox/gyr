@@ -1,0 +1,129 @@
+// One IRC line, borrowed from the input. Message framing and the tag
+// section have independent byte limits. The tag limits include '@' and
+// the following space, the regular message limit includes CRLF.
+use std.str
+
+pub const MESSAGE_MAX: usize = 512
+pub const SERVER_TAGS_MAX: usize = 8191
+pub const CLIENT_TAGS_MAX: usize = 4096
+pub const LINE_MAX: usize = MESSAGE_MAX + SERVER_TAGS_MAX
+
+pub struct Message {
+    pub raw: &[u8],       // without CRLF
+    pub tags: &[u8],      // escaped, without '@' and space
+    pub source: &[u8],    // without ':'
+    pub command: &[u8],   // original case
+    pub params: &[u8],    // includes the optional trailing parameter marker
+}
+
+pub struct Prefix {
+    pub nick: &[u8],      // server name for server-originated messages
+    pub user: &[u8],
+    pub host: &[u8],
+}
+
+fn clean(s: &[u8]) -> bool {
+    for c in s {
+        if c == 0 || c == 13 || c == 10 { return false }
+    }
+    true
+}
+
+fn valid_command(s: &[u8]) -> bool {
+    if s.len() == 3 && str.is_digit(s[0]) { return str.is_digit(s[1]) && str.is_digit(s[2]) }
+    for c in s {
+        if !str.is_alpha(c) { return false }
+    }
+    s.len() > 0
+}
+
+fn skip_spaces(s: &[u8], start: usize) -> usize {
+    var at = start
+    while at < s.len() && s[at] == b' ' { at += 1 }
+    at
+}
+
+fn space(s: &[u8], start: usize) -> usize { str.find_from(s, b' ', start).unwrap_or(s.len()) }
+
+// Input may include the final CRLF. Embedded line breaks are always
+// invalid. Preserve unknown commands, opaque tag names and extra params.
+pub fn parse(line: &[u8]) -> Result<Message, Error> {
+    let n = if str.ends_with(line, "\r\n") { line.len() - 2 } else { line.len() }
+    if n > LINE_MAX - 2 { return Err(Error.TooLong) }
+    let raw = &line[0..n]
+    if n == 0 || !clean(raw) { return Err(Error.Malformed) }
+    var at: usize = 0
+    var tags = &raw[0..0]
+    if raw[0] == b'@' {
+        let end = space(raw, 1)
+        if end >= SERVER_TAGS_MAX { return Err(Error.TooLong) }
+        if end == 1 || end == n { return Err(Error.Malformed) }
+        tags = &raw[1..end]
+        at = end + 1
+    }
+    if n - at > MESSAGE_MAX - 2 { return Err(Error.TooLong) }
+    at = skip_spaces(raw, at)
+    var source = &raw[0..0]
+    if at < n && raw[at] == b':' {
+        at += 1
+        let end = space(raw, at)
+        if end == at { return Err(Error.Malformed) }
+        source = &raw[at..end]
+        at = skip_spaces(raw, end)
+    }
+    let end = space(raw, at)
+    let command = &raw[at..end]
+    if !valid_command(command) { return Err(Error.Malformed) }
+    let params = &raw[skip_spaces(raw, end)..n]
+    Ok(Message { raw: raw, tags: tags, source: source, command: command, params: params })
+}
+
+pub fn is(m: &Message, command: &[u8]) -> bool { str.eq_ignore_case(m.command, command) }
+
+pub fn prefix(m: &Message) -> Prefix {
+    let s = m.source
+    let at = str.find(s, b'@').unwrap_or(s.len())
+    let bang = str.find(&s[0..at], b'!').unwrap_or(at)
+    let user = if bang < at { &s[bang + 1..at] } else { &s[0..0] }
+    let host = if at < s.len() { &s[at + 1..s.len()] } else { &s[0..0] }
+    Prefix { nick: &s[0..bang], user: user, host: host }
+}
+
+pub struct Params {
+    s: &[u8],
+    at: usize,
+}
+
+pub fn parameters(m: &Message) -> Params { Params { s: m.params, at: 0 } }
+
+pub fn next(it: &mut Params) -> Option<&[u8]> {
+    let s = it.s
+    let at = it.at
+    if at == s.len() { return None }
+    if s[at] == b':' {
+        it.at = s.len()
+        return Some(&s[at + 1..s.len()])
+    }
+    let end = space(s, at)
+    it.at = skip_spaces(s, end)
+    Some(&s[at..end])
+}
+
+pub fn count(m: &Message) -> usize {
+    var it = parameters(m)
+    var n: usize = 0
+    while next(&mut it).is_some() { n += 1 }
+    n
+}
+
+// Zero based. Use count or parameters to distinguish a missing parameter
+// from a present but empty trailing parameter.
+pub fn param(m: &Message, index: usize) -> &[u8] {
+    var it = parameters(m)
+    var i: usize = 0
+    while let Some(p) = next(&mut it) {
+        if i == index { return p }
+        i += 1
+    }
+    &m.params[0..0]
+}

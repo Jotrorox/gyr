@@ -1,0 +1,167 @@
+// These editing features live entirely in memory. Tab serials keep a newly
+// opened conversation from inheriting input history from a closed one.
+use gui
+use gui.desktop
+use gui.state as widget_state
+use std.str
+use win
+use win.Key
+
+const RECENT: usize = 12
+
+struct Recall {
+    serial: u32,
+    lines: [[u8; ..512]; ..RECENT],
+    draft: [u8; ..widget_state.TEXT_MAX],
+    position: usize,
+}
+
+const NO_RECALL: Recall = Recall { serial: 0, lines: [], draft: [], position: 0 }
+
+struct Completion {
+    field: u32,
+    prefix: [u8; ..TARGET],
+    start: usize,
+    end: usize,
+    index: usize,
+    last: [u8; ..widget_state.TEXT_MAX],
+}
+
+const NO_COMPLETION: Completion = Completion { field: 0, prefix: [], start: 0, end: 0, index: 0, last: [] }
+
+fn remember_input(m: &mut Chat, i: usize, line: &[u8]) {
+    m.flow.completion = NO_COMPLETION
+    let r = &mut m.flow.recall[i]
+    if r.serial != m.tabs[i].serial { r = NO_RECALL; r.serial = m.tabs[i].serial }
+    r.position = 0
+    r.draft.clear()
+    if line.len() == 0 || line.len() > 512 || sensitive_target(m, name(&m.tabs[i])) { return }
+    let (verb, args) = command_word(line)
+    // MODE and keyed JOIN can include channel keys. Never record direct
+    // service messages (including mixed-case /msg and /notice).
+    if str.eq_ignore_case(verb, "/mode") { return }
+    if str.eq_ignore_case(verb, "/join") && str.find(args, b' ').is_some() { return }
+    if str.eq_ignore_case(verb, "/msg") || str.eq_ignore_case(verb, "/notice") {
+        let (target, _) = command_word(args)
+        if sensitive_target(m, target) { return }
+    }
+    if r.lines.len() > 0 && str.eq(&r.lines[r.lines.len() - 1], line) { return }
+    if r.lines.len() == RECENT {
+        for j in 1..RECENT { r.lines[j - 1] = r.lines[j] }
+        let _ = r.lines.pop()
+    }
+    var value: [u8; ..512] = []
+    let _ = put_bytes(&mut value, line)
+    r.lines.push(value)
+}
+
+fn recall_input(ui: &mut gui.Ui, m: &mut Chat, field: u32, older: bool) {
+    m.flow.completion = NO_COMPLETION
+    let r = &mut m.flow.recall[m.active]
+    if r.serial != m.tabs[m.active].serial || r.lines.len() == 0 { return }
+    if older {
+        if r.position == 0 { let _ = put_bytes(&mut r.draft, gui.text(ui, field)) }
+        r.position = (r.position + 1).min(r.lines.len())
+    } else {
+        if r.position == 0 { return }
+        r.position -= 1
+    }
+    if r.position == 0 { gui.set_text(ui, field, &r.draft) } else {
+        gui.set_text(ui, field, &r.lines[r.lines.len() - r.position])
+    }
+    ui.changed = true
+}
+
+static SLASH_WORDS: [&[u8]; 40] = [
+    "/accept", "/away", "/ban", "/clearhistory", "/decline", "/deop", "/devoice",
+    "/export", "/filters", "/help", "/highlight", "/ignore", "/invite", "/join",
+    "/kick", "/latest", "/list", "/me", "/mode", "/msg", "/mute", "/newer",
+    "/nick", "/notice", "/older", "/op", "/part", "/query", "/react", "/reply",
+    "/retention", "/topic", "/typing", "/unban", "/unhighlight", "/unignore",
+    "/unmute", "/unreact", "/voice", "/whois",
+]
+
+fn completion_candidate(m: &Chat, prefix: &[u8], index: usize) -> Option<&[u8]> {
+    if prefix.len() == 0 { return None }
+    if prefix[0] == b'/' {
+        var words: [usize; ..40] = []
+        for i, word in &SLASH_WORDS {
+            if prefix.len() <= word.len() && str.eq_ignore_case(&word[0..prefix.len()], prefix) { words.push(i) }
+        }
+        if words.len() == 0 { return None }
+        return Some(SLASH_WORDS[words[index % words.len()]])
+    }
+    let target = name(&m.tabs[m.active])
+    let channel = m.roster.channel(&m.protocol, target)
+    if m.active != 0 && !m.protocol.is_channel(target) {
+        if prefix.len() <= target.len() && m.protocol.eq(&target[0..prefix.len()], prefix) { return Some(target) }
+        return None
+    }
+    if m.active != 0 && channel.is_none() { return None }
+    var rows: [usize; ..PEOPLE] = []
+    var seen: [bool; PEOPLE] = [false; PEOPLE]
+    for i, member in &m.roster.members {
+        if !member.used || seen[member.user] || (channel.is_some() && member.channel != channel.unwrap()) { continue }
+        seen[member.user] = true
+        let nick = &m.roster.users[member.user].nick
+        if !command_nick(m, nick) || m.protocol.eq(nick, m.protocol.nick()) || prefix.len() > nick.len() { continue }
+        if !m.protocol.eq(&nick[0..prefix.len()], prefix) { continue }
+        rows.push(i)
+    }
+    if rows.len() == 0 { return None }
+    sort_members(m, &mut rows)
+    let nick = &m.roster.users[m.roster.members[rows[index % rows.len()]].user].nick
+    Some(&nick[0..nick.len()])
+}
+
+// Replace the token ending at the caret. Preserve the rest of the draft,
+// and remember the initial prefix so a second Tab cycles through matches.
+fn complete_input(ui: &mut gui.Ui, m: &mut Chat, field: u32) -> bool {
+    let slot = widget_state.slot(&mut ui.st, field)
+    let caret = ui.st.entries[slot].caret as usize
+    let text = gui.text(ui, field)
+    if caret == 0 || caret > text.len() || ui.st.entries[slot].anchor as usize != caret { return false }
+    let c = &mut m.flow.completion
+    if c.field == field && c.end == caret && str.eq(&c.last, text) {
+        c.index +%= 1
+    } else {
+        c = NO_COMPLETION
+        c.start = match str.rfind(&text[0..caret], b' ') { Some(k) => k + 1, None => 0 }
+        if c.start < caret && text[c.start] == b'@' { c.start += 1 }
+        if c.start >= caret || (c.start != 0 && text[c.start] == b'/') { return false }
+        if !put_bytes(&mut c.prefix, &text[c.start..caret]) { return false }
+    }
+    let candidate = match completion_candidate(m, &c.prefix, c.index) { Some(value) => value, None => return false }
+    var word: [u8; ..TARGET] = []
+    if !put_bytes(&mut word, candidate) { return false }
+    let punctuation: &[u8] = if c.start == 0 && word[0] != b'/' { ": " } else { " " }
+    let skip: usize = if caret < text.len() && text[caret] == b' ' { 1 } else { 0 }
+    let suffix = &text[caret + skip..text.len()]
+    if c.start + word.len() + punctuation.len() + suffix.len() > widget_state.TEXT_MAX { return false }
+    c.last.clear()
+    for b in &text[0..c.start] { c.last.push(b) }
+    for b in &word { c.last.push(b) }
+    for b in punctuation { c.last.push(b) }
+    c.end = c.last.len()
+    c.field = field
+    for b in suffix { c.last.push(b) }
+    gui.set_text(ui, field, &c.last)
+    ui.st.entries[slot].caret = c.end as u16
+    ui.st.entries[slot].anchor = c.end as u16
+    ui.changed = true
+    true
+}
+
+fn flow_keys(ui: &mut gui.Ui, m: &mut Chat, field: u32) {
+    if ui.inp.preedit_on || !gui.focused(ui, field) { return }
+    let tab = desktop.Command { scope: field, ..desktop.shortcut(1, Key.Tab, win.NO_MODS) }
+    let up = desktop.Command { scope: field, repeat: true, ..desktop.shortcut(2, Key.Up, win.NO_MODS) }
+    let down = desktop.Command { scope: field, repeat: true, ..desktop.shortcut(3, Key.Down, win.NO_MODS) }
+    let key = if gui.text(ui, field).len() == 0 { desktop.route(ui, &[up, down]) } else { desktop.route(ui, &[up, down, tab]) }
+    match key.unwrap_or(0) {
+        1 => { let _ = complete_input(ui, m, field) }
+        2 => recall_input(ui, m, field, true),
+        3 => recall_input(ui, m, field, false),
+        _ => {}
+    }
+}

@@ -1,0 +1,14 @@
+[project]
+name = "irc_notify"
+
+[target]
+host = "native"
+
+[deps]
+irc = { path = "../../lib/irc" }
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 120000

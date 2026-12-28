@@ -1,0 +1,288 @@
+use fmt
+use gfx.font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.test
+use irc.client
+use irc.runner
+use irc.session
+use irc.wire
+use std.test.pipe
+use os.env
+use std.str
+use win
+
+fn sample_chat(m: &mut Chat, host: &[u8]) {
+    let _ = put_bytes(&mut m.profile.host, host)
+    let _ = put_bytes(&mut m.profile.nick, "gyr")
+    assert(valid_profile(&m.profile))
+    m.requested = true
+    m.online = true
+    m.protocol.set_nick("gyr").unwrap()
+    m.protocol.ready = true
+    receive(m, &wire.parse(":gyr!u@host JOIN #one").unwrap()).unwrap()
+    receive(m, &wire.parse(":gyr!u@host JOIN #two").unwrap()).unwrap()
+    receive(m, &wire.parse("@time=2026-03-26T01:07:08Z :a!u@host PRIVMSG #TWO :hello").unwrap()).unwrap()
+    receive(m, &wire.parse(":b!u@host PRIVMSG gyr :hi").unwrap()).unwrap()
+    assert(m.active == 1 && m.tabs[2].unread && m.tabs[2].count == 2)
+    assert(str.eq(&m.tabs[2].lines[1].stamp, "01:07"))
+    assert(str.eq(name(&m.tabs[3]), "b") && m.tabs[3].mentions == 1)
+}
+
+fn check_window(ms: &mut [Chat], qs: &mut [Queues]) {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var a = workspace()
+    let m = &mut ms[0]
+    for i in 0..15 {
+        if i == 9 { gui.set_theme(&mut ui, gui.THEME_LIGHT) }
+        gui.frame(&mut ui, &f, if i < 9 { 1040.0 } else { 760.0 }, if i < 9 { 680.0 } else { 500.0 }, 1.0)
+        if i == 4 { gui.feed(&mut ui, win.Event.KeyDown { key: win.Key.Return, mods: win.NO_MODS, repeat: false }) }
+        let screen = declare(&mut ui, &mut a, ms)
+        gui.arrange(&mut ui)
+        match screen {
+            Screen.Setup(_) => {
+                assert(i == 12 && test.step(&mut ui, test.Step.Click("Cancel")))
+            }
+            Screen.Conversations(ids) => {
+                if i == 4 {
+                    assert(gui.focused(&ui, ids.field))
+                    gui.set_text(&mut ui, ids.field, "/me waves")
+                    test.answer(&mut ui)
+                } else {
+                    if i == 2 || i == 3 { gui.set_text(&mut ui, ids.field, if i == 2 { "hello!" } else { "/query b" }) }
+                    if i == 6 { gui.set_text(&mut ui, ids.filter, "WAVES") }
+                    let clicks: [&[u8]; 15] = [
+                        "+b", "#two", "Send", "Send", "", "Search", "Find", "Done",
+                        "chat.test", "irc.example.org", "Notifications on", "+ Add", "", "Disconnect", "Reconnect",
+                    ]
+                    assert(test.step(&mut ui, test.Step.Click(clicks[i])))
+                }
+            }
+        }
+        after(&mut ui, &mut a, ms, qs, &screen)
+        assert(gui.dropped(&ui) == 0 && layout.unclosed(&ui.tree) == 0)
+        if i == 0 { assert(m.active == 3 && m.tabs[3].mentions == 0) }
+        if i == 1 { assert(m.active == 2 && !m.tabs[2].unread) }
+        if i == 2 { assert(m.tabs[2].count == 3) }
+        if i == 4 { assert(m.active == 3 && m.tabs[3].count == 2 && m.tabs[3].lines[1].meta) }
+        if i == 6 { assert(m.searching && m.results.count == 1 && m.tabs[3].count == 2) }
+        if i == 7 { assert(!m.searching && m.query.len() == 0) }
+        if i == 8 { assert(a.current == 1 && ms[1].active == 1) }
+        if i == 9 { assert(a.current == 0 && m.active == 3) }
+        if i == 10 { assert(!m.notifications && ms[1].notifications) }
+        if i == 12 { assert(a.editing.is_none() && !configured(&ms[2])) }
+        if i == 13 { assert(!m.requested && !m.online && ms[1].online) }
+        if i == 14 { assert(m.requested && m.generation == 2) }
+    }
+}
+
+async fn headless(ms: &mut [Chat], qs: &mut [Queues]) {
+    // Poll the same competing futures as the first window event. Both
+    // must scan every network without copying complete Chat values.
+    ms[NETWORKS - 1].social.speakers[0].until = 1
+    assert(await model_changed(ms) == 3)
+    expire_typing(ms)
+    assert(ms[NETWORKS - 1].social.speakers[0].until == 0)
+    ms[NETWORKS - 1].dirty = true
+    assert(await model_changed(ms) == 2)
+    ms[NETWORKS - 1].dirty = false
+    check_form()
+    check_style()
+    var path: [u8; 4096] = [0; 4096]
+    let n = env.arg(2, &mut path).unwrap_or(0)
+    if n > 0 { check_archive(&path[0..n]); check_profiles(&path[0..n], ms) }
+    sample_chat(&mut ms[0], "irc.example.org")
+    sample_chat(&mut ms[1], "chat.test")
+    let m = &mut ms[0]
+    check_worker(m, &mut qs[0])
+    check_alerts(m)
+    await check_commands(m, &mut qs[0])
+    check_members(m)
+    check_workflows(m, &mut qs[0])
+    assert(submit(m, &mut qs[0], "/join #bad,#other").is_err())
+    check_window(ms, qs)
+    let other = &mut ms[1]
+    let q = &mut qs[1]
+    submit(other, q, "/part").unwrap()
+    assert(!other.tabs[1].joined && worker_channels(other, q).unwrap() == 1)
+    receive(other, &wire.parse(":gyr PART #one").unwrap()).unwrap()
+    assert(find(other, "#one").is_none())
+    receive(other, &wire.parse(":s 473 gyr #two :Invite only").unwrap()).unwrap()
+    assert(!other.tabs[2].joined)
+    submit(other, q, "/join #two").unwrap()
+    assert(submit(other, q, "wait for join").is_err())
+    receive(other, &wire.parse(":gyr JOIN #two").unwrap()).unwrap()
+    assert(other.tabs[2].joined)
+    receive(other, &wire.parse(":gyr NICK :newnick").unwrap()).unwrap()
+    assert(str.eq(&other.profile.nick, "newnick"))
+    receive(other, &wire.parse(":b NICK :friend").unwrap()).unwrap()
+    assert(find(other, "friend") == Some(3))
+    assert(!sensitive_target(other, "#services") && sensitive_target(other, "NickServ"))
+    for _i in 0..HISTORY { append(m, 3, "b", "test", false) }
+    assert(m.tabs[3].count == HISTORY && m.tabs[3].start == 2)
+    let sample = &mut ms[2]
+    sample_chat(sample, "testing.local")
+    await check_delivery(sample, &mut qs[2])
+    sample_chat(&mut ms[3], "timeline.local")
+    check_timeline(&mut ms[3], &mut qs[3])
+    await check_social(&mut ms[4], &mut qs[4])
+    check_message_menu(ms, qs)
+    check_reading(ms, qs)
+    fmt.println("IRC chat interactions passed")
+}
+
+async fn check_social(m: &mut Chat, q: &mut Queues) {
+    sample_chat(m, "social.test")
+    assert(submit(m, q, "/react 👍") == Err(wire.Error.Capability))
+    m.protocol = session.new()
+    let cfg = session.config("gyr", capabilities = "message-tags draft/read-marker")
+    var buf: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    _ = session.start(&mut m.protocol, &cfg, &mut buf).unwrap()
+    _ = session.receive(&mut m.protocol, &cfg, &wire.parse(":s CAP * LS :message-tags draft/read-marker").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut m.protocol, &cfg, &wire.parse(":s CAP * ACK :message-tags draft/read-marker").unwrap(), &mut buf).unwrap()
+    _ = session.receive(&mut m.protocol, &cfg, &wire.parse(":s 001 gyr :hi").unwrap(), &mut buf).unwrap()
+    let t = &m.tabs[1]
+    assert(!m.social.typing_enabled)
+    typing_edit(m, q, "no")
+    assert(t.last_typing == 0)
+    submit(m, q, "/typing on").unwrap()
+    typing_edit(m, q, "   /msg other")
+    assert(t.last_typing == 0)
+    typing_edit(m, q, "hello")
+    typing_edit(m, q, "hello!")
+    assert(t.last_typing > 0)
+    receive(m, &wire.parse("@+typing=active :Al!u@host TAGMSG #one").unwrap()).unwrap()
+    assert(m.social.speakers[0].until > 0)
+    receive(m, &wire.parse("@msgid=parent;time=2026-03-26T01:07:08.001Z :Al!u@host PRIVMSG #one :A").unwrap()).unwrap()
+    assert(m.social.speakers[0].until == 0)
+    receive(m, &wire.parse("@msgid=child;+reply=parent :Bo!u@host PRIVMSG #one :B").unwrap()).unwrap()
+    assert(str.eq(&t.lines[2].reply_id, "parent") && tagged_line(t, "parent") == Some(1))
+    receive(m, &wire.parse("@+reply=parent;+draft/react=👍 :Bo!u@host TAGMSG #one").unwrap()).unwrap()
+    receive(m, &wire.parse("@+reply=parent;+draft/react=👍 :Bo!u@host TAGMSG #one").unwrap()).unwrap()
+    assert(m.social.next == 1 && reaction_slot(m, t.serial, "Bo", "parent", "👍").is_some())
+    receive(m, &wire.parse("@+reply=parent;+draft/unreact=👍 :Bo!u@host TAGMSG #one").unwrap()).unwrap()
+    assert(reaction_slot(m, t.serial, "Bo", "parent", "👍").is_none())
+    publish_read(m, q)
+    publish_read(m, q)
+    m.social.marker_after = 0
+    receive(m, &wire.parse("@time=2026-03-26T01:07:08.002Z :Al!u@host PRIVMSG #one :new").unwrap()).unwrap()
+    publish_read(m, q)
+    receive(m, &wire.parse("@time=2026-03-26T01:07:08.003Z :Al!u@host PRIVMSG #one :burst").unwrap()).unwrap()
+    publish_read(m, q)
+    assert(m.social.marker_pending)
+    submit(m, q, "/reply parent Thanks").unwrap()
+    submit(m, q, "/react 👍").unwrap()
+    submit(m, q, "/unreact child 👍").unwrap()
+    submit(m, q, "/typing off").unwrap()
+    assert(!m.social.typing_enabled)
+    assert(submit(m, q, "/react child bad\nQUIT").is_err())
+    q.quit("done").unwrap()
+    var c = client.new()
+    c.protocol = m.protocol
+    var sink: pipe.Pipe<1024> = pipe.new("")
+    sink.ends(pipe.End.Stall)
+    (await runner.run(&mut sink, &mut c, q, 0.ms())).unwrap()
+    assert(str.eq(sink.output(), "@+typing=active TAGMSG #one\r\nMARKREAD #one timestamp=2026-03-26T01:07:08.001Z\r\nMARKREAD #one timestamp=2026-03-26T01:07:08.002Z\r\n@+reply=parent PRIVMSG #one :Thanks\r\n@+reply=child;+draft/react=👍 TAGMSG #one\r\n@+reply=child;+draft/unreact=👍 TAGMSG #one\r\nQUIT :done\r\n"))
+    q.reset()
+}
+
+// Drive layout, scroll state and the actual buttons together. Scrolling
+// up must leave the visible transcript unchanged even after a ring wrap.
+fn check_reading(ms: &mut [Chat], qs: &mut [Queues]) {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var a = workspace()
+    a.current = 5
+    let m = &mut ms[5]
+    sample_chat(m, "scroll.test")
+    for _j in 0..HISTORY { append(m, 1, "Al", "An older conversation", false) }
+    for i in 0..7 {
+        gui.frame(&mut ui, &f, 1040.0, 680.0, 1.0)
+        let screen = declare(&mut ui, &mut a, ms)
+        gui.arrange(&mut ui)
+        match screen {
+            Screen.Setup(_) => assert(false),
+            Screen.Conversations(ids) => {
+                if i == 0 { gui.set_text(&mut ui, ids.field, "draft") }
+                if i > 0 { assert(str.eq(gui.text(&ui, ids.field), "draft")) }
+                if i == 1 { gui.set_scroll(&mut ui, ids.reading.log, 48.0) }
+                if i == 2 {
+                    assert(str.eq(&reading_tab(m).lines[2].text, "An older conversation"))
+                    assert(gui.scroll_offset(&ui, ids.reading.log) == 48.0)
+                    assert(test.step(&mut ui, test.Step.Click("Jump to latest")))
+                } else if i == 3 { assert(test.step(&mut ui, test.Step.Click("Older"))) } else if i == 4 { assert(test.step(&mut ui, test.Step.Click("Newer"))) } else if i == 5 { assert(test.step(&mut ui, test.Step.Click("History"))) } else if i == 6 { assert(test.step(&mut ui, test.Step.Click("Clear history…"))) } else { test.answer(&mut ui) }
+            }
+        }
+        after(&mut ui, &mut a, ms, qs, &screen)
+        assert(gui.dropped(&ui) == 0 && layout.unclosed(&ui.tree) == 0)
+        if i == 0 { assert(following(m)) }
+        if i == 1 {
+            assert(!following(m))
+            for _j in 0..HISTORY { append(m, 1, "Bo", "New traffic", false) }
+            visible(&a, ms, true)
+            assert(m.tabs[1].unread_count == HISTORY && m.tabs[1].unread && !m.bottom)
+        }
+        if i == 2 { assert(following(m) && !m.tabs[1].unread && m.tabs[1].divider == HISTORY) }
+        if i == 3 { assert(m.timeline.page == 1) }
+        if i == 4 { assert(following(m)) }
+        if i == 6 { assert(m.reading.confirm && m.tabs[1].count == HISTORY) }
+    }
+    m.online = false
+    submit(m, &mut qs[5], "/mute").unwrap()
+    assert(muted(m, "#one"))
+    remember_input(m, 1, "draft")
+    delete_history(m)
+    assert(m.flow.recall[1].lines.len() == 0)
+    for i in 1..TABS {
+        var buf: [u8; 20] = [0; 20]
+        let n = fmt.write(&mut buf, "#room{}", i).unwrap()
+        assert(add_autojoin(&mut ms[6].profile, i - 1, &buf[0..n]))
+    }
+    assert(worker_channels(&ms[6], &mut qs[6]).unwrap() == TABS - 1)
+}
+
+// Use the same ownership and widget routing as a native right-click.
+fn check_message_menu(ms: &mut [Chat], qs: &mut [Queues]) {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var a = workspace()
+    a.current = 4
+    let m = &mut ms[4]
+    for i in 0..3 {
+        gui.frame(&mut ui, &f, 1040.0, 680.0, 1.0)
+        let screen = declare(&mut ui, &mut a, ms)
+        gui.arrange(&mut ui)
+        match screen {
+            Screen.Setup(_) => assert(false),
+            Screen.Conversations(ids) => {
+                if i == 0 {
+                    gui.set_text(&mut ui, ids.field, "saved draft")
+                    let id = test.hover(&mut ui, "B")
+                    assert(id != 0)
+                    let (x, y) = test.middle(&ui, id).unwrap()
+                    gui.feed(&mut ui, win.Event.MouseDown { button: win.Button.Right, x: x, y: y, clicks: 1, mods: win.NO_MODS })
+                    continue
+                }
+                assert(str.eq(gui.text(&ui, ids.field), "saved draft"))
+                if i == 1 {
+                    assert(str.eq(&ids.reading.id, "child"))
+                    assert(test.step(&mut ui, test.Step.Click("Reply")))
+                } else {
+                    assert(str.eq(&m.tabs[1].replying, "child"))
+                    assert(test.step(&mut ui, test.Step.Click("Cancel reply")))
+                }
+            }
+        }
+        after(&mut ui, &mut a, ms, qs, &screen)
+        assert(gui.dropped(&ui) == 0 && layout.unclosed(&ui.tree) == 0)
+    }
+    assert(m.tabs[1].replying.len() == 0)
+}

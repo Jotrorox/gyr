@@ -1,0 +1,61 @@
+use std.stream
+use std.stream.Stream
+
+// Keep read-ahead independent of the returned message. The caller can
+// write to the stream between receives, and choose its own line storage.
+pub struct Reader {
+    buf: [u8; 512],
+    at: usize,
+    end: usize,
+    discard: bool,
+}
+
+pub fn reader() -> Reader { Reader { buf: [0; 512], at: 0, end: 0, discard: false } }
+
+// Skip empty lines. On buffer overflow, report the error immediately and
+// skip the rest of that line on the next call. A truncated line at EOF
+// is never delivered. The result borrows only buf, until it is reused.
+// Cancellation or a transport error ends the session.
+pub async fn receive<T: Stream>(conn: &mut T, r: &mut Reader, buf: &mut [u8]) -> Result<Message, Error> {
+    if buf.len() == 0 { return Err(Error.BufferTooSmall) }
+    var n: usize = 0
+    var cr = false
+    loop {
+        if r.at == r.end {
+            r.end = match await conn.read(&mut r.buf) {
+                Ok(0) => return Err(if n == 0 && !cr { Error.Closed } else { Error.Malformed }),
+                Ok(k) => k,
+                Err(stream.Error.Closed) => return Err(Error.Closed),
+                Err(stream.Error.Timeout) => return Err(Error.Timeout),
+                Err(_) => return Err(Error.Io),
+            }
+            r.at = 0
+        }
+        let c = r.buf[r.at]
+        r.at += 1
+        if r.discard {
+            if c == 10 { r.discard = false }
+            continue
+        }
+        if c == 10 {
+            if !cr { return Err(Error.Malformed) }
+            cr = false
+            if n == 0 { continue }
+            return parse(&buf[0..n])
+        }
+        if cr || c == 0 {
+            r.discard = true
+            return Err(Error.Malformed)
+        }
+        if c == 13 {
+            cr = true
+            continue
+        }
+        if n == LINE_MAX - 2 || n == buf.len() {
+            r.discard = true
+            return Err(if n == LINE_MAX - 2 { Error.TooLong } else { Error.BufferTooSmall })
+        }
+        buf[n] = c
+        n += 1
+    }
+}

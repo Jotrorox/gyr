@@ -1,0 +1,172 @@
+// A stateful in-memory IRC peer for deterministic tests. No network, TLS or
+// tasks required. Only send test credentials, as client writes are recorded.
+use exec.event
+use fmt
+use irc.session
+use irc.wire
+use std.stream
+use std.str
+
+const CLIENT_MAX: usize = wire.CLIENT_TAGS_MAX + wire.MESSAGE_MAX
+
+// Read behaviour after all buffered input is consumed. In Wait mode the
+// driver can keep running while a test sends and expects lines.
+pub enum End { Closed, Reset, Wait }
+
+pub struct Server<N: usize> {
+    pub automatic: bool,
+    pub chunk: usize,
+    pub capabilities: &[u8],
+    end: End,
+    expected: usize,
+    waiters: u32,
+    pub closed: bool,
+    pub registered: bool,
+    nick: [u8; ..session.NICK_MAX],
+    incoming: [u8; ..N],
+    pos: usize,
+    written: [u8; ..N],
+    pending: [u8; ..CLIENT_MAX],
+}
+
+pub fn server<N: usize>() -> Server<N> {
+    Server<N> {
+        automatic: true, chunk: 0, capabilities: "account-tag message-tags", end: End.Closed, expected: 0, waiters: 0,
+        closed: false, registered: false, nick: [], incoming: [], pos: 0, written: [], pending: [],
+    }
+}
+
+fn notify<N: usize>(s: &mut Server<N>) {
+    if s.waiters != 0 {
+        event.wake_set(s.waiters)
+        s.waiters = 0
+    }
+}
+
+pub fn ends<N: usize>(s: &mut Server<N>, end: End) {
+    s.end = end
+    notify(s)
+}
+
+// Add one server line, with optional CRLF. Unread bytes stay in order.
+pub fn send<N: usize>(s: &mut Server<N>, line: &[u8]) -> Result<(), wire.Error> {
+    if s.closed { return Err(wire.Error.Closed) }
+    let msg = wire.parse(line)?
+    let left = s.incoming.len() - s.pos
+    if msg.raw.len() + 2 > N - left { return Err(wire.Error.QueueFull) }
+    if s.pos != 0 {
+        for i in 0..left { s.incoming[i] = s.incoming[i + s.pos] }
+        while s.incoming.len() > left { _ = s.incoming.pop() }
+        s.pos = 0
+    }
+    for c in msg.raw { s.incoming.push(c) }
+    s.incoming.push(13)
+    s.incoming.push(10)
+    notify(s)
+    Ok(())
+}
+
+pub fn output<N: usize>(s: &Server<N>) -> &[u8] { &s.written[0..s.written.len()] }
+
+pub fn clear<N: usize>(s: &mut Server<N>) {
+    s.written.clear()
+    s.expected = 0
+}
+
+// Compare exactly one complete client line (without CRLF). On mismatch
+// leave both the captured output and the cursor intact for diagnostics.
+// Run alongside a driver and bound the whole exchange with a timeout.
+pub async fn expect<N: usize>(s: &mut Server<N>, line: &[u8]) -> Result<(), wire.Error> {
+    if line.len() + 2 > N { return Err(wire.Error.TooLong) }
+    loop {
+        if let Some(i) = str.find_from(&s.written, 10, s.expected) {
+            if i == s.expected || s.written[i - 1] != 13 || !str.eq(&s.written[s.expected..i - 1], line) {
+                return Err(wire.Error.Protocol)
+            }
+            s.expected = i + 1
+            return Ok(())
+        }
+        if s.closed { return Err(wire.Error.Closed) }
+        if s.written.len() == N { return Err(wire.Error.QueueFull) }
+        s.waiters |= event.me()
+        await event.pending()
+    }
+}
+
+pub fn nick<N: usize>(s: &Server<N>) -> &[u8] { &s.nick[0..s.nick.len()] }
+
+// Simulate the commands needed to reach Ready and join a channel. Tests
+// control the rest using send(), or disable this for a scripted transcript.
+fn answer<N: usize>(s: &mut Server<N>, m: &wire.Message) -> Result<(), stream.Error> {
+    var buf: [u8; wire.MESSAGE_MAX] = [0; wire.MESSAGE_MAX]
+    var n: usize = 0
+    if m.is("CAP") {
+        let sub = m.param(0)
+        if str.eq_ignore_case(sub, "LS") {
+            n = fmt.write(&mut buf, ":mock CAP * LS :{}", s.capabilities).unwrap_or(0)
+        } else if str.eq_ignore_case(sub, "REQ") {
+            n = fmt.write(&mut buf, ":mock CAP * ACK :{}", m.param(1)).unwrap_or(0)
+        } else if str.eq_ignore_case(sub, "END") && !s.registered {
+            if s.nick.len() == 0 { return Err(stream.Error.Reset) }
+            s.registered = true
+            n = fmt.write(&mut buf, ":mock 001 {} :Welcome", &s.nick).unwrap_or(0)
+        } else { return Ok(()) }
+    } else if m.is("NICK") {
+        let nick = m.param(0)
+        if nick.len() == 0 || nick.len() > session.NICK_MAX { return Err(stream.Error.Reset) }
+        if s.registered { n = fmt.write(&mut buf, ":{}!u@mock NICK :{}", &s.nick, nick).unwrap_or(0) }
+        s.nick.clear()
+        for b in nick { s.nick.push(b) }
+        if !s.registered { return Ok(()) }
+    } else if m.is("JOIN") || m.is("PART") {
+        n = fmt.write(&mut buf, ":{}!u@mock {} {}", &s.nick, m.command, m.param(0)).unwrap_or(0)
+    } else if m.is("PING") {
+        n = fmt.write(&mut buf, ":mock PONG :{}", m.param(0)).unwrap_or(0)
+    } else { return Ok(()) }
+    if n == 0 { return Err(stream.Error.TooLong) }
+    if s.send(&buf[0..n]).is_err() { return Err(stream.Error.NoSpace) }
+    Ok(())
+}
+
+// Exhausting input gives EOF unless the test requested Reset or Wait.
+pub async fn read<N: usize>(s: &mut Server<N>, buf: &mut [u8]) -> Result<usize, stream.Error> {
+    while !s.closed && s.pos == s.incoming.len() {
+        match s.end {
+            End.Closed => return Ok(0),
+            End.Reset => return Err(stream.Error.Reset),
+            End.Wait => {
+                s.waiters |= event.me()
+                await event.pending()
+            }
+        }
+    }
+    if s.closed { return Ok(0) }
+    let left = s.incoming.len() - s.pos
+    var n = left.min(buf.len())
+    if s.chunk != 0 { n = n.min(s.chunk) }
+    for i in 0..n { buf[i] = s.incoming[s.pos + i] }
+    s.pos += n
+    Ok(n)
+}
+
+// Parse full client lines even when one write ends in the middle of CRLF.
+pub async fn write<N: usize>(s: &mut Server<N>, data: &[u8]) -> Result<(), stream.Error> {
+    if s.closed { return Err(stream.Error.Closed) }
+    if data.len() > N - s.written.len() { return Err(stream.Error.NoSpace) }
+    notify(s)
+    for c in data {
+        s.written.push(c)
+        if !s.automatic { continue }
+        if s.pending.push(c).is_none() { return Err(stream.Error.TooLong) }
+        if c != 10 { continue }
+        let m = match wire.parse(&s.pending) { Ok(v) => v, Err(_) => return Err(stream.Error.Reset) }
+        answer(s, &m)?
+        s.pending.clear()
+    }
+    Ok(())
+}
+
+pub fn close<N: usize>(s: &mut Server<N>) {
+    s.closed = true
+    notify(s)
+}

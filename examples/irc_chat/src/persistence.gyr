@@ -1,0 +1,335 @@
+// A deliberately separate, bounded wire format. Never serialize Chat,
+// Profile, the composer, command recall, or any of their raw bytes.
+use irc.history
+use os.clock
+use os.dir
+use os.file
+use os.path as paths
+use os.sys
+use os.temp
+use std.crypto.sha256
+use std.encoding.hex
+use std.encoding.json
+use std.str
+
+const PROFILE_BYTES: usize = 524288
+const SAVE_ERROR: &[u8] = "Could not save IRC profiles. Check disk space and permissions."
+
+struct ProfileStore {
+    path: [u8; ..4096],
+    digest: [u8; 32],
+    exists: bool,
+    last: u64,
+    error: &[u8],
+}
+
+fn profile_store() -> ProfileStore {
+    ProfileStore { path: [], digest: [0; 32], exists: false, last: 0, error: "" }
+}
+
+struct SavedTab {
+    target: [u8; ..TARGET],
+    current: bool,
+    unread: bool,
+    unread_count: usize,
+    mentions: usize,
+    checkpoint: [u8; ..40],
+    last_read: [u8; ..40],
+}
+
+struct SavedNetwork {
+    host: [u8; ..253],
+    port: u16,
+    nick: [u8; ..TARGET],
+    account: [u8; ..128],
+    key_id: [u8; ..32],
+    current: bool,
+    autoconnect: bool,
+    autojoin: [[u8; ..TARGET]; ..TABS - 1],
+    history: bool,
+    keep: usize,
+    notifications: bool,
+    members_open: bool,
+    typing: bool,
+    scheme: u8,
+    size: u8,
+    accent: u32,
+    ignored: Rules,
+    highlights: Rules,
+    muted: Rules,
+    chats: [SavedTab; ..TABS - 1],
+}
+
+fn snapshot(m: &Chat, current: bool) -> SavedNetwork {
+    let p = profile_to_edit(m)
+    var s = SavedNetwork {
+        host: p.host, port: p.port, nick: p.nick, account: p.account, key_id: p.key_id,
+        current: current, autoconnect: p.autoconnect, autojoin: [], history: p.history,
+        keep: m.archive.keep, notifications: m.notifications, members_open: m.members_open,
+        typing: m.social.typing_enabled, scheme: m.appearance.scheme, size: m.appearance.size,
+        accent: m.appearance.accent, ignored: m.flow.ignored, highlights: m.flow.highlights,
+        muted: m.flow.muted, chats: [],
+    }
+    if p.channel.len() != 0 { s.autojoin.push(p.channel) }
+    for target in &p.more { if target.len() != 0 { s.autojoin.push(target) } }
+    for i in 1..TABS {
+        let t = &m.tabs[i]
+        if t.target.len() == 0 || sensitive_target(m, name(t)) { continue }
+        var tab = SavedTab {
+            target: t.target, current: i == m.active, unread: t.unread,
+            unread_count: t.unread_count, mentions: t.mentions, checkpoint: t.cursor.time,
+            last_read: t.last_read,
+        }
+        if !history.valid_time(&tab.last_read) { tab.last_read.clear() }
+        s.chats.push(tab)
+    }
+    s
+}
+
+fn valid_saved(s: &SavedNetwork) -> bool {
+    if !valid_profile(&saved_profile(s), true) { return false }
+    if s.key_id.len() != 0 {
+        var id: [u8; 16] = [0; 16]
+        if s.key_id.len() != 32 || hex.decode(&s.key_id, &mut id).is_err() { return false }
+    }
+    if s.keep != 128 && s.keep != 512 && s.keep != 1024 && s.keep != 4096 { return false }
+    for target in &s.autojoin { if !valid_channel(&target) { return false } }
+    for rule in &s.ignored { if !valid(&rule) { return false } }
+    for rule in &s.muted { if !valid(&rule) { return false } }
+    for rule in &s.highlights { if !log_text(&rule) || rule.len() == 0 { return false } }
+    for t in &s.chats {
+        if !valid(&t.target) || t.mentions > 1_000_000_000 || t.unread_count > 1_000_000_000 { return false }
+        if t.checkpoint.len() > 0 && !history.valid_time(&t.checkpoint) { return false }
+        if t.last_read.len() > 0 && !history.valid_time(&t.last_read) { return false }
+    }
+    true
+}
+
+fn saved_profile(s: &SavedNetwork) -> Profile {
+    var p = Profile {
+        host: s.host, port: s.port, nick: s.nick, account: s.account, key_id: s.key_id,
+        history: s.history, autoconnect: s.autoconnect, save: true, ..empty_profile(),
+    }
+    for i, target in &s.autojoin { _ = add_autojoin(&mut p, i, &target) }
+    p
+}
+
+fn resume_network(m: &mut Chat, s: &SavedNetwork) {
+    var p = saved_profile(s)
+    if p.autoconnect && p.key_id.len() != 0 { _ = read_password(&mut p) }
+    configure(m, &p)
+    m.notifications = s.notifications
+    m.members_open = s.members_open
+    m.social.typing_enabled = s.typing
+    m.appearance = appearance(s.scheme, s.size, s.accent)
+    m.archive.keep = s.keep
+    m.flow.ignored = s.ignored
+    m.flow.highlights = s.highlights
+    m.flow.muted = s.muted
+    for t in &s.chats {
+        let i = match open_tab(m, &t.target) { Ok(k) => k, Err(_) => continue }
+        let live = &mut m.tabs[i]
+        live.joined = will_join(&p, &t.target)
+        if live.joined { confirm_autojoin(m, &t.target) }
+        live.unread = t.unread
+        live.unread_count = t.unread_count
+        live.mentions = t.mentions
+        live.last_read = t.last_read
+        if history.later(&t.checkpoint, &live.cursor.time) { live.cursor.time = t.checkpoint }
+        if t.current { m.active = i }
+    }
+    if needs_password(m) {
+        _ = put_bytes(&mut m.alert, "Choose Reconnect to sign in with your SASL password.")
+    }
+}
+
+// Parse and validate the entire document before contacting a credential
+// provider or activating even one connection. A damaged or newer file
+// stays untouched until the user can recover it.
+fn restore_data(a: &mut Workspace, ms: &mut [Chat], data: &[u8]) -> bool {
+    var nodes: [json.Node; 8192] = [json.NODE; 8192]
+    let root = match json.parse(data, &mut nodes) { Ok(v) => v, Err(_) => return false }
+    if root.get("version").as_u32() != Some(1) { return false }
+    let networks = root.get("networks")
+    if !networks.is_array() || networks.len() == 0 || networks.len() > ms.len() { return false }
+    var parsed: [SavedNetwork; >..] = []
+    var it = json.iter(networks)
+    while let Some(value) = json.next(&mut it) {
+        let s = match json.decode<SavedNetwork>(value) { Ok(v) => v, Err(_) => return false }
+        if !valid_saved(&s) { return false }
+        parsed.push(s)
+    }
+    a.current = 0
+    for i in 0..parsed.len() {
+        resume_network(&mut ms[i], &parsed[i])
+        if parsed[i].current { a.current = i }
+    }
+    true
+}
+
+fn load_profiles(a: &mut Workspace, ms: &mut [Chat], root: &[u8]) -> bool {
+    let store = &mut a.profiles
+    var path: [u8; >..] = []
+    paths.join(&mut path, root, "profiles.json")
+    if !put_bytes(&mut store.path, &path) { return false }
+    let st = match file.lstat(&path) {
+        Ok(v) => v,
+        Err(e) => return e.code == sys.ENOENT,
+    }
+    if st.kind != file.Kind.File || st.size == 0 || st.size > PROFILE_BYTES as u64 { return false }
+    let f = match file.open(&path) { Ok(v) => v, Err(_) => return false }
+    var buf: [u8; PROFILE_BYTES] = undefined
+    let size = st.size as usize
+    let ok = file.read_exact_at(&f, &mut buf[0..size], 0).is_ok()
+    if file.close(f).is_err() || !ok || !restore_data(a, ms, &buf[0..size]) { return false }
+    store.digest = sha256.digest_of(&buf[0..size])
+    store.exists = true
+    true
+}
+
+// Desktop startup only. Explicit host arguments and tests never read,
+// replace or remove the user's profile file.
+fn restore_workspace(a: &mut Workspace, ms: &mut [Chat]) -> bool {
+    var home: [u8; >..] = []
+    a.profiles.error = "Profile storage unavailable. Changes will last for this session only."
+    if paths.home_dir(&mut home).is_none() || !paths.is_abs(&home) { return false }
+    var root: [u8; >..] = []
+    paths.join(&mut root, &home, ".gyr-irc")
+    let p = match sys.cpath(&root) { Ok(v) => v, Err(_) => return false }
+    if let Err(e) = sys.mkdir(sys.first(&p), temp.DIR_MODE) {
+        if e.code != sys.EEXIST { return false }
+    }
+    let st = match file.lstat(&root) { Ok(v) => v, Err(_) => return false }
+    if st.kind != file.Kind.Dir { return false }
+    if !load_profiles(a, ms, &root) {
+        a.profiles.path.clear()
+        a.profiles.error = "Could not read profiles.json. The file is untouched and saving is off."
+        return false
+    }
+    a.profiles.error = ""
+    a.profiles.exists
+}
+
+fn save_profiles(store: &mut ProfileStore, ms: &[Chat], current: usize) -> bool {
+    var data: [u8; PROFILE_BYTES] = undefined
+    var w = json.writer(&mut data)
+    w.begin_object().key("version").uint(1).key("networks").begin_array()
+    var saved = false
+    for i in 0..ms.len() {
+        if !configured(&ms[i]) || !ms[i].profile.save { continue }
+        json.encode(&mut w, &snapshot(&ms[i], i == current))
+        saved = true
+    }
+    if !saved {
+        if store.exists && file.remove(&store.path).is_err() { return false }
+        store.exists = false
+        return true
+    }
+    let n = match w.finish() { Ok(k) => k, Err(_) => return false }
+    let digest = sha256.digest_of(&data[0..n])
+    if store.exists && str.eq(&store.digest, &digest) { return true }
+    if file.write_atomic_mode(&store.path, &data[0..n], temp.FILE_MODE).is_err() { return false }
+    store.digest = digest
+    store.exists = true
+    true
+}
+
+// Coalesce chat bursts and GUI frames. Closing the window forces the
+// last update before workers receive their shutdown requests.
+fn persist_workspace(a: &mut Workspace, ms: &[Chat], force: bool = false) {
+    let store = &mut a.profiles
+    if store.path.len() == 0 { return }
+    let now = clock.monotonic_us()
+    if !force && store.last != 0 && now -% store.last < 1_000_000 { return }
+    store.last = now
+    if !save_profiles(store, ms, a.current) {
+        store.error = SAVE_ERROR
+    } else if str.eq(store.error, SAVE_ERROR) { store.error = "" }
+}
+
+// Exercise only a fresh test directory. Never prompt for, load or mutate an
+// actual keychain item. The std/os/keychain suite tests native I/O separately.
+fn check_profiles(path: &[u8], ms: &mut [Chat]) {
+    var root: [u8; >..] = []
+    temp.create_dir_in(path, "profiles-", &mut root).unwrap()
+    var a = workspace()
+    assert(load_profiles(&mut a, ms, &root) && !a.profiles.exists)
+    let m = &mut ms[0]
+    var p = empty_profile()
+    p.save = true
+    assert(put_bytes(&mut p.host, "example.test") && put_bytes(&mut p.nick, "user"))
+    assert(put_bytes(&mut p.account, "alice") && put_bytes(&mut p.secret, "private-value"))
+    assert(parse_channels(&mut p, "#first, #gone"))
+    assert(valid_profile(&p))
+    var edited = p
+    edited.port = 7001
+    assert(!str.eq(&credential_id(&p), &credential_id(&edited)))
+    edited = p
+    assert(put_bytes(&mut edited.host, "other.test") && !str.eq(&credential_id(&p), &credential_id(&edited)))
+    edited = p
+    assert(put_bytes(&mut edited.account, "other") && !str.eq(&credential_id(&p), &credential_id(&edited)))
+    assert(!parse_channels(&mut edited, "#one,not-a-channel"))
+    configure(m, &p)
+    m.notifications = false
+    m.members_open = false
+    m.social.typing_enabled = true
+    m.archive.keep = 512
+    m.appearance = appearance(3, 18, 0x123456)
+    let i = open_tab(m, "#first").unwrap()
+    let j = open_tab(m, "friend").unwrap()
+    m.active = j
+    m.tabs[i].joined = true
+    confirm_autojoin(m, "#FIRST")
+    assert(will_join(&profile_to_edit(m), "#gone"))
+    confirm_autojoin(m, "#gone")
+    m.tabs[i].unread = true
+    m.tabs[i].unread_count = 3
+    m.tabs[i].mentions = 1
+    assert(put_bytes(&mut m.tabs[i].cursor.time, "2026-03-26T01:07:08.123Z"))
+    assert(put_bytes(&mut m.tabs[i].last_read, "2026-03-25T10:01:00.000Z"))
+    append(m, j, "friend", "message-body", false)
+    _ = open_tab(m, "NickServ").unwrap()
+    m.flow.ignored.push(p.nick)
+    m.flow.muted.push(p.channel)
+    m.flow.highlights.push(p.account)
+    edited = empty_profile()
+    assert(put_bytes(&mut edited.host, "guest.test") && put_bytes(&mut edited.nick, "guest"))
+    configure(&mut ms[1], &edited)
+    persist_workspace(&mut a, ms, true)
+    var data: [u8; >..] = []
+    assert(file.read_to(&a.profiles.path, &mut data).is_ok())
+    assert(!str.contains(&data, "private-value") && !str.contains(&data, "message-body"))
+    assert(!str.contains(&data, "NickServ") && !str.contains(&data, "guest.test") && !str.contains(&data, "#gone"))
+    edited.save = true
+    edited.autoconnect = false
+    configure(&mut ms[1], &edited)
+    a.current = 1
+    persist_workspace(&mut a, ms, true)
+    for k in 0..2 { configure(&mut ms[k], &empty_profile()) }
+    var resumed = workspace()
+    assert(load_profiles(&mut resumed, ms, &root) && resumed.current == 1)
+    assert(needs_password(m) && !m.requested && m.profile.autoconnect)
+    request_connection(m, true)
+    assert(!m.requested && !ms[1].requested && !ms[1].profile.autoconnect)
+    assert(!m.members_open && !m.notifications && m.social.typing_enabled && m.archive.keep == 512)
+    assert(m.appearance.scheme == 3 && m.appearance.size == 18 && m.appearance.accent == 0x123456)
+    assert(m.tabs[i].joined && m.tabs[i].unread && m.tabs[i].mentions == 1 && m.tabs[i].unread_count == 3)
+    assert(str.eq(&m.tabs[i].cursor.time, "2026-03-26T01:07:08.123Z") && m.tabs[i].last_read.len() == 24)
+    assert(m.active == j && str.eq(name(&m.tabs[j]), "friend") && m.tabs[j].count == 0)
+    assert(m.flow.ignored.len() == 1 && m.flow.muted.len() == 1 && m.flow.highlights.len() == 1)
+    assert(!restore_data(&mut resumed, ms, "{\"version\":2,\"networks\":[]}") && needs_password(m))
+    assert(!restore_data(&mut resumed, ms, &data[0..data.len() - 3]) && needs_password(m))
+    let channels = profile_to_edit(m)
+    edited = Profile { secret: p.secret, ..channels }
+    apply_profile(m, &edited)
+    assert(m.requested && m.tabs[i].joined && m.active == j && !m.notifications)
+    for k in 0..2 {
+        assert(remove_profile(&mut ms[k]))
+        ms[k].generation = 0
+        ms[k].identity = 0
+        ms[k].serial = 0
+    }
+    persist_workspace(&mut resumed, ms, true)
+    assert(file.lstat(&resumed.profiles.path).is_err())
+    dir.remove_all(&root).unwrap()
+}

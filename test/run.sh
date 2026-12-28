@@ -580,6 +580,8 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run gyr_test:reticulum "$OUT/gyr" test --locked "$root/lib/reticulum/tests"
 	run reticulum sh "$root/test/reticulum/run.sh" "$OUT/gyr" "$root"
 	run quic sh "$root/lib/quic/tests/run.sh" "$OUT/gyr"
+	run gyr_test:irc "$OUT/gyr" test --locked "$root/lib/irc/tests"
+	run irc sh "$root/test/irc/run.sh" "$OUT/gyr" "$root"
 	# lib/mqtt, pure Gyr MQTT 3.1/3.1.1/5.0 library outside std: its #[test]s
 	# natively (wire, properties, all 15 packets, wildcards/shared subs, QoS
 	# 0/1/2 sessions, broker state machine, client over pipe) and live TCP

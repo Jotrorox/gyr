@@ -1,0 +1,19 @@
+[package]
+name = "irc_chat_test"
+
+[target]
+host = "native"
+
+[deps]
+gui = { lib = "gui" }
+irc = { lib = "irc" }
+
+[std]
+features = { net = ["tls"] }
+
+[memory]
+# Both ends of two independent loopback connections.
+tls = { connections = 4 }
+
+[build]
+mono_budget = 300000

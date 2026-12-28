@@ -1,0 +1,196 @@
+use fmt
+use irc.bot
+use irc.bot.store
+use irc.client
+use irc.commands
+use irc.events
+use irc.mock
+use irc.session
+use irc.wire
+use os.file
+use os.temp
+use std.str
+
+struct TestHandler {
+    events: usize,
+    calls: usize,
+    stop: bool,
+}
+
+fn on_event(h: &mut TestHandler, s: &session.Session, ev: &events.Event) -> bool {
+    h.events += 1
+    !h.stop
+}
+
+fn before_command(h: &mut TestHandler, s: &session.Session, m: &events.ChatMessage, cmd: &bot.Command, now_ms: u64) -> bool {
+    !str.eq(m.sender.nick, "blocked")
+}
+
+fn on_command(h: &mut TestHandler, id: u32, m: &events.ChatMessage, cmd: &bot.Command, out: &mut [u8]) -> Result<usize, wire.Error> {
+    h.calls += 1
+    if id == 1 { return bot.respond(out, cmd.args) }
+    if id == 2 { return bot.respond(out, "allowed") }
+    Ok(out.len() + 1)
+}
+
+#[test]
+fn framework_dispatch_and_mock_server() {
+    var peer = mock.server<2048>()
+    peer.chunk = 1
+    var c = client.new()
+    var buf: [u8; 256] = [0; 256]
+    client.open(&mut peer, &mut c, &session.config("Gyr"), &mut buf).block().unwrap()
+    assert(peer.registered && str.eq(peer.nick(), "Gyr") && c.protocol.has("account-tag"))
+    assert(str.contains(peer.output(), "CAP END\r\n"))
+    peer.clear()
+    commands.join(&mut peer, "#gyr").block().unwrap()
+    let rules = [
+        bot.rule(1, "echo", "Repeat the text", "text"),
+        bot.rule(2, "mod", "Restricted", groups = 2),
+        bot.rule(3, "bad", "Test invalid handler reply", groups = 4),
+    ]
+    let grants = [bot.Grant { account: "alice", groups: 3 }, bot.Grant { account: "alice", groups: 4 }]
+    let router = bot.router("!", &rules, &grants).unwrap()
+    var h = TestHandler { events: 0, calls: 0, stop: false }
+    var counts = bot.metrics()
+    var out: [u8; 128] = [0; 128]
+    fn dispatch() -> bot.Report {
+        let ev = client.next(&mut peer, &mut c, &mut buf).block().unwrap()
+        router.dispatch(&mut h, &c.protocol, &ev, 100, &mut out, &mut counts)
+    }
+    assert(dispatch().status == bot.Status.Event)
+    peer.send("PING :probe").unwrap()
+    peer.send(":guest PRIVMSG #gyr :!help").unwrap()
+    let help = dispatch()
+    assert(help.status == bot.Status.Help && str.eq(&out[0..help.bytes], "Commands: !echo, !help"))
+    assert(str.eq(peer.output(), "JOIN #gyr\r\nPONG :probe\r\n"))
+    assert(peer.expect("JOIN #wrong").block() == Err(wire.Error.Protocol))
+    peer.expect("JOIN #gyr").block().unwrap()
+    peer.expect("PONG :probe").block().unwrap()
+    peer.send(":guest PRIVMSG Gyr :help echo").unwrap()
+    let detail = dispatch()
+    assert(str.eq(&out[0..detail.bytes], "!echo text - Repeat the text"))
+    peer.send(":guest PRIVMSG Gyr :help mod").unwrap()
+    let hidden = dispatch()
+    assert(str.eq(&out[0..hidden.bytes], "Unknown command"))
+    peer.send(":alice PRIVMSG #gyr :!mod").unwrap()
+    assert(dispatch().status == bot.Status.Denied)
+    peer.send("@+account=alice :alice PRIVMSG Gyr :mod").unwrap()
+    assert(dispatch().status == bot.Status.Denied)
+    peer.send("@account=Alice :alice PRIVMSG Gyr :mod").unwrap()
+    assert(dispatch().status == bot.Status.Denied)
+    peer.send("@account=alice :blocked PRIVMSG Gyr :mod").unwrap()
+    assert(dispatch().status == bot.Status.Blocked)
+    peer.send("@account=alice;batch=x :alice PRIVMSG Gyr :mod").unwrap()
+    assert(dispatch().status == bot.Status.Event)
+    assert(h.calls == 0)
+    peer.send("@account=alice :anynick PRIVMSG #gyr :!MOD").unwrap()
+    let ok = dispatch()
+    assert(ok.status == bot.Status.Handled && ok.id == 2 && str.eq(&out[0..ok.bytes], "allowed"))
+    peer.send(":guest PRIVMSG #gyr :Gyr, echo secret text").unwrap()
+    let msg = dispatch()
+    assert(msg.status == bot.Status.Handled && msg.id == 1 && str.eq(&out[0..msg.bytes], "secret text"))
+    let len = msg.log_json(42, &mut buf).unwrap()
+    assert(str.eq(&buf[0..len], "{\"time_ms\":42,\"status\":\"handled\",\"id\":1,\"bytes\":11}"))
+    peer.send("@account=alice :anynick PRIVMSG #gyr :!bad").unwrap()
+    let failed = dispatch()
+    assert(failed.status == bot.Status.Failed && failed.bytes == 0 && failed.error == Some(wire.Error.BufferTooSmall))
+    peer.send(":guest PRIVMSG Gyr :unknown").unwrap()
+    assert(dispatch().status == bot.Status.Unknown)
+    h.stop = true
+    peer.send(":guest PRIVMSG Gyr :echo no").unwrap()
+    assert(dispatch().status == bot.Status.Blocked)
+    assert(h.calls == 3 && h.events == 14 && counts.events == 14)
+    let size = counts.metrics_json(&mut buf).unwrap()
+    assert(str.eq(&buf[0..size], "{\"events\":14,\"handled\":2,\"help\":3,\"denied\":3,\"blocked\":2,\"unknown\":1,\"failed\":1}"))
+    peer.ends(mock.End.Reset)
+    match client.next(&mut peer, &mut c, &mut buf).block() {
+        Err(wire.Error.Io) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn framework_scripted_peer() {
+    var peer = mock.server<128>()
+    peer.automatic = false
+    peer.send(":s 433 * nick :in use").unwrap()
+    var c = client.new()
+    var buf: [u8; 80] = [0; 80]
+    assert(client.open(&mut peer, &mut c, &session.config("nick"), &mut buf).block() == Err(wire.Error.NickInUse))
+    peer.close()
+    assert(peer.send("PING :x") == Err(wire.Error.Closed))
+    var tiny = mock.server<12>()
+    tiny.send("PING :a").unwrap()
+    assert(tiny.send("PING :b") == Err(wire.Error.QueueFull))
+    assert(tiny.read(&mut buf[0..7]).block().unwrap() == 7)
+    tiny.send("PING :b").unwrap()
+    let n = tiny.read(&mut buf).block().unwrap()
+    assert(str.eq(&buf[0..n], "\r\nPING :b\r\n"))
+    var split = mock.server<256>()
+    split.write("PING :test\r").block().unwrap()
+    split.write("\n").block().unwrap()
+    let bytes = split.read(&mut buf).block().unwrap()
+    assert(str.eq(&buf[0..bytes], ":mock PONG :test\r\n"))
+}
+
+#[test]
+fn framework_validates_registry() {
+    assert(bot.router("!", &[bot.rule(1, "help", "x")]).is_err())
+    assert(bot.router("!", &[bot.rule(0, "x", "x")]).is_err())
+    assert(bot.router("!", &[bot.rule(1, "x", "x"), bot.rule(2, "X", "x")]).is_err())
+    assert(bot.router("!", &[bot.rule(1, "x", "x"), bot.rule(1, "y", "x")]).is_err())
+    assert(bot.router("!", &[bot.rule(1, "x", "x\r\n")]).is_err())
+    assert(bot.router("!", &[], &[bot.Grant { account: "*", groups: 1 }]).is_err())
+}
+
+#[test]
+fn framework_schedules_without_drift() {
+    var j = bot.jobs<2>()
+    assert(j.deadline().is_none())
+    assert(j.schedule(0, 0) == Err(wire.Error.InvalidArgument))
+    j.schedule(1, 200, 50).unwrap()
+    j.schedule(2, 100).unwrap()
+    assert(j.schedule(3, 0) == Err(wire.Error.Limit))
+    j.schedule(2, 125).unwrap()
+    assert(j.deadline() == Some(125) && j.pop_due(124).is_none())
+    assert(j.pop_due(200) == Some(2) && j.pop_due(200) == Some(1))
+    assert(j.pop_due(1001) == Some(1) && j.deadline() == Some(1050))
+    assert(j.cancel(1) && !j.cancel(1) && j.deadline().is_none())
+    let max: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    j.schedule(4, max, 1).unwrap()
+    assert(j.pop_due(max) == Some(4) && j.deadline().is_none())
+}
+
+#[test]
+fn framework_atomic_state_roundtrip() {
+    var path: [u8; >..] = []
+    let f = temp.create_file("gyr-irc-bot-", &mut path).unwrap()
+    file.close(f).unwrap()
+    file.remove(&path).unwrap()
+    var s = store.new()
+    assert(!s.load(&path).unwrap())
+    assert(s.set("", "v") == Err(store.Error.InvalidKey))
+    s.set("key\n", "old").unwrap()
+    s.set("key\n", "\"test\"\n✅").unwrap()
+    s.set("empty", "").unwrap()
+    s.save(&path).unwrap()
+    var another = store.new()
+    assert(another.load(&path).unwrap())
+    assert(str.eq(another.get("key\n").unwrap(), "\"test\"\n✅"))
+    assert(another.get("empty").unwrap().len() == 0)
+    file.write_all(&path, "{\"x\":\"one\",\"x\":\"two\"}").unwrap()
+    assert(another.load(&path).is_err())
+    assert(another.remove("empty") && !another.remove("empty"))
+    file.write_all(&path, "{\"x\":").unwrap()
+    assert(another.load(&path).is_err())
+    assert(str.eq(another.get("key\n").unwrap(), "\"test\"\n✅"))
+    file.remove(&path).unwrap()
+    for i in 1..store.CAPACITY {
+        var key: [u8; 8] = [0; 8]
+        let n = fmt.write(&mut key, "{}", i).unwrap()
+        another.set(&key[0..n], "value").unwrap()
+    }
+    assert(another.set("full", "v") == Err(store.Error.Limit))
+    another.set("1", "update").unwrap()
+}

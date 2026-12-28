@@ -1,0 +1,281 @@
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.str
+
+fn step(s: &mut session.Session, cfg: &session.Config, line: &[u8], expected: &[u8]) {
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let msg = wire.parse(line).unwrap()
+    let n = session.receive(s, cfg, &msg, &mut out).unwrap()
+    assert(str.eq(&out[0..n], expected))
+}
+
+#[test]
+fn irc_register() {
+    var s = session.new()
+    let cfg = session.config("bot", capabilities = "batch multi-prefix", required = "account-tag")
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let n = session.start(&mut s, &cfg, &mut out).unwrap()
+    assert(str.eq(&out[0..n], "CAP LS 302\r\nNICK bot\r\nUSER gyr 0 * :Gyr IRC\r\n"))
+    step(&mut s, &cfg, ":irc CAP * LS * :batch server-time", "")
+    step(&mut s, &cfg, "PING :token", "PONG :token\r\n")
+    step(&mut s, &cfg, ":irc CAP * LS :account-tag", "CAP REQ :batch account-tag\r\n")
+    step(&mut s, &cfg, ":irc CAP * ACK * :batch", "")
+    assert(!s.has("batch"))
+    step(&mut s, &cfg, ":irc CAP * ACK :account-tag", "CAP END\r\n")
+    assert(s.has("batch") && s.has("account-tag") && !s.has("server-time") && s.has("cap-notify"))
+    assert(!s.ready)
+    step(&mut s, &cfg, ":irc 001 bo2 :welcome", "")
+    assert(s.ready && str.eq(s.nick(), "bo2"))
+    step(&mut s, &cfg, ":BO2!a@b NICK Bot3", "")
+    step(&mut s, &cfg, ":someone NICK other", "")
+    assert(str.eq(s.nick(), "Bot3"))
+    step(&mut s, &cfg, ":irc CAP Bot3 NEW :multi-prefix", "CAP REQ :multi-prefix\r\n")
+    step(&mut s, &cfg, ":irc CAP Bot3 ACK :multi-prefix", "")
+    assert(s.has("multi-prefix"))
+    step(&mut s, &cfg, ":irc CAP Bot3 DEL :multi-prefix", "")
+    assert(!s.has("multi-prefix"))
+    let msg = wire.parse(":irc CAP Bot3 DEL :account-tag").unwrap()
+    assert(session.update(&mut s, &msg, &mut out) == Err(Error.Capability))
+}
+
+fn begin(cfg: &session.Config) -> session.Session {
+    var s = session.new()
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    session.start(&mut s, cfg, &mut out).unwrap()
+    s
+}
+
+fn fails(s: &mut session.Session, cfg: &session.Config, line: &[u8], e: Error) {
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let msg = wire.parse(line).unwrap()
+    assert(session.receive(s, cfg, &msg, &mut out) == Err(e))
+}
+
+#[test]
+fn irc_old_server_and_registration_errors() {
+    let cfg = session.config("bot")
+    var s = begin(&cfg)
+    step(&mut s, &cfg, ":irc 421 bot CAP :Unknown command", "")
+    step(&mut s, &cfg, "PING :a b", "PONG :a b\r\n")
+    step(&mut s, &cfg, ":irc 001 bot :welcome", "")
+    assert(s.ready && !s.has("cap-notify"))
+    // Numeric errors after registration are application events.
+    step(&mut s, &cfg, ":irc 433 bot foo :used", "")
+    fails(&mut s, &cfg, "ERROR :connection terminated", Error.Closed)
+    s = begin(&cfg)
+    step(&mut s, &cfg, ":irc 001 bot :welcome", "")
+    assert(s.ready)
+    s = begin(&cfg)
+    fails(&mut s, &cfg, ":irc 433 * bot :in use", Error.NickInUse)
+    s = begin(&cfg)
+    fails(&mut s, &cfg, ":irc 464 * :password incorrect", Error.Authentication)
+    s = begin(&cfg)
+    fails(&mut s, &cfg, ":irc 465 * :banned", Error.Registration)
+    let required = session.config("bot", required = "account-tag")
+    s = begin(&required)
+    fails(&mut s, &required, ":irc 421 bot CAP :Unknown command", Error.Capability)
+    s = begin(&required)
+    fails(&mut s, &required, ":irc 001 bot :welcome", Error.Capability)
+    s = begin(&required)
+    fails(&mut s, &required, ":irc CAP * LS :batch", Error.Capability)
+}
+
+#[test]
+fn irc_capability_rejection() {
+    let cfg = session.config("bot", capabilities = "batch", required = "account-tag batch")
+    var s = begin(&cfg)
+    step(&mut s, &cfg, "CAP * LS :batch account-tag", "CAP REQ :batch account-tag\r\n")
+    fails(&mut s, &cfg, "CAP * NAK :batch account-tag", Error.Capability)
+    let mixed = session.config("bot", capabilities = "batch", required = "account-tag")
+    s = begin(&mixed)
+    step(&mut s, &mixed, "CAP * LS :batch account-tag", "CAP REQ :batch account-tag\r\n")
+    step(&mut s, &mixed, "CAP * NAK :batch account-tag", "CAP REQ :account-tag\r\n")
+    step(&mut s, &mixed, "CAP * ACK :account-tag", "CAP END\r\n")
+    step(&mut s, &mixed, "001 bot :welcome", "")
+    assert(s.ready && s.has("account-tag") && !s.has("batch"))
+    let optional = session.config("bot", capabilities = "batch")
+    s = begin(&optional)
+    step(&mut s, &optional, "CAP * LS :batch", "CAP REQ :batch\r\n")
+    step(&mut s, &optional, "CAP * NAK :batch", "CAP END\r\n")
+    step(&mut s, &optional, "001 bot :welcome", "")
+    assert(s.ready && !s.has("batch"))
+}
+
+#[test]
+fn irc_authentication() {
+    let cfg = session.config("bot", password = "server pass", account = "alice", secret = "password", verified = true)
+    var s = session.new()
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let n = session.start(&mut s, &cfg, &mut out).unwrap()
+    assert(str.eq(&out[0..n], "CAP LS 302\r\nPASS :server pass\r\nNICK bot\r\nUSER gyr 0 * :Gyr IRC\r\n"))
+    step(&mut s, &cfg, "CAP * LS * :sasl=PLAIN,EXTERNAL", "")
+    step(&mut s, &cfg, "CAP * LS :account-tag", "CAP REQ :account-tag sasl\r\n")
+    step(&mut s, &cfg, "CAP * ACK :sasl account-tag", "AUTHENTICATE PLAIN\r\n")
+    step(&mut s, &cfg, "AUTHENTICATE +", "AUTHENTICATE AGFsaWNlAHBhc3N3b3Jk\r\n")
+    step(&mut s, &cfg, ":irc 900 bot bot!user@host alice :logged in", "")
+    assert(!s.authenticated)
+    step(&mut s, &cfg, "PING x", "PONG :x\r\n")
+    step(&mut s, &cfg, "903 bot :success", "CAP END\r\n")
+    step(&mut s, &cfg, "001 bot :welcome", "")
+    assert(s.ready && s.authenticated)
+    let ext = session.config("bot", external = true, verified = true)
+    s = begin(&ext)
+    step(&mut s, &ext, "CAP * LS :sasl=EXTERNAL", "CAP REQ :sasl\r\n")
+    step(&mut s, &ext, "CAP * ACK :sasl", "AUTHENTICATE EXTERNAL\r\n")
+    step(&mut s, &ext, "AUTHENTICATE +", "AUTHENTICATE +\r\n")
+    step(&mut s, &ext, "903 bot :success", "CAP END\r\n")
+}
+
+#[test]
+fn irc_no_plaintext_or_silent_downgrade() {
+    var s = session.new()
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let pass = session.config("bot", password = "secret")
+    assert(session.start(&mut s, &pass, &mut out) == Err(Error.Insecure))
+    var cfg = session.config("bot", account = "bot", secret = "pw")
+    assert(session.start(&mut s, &cfg, &mut out) == Err(Error.Insecure))
+    cfg.verified = true
+    s = begin(&cfg)
+    fails(&mut s, &cfg, "CAP * LS :sasl=EXTERNAL", Error.Authentication)
+    s = begin(&cfg)
+    fails(&mut s, &cfg, "001 bot :welcome", Error.Authentication)
+    s = begin(&cfg)
+    fails(&mut s, &cfg, "AUTHENTICATE +", Error.Authentication)
+    s = begin(&cfg)
+    step(&mut s, &cfg, "CAP * LS :sasl", "CAP REQ :sasl\r\n")
+    fails(&mut s, &cfg, "CAP * NAK :sasl", Error.Authentication)
+    s = begin(&cfg)
+    step(&mut s, &cfg, "CAP * LS :sasl", "CAP REQ :sasl\r\n")
+    step(&mut s, &cfg, "CAP * ACK :sasl", "AUTHENTICATE PLAIN\r\n")
+    step(&mut s, &cfg, "AUTHENTICATE +", "AUTHENTICATE AGJvdABwdw==\r\n")
+    fails(&mut s, &cfg, "904 bot :failure", Error.Authentication)
+}
+
+#[test]
+fn irc_sasl_chunking() {
+    // NUL, one-byte account, NUL, 297-byte secret -> 400 encoded bytes.
+    let secret: [u8; 297] = [97; 297]
+    let cfg = session.config("bot", account = "a", secret = &secret, verified = true)
+    var s = begin(&cfg)
+    step(&mut s, &cfg, "CAP * LS :sasl", "CAP REQ :sasl\r\n")
+    step(&mut s, &cfg, "CAP * ACK :sasl", "AUTHENTICATE PLAIN\r\n")
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let msg = wire.parse("AUTHENTICATE +").unwrap()
+    let n = session.receive(&mut s, &cfg, &msg, &mut out).unwrap()
+    assert(n == 431 && str.eq(&out[413..n], "\r\nAUTHENTICATE +\r\n"))
+    // The following byte belongs in its own chunk.
+    let longer: [u8; 298] = [97; 298]
+    let cfg2 = session.config("bot", account = "a", secret = &longer, verified = true)
+    s = begin(&cfg2)
+    step(&mut s, &cfg2, "CAP * LS :sasl", "CAP REQ :sasl\r\n")
+    step(&mut s, &cfg2, "CAP * ACK :sasl", "AUTHENTICATE PLAIN\r\n")
+    let m = session.receive(&mut s, &cfg2, &msg, &mut out).unwrap()
+    assert(m == 434 && str.eq(&out[413..m], "\r\nAUTHENTICATE YQ==\r\n"))
+}
+
+#[test]
+fn irc_isupport() {
+    var s = session.new()
+    assert(s.eq("[Bot]^", "{bot}~") && s.is_channel("&irc"))
+    let cfg = session.config("bot")
+    step(&mut s, &cfg, "005 bot CASEMAPPING=strict-rfc1459 CHANTYPES=# PREFIX=(qaohv)~&@%+ :are supported", "")
+    assert(s.eq("[Bot]", "{bot}") && !s.eq("^", "~"))
+    assert(!s.is_channel("&irc") && s.is_channel("#irc"))
+    assert(str.eq(s.prefixes(), "~&@%+") && str.eq(s.modes(), "qaohv"))
+    step(&mut s, &cfg, "005 bot CASEMAPPING=ascii CHANMODES=bI,k,l,st STATUSMSG=@+ :are supported", "")
+    assert(!s.eq("[Bot]", "{bot}") && s.eq("BOT", "bot"))
+    assert(str.eq(s.chanmodes(), "bI,k,l,st") && str.eq(s.channel("@+#gyr"), "#gyr"))
+    assert(!s.is_channel("@nick"))
+    step(&mut s, &cfg, "005 bot -CHANTYPES -PREFIX -CHANMODES -CASEMAPPING -STATUSMSG :are supported", "")
+    assert(s.eq("[Bot]^", "{bot}~") && s.is_channel("&irc") && !s.is_channel("@#gyr"))
+    assert(str.eq(s.prefixes(), "@+") && str.eq(s.modes(), "ov"))
+}
+
+#[test]
+fn irc_atomic_caps_and_new_during_ack() {
+    let cfg = session.config("bot", capabilities = "batch account-tag server-time echo-message")
+    var s = begin(&cfg)
+    step(&mut s, &cfg, "CAP * LS :batch account-tag", "CAP REQ :batch account-tag\r\n")
+    step(&mut s, &cfg, "CAP * ACK :account-tag", "")
+    assert(!s.has("account-tag"))
+    step(&mut s, &cfg, "CAP * ACK :batch", "CAP END\r\n")
+    assert(s.has("account-tag") && s.has("batch"))
+    step(&mut s, &cfg, "001 bot :welcome", "")
+    step(&mut s, &cfg, "CAP bot NEW :server-time", "CAP REQ :server-time\r\n")
+    step(&mut s, &cfg, "CAP bot NEW :echo-message", "")
+    step(&mut s, &cfg, "CAP bot DEL :server-time", "CAP REQ :echo-message\r\n")
+    step(&mut s, &cfg, "CAP bot NAK :server-time", "")
+    step(&mut s, &cfg, "CAP bot ACK :server-time", "")
+    step(&mut s, &cfg, "CAP bot ACK :echo-message", "")
+    assert(!s.has("server-time") && s.has("echo-message"))
+}
+
+#[test]
+fn irc_session_limits() {
+    var s = session.new()
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    let name: [u8; session.NICK_MAX + 1] = [97; session.NICK_MAX + 1]
+    assert(s.set_nick(&name) == Err(Error.Limit))
+    assert(!s.ready)
+    let nick = session.config("bot\r\nQUIT")
+    assert(session.start(&mut s, &nick, &mut out) == Err(Error.InvalidArgument))
+    s = session.new()
+    let long: [u8; session.CAP_BYTES + 1] = [97; session.CAP_BYTES + 1]
+    let caps = session.config("bot", capabilities = &long)
+    assert(session.start(&mut s, &caps, &mut out) == Err(Error.Limit))
+    let bad_caps = session.config("bot", capabilities = "batch\r\nQUIT")
+    assert(session.start(&mut s, &bad_caps, &mut out) == Err(Error.InvalidArgument))
+    s = session.new()
+    let cfg = session.config("bot")
+    assert(session.start(&mut s, &cfg, &mut out[0..1]) == Err(Error.BufferTooSmall))
+    s = begin(&cfg)
+    let m = wire.parse("PING :token").unwrap()
+    assert(session.receive(&mut s, &cfg, &m, &mut out[0..1]) == Err(Error.BufferTooSmall))
+    fails(&mut s, &cfg, "005 bot PREFIX=(abc)@+ :supported", Error.Protocol)
+    var ping: [u8; 510] = [97; 510]
+    ping[0] = b'P'
+    ping[1] = b'I'
+    ping[2] = b'N'
+    ping[3] = b'G'
+    ping[4] = b' '
+    let full = wire.parse(&ping).unwrap()
+    let n = session.receive(&mut s, &cfg, &full, &mut out).unwrap()
+    assert(n == 512 && str.eq(&out[0..5], "PONG ") && str.eq(&out[5..510], &ping[5..510]))
+}
+
+#[test]
+fn irc_multiline_limits_follow_negotiation() {
+    let cfg = session.config("bot", capabilities = "batch draft/multiline")
+    var s = begin(&cfg)
+    step(&mut s, &cfg, ":s CAP * LS :draft/multiline=max-bytes=40000,max-lines=10 batch", "CAP REQ :batch draft/multiline\r\n")
+    assert(s.multiline_limits().is_none())
+    step(&mut s, &cfg, ":s CAP * ACK :draft/multiline batch", "CAP END\r\n")
+    step(&mut s, &cfg, ":s 001 bot :welcome", "")
+    let limits = s.multiline_limits().unwrap()
+    assert(limits.max_bytes == 40000 && limits.max_lines == 10)
+    step(&mut s, &cfg, ":s CAP bot DEL :draft/multiline", "")
+    assert(s.multiline_limits().is_none())
+    step(&mut s, &cfg, ":s CAP bot NEW :draft/multiline=max-lines=5", "")
+    step(&mut s, &cfg, ":s CAP bot NEW :draft/multiline=max-bytes=2048", "CAP REQ :draft/multiline\r\n")
+    step(&mut s, &cfg, ":s CAP bot ACK :draft/multiline", "")
+    let current = s.multiline_limits().unwrap()
+    assert(current.max_bytes == 2048 && current.max_lines == 0)
+}
+
+#[test]
+fn irc_heartbeat() {
+    let cfg = session.config("bot")
+    var s = begin(&cfg)
+    var out: [u8; 64] = [0; 64]
+    assert(s.tick(&mut out) == Err(Error.NotReady))
+    step(&mut s, &cfg, ":s 001 bot :welcome", "")
+    let n = s.tick(&mut out).unwrap()
+    assert(str.eq(&out[0..n], "PING :gyr\r\n"))
+    step(&mut s, &cfg, ":s PONG s :gyr", "")
+    assert(s.tick(&mut out).unwrap() == 0)
+    step(&mut s, &cfg, ":a PRIVMSG bot :live", "")
+    assert(s.tick(&mut out).unwrap() == 0)
+    assert(s.tick(&mut out).unwrap() == n)
+    assert(s.tick(&mut out) == Err(Error.Timeout) && !s.ready)
+}

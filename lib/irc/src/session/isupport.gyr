@@ -1,0 +1,143 @@
+use irc.wire
+use irc.wire.Error
+use std.str
+
+// ISUPPORT names apply to nicknames and channels. Account names, tags
+// and capability identifiers are separate namespaces.
+pub enum Casemapping { Ascii, Strict, Rfc1459 }
+
+pub fn fold(mapping: Casemapping, c: u8) -> u8 {
+    if mapping != Casemapping.Ascii {
+        if c >= 91 && c <= 93 { return c + 32 }
+        if c == 94 && mapping == Casemapping.Rfc1459 { return 126 }
+    }
+    str.lower(c)
+}
+
+pub fn eq(s: &Session, a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if fold(s.casemapping, a[i]) != fold(s.casemapping, b[i]) { return false }
+    }
+    true
+}
+
+const SYMBOLS_MAX: usize = 32
+const CHANMODES_MAX: usize = 128
+
+struct Support {
+    types: [u8; SYMBOLS_MAX],
+    types_len: usize,
+    symbols: [u8; SYMBOLS_MAX],
+    flags: [u8; SYMBOLS_MAX],
+    prefix_len: usize,
+    status: [u8; SYMBOLS_MAX],
+    status_len: usize,
+    groups: [u8; CHANMODES_MAX],
+    groups_len: usize,
+    whox: bool,
+    monitor: bool,
+    monitor_limit: Option<u32>,
+    bound: [u8; 128],
+    bound_len: usize,
+    require_bound: bool,
+}
+
+fn defaults() -> Support {
+    var p = Support {
+        types: [0; SYMBOLS_MAX], types_len: 0,
+        symbols: [0; SYMBOLS_MAX], flags: [0; SYMBOLS_MAX], prefix_len: 0,
+        status: [0; SYMBOLS_MAX], status_len: 0,
+        groups: [0; CHANMODES_MAX], groups_len: 0,
+        whox: false, monitor: false, monitor_limit: None,
+        bound: [0; 128], bound_len: 0, require_bound: false,
+    }
+    p.types_len = save(&mut p.types, "#&").unwrap()
+    p.prefix_len = save(&mut p.symbols, "@+").unwrap()
+    save(&mut p.flags, "ov").unwrap()
+    p.groups_len = save(&mut p.groups, "b,k,l,imnpst").unwrap()
+    p
+}
+
+pub fn chantypes(s: &Session) -> &[u8] { &s.support.types[0..s.support.types_len] }
+pub fn prefixes(s: &Session) -> &[u8] { &s.support.symbols[0..s.support.prefix_len] }
+pub fn modes(s: &Session) -> &[u8] { &s.support.flags[0..s.support.prefix_len] }
+pub fn chanmodes(s: &Session) -> &[u8] { &s.support.groups[0..s.support.groups_len] }
+pub fn statusmsg(s: &Session) -> &[u8] { &s.support.status[0..s.support.status_len] }
+pub fn supports_whox(s: &Session) -> bool { s.support.whox }
+pub fn supports_monitor(s: &Session) -> bool { s.support.monitor }
+pub fn monitor_limit(s: &Session) -> Option<u32> { s.support.monitor_limit }
+pub fn bouncer_network(s: &Session) -> &[u8] { &s.support.bound[0..s.support.bound_len] }
+
+// Strip any advertised STATUSMSG prefixes. An empty view indicates a DM.
+pub fn channel(s: &Session, target: &[u8]) -> &[u8] {
+    for i in 0..target.len() {
+        if str.find(s.chantypes(), target[i]).is_some() { return &target[i..target.len()] }
+        if str.find(s.statusmsg(), target[i]).is_none() { break }
+    }
+    &target[0..0]
+}
+
+pub fn is_channel(s: &Session, target: &[u8]) -> bool { s.channel(target).len() != 0 }
+
+fn set_prefix(p: &mut Support, v: &[u8]) -> Result<(), Error> {
+    if v.len() == 0 {
+        p.prefix_len = 0
+        return Ok(())
+    }
+    if v[0] != b'(' { return Err(Error.Protocol) }
+    let end = str.find(v, b')').unwrap_or(v.len())
+    if end == v.len() || end - 1 != v.len() - end - 1 { return Err(Error.Protocol) }
+    p.prefix_len = save(&mut p.flags, &v[1..end])?
+    save(&mut p.symbols, &v[end + 1..v.len()])?
+    Ok(())
+}
+
+pub fn isupport(s: &mut Session, msg: &wire.Message) -> Result<(), Error> {
+    var it = msg.parameters()
+    let _ = it.next()
+    while let Some(token) = it.next() {
+        if str.find(token, b' ').is_some() { break }
+        let end = str.find(token, b'=').unwrap_or(token.len())
+        let key = &token[0..end]
+        let v = &token[(end + 1).min(token.len())..token.len()]
+        if str.eq(key, "BOUNCER_NETID") || str.eq(key, "-BOUNCER_NETID") {
+            let id: &[u8] = if key[0] == b'-' { "" } else { v }
+            if s.support.require_bound && !str.eq(id, s.bouncer_network()) {
+                s.ready = false
+                return Err(Error.Registration)
+            }
+            s.support.bound_len = save(&mut s.support.bound, id)?
+        } else if str.eq(key, "WHOX") || str.eq(key, "-WHOX") {
+            s.support.whox = key[0] != b'-'
+        } else if str.eq(key, "MONITOR") || str.eq(key, "-MONITOR") {
+            s.support.monitor = key[0] != b'-'
+            s.support.monitor_limit = if s.support.monitor { str.parse_u32(v) } else { None }
+        } else if str.eq(key, "CHANTYPES") {
+            s.support.types_len = save(&mut s.support.types, v)?
+        } else if str.eq(key, "-CHANTYPES") {
+            s.support.types_len = save(&mut s.support.types, "#&")?
+        } else if str.eq(key, "PREFIX") {
+            set_prefix(&mut s.support, v)?
+        } else if str.eq(key, "-PREFIX") {
+            set_prefix(&mut s.support, "(ov)@+")?
+        } else if str.eq(key, "STATUSMSG") || str.eq(key, "-STATUSMSG") {
+            s.support.status_len = save(&mut s.support.status, v)?
+        } else if str.eq(key, "CHANMODES") {
+            s.support.groups_len = save(&mut s.support.groups, v)?
+        } else if str.eq(key, "-CHANMODES") {
+            s.support.groups_len = save(&mut s.support.groups, "b,k,l,imnpst")?
+        } else if str.eq(key, "-CASEMAPPING") {
+            s.casemapping = Casemapping.Rfc1459
+        } else if str.eq(key, "CASEMAPPING") {
+            if str.eq_ignore_case(v, "ascii") {
+                s.casemapping = Casemapping.Ascii
+            } else if str.eq_ignore_case(v, "strict-rfc1459") || str.eq_ignore_case(v, "rfc1459-strict") {
+                s.casemapping = Casemapping.Strict
+            } else if str.eq_ignore_case(v, "rfc1459") {
+                s.casemapping = Casemapping.Rfc1459
+            }
+        }
+    }
+    Ok(())
+}

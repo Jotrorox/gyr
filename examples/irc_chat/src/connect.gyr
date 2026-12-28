@@ -1,0 +1,289 @@
+// Seed widgets once. A password from the OS store may be reused only
+// for an unchanged TLS endpoint and SASL account.
+use fmt
+use gfx.font
+use gfx.testfont
+use gui
+use gui.desktop
+use gui.layout
+use gui.layout.Size
+use gui.state
+use gui.test
+use gui.theme
+use std.str
+use win
+use win.Key
+
+struct ConnectForm {
+    seed: Profile,
+    fresh: bool,
+    persistent: bool,
+    many_channels: bool,
+    error: &[u8],
+}
+
+struct FormControls {
+    server: u32,
+    port: u32,
+    nick: u32,
+    channel: u32,
+    account: u32,
+    password: u32,
+    history: u32,
+    save: u32,
+    remember: u32,
+    connect: u32,
+    cancel: u32,
+    submit: bool,
+    dismiss: bool,
+}
+
+enum FormAction { None, Cancel, Connect(Profile) }
+
+fn new_form() -> ConnectForm {
+    ConnectForm { seed: empty_profile(), fresh: true, persistent: true, many_channels: false, error: "" }
+}
+
+fn prepare_form(f: &mut ConnectForm, p: &Profile, persistent: bool = true) {
+    f.seed = Profile { secret: [], ..p }
+    f.fresh = true
+    f.persistent = persistent
+    f.many_channels = false
+    f.error = ""
+}
+
+fn channel_field(p: &Profile, out: &mut [u8; >..]) {
+    out.extend(&p.channel)
+    for channel in &p.more {
+        if channel.len() == 0 { continue }
+        if out.len() > 0 { out.extend(", ") }
+        out.extend(&channel)
+    }
+}
+
+fn parse_channels(p: &mut Profile, text: &[u8]) -> bool {
+    if text.len() == 0 { return true }
+    var parts = str.split(text, b',')
+    var i: usize = 0
+    while let Some(part) = parts.next() {
+        let target = str.trim(part)
+        if will_join(p, target) { if target.len() == 0 { return false }; continue }
+        if !add_autojoin(p, i, target) { return false }
+        i += 1
+    }
+    true
+}
+
+fn form_field(ui: &mut gui.Ui, label: &[u8], hint: &[u8], width: Size = Size.Grow(1.0), masked: bool = false) -> u32 {
+    let col = gui.open(ui, &layout.col(4.0 * ui.tree.scale))
+    gui.with_size(ui, width, Size.Fit)
+    gui.label(ui, label)
+    let id = if masked { gui.password_input(ui, hint) } else { gui.text_input(ui, hint) }
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(32.0 * ui.tree.scale))
+    gui.end_of(ui, col)
+    id
+}
+
+fn connect_view(ui: &mut gui.Ui, f: &mut ConnectForm, cancel: bool) -> FormControls {
+    let scale = ui.tree.scale
+    let gap = 14.0 * scale
+    let width = (ui.tree.width - 40.0 * scale).min(494.0 * scale).max(340.0 * scale)
+    let scroll = gui.scroll(ui, &layout.col(0.0).grow().centered())
+    gui.spacer(ui, ((ui.tree.height - 478.0 * scale) * 0.5).max(gap))
+    let body = gui.open(ui, &layout.col(gap).fixed_w(width))
+    gui.label(ui, "Connect to IRC")
+    gui.with_font_size(ui, 24.0 * scale)
+
+    let network = gui.open(ui, &layout.row(gap).grow_w())
+    let server = form_field(ui, "Server", "irc.example.org")
+    let port = form_field(ui, "TLS port", "6697", Size.Fixed(104.0 * scale))
+    gui.end_of(ui, network)
+    let identity = gui.open(ui, &layout.row(gap).grow_w())
+    let nick = form_field(ui, "Nickname", "Your nickname")
+    let channel = form_field(ui, "Auto-join (optional)", "#channel, #another")
+    gui.end_of(ui, identity)
+
+    gui.separator(ui)
+    let auth = gui.open(ui, &layout.row(gap).grow_w())
+    let account = form_field(ui, "SASL account (optional)", "Account name")
+    let password = form_field(ui, "Password", if f.seed.key_id.len() > 0 { "Use saved password" } else { "Account password" }, masked = true)
+    gui.end_of(ui, auth)
+    gui.label(ui, "SASL PLAIN uses verified TLS. Passwords never go in the profile file.")
+    gui.with_font_size(ui, 13.0 * scale)
+    let save = if f.persistent { gui.checkbox(ui, "Remember network, open chats and preferences") } else { 0 }
+    let remember = if f.persistent { gui.checkbox(ui, "Save SASL password in OS keychain") } else { 0 }
+    let history = gui.checkbox(ui, "Save local history (plain text)")
+
+    if f.fresh {
+        let p = &f.seed
+        var digits: [u8; 5] = [0; 5]
+        let n = fmt.write(&mut digits, "{}", if p.port == 0 { 6697 } else { p.port }).unwrap()
+        gui.set_text(ui, server, if p.host.len() == 0 { "irc.libera.chat" } else { &p.host })
+        gui.set_text(ui, port, &digits[0..n])
+        gui.set_text(ui, nick, &p.nick)
+        var channels: [u8; >..] = []
+        channel_field(p, &mut channels)
+        f.many_channels = channels.len() > state.TEXT_MAX
+        if f.many_channels { gui.set_text(ui, channel, "") } else { gui.set_text(ui, channel, &channels) }
+        gui.set_text(ui, account, &p.account)
+        gui.clear_password(ui, password)
+        if f.persistent {
+            gui.set_checked(ui, save, p.host.len() == 0 || p.save)
+            gui.set_checked(ui, remember, p.key_id.len() != 0)
+        }
+        gui.set_checked(ui, history, p.history)
+        gui.set_focus(ui, nick)
+        f.fresh = false
+    }
+    if f.many_channels {
+        gui.label_wrapped(ui, "Long auto-join list. Leave the field blank to keep it or enter a replacement.", 0.0)
+    }
+    if f.error.len() > 0 {
+        gui.label_wrapped(ui, f.error, 0.0)
+        gui.with_fg(ui, gui.tone(&ui.theme, gui.Tone.Danger))
+    }
+    let buttons = gui.open(ui, &layout.row(gap).grow_w())
+    let back = if cancel { gui.button(ui, "Cancel") } else { 0 }
+    let connect = gui.button(ui, "Connect")
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(36.0 * scale))
+    gui.with_bg(ui, theme.accent(&ui.theme))
+    gui.with_fg(ui, theme.bg(&ui.theme))
+    gui.end_of(ui, buttons)
+    gui.end_of(ui, body)
+    gui.spacer(ui, gap)
+    gui.end_of(ui, scroll)
+
+    let keys = [desktop.shortcut(1, Key.Return, win.NO_MODS), desktop.shortcut(2, Key.Escape, win.NO_MODS)]
+    let key = if ui.inp.preedit_on { 0 } else { desktop.route(ui, &keys).unwrap_or(0) }
+    let dismiss = cancel && (key == 2 || (key == 1 && gui.focused(ui, back)))
+    FormControls {
+        server: server, port: port, nick: nick, channel: channel,
+        account: account, password: password, history: history, save: save, remember: remember,
+        connect: connect, cancel: back, submit: key == 1, dismiss: dismiss,
+    }
+}
+
+fn clear_form(ui: &mut gui.Ui, f: &mut ConnectForm, ids: &FormControls) {
+    gui.clear_password(ui, ids.password)
+    for id in [ids.server, ids.port, ids.nick, ids.channel, ids.account] { gui.set_text(ui, id, "") }
+    if f.persistent {
+        gui.set_checked(ui, ids.save, false)
+        gui.set_checked(ui, ids.remember, false)
+    }
+    gui.set_checked(ui, ids.history, false)
+    gui.set_focus(ui, 0)
+    f.seed = empty_profile()
+    f.fresh = true
+    f.error = ""
+}
+
+fn form_error(ui: &mut gui.Ui, f: &mut ConnectForm, id: u32, message: &[u8]) -> FormAction {
+    gui.set_focus(ui, id)
+    f.error = message
+    ui.changed = true
+    FormAction.None
+}
+
+fn connect_after(ui: &mut gui.Ui, f: &mut ConnectForm, ids: &FormControls) -> FormAction {
+    if ids.dismiss || (ids.cancel != 0 && gui.clicked(ui, ids.cancel)) {
+        clear_form(ui, f, ids)
+        return FormAction.Cancel
+    }
+    if !ids.submit && !gui.clicked(ui, ids.connect) { return FormAction.None }
+    var p = empty_profile()
+    if !put_bytes(&mut p.host, str.trim(gui.text(ui, ids.server))) || p.host.len() == 0 {
+        return form_error(ui, f, ids.server, "Enter a server hostname.")
+    }
+    let port = str.parse_u32(str.trim(gui.text(ui, ids.port))).unwrap_or(0)
+    if port == 0 || port > 65535 {
+        return form_error(ui, f, ids.port, "Enter a TLS port from 1 to 65535.")
+    }
+    p.port = port as u16
+    if !put_bytes(&mut p.nick, str.trim(gui.text(ui, ids.nick))) || p.nick.len() == 0 {
+        return form_error(ui, f, ids.nick, "Enter your nickname.")
+    }
+    if !put_bytes(&mut p.account, str.trim(gui.text(ui, ids.account))) || !put_bytes(&mut p.secret, gui.password(ui, ids.password)) {
+        return form_error(ui, f, ids.account, "Account or password exceeds the IRC length limit.")
+    }
+    let same = same_account(&f.seed, &p)
+    let channels = str.trim(gui.text(ui, ids.channel))
+    if f.many_channels && channels.len() == 0 && same {
+        p.channel = f.seed.channel
+        p.more = f.seed.more
+    } else if !parse_channels(&mut p, channels) {
+        return form_error(ui, f, ids.channel, "Enter comma-separated channel names such as #gyr, #help.")
+    }
+    p.history = gui.checked(ui, ids.history)
+    p.save = f.persistent && gui.checked(ui, ids.save)
+    let remember = f.persistent && gui.checked(ui, ids.remember)
+    if remember && (!p.save || p.account.len() == 0) {
+        return form_error(ui, f, ids.remember, "Remember the network and enter a SASL account to save a password.")
+    }
+    if same && remember { p.key_id = f.seed.key_id }
+    let reuse = p.secret.len() == 0 && p.key_id.len() != 0
+    if reuse && !read_password(&mut p) {
+        return form_error(ui, f, ids.password, "Saved password unavailable. Enter your SASL password.")
+    }
+    if (p.account.len() == 0) != (p.secret.len() == 0) {
+        let field = if p.account.len() == 0 { ids.account } else { ids.password }
+        return form_error(ui, f, field, "Enter both SASL fields or leave both empty.")
+    }
+    if !valid_profile(&p) {
+        return form_error(ui, f, ids.server, "Check the server name, nickname, channels and account.")
+    }
+    if remember && !reuse && !remember_password(&mut p) {
+        return form_error(ui, f, ids.remember, "Keychain unavailable. Retry or turn off password saving.")
+    }
+    if (!same || !remember) && !forget_password(&f.seed) {
+        if remember { _ = forget_password(&p) }
+        return form_error(ui, f, ids.remember, "Could not delete the previous keychain entry. Check permissions and retry.")
+    }
+    clear_form(ui, f, ids)
+    FormAction.Connect(p)
+}
+
+fn check_form() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let face = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var f = new_form()
+    for i in 0..4 {
+        gui.frame(&mut ui, &face, 600.0, 480.0, 1.0)
+        let ids = connect_view(&mut ui, &mut f, i == 3)
+        gui.arrange(&mut ui)
+        assert(gui.dropped(&ui) == 0 && layout.unclosed(&ui.tree) == 0)
+        assert(test.step(&mut ui, test.Step.Visible("Connect")))
+        if i == 0 {
+            assert(str.eq(gui.text(&ui, ids.server), "irc.libera.chat") && str.eq(gui.text(&ui, ids.port), "6697"))
+            assert(!gui.checked(&ui, ids.history) && gui.checked(&ui, ids.save) && !gui.checked(&ui, ids.remember))
+            gui.set_text(&mut ui, ids.port, "65536")
+        }
+        if i == 1 {
+            gui.set_text(&mut ui, ids.port, "7000")
+            gui.set_text(&mut ui, ids.nick, "me")
+            gui.set_text(&mut ui, ids.channel, "#chat, #CHAT, #news")
+            gui.set_text(&mut ui, ids.account, "alice")
+        }
+        if i == 2 {
+            gui.set_text(&mut ui, ids.password, " pass ")
+            gui.set_checked(&mut ui, ids.history, true)
+        }
+        if i == 3 {
+            assert(str.eq(gui.text(&ui, ids.account), "alice") && gui.checked(&ui, ids.history))
+            assert(gui.password(&ui, ids.password).len() == 0)
+            gui.set_text(&mut ui, ids.password, "discard")
+        }
+        assert(test.step(&mut ui, test.Step.Click(if i == 3 { "Cancel" } else { "Connect" })))
+        match connect_after(&mut ui, &mut f, &ids) {
+            FormAction.None => assert(i < 2 && f.error.len() != 0),
+            FormAction.Connect(p) => {
+                assert(i == 2 && p.port == 7000 && p.save && p.history && str.eq(&p.secret, " pass "))
+                assert(str.eq(&p.channel, "#chat") && str.eq(&p.more[0], "#news") && p.more[1].len() == 0)
+                prepare_form(&mut f, &p)
+            }
+            FormAction.Cancel => assert(i == 3),
+        }
+        if i >= 2 { assert(gui.password(&ui, ids.password).len() == 0 && gui.text(&ui, ids.nick).len() == 0) }
+    }
+}

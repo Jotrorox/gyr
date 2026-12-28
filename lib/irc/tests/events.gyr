@@ -1,0 +1,255 @@
+use irc.ctcp
+use irc.events
+use irc.events.Event
+use irc.session
+use irc.wire
+use std.str
+
+fn event_from(s: &session.Session, line: &[u8]) -> Event {
+    let msg = wire.parse(line).unwrap()
+    let ev = events.decode(s, msg)
+    assert(str.eq(ev.raw().raw, line))
+    ev
+}
+
+#[test]
+fn events_chat() {
+    var s = session.new()
+    s.set_nick("Me[").unwrap()
+    s.isupport(&wire.parse(":irc 005 Me[ CHANTYPES=#+ STATUSMSG=@ :supported").unwrap()).unwrap()
+    let line = "@account=a;time=2026-03-26T14:15:16Z;msgid=123;+reply=old :Amy!u@host PRIVMSG @+room :hi there"
+    match event_from(&s, line) {
+        Event.Message(m) => {
+            assert(!m.private && !m.own && str.eq(m.sender.nick, "Amy"))
+            assert(str.eq(m.sender.user, "u") && str.eq(m.sender.host, "host"))
+            assert(str.eq(m.target, "@+room") && str.eq(m.text, "hi there"))
+            assert(str.eq(m.id.unwrap(), "123") && str.eq(m.reply_to().unwrap(), "old"))
+            assert(str.eq(m.account.unwrap(), "a") && str.eq(m.time.unwrap(), "2026-03-26T14:15:16Z"))
+        }
+        _ => assert(false),
+    }
+    match event_from(&s, "@account=* :me{ PRIVMSG Amy :echo") {
+        Event.Message(m) => assert(m.private && m.own && m.account.is_none()),
+        _ => assert(false),
+    }
+    match event_from(&s, ":bot nOtIcE Me[ :pong") {
+        Event.Notice(m) => assert(m.private && !m.own && str.eq(m.text, "pong")),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn events_ctcp() {
+    let s = session.new()
+    var buf: [u8; 64] = [0; 64]
+    let n = ctcp.encode("VERSION", "", &mut buf).unwrap()
+    assert(str.eq(&buf[0..n], "\x01VERSION\x01"))
+    let k = ctcp.encode("TIME", "20:07 UTC", &mut buf).unwrap()
+    let parsed = ctcp.parse(&buf[0..k]).unwrap()
+    assert(str.eq(parsed.command, "TIME") && str.eq(parsed.args, "20:07 UTC"))
+    match event_from(&s, ":nick PRIVMSG #channel :\x01ACTION waves") {
+        Event.Action(m) => assert(str.eq(m.text, "waves")),
+        _ => assert(false),
+    }
+    match event_from(&s, ":nick NOTICE me :\x01PING 234 567\x01") {
+        Event.Ctcp(m) => {
+            let frame = ctcp.parse(m.text).unwrap()
+            assert(str.eq(frame.command, "PING") && str.eq(frame.args, "234 567"))
+            assert(m.raw.is("NOTICE"))
+        }
+        _ => assert(false),
+    }
+    assert(ctcp.parse("\x01\x01").is_none())
+    assert(ctcp.parse("\x01 PING\x01").is_none())
+    assert(ctcp.parse("\x01PING\x01foo\x01").is_none())
+    assert(ctcp.encode("ACTION", "a\x01b", &mut buf).is_err())
+    assert(ctcp.encode("ACTION", "a\nb", &mut buf).is_err())
+    assert(ctcp.encode("BAD CMD", "", &mut buf).is_err())
+    assert(ctcp.encode("PING", "", &mut buf[0..5]).is_err())
+}
+
+#[test]
+fn events_channel_and_user_changes() {
+    var s = session.new()
+    s.set_nick("me").unwrap()
+    match event_from(&s, ":me!u@host JOIN #gyr account :My Name") {
+        Event.Join(j) => {
+            assert(j.own && str.eq(j.channel, "#gyr") && str.eq(j.account.unwrap(), "account"))
+            assert(str.eq(j.realname, "My Name"))
+        }
+        _ => assert(false),
+    }
+    match event_from(&s, ":old NICK :Me") {
+        Event.Nick(x) => assert(x.own && str.eq(x.sender.nick, "old") && str.eq(x.nick, "Me")),
+        _ => assert(false),
+    }
+    match event_from(&s, ":me ACCOUNT *") {
+        Event.Account(a) => assert(a.account.is_none()),
+        _ => assert(false),
+    }
+    match event_from(&s, ":joe AWAY :gone fishing") {
+        Event.Away(a) => assert(str.eq(a.reason.unwrap(), "gone fishing")),
+        _ => assert(false),
+    }
+    match event_from(&s, ":joe AWAY") {
+        Event.Away(a) => assert(a.reason.is_none()),
+        _ => assert(false),
+    }
+    match event_from(&s, ":me INVITE joe :#gyr") {
+        Event.Invite(i) => assert(str.eq(i.nick, "joe") && str.eq(i.channel, "#gyr")),
+        _ => assert(false),
+    }
+    match event_from(&s, ":me MODE #gyr +v joe") {
+        Event.Mode(m) => assert(str.eq(m.modes, "+v") && str.eq(m.raw.param(2), "joe")),
+        _ => assert(false),
+    }
+    match event_from(&s, ":me TOPIC #gyr :") {
+        Event.Topic(t) => assert(t.text.len() == 0),
+        _ => assert(false),
+    }
+    match event_from(&s, ":joe KICK #gyr me :bye") {
+        Event.Kick(k) => assert(k.own && str.eq(k.nick, "me") && str.eq(k.reason, "bye")),
+        _ => assert(false),
+    }
+    match event_from(&s, ":joe PART #gyr") {
+        Event.Part(p) => assert(!p.own && p.reason.len() == 0),
+        _ => assert(false),
+    }
+    match event_from(&s, ":joe QUIT :bye") {
+        Event.Quit(q) => assert(str.eq(q.reason, "bye")),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn events_numerics_and_unknowns() {
+    let s = session.new()
+    match event_from(&s, ":srv 001 joe :Welcome") {
+        Event.Ready(m) => assert(str.eq(m.param(0), "joe")),
+        _ => assert(false),
+    }
+    match event_from(&s, ":srv 331 joe #gyr :No topic set") {
+        Event.Topic(t) => assert(t.text.len() == 0),
+        _ => assert(false),
+    }
+    match event_from(&s, ":srv 332 joe #gyr :Hello there") {
+        Event.Topic(t) => assert(str.eq(t.text, "Hello there")),
+        _ => assert(false),
+    }
+    match event_from(&s, ":srv 353 joe = #gyr :@bob +joe") {
+        Event.Names(n) => assert(str.eq(n.channel, "#gyr") && str.eq(n.names, "@bob +joe")),
+        _ => assert(false),
+    }
+    match event_from(&s, ":srv 366 joe #gyr :End of NAMES") {
+        Event.Numeric(n) => assert(n.code == 366),
+        _ => assert(false),
+    }
+    let unknown: [&[u8]; 5] = [":srv CUSTOM :a", ":a PRIVMSG x", "BATCH +", "BATCH ?12", "BATCH +a/1 test"]
+    for line in &unknown {
+        match event_from(&s, line) {
+            Event.Raw(_) => {}
+            _ => assert(false),
+        }
+    }
+}
+
+#[test]
+fn events_batches_and_tags() {
+    let s = session.new()
+    let begin = event_from(&s, "@label=req;batch=Outer :srv BATCH +A-b chathistory #gyr")
+    assert(str.eq(begin.label().unwrap(), "req") && str.eq(begin.batch_id().unwrap(), "Outer"))
+    match begin {
+        Event.Batch(b) => assert(b.start && str.eq(b.id, "A-b") && str.eq(b.kind, "chathistory")),
+        _ => assert(false),
+    }
+    let msg = event_from(&s, "@batch=A-b;draft/multiline-concat :a PRIVMSG #gyr :other")
+    assert(str.eq(msg.batch_id().unwrap(), "A-b"))
+    match msg {
+        Event.Message(m) => assert(m.concat()),
+        _ => assert(false),
+    }
+    let react = event_from(&s, "@+draft/react=hi;+reply=123 :a TAGMSG #gyr")
+    assert(str.eq(react.reaction().unwrap(), "hi"))
+    assert(str.eq(react.reply_id().unwrap(), "123"))
+    let remove = event_from(&s, "@+draft/unreact=hi;+draft/reply=123 :a TAGMSG #gyr")
+    assert(str.eq(remove.unreaction().unwrap(), "hi") && str.eq(remove.reply_id().unwrap(), "123"))
+    match event_from(&s, ":srv BATCH -A-b") {
+        Event.Batch(b) => assert(!b.start && str.eq(b.id, "A-b")),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn events_history_multiline() {
+    let s = session.new()
+    var t = events.batches<2, 11>()
+    // History and an ordinary live event can be interleaved. The history
+    // label propagates into a nested message, not into the live event.
+    let begin = event_from(&s, "@label=l :srv BATCH +h chathistory #c")
+    assert(t.collect(&begin).unwrap().kind == events.DeliveryKind.Pending)
+    let old = event_from(&s, "@batch=h :a PRIVMSG #c :earlier")
+    let prior = t.collect(&old).unwrap()
+    assert(prior.history && prior.kind == events.DeliveryKind.Event && str.eq(prior.label.unwrap(), "l"))
+    let open = event_from(&s, "@batch=h :srv BATCH +m draft/multiline #c")
+    _ = t.collect(&open).unwrap()
+    let a = event_from(&s, "@batch=m :amy!u@host PRIVMSG #c :ab")
+    assert(t.collect(&a).unwrap().kind == events.DeliveryKind.Pending)
+    let live = event_from(&s, ":b PRIVMSG #c :live")
+    let now = t.collect(&live).unwrap()
+    assert(!now.history && now.kind == events.DeliveryKind.Event && now.label.is_none())
+    let b = event_from(&s, "@batch=m;draft/multiline-concat :amy!u@host PRIVMSG #c :cd")
+    _ = t.collect(&b).unwrap()
+    let blank = event_from(&s, "@batch=m :amy!u@host PRIVMSG #c :")
+    _ = t.collect(&blank).unwrap()
+    let c = event_from(&s, "@batch=m :amy!u@host PRIVMSG #c :hello")
+    _ = t.collect(&c).unwrap()
+    let end = event_from(&s, "@batch=h :srv BATCH -m")
+    let msg = t.collect(&end).unwrap()
+    assert(msg.kind == events.DeliveryKind.Multiline && msg.history && !msg.notice)
+    assert(str.eq(msg.label.unwrap(), "l") && str.eq(msg.text, "abcd\n\nhello"))
+    assert(str.eq(msg.source, "amy!u@host") && str.eq(msg.target, "#c"))
+    _ = t.collect(&event_from(&s, ":srv BATCH -h")).unwrap()
+
+    // A reused id must have fresh metadata and text.
+    _ = t.collect(&event_from(&s, "BATCH +m draft/multiline #test")).unwrap()
+    _ = t.collect(&event_from(&s, "@batch=m :bot NOTICE #test :ok")).unwrap()
+    let close = event_from(&s, "BATCH -m")
+    let again = t.collect(&close).unwrap()
+    assert(again.notice && !again.history && again.label.is_none() && str.eq(again.text, "ok"))
+}
+
+#[test]
+fn events_batch_limits_and_malformed_input() {
+    let s = session.new()
+    let open = event_from(&s, "BATCH +a draft/multiline #c")
+    let line = event_from(&s, "@batch=a :nick PRIVMSG #c :1")
+    let overflow = event_from(&s, "@batch=a :nick PRIVMSG #c :2")
+    let mutators: [&[u8]; 6] = [
+        "@batch=a :nick NOTICE #c :x",
+        "@batch=a :other PRIVMSG #c :x",
+        "@batch=a :nick PRIVMSG #other :x",
+        "@batch=a;draft/multiline-concat :nick PRIVMSG #c :",
+        "BATCH +a draft/multiline #c",
+        "BATCH -A",
+    ]
+    for bad in &mutators {
+        var t = events.batches<1, 16>()
+        _ = t.collect(&open).unwrap()
+        _ = t.collect(&line).unwrap()
+        assert_failed(t.collect(&event_from(&s, bad)), wire.Error.Protocol)
+    }
+    var t = events.batches<1, 2>()
+    _ = t.collect(&open).unwrap()
+    _ = t.collect(&line).unwrap()
+    assert_failed(t.collect(&overflow), wire.Error.Limit)
+    var full = events.batches<1, 2>()
+    _ = full.collect(&open).unwrap()
+    assert_failed(full.collect(&event_from(&s, "BATCH +b chathistory #c")), wire.Error.Limit)
+}
+
+fn assert_failed(result: Result<events.Delivery, wire.Error>, expected: wire.Error) {
+    match result {
+        Err(err) => assert(err == expected),
+        Ok(_) => assert(false),
+    }
+}

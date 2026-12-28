@@ -1,0 +1,22 @@
+[package]
+name = "irc_chat"
+
+[app]
+name = "Gyr IRC"
+identifier = "org.gyr.irc"
+
+[target]
+host = "native"
+
+[deps]
+gui = { path = "../../lib/gui" }
+irc = { path = "../../lib/irc" }
+
+[std]
+features = { net = ["tls"] }
+
+[memory]
+tls = { connections = 8 }
+
+[build]
+mono_budget = 300000

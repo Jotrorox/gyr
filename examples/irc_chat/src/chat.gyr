@@ -1,0 +1,375 @@
+// The window keeps a bounded transcript per conversation. Nothing in the
+// model borrows the queue's receive buffer.
+use irc.events
+use irc.runner
+use irc.session
+use irc.wire
+use std.str
+use std.str.utf8
+
+const TABS: usize = 24
+const HISTORY: usize = 128
+const PAGE: usize = 48
+const TARGET: usize = 128
+type Queues = runner.Queues<16, 32>
+
+struct Line {
+    sender: [u8; ..TARGET],
+    text: [u8; ..512],
+    meta: bool,
+    stamp: [u8; ..5],
+    mention: bool,
+    styling: Styling,
+    delivery: Delivery,
+    msgid: [u8; ..128],
+    server_time: [u8; ..40],
+    reply_id: [u8; ..128],
+}
+
+const EMPTY_LINE: Line = Line {
+    sender: [], text: [], meta: false, stamp: [], mention: false,
+    styling: NO_STYLING, delivery: NO_DELIVERY, msgid: [], server_time: [], reply_id: [],
+}
+
+struct Tab {
+    target: [u8; ..TARGET],
+    lines: [Line; HISTORY],
+    start: usize,
+    count: usize,
+    unread: bool,
+    unread_count: usize,
+    divider: usize,
+    cursor: Catchup,
+    replying: [u8; ..128],
+    last_typing: u64,
+    last_read: [u8; ..40],
+    mentions: usize,
+    joined: bool,
+    serial: u32,
+}
+
+const EMPTY: Tab = Tab {
+    target: [], lines: [EMPTY_LINE; HISTORY],
+    start: 0, count: 0, unread: false, unread_count: 0, divider: 0, cursor: EMPTY_CATCHUP, replying: [], last_typing: 0, last_read: [], mentions: 0, joined: false, serial: 0,
+}
+
+struct Chat {
+    profile: Profile,
+    appearance: Appearance,
+    outbox: Outbox,
+    timeline: Timeline,
+    flow: Workflows,
+    social: Social,
+    reading: Reading,
+    requested: bool,
+    generation: u32,
+    identity: u32,
+    serial: u32,
+    retry: u32,
+    roster: Roster,
+    members_open: bool,
+    visible: bool,
+    notifications: bool,
+    desktop: bool,
+    alert: [u8; ..256],
+    archive: Archive,
+    disk_error: bool,
+    searching: bool,
+    focus_search: bool,
+    query: [u8; ..256],
+    results: Tab,
+    tabs: [Tab; TABS],
+    active: usize,
+    bottom: bool,
+    refocus: bool,
+    dirty: bool,
+    protocol: session.Session,
+    online: bool,
+    failure: Option<wire.Error>,
+    warning: Option<wire.Error>,
+}
+
+#[noinline]
+fn chat() -> Chat {
+    Chat {
+        profile: empty_profile(),
+        appearance: DEFAULT_APPEARANCE, outbox: empty_outbox(), timeline: empty_timeline(),
+        flow: workflows(), social: empty_social(), reading: no_reading(), requested: false, generation: 0, identity: 0, serial: 0,
+        retry: 0, roster: new_roster(), members_open: true, visible: true,
+        notifications: true, desktop: false, alert: [], archive: empty_archive(), disk_error: false,
+        searching: false, focus_search: false, query: [], results: EMPTY,
+        tabs: [EMPTY; TABS], active: 0, bottom: true, refocus: true, dirty: false, protocol: session.new(),
+        online: false, failure: None, warning: None,
+    }
+}
+
+fn name(t: &Tab) -> &[u8] { &t.target[0..t.target.len()] }
+
+fn mark_read(m: &mut Chat, i: usize) {
+    let tab = &mut m.tabs[i]
+    if tab.unread_count > 0 { tab.divider = tab.unread_count.min(tab.count) }
+    tab.unread_count = 0
+    tab.unread = false
+    if m.tabs[i].mentions > 0 { m.alert.clear() }
+    m.tabs[i].mentions = 0
+}
+
+fn end_search(m: &mut Chat) {
+    m.reading = no_reading()
+    m.timeline.page = 0
+    m.timeline.note.clear()
+    m.searching = false
+    m.focus_search = false
+    m.query.clear()
+    m.results = EMPTY
+    m.refocus = true
+    m.bottom = true
+}
+
+fn choose(m: &mut Chat, i: usize) {
+    m.flow.browsing = false
+    if m.active != i { m.tabs[m.active].divider = 0 }
+    end_search(m)
+    m.active = i
+    mark_read(m, i)
+    m.warning = None
+}
+
+fn valid(target: &[u8]) -> bool {
+    if target.len() == 0 || target.len() > TARGET || !utf8.valid(target) || target[0] == b':' { return false }
+    for c in target { if c <= 32 || c == b',' || c == 127 { return false } }
+    true
+}
+
+fn find(m: &Chat, target: &[u8]) -> Option<usize> {
+    for i in 1..TABS {
+        if m.protocol.eq(name(&m.tabs[i]), target) { return Some(i) }
+    }
+    None
+}
+
+fn sensitive_target(m: &Chat, target: &[u8]) -> bool {
+    if m.protocol.is_channel(target) { return false }
+    let nick = str.split_once(target, b'@')
+    let service = match nick { Some((n, _)) => n, None => target }
+    service.len() >= 4 && str.eq_ignore_case(&service[service.len() - 4..service.len()], "serv")
+}
+
+fn archived(m: &Chat, i: usize) -> bool {
+    i != 0 && m.profile.history && m.archive.root.len() > 0 && !sensitive_target(m, name(&m.tabs[i]))
+}
+
+// Search replaces only a snapshot, never the active transcript.
+fn run_search(m: &mut Chat, query: &[u8]) -> Result<(), wire.Error> {
+    if !put_bytes(&mut m.query, query) { return Err(wire.Error.TooLong) }
+    m.results = EMPTY
+    m.timeline.page = 0
+    m.reading = no_reading()
+    let i = m.active
+    let t = &m.tabs[i]
+    m.results.target = t.target
+    m.bottom = true
+    if query.len() == 0 { return Ok(()) }
+    if archived(m, i) && !m.disk_error {
+        if load_lines(&mut m.archive, &mut m.results, query) { return Ok(()) }
+        m.disk_error = true
+    }
+    for j in 0..t.count {
+        let line = &t.lines[(t.start + j) % HISTORY]
+        if line_matches(line, query) {
+            m.results.lines[m.results.count] = line
+            m.results.count += 1
+        }
+    }
+    Ok(())
+}
+
+fn open_tab(m: &mut Chat, target: &[u8]) -> Result<usize, wire.Error> {
+    if !valid(target) { return Err(wire.Error.InvalidArgument) }
+    if let Some(i) = find(m, target) { return Ok(i) }
+    for i in 1..TABS {
+        if m.tabs[i].target.len() != 0 { continue }
+        m.serial +%= 1
+        m.tabs[i].serial = m.serial
+        for b in target { let _ = m.tabs[i].target.push(b) }
+        if archived(m, i) && !load_lines(&mut m.archive, &mut m.tabs[i], "") { m.disk_error = true }
+        return Ok(i)
+    }
+    Err(wire.Error.Limit)
+}
+
+fn close_tab(m: &mut Chat, i: usize) {
+    if i == 0 { return }
+    mark_read(m, i)
+    m.tabs[i] = EMPTY
+    m.flow.recall[i] = NO_RECALL
+    if m.active == i { choose(m, 0) }
+}
+
+fn append(m: &mut Chat, i: usize, sender: &[u8], text: &[u8], meta: bool, at: Option<&[u8]> = None, highlight: bool = false,
+    id: Option<&[u8]> = None, persist: bool = true, reply: Option<&[u8]> = None) {
+    let t = &mut m.tabs[i]
+    let slot = (t.start + t.count) % HISTORY
+    t.lines[slot] = EMPTY_LINE
+    let line = &mut t.lines[slot]
+    if t.count == HISTORY { t.start = (t.start + 1) % HISTORY } else { t.count += 1 }
+    if let Some(value) = id { decode_tag(&mut line.msgid, value) }
+    if let Some(value) = at { let _ = put_bytes(&mut line.server_time, value) }
+    if let Some(value) = reply { decode_tag(&mut line.reply_id, value) }
+    line.meta = meta
+    line.stamp = time_stamp(at)
+    line.mention = highlight
+    let end = utf8.valid_up_to(&sender[0..sender.len().min(TARGET)])
+    for b in &sender[0..end] {
+        let _ = line.sender.push(b)
+    }
+    style_line(line, text)
+    if persist && archived(m, i) && !save_line(&mut m.archive, name(t), line) { m.disk_error = true }
+    if t.divider > 0 { t.divider = if t.divider < HISTORY { t.divider + 1 } else { 0 } }
+    if m.active == i && following(m) {
+        m.bottom = true
+    }
+    if m.active != i || !m.visible || !following(m) {
+        t.unread = true
+        t.unread_count = t.unread_count.min(HISTORY - 1) + 1
+    }
+}
+
+fn incoming(m: &mut Chat, msg: &events.ChatMessage, action: bool) -> Result<(), wire.Error> {
+    if msg.own { return Ok(()) } // Local messages already have a copy.
+    let target = if msg.private { msg.sender.nick } else { m.protocol.channel(msg.target) }
+    let i = open_tab(m, target)?
+    stop_typing(m, i, msg.sender.nick)
+    let highlight = alert_message(m, i, msg)
+    append(m, i, msg.sender.nick, msg.text, action, msg.time, highlight, msg.id, reply = msg.reply_to())
+    Ok(())
+}
+
+fn receive(m: &mut Chat, msg: &wire.Message) -> Result<(), wire.Error> {
+    let ev = runner.decode(&mut m.protocol, msg)?
+    if timeline_event(m, &ev)? { return Ok(()) }
+    observe_delivery(m, msg)
+    if workflow_event(m, &ev) { return Ok(()) }
+    if social_event(m, &ev)? { return Ok(()) }
+    track_members(m, &ev)
+    match ev {
+        events.Event.Join(j) => {
+            if j.own {
+                let i = open_tab(m, j.channel)?
+                m.tabs[i].joined = true
+                confirm_autojoin(m, j.channel)
+                if m.active == 0 { choose(m, i) }
+                append(m, i, "Joined", j.channel, true)
+            }
+        }
+        events.Event.Part(p) => {
+            if p.own { if let Some(i) = find(m, p.channel) { close_tab(m, i) } }
+        }
+        events.Event.Kick(k) => {
+            if k.own {
+                if let Some(i) = find(m, k.channel) { close_tab(m, i) }
+                append(m, 0, k.channel, k.reason, true)
+            }
+        }
+        events.Event.Nick(n) => {
+            if n.own {
+                let _ = put_bytes(&mut m.profile.nick, n.nick)
+                append(m, 0, "New nick", n.nick, true)
+            } else if let Some(i) = find(m, n.sender.nick) {
+                if command_nick(m, n.nick) && find(m, n.nick).unwrap_or(i) == i {
+                    let _ = put_bytes(&mut m.tabs[i].target, n.nick)
+                    append(m, i, "New nick", n.nick, true)
+                }
+            }
+        }
+        events.Event.Mode(change) => {
+            if let Some(i) = find(m, change.target) { append(m, i, "Mode", change.modes, true) }
+        }
+        events.Event.Topic(t) => {
+            if let Some(i) = find(m, t.channel) { append(m, i, "Topic", t.text, true) }
+        }
+        events.Event.Message(c) => incoming(m, &c, false)?,
+        events.Event.Action(c) => incoming(m, &c, true)?,
+        events.Event.Notice(c) => { if !c.own { append(m, 0, c.sender.nick, c.text, true, c.time) } }
+        events.Event.Numeric(n) => {
+            if numeric_reply(m, msg, n.code) { return Ok(()) }
+            // A rejoin refusal leaves the transcript readable. Allow an
+            // explicit /join to retry after an invite or a mode change.
+            if n.code == 403 || n.code == 405 || n.code == 442 || n.code == 471 ||
+                n.code == 473 || n.code == 474 || n.code == 475 || n.code == 477 {
+                if msg.count() > 1 {
+                    confirm_autojoin(m, msg.param(1))
+                    if let Some(i) = find(m, msg.param(1)) { m.tabs[i].joined = false }
+                }
+            }
+            if n.code >= 400 && msg.count() > 0 {
+                append(m, 0, msg.command, msg.param(msg.count() - 1), true)
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn drain(m: &mut Chat, q: &mut Queues, buf: &mut [u8]) {
+    refresh_delivery(m, q)
+    while q.has_next() {
+        match q.try_next(buf) {
+            Ok(Some(msg)) => {
+                if let Err(e) = receive(m, &msg) { m.warning = Some(e) }
+            }
+            _ => break,
+        }
+    }
+    timeline_pump(m, q)
+}
+
+fn join(q: &mut Queues, target: &[u8]) -> Result<(), wire.Error> {
+    if !valid(target) || str.eq(target, "0") { return Err(wire.Error.InvalidArgument) }
+    q.send("JOIN", &[target], None)
+}
+
+fn submit(m: &mut Chat, q: &mut Queues, line: &[u8]) -> Result<(), wire.Error> {
+    if let Some(result) = local_command(m, line) { return result }
+    if str.eq_ignore_case(line, "/help") { return extra_command(m, q, line) }
+    if !m.online { return Err(wire.Error.NotReady) }
+    if let Some(target) = str.strip_prefix(line, "/join ") {
+        if !m.protocol.is_channel(target) { return Err(wire.Error.InvalidArgument) }
+        if let Some(i) = find(m, target) {
+            if !m.tabs[i].joined { join(q, target)? }
+            choose(m, i)
+            return Ok(())
+        }
+        return join(q, target)
+    }
+    if let Some(nick) = str.strip_prefix(line, "/query ") {
+        if !command_nick(m, nick) { return Err(wire.Error.InvalidArgument) }
+        let i = open_tab(m, nick)?
+        choose(m, i)
+        return Ok(())
+    }
+    if str.eq(line, "/part") {
+        let target = name(&m.tabs[m.active])
+        if m.active == 0 { return Err(wire.Error.InvalidArgument) }
+        if m.protocol.is_channel(target) && m.tabs[m.active].joined {
+            q.send("PART", &[target], None)?
+            // Even a disconnect before the PART echo must not rejoin it.
+            m.tabs[m.active].joined = false
+            return Ok(())
+        }
+        close_tab(m, m.active)
+        return Ok(())
+    }
+    if line.len() == 0 { return Err(wire.Error.InvalidArgument) }
+    if let Some(result) = social_command(m, q, line) { return result }
+    if line[0] == b'/' && !str.starts_with(line, "/me ") { return extra_command(m, q, line) }
+    if m.active == 0 { return Err(wire.Error.InvalidArgument) }
+    if m.protocol.is_channel(name(&m.tabs[m.active])) && !m.tabs[m.active].joined { return Err(wire.Error.NotReady) }
+    if let Some(action) = str.strip_prefix(line, "/me ") {
+        return send_chat(m, q, name(&m.tabs[m.active]), action, true, false)
+    }
+    let tab = &mut m.tabs[m.active]
+    send_chat(m, q, name(tab), line, false, false, reply = &tab.replying)?
+    tab.replying.clear()
+    Ok(())
+}

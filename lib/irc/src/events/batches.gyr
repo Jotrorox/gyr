@@ -1,0 +1,158 @@
+// Optional IRCv3 batch collector. Track N simultaneous batches with room
+// for B bytes of multiline text per batch. History streams one event at a
+// time. The tracker stores no borrowed input, even for nested or interleaved
+// batches. Create a fresh collector after an error or reconnect.
+use irc.wire
+use irc.wire.Error
+use std.str
+
+pub enum DeliveryKind {
+    Event,     // Process the original event, possibly from history.
+    Pending,   // Batch boundary or buffered fragment.
+    Multiline, // One complete PRIVMSG or NOTICE, emitted on BATCH -id.
+}
+
+pub struct Delivery {
+    pub kind: DeliveryKind,
+    pub history: bool,
+    pub label: Option<&[u8]>, // Escaped as in Event.label, inherited from an enclosing batch.
+    pub source: &[u8],        // The remaining fields apply only to Multiline.
+    pub target: &[u8],
+    pub notice: bool,
+    pub text: &[u8],
+}
+
+const LABEL_MAX: usize = 128 // At most 64 bytes, each escaped into two.
+
+struct Slot {
+    id: [u8; ..wire.MESSAGE_MAX],
+    parent: usize,
+    history: bool,
+    label: [u8; ..LABEL_MAX],
+    target: [u8; ..wire.MESSAGE_MAX], // Nonempty for multiline only.
+    source: [u8; ..wire.MESSAGE_MAX],
+    notice: bool,
+    started: bool,
+    nonblank: bool,
+    len: usize,
+}
+
+const FREE: Slot = Slot {
+    id: [], parent: 0, history: false, label: [], target: [], source: [],
+    notice: false, started: false, nonblank: false, len: 0,
+}
+
+pub struct Batches<N: usize, B: usize> {
+    slots: [Slot; N],
+    text: [[u8; B]; N],
+}
+
+pub fn batches<N: usize, B: usize>() -> Batches<N, B> {
+    Batches<N, B> { slots: [FREE; N], text: [[0; B]; N] }
+}
+
+fn lookup(slots: &[Slot], id: &[u8]) -> usize {
+    for i in 0..slots.len() {
+        if str.eq(&slots[i].id, id) { return i }
+    }
+    slots.len()
+}
+
+fn append(slot: &mut Slot, data: &mut [u8], m: &wire.Message) -> Result<(), Error> {
+    let notice = m.is("NOTICE")
+    if !notice && !m.is("PRIVMSG") { return Err(Error.Protocol) }
+    if m.count() != 2 || !str.eq(m.param(0), &slot.target) { return Err(Error.Protocol) }
+    let text = m.param(1)
+    let join = m.tag("draft/multiline-concat").is_some()
+    if join && text.len() == 0 { return Err(Error.Protocol) }
+    if slot.started {
+        if notice != slot.notice || !str.eq(m.source, &slot.source) { return Err(Error.Protocol) }
+        if !join {
+            if slot.len == data.len() { return Err(Error.Limit) }
+            data[slot.len] = 10
+            slot.len += 1
+        }
+    } else {
+        if m.source.len() > wire.MESSAGE_MAX { return Err(Error.Limit) }
+        slot.started = true
+        slot.notice = notice
+        for c in m.source { slot.source.push(c) }
+    }
+    if text.len() > data.len() - slot.len { return Err(Error.Limit) }
+    if text.len() > 0 { slot.nonblank = true }
+    for i in 0..text.len() { data[slot.len + i] = text[i] }
+    slot.len += text.len()
+    Ok(())
+}
+
+// Feed each event exactly once, in wire order. Delivery borrows the
+// collector and event until their next use. Error.Limit means the slot,
+// label or text capacity was exceeded. A malformed batch is Error.Protocol.
+pub fn collect<N: usize, B: usize>(t: &mut Batches<N, B>, ev: &Event) -> Result<Delivery, Error> {
+    var parent = N
+    var d = Delivery {
+        kind: DeliveryKind.Pending, history: false, label: ev.label(),
+        source: "", target: "", notice: false, text: "",
+    }
+    if let Some(id) = ev.batch_id() {
+        parent = lookup(&t.slots, id)
+        if id.len() == 0 || parent == N { return Err(Error.Protocol) }
+        let p = &t.slots[parent]
+        d.history = p.history
+        if d.label.is_none() && p.label.len() != 0 { d.label = Some(&p.label) }
+        if p.target.len() != 0 {
+            append(&mut t.slots[parent], &mut t.text[parent], &ev.raw())?
+            return Ok(d)
+        }
+    }
+    match ev {
+        Event.Batch(b) => {
+            if b.id.len() == 0 { return Err(Error.Protocol) }
+            if b.id.len() > wire.MESSAGE_MAX { return Err(Error.Limit) }
+            let at = lookup(&t.slots, b.id)
+            if b.start {
+                if at != N { return Err(Error.Protocol) }
+                let free = lookup(&t.slots, "")
+                if free == N { return Err(Error.Limit) }
+                t.slots[free] = FREE
+                let slot = &mut t.slots[free]
+                slot.parent = parent
+                slot.history = d.history || str.eq(b.kind, "chathistory") || str.eq(b.kind, "draft/chathistory-targets")
+                d.history = slot.history
+                for c in b.id { slot.id.push(c) }
+                if let Some(tag) = d.label {
+                    if tag.len() > LABEL_MAX { return Err(Error.Limit) }
+                    for c in tag { slot.label.push(c) }
+                }
+                if str.eq(b.kind, "draft/multiline") {
+                    let target = b.raw.param(2)
+                    if target.len() == 0 { return Err(Error.Protocol) }
+                    if target.len() > wire.MESSAGE_MAX { return Err(Error.Limit) }
+                    for c in target { slot.target.push(c) }
+                }
+            } else {
+                if at == N || t.slots[at].parent != parent { return Err(Error.Protocol) }
+                for i in 0..N {
+                    if t.slots[i].id.len() > 0 && t.slots[i].parent == at { return Err(Error.Protocol) }
+                }
+                let slot = &mut t.slots[at]
+                d.history = slot.history
+                if slot.label.len() != 0 { d.label = Some(&slot.label) }
+                if slot.target.len() != 0 {
+                    if !slot.nonblank { return Err(Error.Protocol) }
+                    d.kind = DeliveryKind.Multiline
+                    d.source = &slot.source
+                    d.target = &slot.target
+                    d.notice = slot.notice
+                    d.text = &t.text[at][0..slot.len]
+                }
+                slot.id.clear()
+            }
+        }
+        _ => {
+            if ev.raw().is("BATCH") { return Err(Error.Protocol) }
+            d.kind = DeliveryKind.Event
+        }
+    }
+    Ok(d)
+}

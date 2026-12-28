@@ -1,0 +1,128 @@
+use gui
+use gui.layout
+use gui.theme
+use irc.format
+use std.encoding.url
+use std.str
+use std.str.utf8
+
+// The visible text is the single source for search, selection, logging
+// and URL activation. A bounded list stores only non-default decoration.
+struct Mark {
+    start: u16,
+    end: u16,
+    style: format.Style,
+}
+
+type Styling = [Mark; ..8]
+const NO_STYLING: Styling = []
+
+fn style_line(line: &mut Line, text: &[u8]) {
+    line.styling.clear()
+    line.text.clear()
+    var chunks = format.runs(text)
+    while let Some(run) = chunks.next() {
+        let start = line.text.len()
+        if !utf8.valid(run.text) || run.text.len() > 512 - start {
+            line.styling.clear()
+            let _ = put_bytes(&mut line.text, if run.text.len() > 512 - start { "[Message too long]" } else { "[Invalid UTF-8]" })
+            return
+        }
+        for b in run.text { line.text.push(if b < 32 || b == 127 { 32 } else { b }) }
+        let s = run.style
+        if s.flags != 0 || s.fg != format.DEFAULT_COLOR || s.bg != format.DEFAULT_COLOR {
+            let _ = line.styling.push(Mark { start: start as u16, end: line.text.len() as u16, style: s })
+        }
+    }
+}
+
+// Only absolute HTTP(S) links. Reject userinfo, encoded host bytes and
+// invalid ports. The platform receives exactly the text the user approved.
+fn web_url(s: &[u8]) -> bool {
+    let u = match url.parse(s) { Ok(uri) => uri, Err(_) => return false }
+    if !u.has_authority || u.host.len() == 0 || u.userinfo.len() > 0 { return false }
+    if !str.eq_ignore_case(u.scheme, "https") && !str.eq_ignore_case(u.scheme, "http") { return false }
+    if s[u.scheme.len() + 3] == b'@' || (u.port.len() > 0 && u.port_number().unwrap_or(0) == 0) { return false }
+    for c in u.host {
+        if u.ip_literal {
+            if !str.is_hex(c) && c != b':' && c != b'.' { return false }
+        } else if !str.is_alnum(c) && c != b'.' && c != b'-' { return false }
+    }
+    true
+}
+
+fn next_link(s: &[u8], offset: usize) -> Option<(usize, usize)> {
+    var at = offset
+    while at + 7 < s.len() {
+        if str.lower(s[at]) != b'h' ||
+            (at > 0 && s[at - 1] > 32 && str.find("(<[{\"'", s[at - 1]).is_none()) ||
+            (!str.eq_ignore_case(&s[at..at + 7], "http://") && !str.eq_ignore_case(&s[at..at + 8], "https://")) {
+            at += 1
+            continue
+        }
+        var end = at + 7
+        var parens: usize = 0
+        var squares: usize = 0
+        while end < s.len() {
+            let b = s[end]
+            if b <= 32 || b == b'<' || b == b'>' || b == b'"' || b == b'}' { break }
+            if b == b'(' { parens += 1 }
+            if b == b'[' { squares += 1 }
+            if b == b')' { if parens == 0 { break }; parens -= 1 }
+            if b == b']' { if squares == 0 { break }; squares -= 1 }
+            end += 1
+        }
+        let next = end
+        while end > at && str.find(".,;:!?'", s[end - 1]).is_some() { end -= 1 }
+        if web_url(&s[at..end]) { return Some((at, end)) }
+        at = next
+    }
+    None
+}
+
+fn add_mark(ui: &mut gui.Ui, m: &Mark) {
+    let bits = m.style.flags
+    var flags: u8 = 0
+    if bits & format.STRONG != 0 { flags |= layout.SPAN_BOLD }
+    if bits & format.EMPHASIS != 0 { flags |= layout.SPAN_ITALIC }
+    if bits & format.UNDERLINED != 0 { flags |= layout.SPAN_UNDERLINE }
+    if bits & format.STRUCK != 0 { flags |= layout.SPAN_STRIKE }
+    if bits & format.FIXED != 0 { flags |= layout.SPAN_CODE }
+    var fg = if m.style.fg == format.DEFAULT_COLOR { layout.INHERIT } else { m.style.fg }
+    var bg = if m.style.bg == format.DEFAULT_COLOR { layout.INHERIT } else { m.style.bg }
+    if bits & format.FIXED != 0 && bg == layout.INHERIT { bg = ui.theme.control_hex }
+    if bits & format.INVERTED != 0 {
+        let old_fg = fg
+        fg = if bg == layout.INHERIT { ui.theme.bg_hex } else { bg }
+        bg = if old_fg == layout.INHERIT { ui.theme.text_hex } else { old_fg }
+    }
+    if ui.high_contrast {
+        fg = layout.INHERIT
+        bg = layout.INHERIT
+    } else {
+        let backdrop = if bg == layout.INHERIT { ui.theme.bg_hex } else { bg }
+        let ink = if fg == layout.INHERIT { ui.theme.text_hex } else { fg }
+        if !readable(ink, backdrop) {
+            fg = if readable(ui.theme.text_hex, backdrop) { ui.theme.text_hex } else if readable(0, backdrop) { 0 } else { 0xFFFFFF }
+        }
+    }
+    _ = layout.decorate(&mut ui.tree, m.start as usize, m.end as usize, flags, fg, bg)
+}
+
+fn styled_message(ui: &mut gui.Ui, line: &Line, size: u8 = 14) {
+    gui.label_wrapped(ui, &line.text, 0.0)
+    gui.with_size(ui, gui.Size.Grow(1.0), gui.Size.Fit)
+    if size != 14 { gui.with_font_size(ui, (size as f32 * ui.tree.scale).round()) }
+    if line.meta { gui.with_fg(ui, theme.dim(&ui.theme)) }
+    gui.make_selectable(ui, gui.last(ui))
+    for mark in &line.styling { add_mark(ui, &mark) }
+    var at: usize = 0
+    while let Some((lo, hi)) = next_link(&line.text, at) {
+        if !layout.decorate(&mut ui.tree, lo, hi, layout.SPAN_LINK, ui.theme.accent_hex, ui.theme.bg_hex) { break }
+        at = hi
+    }
+}
+
+fn url_host(s: &[u8]) -> &[u8] {
+    match url.parse(s) { Ok(uri) => uri.host, Err(_) => "" }
+}

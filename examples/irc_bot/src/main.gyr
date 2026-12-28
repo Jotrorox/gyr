@@ -1,0 +1,194 @@
+// Usage: irc_bot HOST NICK '#channel'. Secrets are read from the environment.
+use fmt
+use hal.timer
+use irc
+use irc.bot
+use irc.bot.store
+use irc.events
+use irc.reconnect
+use irc.runner
+use irc.session
+use os.clock
+use os.env
+use os
+use std.str
+
+const ADMIN: u32 = 1
+const PING: u32 = 1
+const ECHO: u32 = 2
+const STATS: u32 = 3
+
+struct Bot {
+    cooldown: bot.Cooldowns<64>,
+    counts: bot.Metrics,
+    total: u64,
+    saved: u64,
+    state: store.State,
+    path: &[u8],
+    audit: bool,
+    registry: bot.Router,
+}
+
+fn on_event(b: &mut Bot, s: &session.Session, ev: &events.Event) -> bool {
+    if let events.Event.Numeric(n) = ev {
+        if n.code >= 400 { fmt.eprint("IRC server returned {}\n", n.code) }
+    }
+    true
+}
+
+fn before_command(b: &mut Bot, s: &session.Session, m: &events.ChatMessage, cmd: &bot.Command, now_ms: u64) -> bool {
+    b.cooldown.allow_user(s, m, now_ms)
+}
+
+fn on_command(b: &mut Bot, id: u32, m: &events.ChatMessage, cmd: &bot.Command, out: &mut [u8]) -> Result<usize, irc.Error> {
+    b.total +%= 1
+    if id == PING { return bot.respond(out, "pong!") }
+    if id == ECHO && str.find(cmd.args, 1).is_none() {
+        return bot.respond(out, cmd.args)
+    }
+    if id == STATS {
+        let n = fmt.write(out, "Commands {} | events this run {} | denied {} | throttled {}",
+            b.total, b.counts.events, b.counts.denied, b.counts.blocked).unwrap_or(0)
+        if n == 0 { return Err(irc.Error.BufferTooSmall) }
+        return Ok(n)
+    }
+    Ok(0)
+}
+
+fn checkpoint(b: &mut Bot) {
+    if b.path.len() == 0 || b.saved == b.total { return }
+    var buf: [u8; 20] = [0; 20]
+    let n = fmt.write(&mut buf, "{}", b.total).unwrap()
+    if b.state.set("commands", &buf[0..n]).is_err() || b.state.save(b.path).is_err() {
+        fmt.eprint("Could not save bot state. Will retry at the next checkpoint.\n")
+    } else { b.saved = b.total }
+}
+
+fn now_ms() -> u64 { clock.monotonic_us() / 1000 }
+
+type Queues = runner.Queues<8, 8>
+
+// Keep the driver's partial reads alive when a timer fires. Only the wait
+// on queue readiness is cancelled. Apply send backpressure on a busy server.
+async fn serve(b: &mut Bot, view: &mut session.Session, q: &mut Queues) -> Result<(), irc.Error> {
+    var buf: [u8; irc.LINE_MAX] = [0; irc.LINE_MAX]
+    var out: [u8; 512] = [0; 512]
+    var log: [u8; 256] = [0; 256]
+    var jobs = bot.jobs<2>()
+    jobs.schedule(1, now_ms() + 30000, 30000)?
+    if b.audit { jobs.schedule(2, now_ms() + 60000, 60000)? }
+    loop {
+        let now = now_ms()
+        while let Some(id) = jobs.pop_due(now) {
+            if id == 1 { checkpoint(b) } else {
+                let n = b.counts.metrics_json(&mut log).unwrap()
+                fmt.eprint("{}\n", &log[0..n])
+            }
+        }
+        let delay = jobs.deadline().unwrap() - now
+        select {
+            _ = q.wait() => {}
+            _ = timer.after(delay.ms()) => { continue }
+        }
+        let msg = match q.try_next(&mut buf)? { Some(m) => m, None => continue }
+        let ev = runner.decode(view, msg)?
+        let report = b.registry.dispatch(b, view, &ev, now_ms(), &mut out, &mut b.counts)
+        if b.audit && report.status != bot.Status.Event {
+            let n = report.log_json(clock.realtime_ns() / 1000000, &mut log).unwrap()
+            fmt.eprint("{}\n", &log[0..n])
+        }
+        if report.bytes == 0 { continue }
+        if let events.Event.Message(m) = ev {
+            let target = if m.private || report.id == STATS { m.sender.nick } else { m.target }
+            (await q.wait_writable())?
+            q.say(target, &out[0..report.bytes])?
+        }
+    }
+}
+
+async fn opened(b: &mut Bot, c: &mut irc.Client) -> Result<(), irc.Error> {
+    fmt.println("Connected as {}", c.state.protocol.nick())
+    var view = c.state.protocol
+    var q = runner.queues<8, 8>()
+    let result = select {
+        r = runner.run(&mut c.stream, &mut c.state, &mut q, interval = 150.s()) => r,
+        r = serve(b, &mut view, &mut q) => r,
+    }
+    checkpoint(b)
+    result
+}
+
+fn new_bot(registry: bot.Router, path: &[u8], audit: bool) -> Bot {
+    Bot {
+        cooldown: bot.cooldowns<64>(1000), counts: bot.metrics(), total: 0, saved: 0,
+        state: store.new(), path: path, audit: audit, registry: registry,
+    }
+}
+
+async fn main() {
+    var host: [u8; 254] = [0; 254]
+    var nick: [u8; 129] = [0; 129]
+    var channel: [u8; 129] = [0; 129]
+    let h = env.arg(1, &mut host).unwrap_or(0)
+    let rules = [
+        bot.rule(PING, "ping", "Check if the bot is alive"),
+        bot.rule(ECHO, "echo", "Repeat the supplied text", "text"),
+        bot.rule(STATS, "stats", "Send private statistics", groups = ADMIN),
+    ]
+    if env.count() == 2 && str.eq(&host[0..h], "--headless") {
+        await headless(&rules)
+        return
+    }
+    let n = env.arg(2, &mut nick).unwrap_or(0)
+    let k = env.arg(3, &mut channel).unwrap_or(0)
+    if env.count() != 4 || h == 0 || h == host.len() || n == 0 || n == nick.len() || k == 0 || k == channel.len() {
+        fmt.eprint("Usage: irc_bot HOST NICK '#channel'\n")
+        os.exit(2)
+    }
+    var account: [u8; 129] = [0; 129]
+    var secret: [u8; 513] = [0; 513]
+    let a = env.get("IRC_ACCOUNT", &mut account).unwrap_or(0)
+    let s = env.get("IRC_SECRET", &mut secret).unwrap_or(0)
+    if a == account.len() || s == secret.len() || (a == 0) != (s == 0) {
+        fmt.eprint("Supply both IRC_ACCOUNT and IRC_SECRET (up to 128 and 512 bytes) or neither.\n")
+        os.exit(2)
+    }
+    var path: [u8; 4096] = [0; 4096]
+    var admin: [u8; 129] = [0; 129]
+    var log: [u8; 2] = [0; 2]
+    let p = env.get("IRC_BOT_STATE", &mut path).unwrap_or(0)
+    let u = env.get("IRC_BOT_ADMIN", &mut admin).unwrap_or(0)
+    let audit = env.get("IRC_BOT_LOG", &mut log) == Some(1) && log[0] == b'1'
+    if p == path.len() || u == admin.len() || str.eq(&admin[0..u], "*") {
+        fmt.eprint("Invalid IRC_BOT_STATE path or IRC_BOT_ADMIN account.\n")
+        os.exit(2)
+    }
+    let grants = [bot.Grant { account: &admin[0..u], groups: ADMIN }]
+    let count: usize = if u == 0 { 0 } else { 1 }
+    let registry = bot.router("!", &rules, &grants[0..count]).unwrap()
+    var b = new_bot(registry, &path[0..p], audit)
+    if p != 0 {
+        if b.state.load(b.path).is_err() {
+            fmt.eprint("Cannot read IRC_BOT_STATE. The file was left untouched.\n")
+            os.exit(2)
+        }
+        if let Some(total) = b.state.get("commands") {
+            b.total = match str.parse_u64(total) {
+                Some(v) => v,
+                None => {
+                    fmt.eprint("Invalid command count in IRC_BOT_STATE.\n")
+                    os.exit(2)
+                }
+            }
+            b.saved = b.total
+        }
+    }
+    let cfg = irc.config(&host[0..h], &nick[0..n], account = &account[0..a], secret = &secret[0..s])
+    let channels: [&[u8]; 1] = [&channel[0..k]]
+    let result = await reconnect.run(&mut b, &cfg, &channels, reconnect.policy())
+    checkpoint(&mut b)
+    if let Err(e) = result {
+        fmt.eprint("IRC bot failed: {}\n", e)
+        os.exit(1)
+    }
+}

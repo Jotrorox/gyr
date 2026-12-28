@@ -1,0 +1,117 @@
+// IRC formatting controls (https://modern.ircdocs.horse/formatting.html).
+// Helpers return the number of bytes written. Only strip supports in-place use.
+use irc.wire.Error
+use std.str
+
+pub const BOLD: u8 = 0x02
+pub const COLOR: u8 = 0x03
+pub const HEX_COLOR: u8 = 0x04
+pub const RESET: u8 = 0x0F
+pub const MONOSPACE: u8 = 0x11
+pub const REVERSE: u8 = 0x16
+pub const ITALIC: u8 = 0x1D
+pub const STRIKE: u8 = 0x1E
+pub const UNDERLINE: u8 = 0x1F
+
+fn toggle(code: u8) -> bool {
+    code == BOLD || code == MONOSPACE || code == REVERSE ||
+        code == ITALIC || code == STRIKE || code == UNDERLINE
+}
+
+// Decimal colors have one or two digits. An incomplete hex triplet is text.
+fn digits(text: &[u8], pos: usize, code: u8) -> usize {
+    if code == COLOR {
+        if pos == text.len() || !str.is_digit(text[pos]) { return 0 }
+        if pos + 1 < text.len() && str.is_digit(text[pos + 1]) { return 2 }
+        return 1
+    }
+    if text.len() - pos < 6 { return 0 }
+    for i in pos..pos + 6 {
+        if !str.is_hex(text[i]) { return 0 }
+    }
+    6
+}
+
+// Remove IRC presentation codes only. Do not treat this as terminal escaping.
+pub fn strip(text: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    var i: usize = 0
+    var n: usize = 0
+    while i < text.len() {
+        let c = text[i]
+        i += 1
+        if c == RESET || toggle(c) { continue }
+        if c == COLOR || c == HEX_COLOR {
+            let fg = digits(text, i, c)
+            i += fg
+            if fg != 0 && i < text.len() && text[i] == b',' {
+                let bg = digits(text, i + 1, c)
+                if bg != 0 { i += 1 + bg }
+            }
+            continue
+        }
+        if n == out.len() { return Err(Error.BufferTooSmall) }
+        out[n] = c
+        n += 1
+    }
+    Ok(n)
+}
+
+// Wrap text in matching style toggles, for example style("ok", BOLD, out).
+pub fn style(text: &[u8], code: u8, out: &mut [u8]) -> Result<usize, Error> {
+    if !toggle(code) { return Err(Error.InvalidArgument) }
+    if text.len() + 2 > out.len() { return Err(Error.BufferTooSmall) }
+    out[0] = code
+    for i, c in text { out[i + 1] = c }
+    out[text.len() + 1] = code
+    Ok(text.len() + 2)
+}
+
+// Always use two decimal digits to keep a leading digit in the text intact.
+fn put(out: &mut [u8], value: u32, base: u32) {
+    var v = value
+    for i in (0..out.len()).rev() {
+        let d = (v % base) as u8
+        out[i] = if d < 10 { 48 + d } else { 55 + d }
+        v = v / base
+    }
+}
+
+fn paint(text: &[u8], code: u8, fg: u32, bg: Option<u32>, out: &mut [u8]) -> Result<usize, Error> {
+    let width: usize = if code == COLOR { 2 } else { 6 }
+    let base: u32 = if code == COLOR { 10 } else { 16 }
+    let max: u32 = if code == COLOR { 99 } else { 0xFFFFFF }
+    if fg > max { return Err(Error.InvalidArgument) }
+    // Without a background, a leading comma followed by digits would be
+    // consumed as a background color. Two toggles end the color sequence.
+    let guard = bg.is_none() && text.len() > 0 && text[0] == b',' && digits(text, 1, code) != 0
+    var prefix = 1 + width
+    if let Some(b) = bg {
+        if b > max { return Err(Error.InvalidArgument) }
+        prefix += 1 + width
+    }
+    if guard { prefix += 2 }
+    if prefix + text.len() + 1 > out.len() { return Err(Error.BufferTooSmall) }
+    out[0] = code
+    put(&mut out[1..width + 1], fg, base)
+    if let Some(b) = bg {
+        out[width + 1] = b','
+        put(&mut out[width + 2..prefix], b, base)
+    }
+    if guard {
+        out[prefix - 2] = BOLD
+        out[prefix - 1] = BOLD
+    }
+    for i, c in text { out[prefix + i] = c }
+    out[prefix + text.len()] = RESET
+    Ok(prefix + text.len() + 1)
+}
+
+// Palette indices 0..99, with 99 denoting the default color.
+pub fn color(text: &[u8], fg: u8, out: &mut [u8], bg: Option<u8> = None) -> Result<usize, Error> {
+    paint(text, COLOR, fg as u32, bg.map() { it as u32 }, out)
+}
+
+// 24-bit RGB values in 0xRRGGBB order.
+pub fn hex_color(text: &[u8], fg: u32, out: &mut [u8], bg: Option<u32> = None) -> Result<usize, Error> {
+    paint(text, HEX_COLOR, fg, bg, out)
+}

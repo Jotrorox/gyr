@@ -1,0 +1,17 @@
+[project]
+name = "irc_loopback"
+
+[target]
+host = "native"
+
+[deps]
+irc = { path = "../../lib/irc" }
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 120000
+
+[comptime]
+allow = ["../tls/certs"]

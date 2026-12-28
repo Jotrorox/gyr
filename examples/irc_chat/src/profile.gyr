@@ -1,0 +1,171 @@
+// Configuration lives for the lifetime of a network slot. Credentials are
+// kept apart from the serialized profile and the archive identity.
+use exec.event
+use irc.session
+use std.str
+
+const NETWORKS: usize = 8
+
+struct Profile {
+    host: [u8; ..253],
+    port: u16,
+    nick: [u8; ..TARGET],
+    channel: [u8; ..TARGET],
+    more: [[u8; ..TARGET]; TABS - 2],
+    account: [u8; ..128],
+    secret: [u8; ..512],
+    history: bool,
+    save: bool,
+    autoconnect: bool,
+    key_id: [u8; ..32],
+}
+
+fn empty_profile() -> Profile {
+    Profile { host: [], port: 6697, nick: [], channel: [], more: [[]; TABS - 2], account: [], secret: [],
+        history: false, save: false, autoconnect: true, key_id: [] }
+}
+
+fn put_bytes<N: usize>(dst: &mut [u8; ..N], value: &[u8]) -> bool {
+    if value.len() > N { return false }
+    dst.clear()
+    for b in value { dst.push(b) }
+    true
+}
+
+fn valid_channel(target: &[u8]) -> bool {
+    valid(target) && (target[0] == b'#' || target[0] == b'&' || target[0] == b'+' || target[0] == b'!')
+}
+
+fn valid_profile(p: &Profile, locked: bool = false) -> bool {
+    if p.host.len() == 0 || p.port == 0 || !valid(&p.nick) { return false }
+    for ch in &p.host {
+        if !str.is_alnum(ch) && ch != b'.' && ch != b'-' { return false }
+    }
+    var parts = str.split(&p.host, b'.')
+    while let Some(part) = parts.next() {
+        if part.len() == 0 || part.len() > 63 || part[0] == b'-' || part[part.len() - 1] == b'-' { return false }
+    }
+    for ch in &p.nick { if str.find("#&!@+%*$?:", ch).is_some() { return false } }
+    if p.channel.len() != 0 && !valid_channel(&p.channel) { return false }
+    for target in &p.more { if target.len() != 0 && !valid_channel(&target) { return false } }
+    if p.account.len() == 0 { return p.secret.len() == 0 && p.key_id.len() == 0 }
+    if !valid(&p.account) || (!locked && p.secret.len() == 0) { return false }
+    for ch in &p.secret { if ch == 0 || ch == 10 || ch == 13 { return false } }
+    true
+}
+
+fn same_account(a: &Profile, b: &Profile) -> bool {
+    a.port == b.port && str.eq_ignore_case(&a.host, &b.host) && str.eq(&a.account, &b.account)
+}
+
+fn configured(m: &Chat) -> bool { m.profile.host.len() != 0 }
+fn needs_password(m: &Chat) -> bool { m.profile.account.len() > 0 && m.profile.secret.len() == 0 }
+
+fn request_connection(m: &mut Chat, enabled: bool) {
+    m.generation +%= 1
+    m.profile.autoconnect = enabled
+    m.requested = enabled && !needs_password(m)
+    m.online = false
+    m.failure = None
+    m.warning = None
+    m.retry = 0
+    m.dirty = true
+    event.wake()
+}
+
+fn setup_archive(m: &mut Chat) {
+    let p = &m.profile
+    let keep = m.archive.keep
+    m.archive = empty_archive()
+    m.archive.keep = keep
+    m.disk_error = false
+    if p.history {
+        let identity: &[u8] = if p.account.len() == 0 { &p.nick } else { &p.account }
+        m.disk_error = !init_archive(&mut m.archive, &p.host, p.port, identity, p.account.len() != 0)
+    }
+}
+
+// Replacing or removing a profile invalidates outstanding work and gives
+// the GUI a new ID namespace, including its input fields and drafts.
+fn configure(m: &mut Chat, p: &Profile) {
+    m.profile = p
+    request_connection(m, p.host.len() != 0 && p.autoconnect)
+    m.identity +%= 1
+    m.protocol = session.new()
+    m.roster.reset()
+    m.alert.clear()
+    m.archive = empty_archive()
+    setup_archive(m)
+    m.notifications = true
+    m.members_open = true
+    m.outbox = empty_outbox()
+    m.timeline = empty_timeline()
+    m.flow = workflows()
+    m.social = empty_social()
+    m.appearance = DEFAULT_APPEARANCE
+    for i in 0..TABS { m.tabs[i] = EMPTY }
+    choose(m, 0)
+}
+
+fn add_autojoin(p: &mut Profile, index: usize, target: &[u8]) -> bool {
+    if index >= TABS - 1 || !valid_channel(target) { return false }
+    if index == 0 { return put_bytes(&mut p.channel, target) }
+    put_bytes(&mut p.more[index - 1], target)
+}
+
+// Once a server accepts or refuses a JOIN the tab's membership is the
+// authority. Leaving or being kicked must also survive a restart.
+fn confirm_autojoin(m: &mut Chat, target: &[u8]) {
+    if m.protocol.eq(&m.profile.channel, target) { m.profile.channel.clear() }
+    for i in 0..m.profile.more.len() {
+        if m.protocol.eq(&m.profile.more[i], target) { m.profile.more[i].clear() }
+    }
+}
+
+// Save both acknowledged memberships and still pending initial JOINs.
+// Closing the window during registration must not truncate an auto-join list.
+fn profile_to_edit(m: &Chat) -> Profile {
+    var p = Profile { secret: [], channel: [], more: [[]; TABS - 2], ..m.profile }
+    var n: usize = 0
+    for i in 0..TABS {
+        let t = &m.tabs[i]
+        if t.joined && add_autojoin(&mut p, n, name(t)) { n += 1 }
+    }
+    let pending = &m.profile
+    if pending.channel.len() > 0 && !will_join(&p, &pending.channel) && add_autojoin(&mut p, n, &pending.channel) { n += 1 }
+    for target in &pending.more {
+        if target.len() > 0 && !will_join(&p, &target) && add_autojoin(&mut p, n, &target) { n += 1 }
+    }
+    p
+}
+
+fn will_join(p: &Profile, channel: &[u8]) -> bool {
+    let s = session.new()
+    if s.eq(&p.channel, channel) { return true }
+    for target in &p.more { if s.eq(&target, channel) { return true } }
+    false
+}
+
+// A password change or a new connection preference on the same identity
+// keeps its open tabs, drafts, notification rules and read markers.
+fn apply_profile(m: &mut Chat, p: &Profile) {
+    if !same_account(&m.profile, p) || (p.account.len() == 0 && !str.eq_ignore_case(&p.nick, &m.profile.nick)) {
+        configure(m, p)
+        return
+    }
+    let history_changed = m.profile.history != p.history
+    m.profile = p
+    request_connection(m, true)
+    m.timeline = empty_timeline()
+    m.roster.reset()
+    m.alert.clear()
+    if history_changed { setup_archive(m) }
+    for i in 1..TABS {
+        let t = &mut m.tabs[i]
+        if t.joined && !will_join(p, name(t)) { t.joined = false }
+        if t.joined {
+            let channel = t.target
+            confirm_autojoin(m, &channel)
+        }
+    }
+}

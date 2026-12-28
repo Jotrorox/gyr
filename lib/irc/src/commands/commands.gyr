@@ -1,0 +1,162 @@
+// Commands on an already connected stream. Finish each write before
+// starting another. send and send_tagged allow custom protocol commands,
+// including explicit target lists. The convenience functions take one
+// target and reject accidentally addressing multiple recipients.
+use irc.ctcp as framing
+use irc.events
+use irc.wire
+use irc.wire.Error
+use std.str
+use std.str.utf8
+use std.stream
+use std.stream.Stream
+
+async fn transmit<T: Stream>(conn: &mut T, line: &[u8]) -> Result<(), Error> {
+    match await conn.write(line) {
+        Ok(_) => Ok(()),
+        Err(stream.Error.Closed) => Err(Error.Closed),
+        Err(stream.Error.Timeout) => Err(Error.Timeout),
+        Err(_) => Err(Error.Io),
+    }
+}
+
+pub async fn send<T: Stream>(conn: &mut T, command: &[u8], params: &[&[u8]], trailing: Option<&[u8]> = None) -> Result<(), Error> {
+    var buf: [u8; wire.MESSAGE_MAX] = [0; wire.MESSAGE_MAX]
+    let n = wire.encode(&mut buf, command, params, trailing)?
+    await transmit(conn, &buf[0..n])
+}
+
+// Tags are encoded tag data, without the leading '@' and following space.
+pub async fn send_tagged<T: Stream>(conn: &mut T, tags: &[u8], command: &[u8], params: &[&[u8]], trailing: Option<&[u8]> = None) -> Result<(), Error> {
+    var buf: [u8; wire.CLIENT_TAGS_MAX + wire.MESSAGE_MAX] = [0; wire.CLIENT_TAGS_MAX + wire.MESSAGE_MAX]
+    let n = wire.encode_tagged(&mut buf, tags, command, params, trailing)?
+    await transmit(conn, &buf[0..n])
+}
+
+pub fn single(target: &[u8]) -> Result<(), Error> {
+    if target.len() == 0 || target[0] == b':' || target[0] == b'$' { return Err(Error.InvalidArgument) }
+    for c in target {
+        if c <= 32 || c == b',' { return Err(Error.InvalidArgument) }
+    }
+    Ok(())
+}
+
+fn optional(text: &[u8]) -> Option<&[u8]> {
+    if text.len() == 0 { None } else { Some(text) }
+}
+
+pub async fn join<T: Stream>(conn: &mut T, channel: &[u8], key: &[u8] = "") -> Result<(), Error> {
+    single(channel)?
+    // JOIN 0 parts every channel.
+    if str.eq(channel, "0") || str.contains(key, ",") { return Err(Error.InvalidArgument) }
+    let params: [&[u8]; 2] = [channel, key]
+    let n: usize = if key.len() == 0 { 1 } else { 2 }
+    await send(conn, "JOIN", &params[0..n])
+}
+
+pub async fn part<T: Stream>(conn: &mut T, channel: &[u8], reason: &[u8] = "") -> Result<(), Error> {
+    single(channel)?
+    let params: [&[u8]; 1] = [channel]
+    await send(conn, "PART", &params, optional(reason))
+}
+
+pub async fn say<T: Stream>(conn: &mut T, target: &[u8], text: &[u8]) -> Result<(), Error> {
+    single(target)?
+    let params: [&[u8]; 1] = [target]
+    await send(conn, "PRIVMSG", &params, Some(text))
+}
+
+// Split only when requested. A late malformed character or oversized
+// scalar must not leave the peer with a partial message. Validate the
+// complete text before the first write. Transport errors may still
+// occur between writes.
+pub async fn say_split<T: Stream>(conn: &mut T, target: &[u8], text: &[u8]) -> Result<(), Error> {
+    single(target)?
+    // "PRIVMSG " + target + " :" + text + CRLF.
+    if target.len() > wire.MESSAGE_MAX - 12 { return Err(Error.TooLong) }
+    let budget = wire.MESSAGE_MAX - 12 - target.len()
+    if !utf8.valid(text) { return Err(Error.InvalidArgument) }
+    for c in text {
+        if c == 0 || c == 10 || c == 13 { return Err(Error.InvalidArgument) }
+        if utf8.len_of(c) > budget { return Err(Error.TooLong) }
+    }
+    var at: usize = 0
+    while text.len() - at > budget {
+        var end = at + budget
+        while (text[end] & 0xC0) == 0x80 { end -= 1 }
+        (await say(conn, target, &text[at..end]))?
+        at = end
+    }
+    await say(conn, target, &text[at..text.len()])
+}
+
+pub async fn reply<T: Stream>(conn: &mut T, m: &events.ChatMessage, text: &[u8]) -> Result<(), Error> {
+    let target = if m.private && !m.own { m.sender.nick } else { m.target }
+    await say(conn, target, text)
+}
+
+pub async fn notice<T: Stream>(conn: &mut T, target: &[u8], text: &[u8]) -> Result<(), Error> {
+    single(target)?
+    let params: [&[u8]; 1] = [target]
+    await send(conn, "NOTICE", &params, Some(text))
+}
+
+pub async fn ctcp<T: Stream>(conn: &mut T, target: &[u8], command: &[u8], args: &[u8] = "") -> Result<(), Error> {
+    var buf: [u8; wire.MESSAGE_MAX] = [0; wire.MESSAGE_MAX]
+    let n = framing.encode(command, args, &mut buf)?
+    await say(conn, target, &buf[0..n])
+}
+
+pub async fn ctcp_reply<T: Stream>(conn: &mut T, target: &[u8], command: &[u8], args: &[u8] = "") -> Result<(), Error> {
+    var buf: [u8; wire.MESSAGE_MAX] = [0; wire.MESSAGE_MAX]
+    let n = framing.encode(command, args, &mut buf)?
+    await notice(conn, target, &buf[0..n])
+}
+
+pub async fn action<T: Stream>(conn: &mut T, target: &[u8], text: &[u8]) -> Result<(), Error> {
+    await ctcp(conn, target, "ACTION", text)
+}
+
+pub async fn nick<T: Stream>(conn: &mut T, name: &[u8]) -> Result<(), Error> {
+    single(name)?
+    let params: [&[u8]; 1] = [name]
+    await send(conn, "NICK", &params)
+}
+
+pub async fn topic<T: Stream>(conn: &mut T, channel: &[u8], text: &[u8]) -> Result<(), Error> {
+    single(channel)?
+    let params: [&[u8]; 1] = [channel]
+    await send(conn, "TOPIC", &params, Some(text))
+}
+
+pub async fn kick<T: Stream>(conn: &mut T, channel: &[u8], name: &[u8], reason: &[u8] = "") -> Result<(), Error> {
+    single(channel)?
+    single(name)?
+    let params: [&[u8]; 2] = [channel, name]
+    await send(conn, "KICK", &params, optional(reason))
+}
+
+pub async fn mode<T: Stream>(conn: &mut T, target: &[u8], flags: &[u8], arg: &[u8] = "") -> Result<(), Error> {
+    single(target)?
+    let params: [&[u8]; 3] = [target, flags, arg]
+    let n: usize = if arg.len() == 0 { 2 } else { 3 }
+    await send(conn, "MODE", &params[0..n])
+}
+
+pub async fn whois<T: Stream>(conn: &mut T, name: &[u8]) -> Result<(), Error> {
+    single(name)?
+    let params: [&[u8]; 1] = [name]
+    await send(conn, "WHOIS", &params)
+}
+
+pub async fn away<T: Stream>(conn: &mut T, reason: &[u8] = "") -> Result<(), Error> {
+    await send(conn, "AWAY", &[], optional(reason))
+}
+
+pub async fn quit<T: Stream>(conn: &mut T, reason: &[u8] = "") -> Result<(), Error> {
+    await send(conn, "QUIT", &[], optional(reason))
+}
+
+pub async fn pong<T: Stream>(conn: &mut T, token: &[u8]) -> Result<(), Error> {
+    await send(conn, "PONG", &[], Some(token))
+}

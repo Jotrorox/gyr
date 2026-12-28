@@ -1,0 +1,140 @@
+// One receipt per tracked PRIVMSG or NOTICE. Keep it until it settles.
+// The FIFO writer needs only two watermarks, independent of how long
+// applications retain receipts or how many writes complete between polls.
+use exec.event
+use fmt
+use irc.commands
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.str
+
+pub enum Status {
+    Queued,       // The driver has not started the write.
+    Writing,      // The write is in progress.
+    Written,      // Transport write completed. No server confirmation yet.
+    Acknowledged, // The server returned a labeled ACK.
+    Echoed,       // The server returned an echo of our message.
+    Rejected,     // The server returned a labeled error.
+    Unsent,       // Connection ended before this write began.
+    Unknown,      // Interrupted write or missing expected confirmation.
+}
+
+pub struct Receipt {
+    pub ticket: u64,
+    pub status: Status,
+    pub labeled: bool,
+    pub echo: bool,
+    pub notice: bool,
+    pub target: [u8; ..wire.MESSAGE_MAX],
+    pub body: [u8; ..wire.MESSAGE_MAX],
+    epoch: u64,
+}
+
+// Values are copied, including the original body for exact matching on
+// servers that offer echo-message without labeled-response. A caller may
+// add client tags (e.g. +reply), but the generated label is reserved.
+pub fn track<R: usize, W: usize>(q: &mut Queues<R, W>, s: &session.Session, target: &[u8], body: &[u8],
+    notice: bool = false, tags: &[u8] = "") -> Result<Receipt, Error> {
+    commands.single(target)?
+    if tags.len() > 0 && !s.has("message-tags") { return Err(Error.Capability) }
+    if tags.len() > wire.CLIENT_TAGS_MAX - 2 { return Err(Error.TooLong) }
+    var parts = str.split(tags, b';')
+    while let Some(part) = parts.next() {
+        if str.eq(part, "label") || str.starts_with(part, "label=") { return Err(Error.InvalidArgument) }
+    }
+    let ticket = q.issued +% 1
+    if ticket == 0 { return Err(Error.Limit) }
+    let labeled = s.has("labeled-response")
+    var label: [u8; wire.CLIENT_TAGS_MAX] = [0; wire.CLIENT_TAGS_MAX]
+    var n: usize = 0
+    if labeled {
+        n = fmt.write(&mut label, "label=gyr-send-{}", ticket).unwrap()
+        if tags.len() > 0 {
+            label[n] = b';'
+            n += 1
+        }
+    }
+    if tags.len() > label.len() - n { return Err(Error.TooLong) }
+    for ch in tags { label[n] = ch; n += 1 }
+    let command: &[u8] = if notice { "NOTICE" } else { "PRIVMSG" }
+    enqueue(q, &label[0..n], command, &[target], Some(body), ticket)?
+    q.issued = ticket
+    var r = Receipt { ticket: ticket, status: Status.Queued, labeled: labeled, echo: s.has("echo-message"),
+        notice: notice, target: [], body: [], epoch: q.epoch }
+    // A successful wire encoding proves each field fits MESSAGE_MAX.
+    for ch in target { r.target.push(ch) }
+    for ch in body { r.body.push(ch) }
+    Ok(r)
+}
+
+// Wake on incoming data, outbound progress, or disconnect. A single
+// consumer clears the progress flag with take_progress() before scanning
+// its receipts. The regular wait() stays read-only for existing users.
+pub async fn wait_activity<R: usize, W: usize>(q: &mut Queues<R, W>) {
+    while !q.activity && !has_next(q) && !q.done {
+        q.waiters |= event.me()
+        await event.pending()
+    }
+}
+
+pub fn take_progress<R: usize, W: usize>(q: &mut Queues<R, W>) -> bool {
+    let changed = q.activity
+    q.activity = false
+    changed
+}
+
+// Poll against the same queue that issued this ticket. Drain buffered
+// replies before passing disconnected=true, including after cancellation.
+// A receipt observed only after reset can no longer prove an unsent write.
+pub fn refresh<R: usize, W: usize>(r: &mut Receipt, q: &Queues<R, W>, disconnected: bool = false) {
+    match r.status {
+        Status.Queued | Status.Writing | Status.Written => {}
+        _ => return,
+    }
+    if r.status == Status.Written && !r.labeled && !r.echo { return }
+    if r.epoch != q.epoch {
+        r.status = Status.Unknown
+        return
+    }
+    if r.ticket <= q.written {
+        r.status = if disconnected && (r.echo || r.labeled) { Status.Unknown } else { Status.Written }
+    } else if r.ticket == q.in_flight {
+        // While draining there can still be an echo in the input queue.
+        r.status = if disconnected { Status.Unknown } else { Status.Writing }
+    } else if disconnected || q.done {
+        r.status = Status.Unsent
+    }
+}
+
+// Call after refresh, in send order, stopping at the first match. This
+// matters when two identical messages are echoed without labels. Pass
+// the enclosing batch label when a labeled response spans several lines.
+// Never feed playback from chathistory to a live receipt.
+pub fn observe(r: &mut Receipt, s: &session.Session, msg: &wire.Message, enclosing: Option<&[u8]> = None) -> bool {
+    match r.status {
+        Status.Writing | Status.Written => {}
+        _ => return false,
+    }
+    let label = match msg.tag("label") { Some(value) => Some(value), None => enclosing }
+    if r.labeled && label.is_none() { return false }
+    if let Some(value) = label {
+        if !r.labeled { return false }
+        var expected: [u8; 32] = [0; 32]
+        let n = fmt.write(&mut expected, "gyr-send-{}", r.ticket).unwrap()
+        if !str.eq(value, &expected[0..n]) { return false }
+        if msg.is("FAIL") || (msg.command.len() == 3 && (msg.command[0] == b'4' || msg.command[0] == b'5')) {
+            r.status = Status.Rejected
+            return true
+        }
+        if msg.is("ACK") {
+            r.status = Status.Acknowledged
+            return true
+        }
+    }
+    if !r.echo || !msg.is(if r.notice { "NOTICE" } else { "PRIVMSG" }) { return false }
+    if msg.count() != 2 || !s.eq(msg.prefix().nick, s.nick()) || !s.eq(msg.param(0), &r.target) { return false }
+    if label.is_none() && !str.eq(msg.param(1), &r.body) { return false }
+    r.status = Status.Echoed
+    true
+}

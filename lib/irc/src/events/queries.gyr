@@ -1,0 +1,42 @@
+// Borrowed numeric views allow large responses to stream without growing
+// an in-memory table. Check request labels before consuming shared replies.
+use std.str
+
+pub struct ListEntry {
+    pub channel: &[u8],
+    pub users: u32,
+    pub topic: &[u8],
+}
+
+pub fn list_entry(n: &Numeric) -> Option<ListEntry> {
+    if n.code != 322 || n.raw.count() < 4 || n.raw.param(1).len() == 0 { return None }
+    let users = match str.parse_u32(n.raw.param(2)) {
+        Some(count) => count,
+        None => return None,
+    }
+    Some(ListEntry { channel: n.raw.param(1), users: users, topic: n.raw.param(3) })
+}
+
+pub struct WhoxEntry {
+    pub token: &[u8],
+    pub channel: &[u8],
+    pub user: &[u8],
+    pub host: &[u8],
+    pub nick: &[u8],
+    pub flags: &[u8],
+    pub account: Option<&[u8]>,
+    pub realname: &[u8],
+}
+
+// The fixed %tcuhnfar field layout sent by commands.whox.
+pub fn whox_entry(n: &Numeric) -> Option<WhoxEntry> {
+    let m = &n.raw
+    if n.code != 354 || m.count() != 9 || m.param(5).len() == 0 { return None }
+    let token = m.param(1)
+    if token.len() > 3 || str.parse_u32(token).is_none() { return None }
+    let account: Option<&[u8]> = if str.eq(m.param(7), "0") { None } else { account(m.param(7)) }
+    Some(WhoxEntry {
+        token: token, channel: m.param(2), user: m.param(3), host: m.param(4),
+        nick: m.param(5), flags: m.param(6), account: account, realname: m.param(8),
+    })
+}

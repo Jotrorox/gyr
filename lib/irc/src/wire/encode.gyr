@@ -1,0 +1,77 @@
+use std.str
+use std.str.utf8
+
+fn valid_tags(tags: &[u8]) -> bool {
+    if !clean(tags) || str.find(tags, b' ').is_some() || !utf8.valid(tags) { return false }
+    var it = str.split(tags, b';')
+    while let Some(t) = it.next() {
+        let n = str.find(t, b'=').unwrap_or(t.len())
+        var start: usize = if n > 0 && t[0] == b'+' { 1 } else { 0 }
+        if let Some(slash) = str.find(&t[0..n], b'/') {
+            if slash == start { return false }
+            for i in start..slash {
+                if !str.is_alnum(t[i]) && t[i] != b'-' && t[i] != b'.' { return false }
+            }
+            start = slash + 1
+        }
+        if start >= n || lookup(it.rest(), &t[0..n]).is_some() { return false }
+        for i in start..n {
+            if !str.is_alnum(t[i]) && t[i] != b'-' { return false }
+        }
+    }
+    true
+}
+
+fn put(out: &mut [u8], at: usize, s: &[u8]) -> usize {
+    for i in 0..s.len() { out[at + i] = s[i] }
+    at + s.len()
+}
+
+// Write exactly one command with CRLF. Each ordinary parameter is one
+// nonempty word. Supply the final free-form parameter separately, without
+// a colon. Some("") is distinct from None.
+pub fn encode(out: &mut [u8], command: &[u8], params: &[&[u8]], trailing: Option<&[u8]>) -> Result<usize, Error> {
+    encode_tagged(out, "", command, params, trailing)
+}
+
+// tags is the serialized tag data without the '@' and following space.
+// Use escape on each untrusted tag value first. Validate everything before
+// touching out so senders can never accidentally commit a partial line.
+pub fn encode_tagged(out: &mut [u8], tags: &[u8], command: &[u8], params: &[&[u8]], trailing: Option<&[u8]>) -> Result<usize, Error> {
+    if tags.len() > CLIENT_TAGS_MAX - 2 || command.len() > MESSAGE_MAX - 2 { return Err(Error.TooLong) }
+    if tags.len() > 0 && !valid_tags(tags) { return Err(Error.InvalidArgument) }
+    if !valid_command(command) { return Err(Error.InvalidArgument) }
+    var size = command.len() + 2
+    for p in params {
+        if p.len() >= MESSAGE_MAX - size { return Err(Error.TooLong) }
+        if p.len() == 0 || p[0] == b':' || !clean(p) || str.find(p, b' ').is_some() {
+            return Err(Error.InvalidArgument)
+        }
+        size += 1 + p.len()
+    }
+    if let Some(t) = trailing {
+        if size + 2 > MESSAGE_MAX || t.len() > MESSAGE_MAX - size - 2 { return Err(Error.TooLong) }
+        if !clean(t) { return Err(Error.InvalidArgument) }
+        size += 2 + t.len()
+    }
+    if tags.len() > 0 { size += 2 + tags.len() }
+    if out.len() < size { return Err(Error.BufferTooSmall) }
+
+    var n: usize = 0
+    if tags.len() > 0 {
+        out[0] = b'@'
+        n = put(out, 1, tags)
+        out[n] = b' '
+        n += 1
+    }
+    n = put(out, n, command)
+    for p in params {
+        out[n] = b' '
+        n = put(out, n + 1, p)
+    }
+    if let Some(t) = trailing {
+        n = put(out, n, " :")
+        n = put(out, n, t)
+    }
+    Ok(put(out, n, "\r\n"))
+}

@@ -1,0 +1,178 @@
+// Each server slot owns a reconnect loop on the GUI's executor. Replacing
+// the profile cancels that generation, including a dial or a retry timer.
+use exec.event
+use fmt
+use irc
+use irc.reconnect
+use irc.runner
+use irc.session
+use irc.wire
+use net
+use os.clock
+
+fn worker_notify(m: &mut Chat) {
+    m.dirty = true
+    event.wake()
+}
+
+fn retryable(e: wire.Error) -> bool {
+    e == wire.Error.Closed || e == wire.Error.Io || e == wire.Error.Timeout
+}
+
+fn initial_channel(m: &Chat, i: usize) -> &[u8] {
+    if i == 0 { return &m.profile.channel }
+    &m.profile.more[i - 1]
+}
+
+// Include pending initial requests until an own JOIN or refusal consumes
+// them. After that, the open tabs are the only source of membership.
+fn worker_channels(m: &Chat, q: &mut Queues) -> Result<usize, wire.Error> {
+    var count: usize = 0
+    for i in 0..(1 + m.profile.more.len()) {
+        let channel = initial_channel(m, i)
+        if channel.len() == 0 { continue }
+        var duplicate = false
+        for j in 0..i {
+            if m.protocol.eq(channel, initial_channel(m, j)) { duplicate = true }
+        }
+        for j in 1..TABS {
+            if m.tabs[j].joined && m.protocol.eq(name(&m.tabs[j]), channel) { duplicate = true }
+        }
+        if duplicate { continue }
+        join(q, channel)?
+        count += 1
+    }
+    for i in 1..TABS {
+        if m.tabs[i].joined {
+            join(q, name(&m.tabs[i]))?
+            count += 1
+        }
+    }
+    Ok(count)
+}
+
+fn current_request(m: &Chat, generation: u32) -> bool {
+    m.requested && m.generation == generation
+}
+
+async fn replaced(m: &Chat, generation: u32) {
+    while current_request(m, generation) { await event.pending() }
+}
+
+// Take a snapshot before awaiting so changing the profile cannot change
+// the server name or credentials of a connection already being opened.
+async fn worker_attempt(m: &mut Chat, q: &mut Queues, generation: u32, anchors: &[u8], address: Option<net.IpAddr>,
+    started: &mut u64) -> Result<(), wire.Error> {
+    q.reset()
+    let p: Profile = m.profile
+    let cfg = irc.config(&p.host, &p.nick, p.port, account = &p.account, secret = &p.secret,
+        capabilities = session.CHAT_CAPS, anchors = anchors, address = address)
+    var c = (await irc.connect(&cfg))?
+    if !current_request(m, generation) { c.close(); return Ok(()) }
+    m.protocol = c.state.protocol
+    timeline_reset(m)
+    let _ = put_bytes(&mut m.profile.nick, m.protocol.nick())
+    if let Err(e) = worker_channels(m, q) { c.close(); return Err(e) }
+    m.roster.reset()
+    m.online = true
+    if m.desktop { fmt.println("Gyr IRC registered on {} as {} over TLS", &p.host, m.protocol.nick()) }
+    m.retry = 0
+    started = clock.monotonic_us()
+    worker_notify(m)
+    let result = await runner.run(&mut c.stream, &mut c.state, q, interval = 90.s())
+    if result.is_ok() { await c.stream.shutdown() }
+    c.close()
+    result
+}
+
+async fn worker_cycle(m: &mut Chat, q: &mut Queues, generation: u32, anchors: &[u8], address: Option<net.IpAddr>) {
+    var buf: [u8; wire.LINE_MAX] = [0; wire.LINE_MAX]
+    let policy = reconnect.policy()
+    var backoff = reconnect.backoff(policy)
+    var attempts: u32 = 0
+    while current_request(m, generation) {
+        var started: u64 = 0
+        let result = await worker_attempt(m, q, generation, anchors, address, &mut started)
+        if !current_request(m, generation) { return }
+        if m.online {
+            drain(m, q, &mut buf)
+            refresh_delivery(m, q, true)
+            // A stable connection earns another full retry budget. A
+            // server dropping us immediately after 001 must not do so.
+            if clock.monotonic_us() - started >= 60_000_000 {
+                backoff = reconnect.backoff(policy)
+                attempts = 0
+            }
+            m.roster.reset()
+        }
+        m.online = false
+        m.protocol.ready = false
+        match result {
+            Ok(_) => { m.requested = false; return }
+            Err(e) => {
+                if retryable(e) && attempts < policy.max_retries {
+                    attempts += 1
+                    m.retry = attempts
+                    worker_notify(m)
+                    if await backoff.pause() { continue }
+                }
+                if m.desktop { fmt.eprint("Gyr IRC disconnected from {} • {}\n", &m.profile.host, wire.describe(e)) }
+                m.failure = Some(e)
+                m.requested = false
+                return
+            }
+        }
+    }
+}
+
+// Explicit trust and address overrides are for the private loopback test.
+// An empty anchors slice selects the usual system roots.
+async fn network(m: &mut Chat, q: &mut Queues, anchors: &[u8] = "", address: Option<net.IpAddr> = None) {
+    loop {
+        while !m.requested { await event.pending() }
+        let generation = m.generation
+        m.failure = None
+        m.retry = 0
+        worker_notify(m)
+        select {
+            _ = replaced(m, generation) => {}
+            _ = worker_cycle(m, q, generation, anchors, address) => {}
+        }
+        // No driver can still access these slots. Never inherit a write
+        // or a message from a previous server after a profile change.
+        refresh_delivery(m, q, true)
+        q.reset()
+        m.online = false
+        m.protocol.ready = false
+        m.roster.reset()
+        m.retry = 0
+        worker_notify(m)
+    }
+}
+
+fn check_worker(m: &mut Chat, q: &mut Queues) {
+    assert(retryable(wire.Error.Timeout) && retryable(wire.Error.Closed) && retryable(wire.Error.Io))
+    assert(!retryable(wire.Error.Tls) && !retryable(wire.Error.Authentication) && !retryable(wire.Error.NickInUse))
+    let channel = m.profile.channel
+    let additional = m.profile.more
+    for i in 0..m.profile.more.len() { m.profile.more[i].clear() }
+    assert(put_bytes(&mut m.profile.channel, "#three"))
+    assert(put_bytes(&mut m.profile.more[0], "#THREE"))
+    assert(put_bytes(&mut m.profile.more[1], "#four"))
+    q.reset()
+    assert(worker_channels(m, q).unwrap() == 4)
+    q.reset()
+    // A disconnect before the server replies must retain both pending joins.
+    assert(worker_channels(m, q).unwrap() == 4)
+    q.reset()
+    confirm_autojoin(m, "#three")
+    confirm_autojoin(m, "#four")
+    assert(worker_channels(m, q).unwrap() == 2)
+    m.tabs[2].joined = false
+    q.reset()
+    assert(worker_channels(m, q).unwrap() == 1)
+    q.reset()
+    m.tabs[2].joined = true
+    m.profile.channel = channel
+    m.profile.more = additional
+}

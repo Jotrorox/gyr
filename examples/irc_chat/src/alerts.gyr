@@ -1,0 +1,138 @@
+use fmt
+use irc.events
+use irc.format
+use irc.session
+use irc.wire
+use os.clock
+use std.str
+use std.str.utf8
+use time
+use win
+
+// Keep local messages and messages with server-time in the same zone.
+fn message_time(server_time: Option<&[u8]>) -> time.DateTime {
+    if let Some(value) = server_time {
+        if let Ok(dt) = time.parse_rfc3339(value) {
+            if dt.offset_minutes == 0 { return dt }
+            if let Some(utc) = time.to_utc(dt) { return utc }
+        }
+    }
+    clock.wall()
+}
+
+fn time_stamp(server_time: Option<&[u8]>) -> [u8; ..5] {
+    let dt = message_time(server_time)
+    var stamp: [u8; ..5] = []
+    stamp.push(b'0' + dt.hour / 10)
+    stamp.push(b'0' + dt.hour % 10)
+    stamp.push(b':')
+    stamp.push(b'0' + dt.minute / 10)
+    stamp.push(b'0' + dt.minute % 10)
+    stamp
+}
+
+fn nick_byte(c: u8) -> bool {
+    // Include IRC nickname punctuation and keep UTF-8 words together.
+    str.is_alnum(c) || c >= 128 || str.find("[]{}\\^|`~-_", c).is_some()
+}
+
+// Match the nickname the way this network compares it, on boundaries.
+// A reference to #gyr should not ping a user named gyr.
+fn mentioned(s: &session.Session, text: &[u8]) -> bool {
+    let nick = s.nick()
+    if nick.len() == 0 { return false }
+    var buf: [u8; wire.MESSAGE_MAX] = [0; wire.MESSAGE_MAX]
+    let n = format.strip(text, &mut buf).unwrap_or(0)
+    if n < nick.len() || !utf8.valid(&buf[0..n]) { return false }
+    for i in 0..n - nick.len() + 1 {
+        if i > 0 && (nick_byte(buf[i - 1]) || str.find(s.chantypes(), buf[i - 1]).is_some()) { continue }
+        let end = i + nick.len()
+        if end < n && nick_byte(buf[end]) { continue }
+        if s.eq(&buf[i..end], nick) { return true }
+    }
+    false
+}
+
+// One notification per unread conversation and at most one every five
+// seconds across all networks. Keep names inside the app, off the lock screen.
+static var LAST_ALERT_US: u64 = 0
+
+fn notification_due(last: u64, now: u64) -> bool {
+    last == 0 || now -% last >= 5_000_000
+}
+
+fn alert_message(m: &mut Chat, i: usize, msg: &events.ChatMessage) -> bool {
+    if msg.own || muted(m, name(&m.tabs[i])) { return false }
+    let highlight = msg.private || mentioned(&m.protocol, msg.text) || highlighted(m, msg.text)
+    if (m.visible && m.active == i) || msg.raw.tag("batch").is_some() { return highlight }
+    let tab = &mut m.tabs[i]
+    tab.unread = true
+    if !highlight { return false }
+    if let Some(count) = tab.mentions +? 1 { tab.mentions = count }
+
+    var buf: [u8; 256] = [0; 256]
+    let what: &[u8] = if msg.private { "Direct message from" } else { "Mention in" }
+    let n = fmt.write(&mut buf, "{} {} on {}", what, name(tab), &m.profile.host)
+    let len = if m.profile.host.len() == 0 || n.is_err() {
+        fmt.write(&mut buf, "{} {}", what, name(tab)).unwrap()
+    } else { n.unwrap() }
+    m.alert.clear()
+    for b in &buf[0..len] { m.alert.push(b) }
+    if m.desktop && m.notifications && tab.mentions == 1 {
+        let now = clock.monotonic_us()
+        if notification_due(LAST_ALERT_US, now) {
+            LAST_ALERT_US = now
+            let _ = win.notify("Gyr IRC", if msg.private { "New direct message" } else { "You were mentioned in a channel" })
+        }
+    }
+    true
+}
+
+fn sample_alert(m: &mut Chat, i: usize, line: &[u8]) -> bool {
+    match events.decode(&m.protocol, wire.parse(line).unwrap()) {
+        events.Event.Message(msg) => alert_message(m, i, &msg),
+        _ => { assert(false); false }
+    }
+}
+
+fn check_alerts(m: &mut Chat) {
+    assert(notification_due(0, 100) && !notification_due(100, 5_000_099) && notification_due(100, 5_000_100))
+    let utc = time_stamp(Some("2026-03-26T01:07:08.100Z"))
+    let offset = time_stamp(Some("2026-03-26T01:07:08+02:00"))
+    assert(str.eq(&utc, "01:07") && str.eq(&offset, "23:07"))
+    assert(time_stamp(Some("bad")).len() == 5 && time_stamp(None)[2] == b':')
+    assert(!mentioned(&m.protocol, "gyroscope #gyr a-gyr gyr_bot"))
+    assert(mentioned(&m.protocol, "Hi @G\x02yr\x02!"))
+
+    assert(!m.desktop && m.active == 1)
+    let visible = m.visible
+    let prior = m.alert
+    var unread: [bool; 4] = [false; 4]
+    var mentions: [usize; 4] = [0; 4]
+    for i in 1..4 {
+        unread[i] = m.tabs[i].unread
+        mentions[i] = m.tabs[i].mentions
+        m.tabs[i].unread = false
+        m.tabs[i].mentions = 0
+    }
+    m.visible = true
+    m.alert.clear()
+    assert(sample_alert(m, 1, ":a PRIVMSG #one :GYR: hello"))
+    assert(!sample_alert(m, 2, ":gyr PRIVMSG #two :gyr"))
+    assert(sample_alert(m, 2, "@batch=x :a PRIVMSG #two :gyr"))
+    assert(m.alert.len() == 0 && !m.tabs[1].unread && m.tabs[2].mentions == 0)
+    assert(sample_alert(m, 2, ":a PRIVMSG #two :hi gyr!"))
+    assert(sample_alert(m, 2, ":a PRIVMSG #two :gyr, again"))
+    assert(m.tabs[2].unread && m.tabs[2].mentions == 2 && str.contains(&m.alert, "#two"))
+    assert(sample_alert(m, 3, ":b PRIVMSG gyr :sensitive text"))
+    assert(m.tabs[3].mentions == 1 && !str.contains(&m.alert, "sensitive"))
+    m.visible = false
+    assert(sample_alert(m, 1, ":a PRIVMSG #one :gyr?"))
+    assert(m.tabs[1].mentions == 1 && m.tabs[1].unread)
+    m.visible = visible
+    m.alert = prior
+    for i in 1..4 {
+        m.tabs[i].unread = unread[i]
+        m.tabs[i].mentions = mentions[i]
+    }
+}

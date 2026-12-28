@@ -1,0 +1,126 @@
+// IRCv3 extensions. Tag values share the wire escaping of ChatMessage.id.
+// Use wire.unescape to turn them into values for commands or presentation.
+use irc.wire
+use std.str
+use std.time
+
+pub struct Reply {
+    pub id: &[u8],
+    pub message: ChatMessage,
+}
+
+// Replies stay visible to ordinary message handlers, including bots.
+pub fn reply(ev: &Event) -> Option<Reply> {
+    let message = match ev {
+        Event.Message(m) | Event.Notice(m) | Event.Action(m) => m,
+        _ => return None,
+    }
+    if let Some(id) = message.reply_to() {
+        if id.len() > 0 { return Some(Reply { id: id, message: message }) }
+    }
+    None
+}
+
+pub struct Reaction {
+    pub sender: wire.Prefix,
+    pub target: &[u8],
+    pub id: &[u8],
+    pub emoji: &[u8],
+    pub remove: bool,
+    pub own: bool,
+    pub raw: wire.Message,
+}
+
+pub enum TypingState { Active, Paused, Done }
+pub const TYPING_INTERVAL_MS: u64 = 3000
+
+pub fn typing_ttl_ms(state: TypingState) -> u64 {
+    match state {
+        TypingState.Active => 6000,
+        TypingState.Paused => 30000,
+        TypingState.Done => 0,
+    }
+}
+
+pub struct Typing {
+    pub sender: wire.Prefix,
+    pub target: &[u8],
+    pub state: TypingState,
+    pub own: bool,
+    pub raw: wire.Message,
+}
+
+fn tag_message(m: wire.Message, sender: wire.Prefix, target: &[u8], mine: bool) -> Event {
+    if let Some(id) = reply_tag(m) {
+        let add = m.tag("+draft/react")
+        let drop = m.tag("+draft/unreact")
+        let emoji = add.unwrap_or(drop.unwrap_or(""))
+        if id.len() > 0 && emoji.len() > 0 && add.is_some() != drop.is_some() {
+            return Event.Reaction(Reaction {
+                sender: sender, target: target, id: id, emoji: emoji, remove: drop.is_some(), own: mine, raw: m,
+            })
+        }
+    }
+    if let Some(value) = m.tag("+typing") {
+        let state = if str.eq(value, "active") { TypingState.Active } else if str.eq(value, "paused") {
+            TypingState.Paused
+        } else if str.eq(value, "done") { TypingState.Done } else { return Event.Raw(m) }
+        return Event.Typing(Typing { sender: sender, target: target, state: state, own: mine, raw: m })
+    }
+    Event.Raw(m)
+}
+
+pub struct HostChange {
+    pub sender: wire.Prefix,
+    pub user: &[u8],
+    pub host: &[u8],
+    pub raw: wire.Message,
+}
+
+pub struct NameChange {
+    pub sender: wire.Prefix,
+    pub realname: &[u8],
+    pub raw: wire.Message,
+}
+
+pub struct MarkRead {
+    pub target: &[u8],
+    pub timestamp: &[u8], // UTC server-time value without "timestamp=", or "*".
+    pub raw: wire.Message,
+}
+
+pub fn valid_marker(timestamp: &[u8]) -> bool {
+    str.eq(timestamp, "*") || (timestamp.len() == 24 && timestamp[10] == b'T' && timestamp[19] == b'.' &&
+        timestamp[23] == b'Z' && time.parse_rfc3339(timestamp).is_ok())
+}
+
+fn marker(m: wire.Message, target: &[u8], value: &[u8]) -> Event {
+    let timestamp = if str.eq(value, "*") { value } else { str.strip_prefix(value, "timestamp=").unwrap_or("") }
+    if !valid_marker(timestamp) || str.eq(value, "timestamp=*") { return Event.Raw(m) }
+    Event.MarkRead(MarkRead { target: target, timestamp: timestamp, raw: m })
+}
+
+pub enum MonitorKind { Online, Offline, List, End, Full }
+
+pub struct Monitor {
+    pub kind: MonitorKind,
+    pub targets: &[u8], // Comma-separated nicknames or nick!user@host.
+    pub limit: Option<u32>,
+    pub raw: wire.Message,
+}
+
+fn monitor(m: wire.Message, code: u16) -> Event {
+    let kind = match code {
+        730 => MonitorKind.Online,
+        731 => MonitorKind.Offline,
+        732 => MonitorKind.List,
+        733 => MonitorKind.End,
+        _ => MonitorKind.Full,
+    }
+    let limit = if code == 734 { str.parse_u32(m.param(1)) } else { None }
+    let targets = if code == 733 { &m.params[0..0] } else if code == 734 { m.param(2) } else { m.param(1) }
+    if (code != 733 && targets.len() == 0) || (code == 734 && limit.is_none()) {
+        return Event.Numeric(Numeric { code: code, raw: m })
+    }
+    Event.Monitor(Monitor { kind: kind, targets: targets, limit: limit, raw: m })
+}

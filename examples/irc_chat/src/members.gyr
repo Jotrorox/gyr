@@ -1,0 +1,249 @@
+// The model owns all roster strings. Only the visible slice of a channel's
+// index becomes widgets, even while the server is still sending NAMES.
+use gui
+use gui.layout
+use gui.layout.Size
+use gui.state as widget_state
+use gui.theme
+use irc.events
+use irc.format
+use irc.session
+use irc.state
+use irc.wire
+use std.str
+use std.str.utf8
+
+const PEOPLE: usize = 2048
+const VISIBLE_ROWS: usize = 128
+type Roster = state.Network<PEOPLE, TABS, 4096>
+
+fn new_roster() -> Roster { state.new<PEOPLE, TABS, 4096>() }
+
+struct MemberControls {
+    buttons: [(u32, usize); ..VISIBLE_ROWS],
+    nick: [u8; ..TARGET],
+    actions: [(u32, &[u8]); ..9],
+}
+
+fn no_members() -> MemberControls { MemberControls { buttons: [], nick: [], actions: [] } }
+
+// Scope the popup to this user's button in this channel, so a change
+// in the roster can't silently retarget an open moderation menu.
+fn member_menu(ui: &mut gui.Ui, m: &Chat, id: u32, nick: &[u8], ids: &mut MemberControls) {
+    let menu = widget_state.seed(id, 0x4D454E55)
+    if ui.inp.right_pressed && ui.prev_hovered != id {
+        if gui.is_open(ui, menu) { gui.context_menu_close(ui, menu) }
+        return
+    }
+    if ids.nick.len() > 0 { return }
+    if !gui.context_menu_begin(ui, menu, id) { return }
+    let _ = put_bytes(&mut ids.nick, nick)
+    ids.actions.push((gui.menu_item(ui, "Private chat", ""), "/query"))
+    ids.actions.push((gui.menu_item(ui, "Whois", ""), "/whois"))
+    if ignored(m, nick) {
+        ids.actions.push((gui.menu_item(ui, "Unignore", ""), "/unignore"))
+    } else {
+        ids.actions.push((gui.menu_item(ui, "Ignore", ""), "/ignore"))
+    }
+    gui.menu_separator(ui)
+    ids.actions.push((gui.menu_item(ui, "Give voice", ""), "/voice"))
+    ids.actions.push((gui.menu_item(ui, "Remove voice", ""), "/devoice"))
+    ids.actions.push((gui.menu_item(ui, "Give operator", ""), "/op"))
+    ids.actions.push((gui.menu_item(ui, "Remove operator", ""), "/deop"))
+    gui.menu_separator(ui)
+    ids.actions.push((gui.menu_item(ui, "Kick", ""), "/kick"))
+    ids.actions.push((gui.menu_item(ui, "Ban nickname", ""), "/ban"))
+    gui.context_menu_end(ui)
+}
+
+fn track_members(m: &mut Chat, ev: &events.Event) {
+    if let Err(e) = m.roster.apply(&m.protocol, ev) { m.warning = Some(e) }
+}
+
+fn member_count(m: &Chat) -> usize {
+    let ch = match m.roster.channel(&m.protocol, name(&m.tabs[m.active])) {
+        Some(i) => i,
+        None => return 0,
+    }
+    var total: usize = 0
+    for member in &m.roster.members {
+        if member.used && member.channel == ch { total += 1 }
+    }
+    total
+}
+
+fn nick_before(m: &Chat, left: usize, right: usize) -> bool {
+    let a = &m.roster.users[m.roster.members[left].user].nick
+    let b = &m.roster.users[m.roster.members[right].user].nick
+    for i in 0..a.len().min(b.len()) {
+        let x = session.fold(m.protocol.casemapping, a[i])
+        let y = session.fold(m.protocol.casemapping, b[i])
+        if x != y { return x < y }
+    }
+    a.len() < b.len()
+}
+
+// Sort indices, leaving user and channel records in their stable slots.
+fn sort_members(m: &Chat, rows: &mut [usize]) {
+    var gap = rows.len() / 2
+    while gap > 0 {
+        for i in gap..rows.len() {
+            let item = rows[i]
+            var j = i
+            while j >= gap && nick_before(m, item, rows[j - gap]) {
+                rows[j] = rows[j - gap]
+                j -= gap
+            }
+            rows[j] = item
+        }
+        gap = gap / 2
+    }
+}
+
+fn member_row(ui: &mut gui.Ui, m: &Chat, slot: usize, ids: &mut MemberControls) {
+    let member = &m.roster.members[slot]
+    let person = &m.roster.users[member.user]
+    let nick = &person.nick[0..person.nick.len()]
+    let own = m.protocol.eq(nick, m.protocol.nick())
+    let allowed = command_nick(m, nick)
+    var label: [u8; ..state.NICK_MAX + 1] = []
+    if let Some(prefix) = member.highest_prefix(&m.protocol) {
+        if prefix > 32 && prefix < 127 { label.push(prefix) }
+    }
+    if allowed {
+        // Keep the rank and the start of long nicks visible. The button
+        // tooltip and the query target always use the complete nickname.
+        let width = ui.tree.scale * (if person.away || own { 104.0 } else { 142.0 })
+        let size = ui.theme.font_size
+        var end = utf8.valid_up_to(&nick[0..nick.len().min(48)])
+        if end < nick.len() || layout.text_w(&ui.tree, nick, size) > width {
+            while end > 0 && layout.text_w(&ui.tree, &nick[0..end], size) > width - size {
+                end = utf8.valid_up_to(&nick[0..end - 1])
+            }
+        }
+        for c in &nick[0..end] { label.push(c) }
+        if end < nick.len() { for c in "…" { label.push(c) } }
+    }
+    gui.push_id(ui, str.hash(nick) as u32)
+    let row = gui.open(ui, &layout.row(ui.theme.gap).grow_w().fixed_h(ui.theme.row_h).centered())
+    if own || !allowed {
+        gui.label_clipped(ui, if allowed { &label[0..label.len()] } else { "[Invalid nick]" })
+    } else {
+        let height = ui.theme.row_h - 2.0 * ui.tree.scale
+        let clip = gui.open(ui, &layout.row(0.0).grow_w().fixed_h(height).clipped())
+        let id = gui.button(ui, &label[0..label.len()])
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(height))
+        gui.with_border(ui, theme.border(&ui.theme), 0.0)
+        gui.with_bg(ui, theme.bg(&ui.theme))
+        gui.tooltip(ui, id, nick)
+        ids.buttons.push((id, member.user))
+        gui.end_of(ui, clip)
+        member_menu(ui, m, id, nick, ids)
+    }
+    if own || person.away {
+        gui.label(ui, if person.away { "Away" } else { "You" })
+        gui.with_font_size(ui, 12.0 * ui.tree.scale)
+        gui.with_fg(ui, if own { theme.accent(&ui.theme) } else { theme.text(&ui.theme) })
+    }
+    gui.end_of(ui, row)
+    gui.pop_id(ui)
+}
+
+fn members(ui: &mut gui.Ui, m: &mut Chat) -> MemberControls {
+    var ids = no_members()
+    let target = name(&m.tabs[m.active])
+    gui.push_id(ui, str.hash(target) as u32)
+    let panel = gui.open(ui, &layout.col(ui.theme.gap).grow_h().fixed_w(184.0 * ui.tree.scale).padded(ui.theme.pad * 1.5).clipped())
+    gui.with_bg(ui, theme.control(&ui.theme))
+    gui.label(ui, "Members")
+    gui.with_font_size(ui, 17.0 * ui.tree.scale)
+    if let Some(ch) = m.roster.channel(&m.protocol, target) {
+        let channel = &m.roster.channels[ch]
+        var rows: [usize; ..PEOPLE] = []
+        for i, member in &m.roster.members {
+            if member.used && member.channel == ch { rows.push(i) }
+        }
+        sort_members(m, &mut rows[0..rows.len()])
+        if channel.syncing { gui.label(ui, "Loading names…") }
+        let list = gui.scroll(ui, &layout.col(0.0).grow())
+        let h = ui.theme.row_h
+        let (first, last) = gui.virtual_begin(ui, list, rows.len(), h, ui.tree.height)
+        let end = last.min(first + VISIBLE_ROWS)
+        for i in first..end { member_row(ui, m, rows[i], &mut ids) }
+        gui.virtual_end(ui, rows.len(), end, h)
+        gui.end_of(ui, list)
+        if channel.topic.len() > 0 {
+            var clean: [u8; state.TOPIC_MAX] = [0; state.TOPIC_MAX]
+            let len = format.strip(&channel.topic, &mut clean).unwrap_or(0)
+            for i in 0..len { if clean[i] < 32 { clean[i] = 32 } }
+            if len > 0 && utf8.valid(&clean[0..len]) {
+                gui.separator(ui)
+                gui.label(ui, "Topic")
+                gui.with_fg(ui, theme.accent(&ui.theme))
+                let topic = gui.scroll(ui, &layout.col(0.0).grow_w().fixed_h(ui.theme.row_h * 3.0))
+                gui.label_wrapped(ui, &clean[0..len], 0.0)
+                gui.with_size(ui, Size.Grow(1.0), Size.Fit)
+                gui.make_selectable(ui, gui.last(ui))
+                gui.end_of(ui, topic)
+            }
+        }
+    } else {
+        gui.label(ui, if m.online { "Waiting for names…" } else { "Offline" })
+    }
+    gui.end_of(ui, panel)
+    gui.pop_id(ui)
+    ids
+}
+
+fn member_action(m: &mut Chat, q: &mut Queues, verb: &[u8], nick: &[u8]) -> Result<(), wire.Error> {
+    if !m.online || !command_nick(m, nick) { return Err(wire.Error.NotReady) }
+    let ch = m.roster.channel(&m.protocol, name(&m.tabs[m.active])).ok_or(wire.Error.NotReady)?
+    let who = m.roster.user(&m.protocol, nick).ok_or(wire.Error.NotReady)?
+    if m.roster.membership(ch, who).is_none() { return Err(wire.Error.NotReady) }
+    if str.eq(verb, "/query") { choose(m, open_tab(m, nick)?); return Ok(()) }
+    if str.eq(verb, "/whois") { return q.send("WHOIS", &[nick]) }
+    if filter_command(m, verb, nick)? { return Ok(()) }
+    if str.eq(verb, "/ban") {
+        var mask: [u8; ..TARGET + 4] = []
+        for b in nick { mask.push(b) }
+        for b in "!*@*" { mask.push(b) }
+        return moderate(m, q, verb, &mask)
+    }
+    moderate(m, q, verb, nick)
+}
+
+fn members_after(ui: &mut gui.Ui, m: &mut Chat, q: &mut Queues, ids: &MemberControls) {
+    for pair in &ids.actions {
+        if pair.0 == 0 || !gui.clicked(ui, pair.0) { continue }
+        if let Err(e) = member_action(m, q, pair.1, &ids.nick) { m.warning = Some(e) }
+        ui.changed = true
+        return
+    }
+    for pair in &ids.buttons {
+        if pair.0 == 0 || !gui.clicked(ui, pair.0) { continue }
+        let person = &m.roster.users[pair.1]
+        if !person.used { continue }
+        match open_tab(m, &person.nick) {
+            Ok(tab) => choose(m, tab),
+            Err(e) => { m.warning = Some(e) }
+        }
+        ui.changed = true
+        return
+    }
+}
+
+fn check_members(m: &mut Chat) {
+    receive(m, &wire.parse(":server 353 gyr = #one :@gyr visitor c old").unwrap()).unwrap()
+    receive(m, &wire.parse(":server 366 gyr #one :End of NAMES").unwrap()).unwrap()
+    receive(m, &wire.parse(":visitor NICK :b").unwrap()).unwrap()
+    let mode = wire.parse(":gyr MODE #ONE +v b").unwrap()
+    track_members(m, &events.decode(&m.protocol, mode))
+    receive(m, &wire.parse(":c AWAY :Out").unwrap()).unwrap()
+    receive(m, &wire.parse(":old QUIT :Leaving").unwrap()).unwrap()
+    assert(member_count(m) == 3)
+    let ch = m.roster.channel(&m.protocol, "#one").unwrap()
+    let b = m.roster.user(&m.protocol, "b").unwrap()
+    let i = m.roster.membership(ch, b).unwrap()
+    assert(m.roster.members[i].highest_prefix(&m.protocol).unwrap() == b'+')
+    assert(m.roster.users[m.roster.user(&m.protocol, "c").unwrap()].away)
+}

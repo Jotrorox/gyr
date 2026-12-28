@@ -1,0 +1,289 @@
+// One driver and its application share Queues on one cooperative executor.
+// Nothing in either queue borrows the producer's memory. A new connection
+// needs new queues: a write may already have reached the previous peer.
+use exec.event
+use hal.timer
+use irc.client
+use irc.commands
+use irc.events
+use irc.session
+use irc.wire
+use irc.wire.Error
+use std.collections.ring.Ring
+use std.str
+use std.stream
+use std.stream.Stream
+
+struct Incoming {
+    bytes: [u8; wire.LINE_MAX],
+    len: usize,
+}
+
+struct Outgoing {
+    bytes: [u8; wire.MESSAGE_MAX + wire.CLIENT_TAGS_MAX],
+    len: usize,
+    ticket: u64,
+}
+
+pub struct Queues<R: usize, W: usize> {
+    driver: u32,
+    waiters: u32,
+    done: bool,
+    writing: bool,
+    priority: bool,
+    epoch: u64,
+    issued: u64,
+    in_flight: u64,
+    written: u64,
+    activity: bool,
+    last: Outgoing,
+    outgoing: Ring<Outgoing, W>,
+    incoming: Ring<Incoming, R>,
+}
+
+// R complete received lines, W application commands plus one reserved QUIT.
+pub fn queues<R: usize, W: usize>() -> Queues<R, W> {
+    Queues<R, W> {
+        driver: 0, waiters: 0, done: false, writing: false, priority: false,
+        epoch: 0, issued: 0, in_flight: 0, written: 0, activity: false,
+        last: Outgoing { bytes: [0; wire.MESSAGE_MAX + wire.CLIENT_TAGS_MAX], len: 0, ticket: 0 },
+        outgoing: Ring.new(), incoming: Ring.new(),
+    }
+}
+
+// Reuse the storage for a new connection. Only call after the previous
+// driver and all queue users have stopped (including cancellation). Drain
+// any desired incoming messages first. A pending write is never replayed.
+pub fn reset<R: usize, W: usize>(q: &mut Queues<R, W>) {
+    q.incoming.clear()
+    q.outgoing.clear()
+    q.driver = 0
+    q.waiters = 0
+    q.done = false
+    q.writing = false
+    q.priority = false
+    q.last.len = 0
+    // Keep ticket numbers unique even when the same queue reconnects.
+    q.epoch +%= 1
+    q.in_flight = 0
+    q.written = 0
+    q.activity = false
+}
+
+fn wake_driver<R: usize, W: usize>(q: &Queues<R, W>) {
+    if q.driver != 0 { event.wake_set(q.driver) }
+}
+
+fn notify<R: usize, W: usize>(q: &mut Queues<R, W>) {
+    if q.waiters != 0 {
+        event.wake_set(q.waiters)
+        q.waiters = 0
+    }
+}
+
+// Nothing is queued on failure. QUIT uses quit() to stop the writer too.
+pub fn send<R: usize, W: usize>(q: &mut Queues<R, W>, command: &[u8], params: &[&[u8]], trailing: Option<&[u8]> = None) -> Result<(), Error> {
+    send_tagged(q, "", command, params, trailing)
+}
+
+pub fn send_tagged<R: usize, W: usize>(q: &mut Queues<R, W>, tags: &[u8], command: &[u8], params: &[&[u8]], trailing: Option<&[u8]> = None) -> Result<(), Error> {
+    enqueue(q, tags, command, params, trailing, 0)
+}
+
+fn enqueue<R: usize, W: usize>(q: &mut Queues<R, W>, tags: &[u8], command: &[u8], params: &[&[u8]], trailing: Option<&[u8]>, ticket: u64) -> Result<(), Error> {
+    if q.done || q.last.len > 0 { return Err(Error.Closed) }
+    if str.eq_ignore_case(command, "QUIT") { return Err(Error.InvalidArgument) }
+    var line = Outgoing { bytes: [0; wire.MESSAGE_MAX + wire.CLIENT_TAGS_MAX], len: 0, ticket: ticket }
+    line.len = wire.encode_tagged(&mut line.bytes, tags, command, params, trailing)?
+    if !q.outgoing.push_back(line) { return Err(Error.QueueFull) }
+    wake_driver(q)
+    Ok(())
+}
+
+pub fn say<R: usize, W: usize>(q: &mut Queues<R, W>, target: &[u8], text: &[u8]) -> Result<(), Error> {
+    commands.single(target)?
+    let params: [&[u8]; 1] = [target]
+    send(q, "PRIVMSG", &params, Some(text))
+}
+
+// Stop accepting new commands, drain the queue, then write QUIT. This
+// works even if the application has filled every outgoing slot.
+pub fn quit<R: usize, W: usize>(q: &mut Queues<R, W>, reason: &[u8] = "") -> Result<(), Error> {
+    if q.done || q.last.len > 0 { return Err(Error.Closed) }
+    q.last.len = wire.encode(&mut q.last.bytes, "QUIT", &[], Some(reason))?
+    wake_driver(q)
+    notify(q)
+    Ok(())
+}
+
+// Back off after QueueFull without polling. Readiness does not reserve
+// a slot, so multiple producers should retry send after each wake.
+pub async fn wait_writable<R: usize, W: usize>(q: &mut Queues<R, W>) -> Result<(), Error> {
+    loop {
+        if q.done || q.last.len > 0 { return Err(Error.Closed) }
+        if !q.outgoing.is_full() { return Ok(()) }
+        q.waiters |= event.me()
+        await event.pending()
+    }
+}
+
+pub fn has_next<R: usize, W: usize>(q: &Queues<R, W>) -> bool { !q.incoming.is_empty() }
+
+// Also wakes on disconnect. Safe to cancel, since this consumes no data.
+pub async fn wait<R: usize, W: usize>(q: &mut Queues<R, W>) {
+    while !has_next(q) && !q.done {
+        q.waiters |= event.me()
+        await event.pending()
+    }
+}
+
+// The returned message borrows buf. A short buffer leaves the message at
+// the head of the queue, and buffered messages survive a remote close.
+pub fn try_next<R: usize, W: usize>(q: &mut Queues<R, W>, buf: &mut [u8]) -> Result<Option<wire.Message>, Error> {
+    if !has_next(q) {
+        if q.done { return Err(Error.Closed) }
+        return Ok(None)
+    }
+    let line = q.incoming.at(0)
+    let n = line.len
+    if n > buf.len() { return Err(Error.BufferTooSmall) }
+    for i in 0..n { buf[i] = line.bytes[i] }
+    q.incoming.skip(1)
+    wake_driver(q)
+    Ok(Some(wire.parse(&buf[0..n])?))
+}
+
+pub async fn next<R: usize, W: usize>(q: &mut Queues<R, W>, buf: &mut [u8]) -> Result<wire.Message, Error> {
+    loop {
+        await wait(q)
+        if let Some(msg) = try_next(q, buf)? { return Ok(msg) }
+    }
+}
+
+// Before starting run(), copy the registered session: var view = c.protocol.
+// Decode every queued line in order against this copy. The driver may
+// already have seen a later NICK or 005, so its live state can be ahead.
+pub fn decode(view: &mut session.Session, msg: wire.Message) -> Result<events.Event, Error> {
+    var discard: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    _ = session.update(view, &msg, &mut discard)?
+    Ok(events.decode(view, msg))
+}
+
+pub async fn next_event<R: usize, W: usize>(q: &mut Queues<R, W>, view: &mut session.Session, buf: &mut [u8]) -> Result<events.Event, Error> {
+    let msg = (await next(q, buf))?
+    decode(view, msg)
+}
+
+// Queue traffic and automatic replies never write at the same time.
+// If a PONG arrives during a write, it goes before the next queued line.
+async fn write_line<T: Stream, R: usize, W: usize>(conn: &mut T, q: &mut Queues<R, W>, data: &[u8], control: bool,
+    ticket: u64 = 0) -> Result<(), Error> {
+    if control { q.priority = true }
+    while q.writing || (!control && q.priority) { await event.pending() }
+    q.writing = true
+    if ticket != 0 {
+        q.in_flight = ticket
+        q.activity = true
+        notify(q)
+    }
+    let result = await conn.write(data)
+    if ticket != 0 {
+        if result.is_ok() {
+            q.written = ticket
+            q.in_flight = 0
+        }
+    }
+    q.writing = false
+    if control { q.priority = false }
+    wake_driver(q)
+    match result {
+        Ok(_) => Ok(()),
+        Err(stream.Error.Closed) => Err(Error.Closed),
+        Err(stream.Error.Timeout) => Err(Error.Timeout),
+        Err(_) => Err(Error.Io),
+    }
+}
+
+// A full inbound queue applies backpressure. Keep the pending line in
+// this task's frame until the application makes room. PINGs need no slot.
+async fn reading<T: Stream, R: usize, W: usize>(conn: &mut T, c: &mut client.Session, q: &mut Queues<R, W>) -> Result<(), Error> {
+    var line = Incoming { bytes: [0; wire.LINE_MAX], len: 0 }
+    var out: [u8; session.TX_MAX] = [0; session.TX_MAX]
+    loop {
+        let msg = (await wire.receive(conn, &mut c.reader, &mut line.bytes))?
+        let n = session.update(&mut c.protocol, &msg, &mut out)?
+        if n > 0 { (await write_line(conn, q, &out[0..n], true))? }
+        if msg.is("PING") { continue }
+        line.len = msg.raw.len()
+        while !q.incoming.push_back(line) { await event.pending() }
+        notify(q)
+    }
+}
+
+async fn writing<T: Stream, R: usize, W: usize>(conn: &mut T, q: &mut Queues<R, W>, spacing: Duration) -> Result<(), Error> {
+    loop {
+        while q.outgoing.is_empty() {
+            if q.last.len > 0 { return await write_line(conn, q, &q.last.bytes[..q.last.len], false) }
+            await event.pending()
+        }
+        let line = q.outgoing.at(0)
+        (await write_line(conn, q, &line.bytes[..line.len], false, line.ticket))?
+        q.outgoing.skip(1)
+        q.activity = true
+        notify(q)
+        if spacing > 0.ms() { await timer.after(spacing) }
+    }
+}
+
+// A full receive queue is intentional backpressure. Do not treat it as
+// a missing response while the reader is waiting for the application.
+async fn heartbeat<T: Stream, R: usize, W: usize>(conn: &mut T, c: &mut client.Session, q: &mut Queues<R, W>, interval: Duration) -> Result<(), Error> {
+    var probe: [u8; 32] = [0; 32]
+    loop {
+        await timer.after(interval)
+        if q.incoming.is_full() || q.last.len > 0 || q.writing { continue }
+        let n = session.tick(&mut c.protocol, &mut probe)?
+        if n > 0 { (await write_line(conn, q, &probe[0..n], false))? }
+    }
+}
+
+async fn duplex<T: Stream, R: usize, W: usize>(conn: &mut T, c: &mut client.Session, q: &mut Queues<R, W>, spacing: Duration) -> Result<(), Error> {
+    select {
+        r = reading(conn, c, q) => r,
+        r = writing(conn, q, spacing) => r,
+    }
+}
+
+async fn drive<T: Stream, R: usize, W: usize>(conn: &mut T, c: &mut client.Session, q: &mut Queues<R, W>, spacing: Duration, interval: Duration) -> Result<(), Error> {
+    if c.running { return Err(Error.Busy) }
+    if R == 0 || W == 0 { return Err(Error.InvalidArgument) }
+    if !c.protocol.ready { return Err(Error.NotReady) }
+    c.running = true
+    let result: Result<(), Error> = if interval == 0.ms() {
+        await duplex(conn, c, q, spacing)
+    } else {
+        select {
+            r = duplex(conn, c, q, spacing) => r,
+            r = heartbeat(conn, c, q, interval) => r,
+        }
+    }
+    c.running = false
+    c.protocol.ready = false
+    result
+}
+
+// Drive an already registered connection alongside the application (join
+// or select). Only ending the whole connection ever cancels a read. The
+// caller closes the underlying transport on return or external cancellation.
+pub async fn run<T: Stream, R: usize, W: usize>(conn: &mut T, c: &mut client.Session, q: &mut Queues<R, W>, spacing: Duration = 500.ms(),
+    interval: Duration = 0.ms()) -> Result<(), Error> {
+    if q.driver != 0 { return Err(Error.Busy) }
+    if q.done { return Err(Error.Closed) }
+    q.driver = event.me()
+    // Wake the application even if startup failed before the first read.
+    let result = await drive(conn, c, q, spacing, interval)
+    q.driver = 0
+    q.done = true
+    notify(q)
+    result
+}

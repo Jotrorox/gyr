@@ -1,0 +1,119 @@
+use irc.events
+use irc.session
+use irc.state
+use irc.wire
+use std.str
+
+fn observe<U: usize, C: usize, M: usize>(n: &mut state.Network<U, C, M>, s: &session.Session, line: &[u8]) -> Result<(), wire.Error> {
+    let msg = wire.parse(line)?
+    let ev = events.decode(s, msg)
+    n.apply(s, &ev)
+}
+
+#[test]
+fn shared_users_and_lifetime() {
+    var s = session.new()
+    s.set_nick("Me").unwrap()
+    var n = state.new<4, 2, 8>()
+    observe(&mut n, &s, ":Me JOIN #one").unwrap()
+    observe(&mut n, &s, ":Alice!u@host JOIN #one account :Alice Smith").unwrap()
+    observe(&mut n, &s, ":alice JOIN #two").unwrap()
+    let a = n.user(&s, "ALICE").unwrap()
+    let one = n.channel(&s, "#ONe").unwrap()
+    let two = n.channel(&s, "#two").unwrap()
+    assert(n.membership(one, a).is_some() && n.membership(two, a).is_some())
+    assert(str.eq(&n.users[a].user, "u") && str.eq(&n.users[a].host, "host"))
+    assert(str.eq(&n.users[a].account, "account"))
+    observe(&mut n, &s, ":alice NICK :[Al]").unwrap()
+    assert(n.user(&s, "{al}").unwrap() == a && n.user(&s, "Alice").is_none())
+    observe(&mut n, &s, ":[Al] AWAY :gone").unwrap()
+    observe(&mut n, &s, ":[Al] CHGHOST ident cloak").unwrap()
+    observe(&mut n, &s, ":[Al] ACCOUNT *").unwrap()
+    assert(n.users[a].away && n.users[a].account.len() == 0 && str.eq(&n.users[a].host, "cloak"))
+    observe(&mut n, &s, ":[Al] AWAY").unwrap()
+    observe(&mut n, &s, ":[Al] ACCOUNT other").unwrap()
+    assert(!n.users[a].away && str.eq(&n.users[a].account, "other"))
+    observe(&mut n, &s, ":[Al] PART #one").unwrap()
+    assert(n.membership(one, a).is_none() && n.membership(two, a).is_some())
+    observe(&mut n, &s, ":mod KICK #two [Al] :bye").unwrap()
+    assert(!n.users[a].used)
+    observe(&mut n, &s, ":Bob JOIN #one").unwrap()
+    observe(&mut n, &s, ":BOB JOIN #two").unwrap()
+    observe(&mut n, &s, ":Bob QUIT :bye").unwrap()
+    assert(n.user(&s, "bob").is_none())
+    observe(&mut n, &s, ":mod KICK #one ME").unwrap()
+    assert(!n.channels[one].used && n.channels[two].used)
+    observe(&mut n, &s, ":server 001 Me :Welcome").unwrap()
+    assert(!n.channels[two].used)
+}
+
+#[test]
+fn names_and_channel_modes() {
+    var s = session.new()
+    s.set_nick("me").unwrap()
+    let support = wire.parse(":server 005 me PREFIX=(qov)~@+ CHANMODES=be,k,l,imnpst :supported").unwrap()
+    s.isupport(&support).unwrap()
+    var n = state.new<8, 2, 8>()
+    observe(&mut n, &s, ":me JOIN #gyr").unwrap()
+    observe(&mut n, &s, ":old JOIN #gyr").unwrap()
+    observe(&mut n, &s, ":server 332 me #gyr :The title").unwrap()
+    let ch = n.channel(&s, "#gyr").unwrap()
+    assert(str.eq(&n.channels[ch].topic, "The title"))
+    observe(&mut n, &s, ":server 353 me = #gyr :me ~@+alice!a@home").unwrap()
+    assert(n.channels[ch].syncing)
+    observe(&mut n, &s, ":live JOIN #gyr").unwrap()
+    observe(&mut n, &s, ":server 353 me = #gyr :bob carol").unwrap()
+    observe(&mut n, &s, ":server 366 me #gyr :End").unwrap()
+    assert(!n.channels[ch].syncing && n.user(&s, "old").is_none())
+    assert(n.user(&s, "live").is_some() && n.user(&s, "carol").is_some())
+    let a = n.user(&s, "alice").unwrap()
+    assert(str.eq(&n.users[a].host, "home"))
+    let ma = n.membership(ch, a).unwrap()
+    let mb = n.membership(ch, n.user(&s, "bob").unwrap()).unwrap()
+    assert(n.members[ma].highest_prefix(&s).unwrap() == b'~' && n.members[mb].highest_prefix(&s).is_none())
+    assert(state.member_mode(&n.members[ma], b'q') && state.member_mode(&n.members[ma], b'o') && state.member_mode(&n.members[ma], b'v'))
+    observe(&mut n, &s, ":mod MODE #gyr +beklmo-v *!*@bad foo key 42 bob alice").unwrap()
+    assert(state.member_mode(&n.members[mb], b'o') && !state.member_mode(&n.members[ma], b'v'))
+    assert(state.channel_mode(&n.channels[ch], b'm') && !state.channel_mode(&n.channels[ch], b'b'))
+    observe(&mut n, &s, ":mod MODE #gyr -lko key bob").unwrap()
+    assert(!state.member_mode(&n.members[mb], b'o') && !state.channel_mode(&n.channels[ch], b'l'))
+    observe(&mut n, &s, ":server 324 me #gyr +nt").unwrap()
+    assert(!state.channel_mode(&n.channels[ch], b'm') && state.channel_mode(&n.channels[ch], b'n'))
+    observe(&mut n, &s, ":alice TOPIC #gyr :A new topic").unwrap()
+    assert(str.eq(&n.channels[ch].topic, "A new topic"))
+    observe(&mut n, &s, ":server 331 me #gyr :No topic").unwrap()
+    assert(n.channels[ch].topic.len() == 0)
+    observe(&mut n, &s, ":me PART #gyr").unwrap()
+    assert(n.user(&s, "alice").is_none() && n.channel(&s, "#gyr").is_none())
+}
+
+#[test]
+fn full_roster_preserves_existing_entries() {
+    var n = state.new<2, 2, 2>()
+    let s = session.new()
+    observe(&mut n, &s, ":alice JOIN #a").unwrap()
+    observe(&mut n, &s, ":bob JOIN #a").unwrap()
+    assert(observe(&mut n, &s, ":alice JOIN #b").is_err())
+    assert(n.channel(&s, "#b").is_none())
+    assert(observe(&mut n, &s, ":server 353 me = #a :bob carol").is_err())
+    observe(&mut n, &s, ":server 366 me #a :End").unwrap()
+    assert(n.user(&s, "alice").is_some() && n.user(&s, "carol").is_none())
+    observe(&mut n, &s, ":alice QUIT").unwrap()
+    observe(&mut n, &s, ":carol JOIN #b").unwrap()
+    assert(n.user(&s, "carol").is_some())
+}
+
+#[test]
+fn roster_account_sources_and_limit() {
+    var n = state.new<2, 2, 2>()
+    let s = session.new()
+    observe(&mut n, &s, "@account=user\\:1 :nick JOIN #test").unwrap()
+    let i = n.user(&s, "nick").unwrap()
+    assert(str.eq(&n.users[i].account, "user;1"))
+    observe(&mut n, &s, "@account=another :nick PRIVMSG #test :hi").unwrap()
+    assert(str.eq(&n.users[i].account, "another"))
+    observe(&mut n, &s, ":nick ACCOUNT user\\:1").unwrap()
+    assert(str.eq(&n.users[i].account, "user\\:1"))
+    assert(observe(&mut n, &s, ":nick ACCOUNT 12345678901234567890123456789012345678901234567890123456789012345").is_err())
+    assert(n.users[i].account.len() == 0)
+}

@@ -1,0 +1,48 @@
+use os.path
+use os.temp
+use sachiko.deaths
+use twitch.common.Error
+
+#[test]
+fn separate_stream_deaths() {
+    var db = deaths.open(":memory:").unwrap()
+    let a = "2026-11-24T11:00:00+02:00"
+    let b = "2026-11-24T10:00:00.123Z"
+    assert(deaths.latest(&mut db, "chan").unwrap().is_none())
+    assert(deaths.count(&mut db, "chan", "s1").unwrap() == 0)
+    assert(deaths.adjust(&mut db, "chan", "s1", a, 1).unwrap() == 1)
+    assert(deaths.adjust(&mut db, "chan", "s1", a, 1).unwrap() == 2)
+    assert(deaths.adjust(&mut db, "chan", "s1", a, -1).unwrap() == 1)
+    assert(deaths.adjust(&mut db, "chan", "s2", b, -5).unwrap() == 0)
+    assert(deaths.adjust(&mut db, "chan", "s2", b, 2).unwrap() == 2)
+    assert(deaths.count(&mut db, "chan", "s1").unwrap() == 1)
+    assert(deaths.latest(&mut db, "chan").unwrap().unwrap() == 2)
+    assert(deaths.latest(&mut db, "other").unwrap().is_none())
+    assert(deaths.set(&mut db, "other", "s1", b, 7).unwrap() == 7)
+    assert(deaths.adjust(&mut db, "other", "s1", b, 1).unwrap() == 8)
+    assert(deaths.set(&mut db, "other", "s1", b, 0).unwrap() == 0)
+    assert(deaths.latest(&mut db, "other").unwrap().unwrap() == 0)
+    assert(deaths.count(&mut db, "chan", "s1").unwrap() == 1)
+    deaths.close(db).unwrap()
+}
+
+#[test]
+fn death_counter_reopen_and_bounds() {
+    var name: [u8; >..] = []
+    temp.with_dir("sachiko-deaths-", fn(root: &[u8]) {
+        path.join(&mut name, root, "counts.db")
+        let when = "2026-11-24T10:00:00Z"
+        var db = deaths.open(&name).unwrap()
+        assert(deaths.set(&mut db, "chan", "id", when, 4294967295).unwrap() == 4294967295)
+        match deaths.adjust(&mut db, "chan", "id", when, 1) {
+            Err(Error.Limit) => {}
+            _ => assert(false),
+        }
+        assert(deaths.adjust(&mut db, "chan", "id", "invalid", -1).is_err())
+        deaths.close(db).unwrap()
+        var again = deaths.open(&name).unwrap()
+        assert(deaths.count(&mut again, "chan", "id").unwrap() == 4294967295)
+        assert(deaths.adjust(&mut again, "chan", "id", when, -4294967296).unwrap() == 0)
+        deaths.close(again).unwrap()
+    }).unwrap()
+}

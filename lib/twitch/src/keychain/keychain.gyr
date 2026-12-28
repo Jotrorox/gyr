@@ -1,0 +1,100 @@
+// One entry per client and account. Use the same profile when saving,
+// loading, rotating or deleting. Never fall back to a file on failure.
+use os.keychain as credentials
+use std.bytes
+use std.str
+use twitch.auth
+use twitch.common.Error
+
+pub struct Store {
+    client_id: &[u8],
+    username: &[u8],
+}
+
+// Borrows both names. A Store satisfies twitch.Store.
+pub fn store(client_id: &[u8], username: &[u8] = "") -> Store {
+    Store { client_id: client_id, username: username }
+}
+
+pub fn save_tokens(s: &mut Store, tokens: &auth.Tokens) -> Result<(), Error> {
+    save(s.client_id, tokens, s.username)
+}
+
+fn service(id: &[u8], username: &[u8]) -> Result<[u8; ..128], Error> {
+    if id.len() == 0 { return Err(Error.Invalid) }
+    if id.len() > credentials.MAX_NAME || username.len() > 64 { return Err(Error.Limit) }
+    for c in id { if !str.is_alnum(c) && c != b'-' && c != b'_' { return Err(Error.Invalid) } }
+    var name: [u8; ..128] = "twitch.oauth/"
+    for c in username {
+        if !str.is_alnum(c) && c != b'_' { return Err(Error.Invalid) }
+        name.push(str.lower(c))
+    }
+    Ok(name)
+}
+
+fn failure(e: credentials.Error) -> Error {
+    match e {
+        credentials.Error.NotFound => Error.NotFound,
+        credentials.Error.Denied => Error.Forbidden,
+        credentials.Error.Invalid => Error.Invalid,
+        credentials.Error.TooSmall => Error.Limit,
+        credentials.Error.Unavailable => Error.Io,
+    }
+}
+
+// Binary values fit even when both tokens contain punctuation. This is
+// the private contents of a keychain entry, never a public file format.
+const HEADER: usize = 12
+pub const RECORD_MAX: usize = HEADER + 2 * auth.TOKEN_MAX
+
+pub fn encode(pair: &auth.Tokens, out: &mut [u8]) -> Result<usize, Error> {
+    let a = pair.access_token.len()
+    let b = pair.refresh_token.len()
+    if a == 0 { return Err(Error.Invalid) }
+    if out.len() < HEADER + a + b { return Err(Error.Limit) }
+    bytes.set_u32be(out, 0, 0x54575401) // TWT, version 1
+    bytes.set_u16be(out, 4, a as u16)
+    bytes.set_u16be(out, 6, b as u16)
+    bytes.set_u32be(out, 8, pair.expires_in)
+    for i in 0..a { out[HEADER + i] = pair.access_token[i] }
+    for i in 0..b { out[HEADER + a + i] = pair.refresh_token[i] }
+    Ok(HEADER + a + b)
+}
+
+pub fn decode(data: &[u8]) -> Result<auth.Tokens, Error> {
+    if data.len() < HEADER || bytes.get_u32be(data, 0) != 0x54575401 { return Err(Error.Invalid) }
+    let a = bytes.get_u16be(data, 4) as usize
+    let b = bytes.get_u16be(data, 6) as usize
+    if a == 0 || a > auth.TOKEN_MAX || b > auth.TOKEN_MAX || data.len() != HEADER + a + b { return Err(Error.Invalid) }
+    var result = auth.Tokens { access_token: [], refresh_token: [], expires_in: bytes.get_u32be(data, 8) }
+    for i in 0..a { result.access_token.push(data[HEADER + i]) }
+    for i in 0..b { result.refresh_token.push(data[HEADER + a + i]) }
+    Ok(result)
+}
+
+pub fn save(client_id: &[u8], pair: &auth.Tokens, username: &[u8] = "") -> Result<(), Error> {
+    let name = service(client_id, username)?
+    var data: [u8; RECORD_MAX] = [0; RECORD_MAX]
+    let n = encode(pair, &mut data)?
+    match credentials.store(&name, client_id, &data[0..n]) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(failure(e)),
+    }
+}
+
+pub fn load(client_id: &[u8], username: &[u8] = "") -> Result<auth.Tokens, Error> {
+    let name = service(client_id, username)?
+    var data: [u8; RECORD_MAX] = [0; RECORD_MAX]
+    match credentials.load(&name, client_id, &mut data) {
+        Ok(n) => decode(&data[0..n]),
+        Err(e) => Err(failure(e)),
+    }
+}
+
+pub fn delete(client_id: &[u8], username: &[u8] = "") -> Result<(), Error> {
+    let name = service(client_id, username)?
+    match credentials.delete(&name, client_id) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(failure(e)),
+    }
+}

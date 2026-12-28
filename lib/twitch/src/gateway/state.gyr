@@ -1,0 +1,140 @@
+// A state file declares ownership of one dedicated one-shard conduit.
+// Keep it under an application-controlled directory, alongside its lock.
+use os.file
+use os.sys
+use std.encoding.json
+use std.str
+use twitch.common.Error
+use twitch.conduits
+use twitch.transport
+
+const VERSION: u32 = 1
+const STATE_MAX: usize = 1024
+
+pub struct State {
+    version: u32,
+    client_id: [u8; ..128],
+    sender: [u8; ..64],
+    pub conduit_id: [u8; ..128],
+}
+
+fn regular(path: &[u8]) -> Result<bool, Error> {
+    if path.len() == 0 || str.find(path, 0).is_some() { return Err(Error.Invalid) }
+    if path.len() > sys.PATH_MAX - 48 { return Err(Error.Limit) }
+    match file.lstat(path) {
+        Ok(m) => if m.kind == file.Kind.File { Ok(true) } else { Err(Error.Invalid) },
+        Err(e) => if e.code == sys.ENOENT { Ok(false) } else { Err(Error.Io) },
+    }
+}
+
+// Hold the returned handle until the listener or cleanup finishes. Close
+// it with file.close. Never unlink the shared lock inode during operation.
+pub fn acquire(path: &[u8]) -> Result<file.File, Error> {
+    let _ = regular(path)?
+    var name: [u8; >..] = []
+    name.extend(path)
+    name.extend(".lock")
+    let _ = regular(&name)?
+    let guard = match file.open_with(&name, sys.O_RDWR | sys.O_CREAT, 0x180) {
+        Ok(f) => f,
+        Err(_) => return Err(Error.Io),
+    }
+    match file.try_lock(&guard) {
+        Ok(true) => Ok(guard),
+        Ok(false) => {
+            let _ = file.close(guard)
+            Err(Error.Busy)
+        }
+        Err(_) => {
+            let _ = file.close(guard)
+            Err(Error.Io)
+        }
+    }
+}
+
+fn owner(c: &transport.Client, p: &Plan, state: &State) -> Result<(), Error> {
+    if state.version != VERSION || state.conduit_id.len() == 0 { return Err(Error.Invalid) }
+    if !str.eq(c.client_id, &state.client_id) || !str.eq(&p.sender, &state.sender) { return Err(Error.Forbidden) }
+    Ok(())
+}
+
+fn load(c: &transport.Client, p: &Plan, path: &[u8]) -> Result<Option<State>, Error> {
+    if !regular(path)? { return Ok(None) }
+    var f = match file.open(path) {
+        Ok(f) => f,
+        Err(_) => return Err(Error.Io),
+    }
+    var data: [u8; STATE_MAX + 1] = [0; STATE_MAX + 1]
+    let read = file.read_all(&mut f, &mut data)
+    if file.close(f).is_err() { return Err(Error.Io) }
+    let n = match read {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Io),
+    }
+    if n > STATE_MAX { return Err(Error.Limit) }
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    let stored = match json.from_text<State>(&data[0..n], &mut nodes) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Invalid),
+    }
+    owner(c, p, &stored)?
+    Ok(Some(stored))
+}
+
+fn save(path: &[u8], state: &State) -> Result<(), Error> {
+    var data: [u8; STATE_MAX] = [0; STATE_MAX]
+    let n = match json.to_text(state, &mut data) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Limit),
+    }
+    if file.write_atomic_mode(path, &data[0..n], 0x180).is_err() { return Err(Error.Io) }
+    Ok(())
+}
+
+async fn present(c: &mut transport.Client, state: &State) -> Result<bool, Error> {
+    let all = (await conduits.list(c))?
+    for entry in all.data {
+        if str.eq(&entry.id, &state.conduit_id) {
+            if entry.shard_count != 1 { return Err(Error.Busy) }
+            return Ok(true)
+        }
+    }
+    Ok(false)
+}
+
+// Never adopt an existing conduit by position, even when there is only one.
+pub async fn start(c: &mut transport.Client, p: &Plan, path: &[u8]) -> Result<State, Error> {
+    if c.client_id.len() == 0 || c.client_id.len() > 128 { return Err(Error.Invalid) }
+    if let Some(old) = load(c, p, path)? {
+        if (await present(c, &old))? { return Ok(old) }
+    }
+    var state = State { version: VERSION, client_id: [], sender: p.sender, conduit_id: [] }
+    for b in c.client_id { state.client_id.push(b) }
+    let created = (await conduits.create(c, 1))?
+    if created.shard_count != 1 { return Err(Error.Protocol) }
+    state.conduit_id = created.id
+    if let Err(e) = save(path, &state) {
+        // A failed publish must never orphan an active subscription.
+        let _ = await conduits.delete(c, &state.conduit_id)
+        return Err(e)
+    }
+    Ok(state)
+}
+
+// Run after cancelling the reader. A failed cleanup retains the state
+// so it can be attempted again, even if a DELETE's response was lost.
+pub async fn stop(c: &mut transport.Client, p: &Plan, path: &[u8]) -> Result<(), Error> {
+    let stored = match load(c, p, path)? {
+        Some(s) => s,
+        None => return Ok(()),
+    }
+    if (await present(c, &stored))? {
+        (await reconcile(c, p, &stored, true))?
+        match await conduits.delete(c, &stored.conduit_id) {
+            Ok(_) | Err(Error.NotFound) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if file.remove(path).is_err() { return Err(Error.Io) }
+    Ok(())
+}

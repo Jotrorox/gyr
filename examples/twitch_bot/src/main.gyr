@@ -1,0 +1,136 @@
+// A channel win counter. Only moderators and the broadcaster can add wins.
+use fmt
+use os
+use os.clock
+use os.env
+use os.file
+use std.str
+use tls
+use twitch
+use twitch.auth
+use twitch.bot
+use twitch.chat
+use twitch.common.Error
+use twitch.mock
+
+static var ROOTS: [u8; 524288] = [0; 524288]
+
+struct Score { wins: u64, path: &[u8] }
+const PING: u32 = 1
+const WINS: u32 = 2
+const WIN: u32 = 3
+
+fn load(path: &[u8]) -> Result<u64, Error> {
+    if path.len() == 0 || !file.exists(path) { return Ok(0) }
+    var f = match file.open(path) {
+        Ok(f) => f,
+        Err(_) => return Err(Error.Io),
+    }
+    var buf: [u8; 32] = [0; 32]
+    let r = file.read_all(&mut f, &mut buf)
+    if file.close(f).is_err() { return Err(Error.Io) }
+    let n = match r {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Io),
+    }
+    if n == buf.len() { return Err(Error.Invalid) }
+    match str.parse_u64(str.trim(&buf[0..n])) {
+        Some(n) => Ok(n),
+        None => Err(Error.Invalid),
+    }
+}
+
+fn configure(b: &mut bot.Bot) -> Result<(), Error> {
+    bot.command(b, "ping", PING, cooldown_ms = 5000)?
+    bot.command(b, "wins", WINS, cooldown_ms = 5000)?
+    bot.command(b, "win", WIN, bot.Permission.Moderator, cooldown_ms = 2000)
+}
+
+fn on_chat(score: &mut Score, b: &mut bot.Bot, msg: &chat.Message) -> Result<(), Error> {
+    if let Some(cmd) = bot.dispatch(b, msg, clock.monotonic_us() / 1000)? {
+        if cmd.id == PING { return bot.reply(b, msg, "Pong!") }
+        var buf: [u8; 64] = [0; 64]
+        if cmd.id == WIN {
+            if score.wins == 0xFFFF_FFFF_FFFF_FFFF { return Err(Error.Limit) }
+            score.wins += 1
+            if score.path.len() != 0 {
+                let n = fmt.write(&mut buf, "{}\n", score.wins).unwrap()
+                if file.write_atomic(score.path, &buf[0..n]).is_err() { return Err(Error.Io) }
+            }
+        }
+        let n = fmt.write(&mut buf, "Wins: {}", score.wins).unwrap()
+        bot.reply(b, msg, &buf[0..n])?
+    }
+    Ok(())
+}
+
+fn simulate(s: &mut mock.Simulator, score: &mut Score, author: &[u8], text: &[u8], role: bot.Permission = bot.Permission.Everyone) -> Result<(), Error> {
+    let msg = mock.receive(s, author, text, role)?
+    on_chat(score, &mut s.bot, &msg)?
+    while let Some(action) = bot.pop(&mut s.bot) {
+        fmt.println("@{} {}", author, &action.text)
+    }
+    Ok(())
+}
+
+fn demo(score: &mut Score) -> Result<(), Error> {
+    var sim = mock.simulator("bot")
+    configure(&mut sim.bot)?
+    simulate(&mut sim, score, "alice", "!ping")?
+    simulate(&mut sim, score, "alice", "!ping")?
+    simulate(&mut sim, score, "alice", "!win")?
+    simulate(&mut sim, score, "mod", "!win", bot.Permission.Moderator)?
+    simulate(&mut sim, score, "alice", "!wins")
+}
+
+// Keep the device grant only in memory. A new process asks for consent again.
+struct Memory {}
+fn save_tokens(store: &mut Memory, pair: &auth.Tokens) -> Result<(), Error> {
+    let _ = (store, pair)
+    Ok(())
+}
+
+async fn start() -> Result<(), Error> {
+    var name: [u8; 128] = [0; 128]
+    var path: [u8; 4096] = [0; 4096]
+    let n = env.arg(1, &mut name).unwrap_or(0)
+    let k = env.arg(2, &mut path).unwrap_or(0)
+    if n == 0 || n == name.len() || k == path.len() || env.count() > 3 {
+        fmt.println("Usage: twitch_bot CHANNEL|--demo [score-file]")
+        return Err(Error.Invalid)
+    }
+    let login = &name[0..n]
+    let dest = &path[0..k]
+    var score = Score { wins: load(dest)?, path: dest }
+    if str.eq(login, "--demo") { return demo(&mut score) }
+    var id: [u8; 129] = [0; 129]
+    var token: [u8; 1025] = [0; 1025]
+    let il = env.get("TWITCH_CLIENT_ID", &mut id).unwrap_or(0)
+    let tl = env.get("TWITCH_TOKEN", &mut token).unwrap_or(0)
+    if il == 0 || il == id.len() || tl == token.len() {
+        fmt.println("Set TWITCH_CLIENT_ID and optionally TWITCH_TOKEN.")
+        return Err(Error.Invalid)
+    }
+    let size = match tls.system_roots(&mut ROOTS) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Tls),
+    }
+    var c = twitch.client(&id[0..il], &token[0..tl], &ROOTS[0..size])
+    var commands = bot.new("")
+    configure(&mut commands)?
+    if tl != 0 { return await twitch.run_bot(&mut c, login, commands, &mut score) }
+    let scopes: &[u8] = "user:read:chat user:write:chat"
+    let d = (await auth.start_device(&mut c, scopes))?
+    fmt.println("Open {} and enter {}", &d.verification_uri, &d.user_code)
+    let tokens = (await auth.finish_device(&mut c, &d, scopes))?
+    var session = auth.session(c.client_id, tokens)
+    var memory = Memory {}
+    await twitch.run_managed(&c, &mut session, &mut memory, login, commands, &mut score)
+}
+
+async fn main() {
+    if let Err(e) = await start() {
+        fmt.println("Twitch bot stopped ({:?})", e)
+        os.exit(1)
+    }
+}

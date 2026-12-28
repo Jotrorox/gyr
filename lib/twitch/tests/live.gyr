@@ -1,0 +1,122 @@
+use std.http
+use std.str
+use twitch
+use twitch.auth
+use twitch.bot
+use twitch.chat
+use twitch.common.Error
+use twitch.events
+use twitch.live
+use twitch.transport
+use twitch.transport.Response
+
+const NOTICE: &[u8] = "{\"metadata\":{\"message_type\":\"notification\",\"message_id\":\"notice\"},\"payload\":{\"subscription\":{\"type\":\"channel.chat.message\",\"id\":\"sub\"},\"event\":{\"message_id\":\"chat-id\",\"broadcaster_user_id\":\"42\",\"chatter_user_id\":\"3\",\"chatter_user_login\":\"sam\",\"chatter_user_name\":\"Sam\",\"message\":{\"text\":\"!ping\",\"fragments\":[]},\"badges\":[],\"reply\":null}}}"
+
+#[test]
+fn live_replay_owns_packets_and_reports_overflow() {
+    var q = live.inbox(1)
+    var buf = live.buffer()
+    var input: [u8; 1024] = [0; 1024]
+    for i in 0..NOTICE.len() { input[i] = NOTICE[i] }
+    live.replay(&mut q, &input[0..NOTICE.len()]).unwrap()
+    input[0] = 0
+    assert(live.replay(&mut q, NOTICE) == Err(Error.QueueFull))
+    assert(live.replay(&mut q, NOTICE) == Err(Error.QueueFull))
+    match live.poll(&mut q, &mut buf).unwrap().unwrap() {
+        live.Update.Notification(ev) => match ev {
+            events.Event.Chat(msg) => assert(str.eq(msg.id, "chat-id") && str.eq(&msg.text, "!ping")),
+            _ => assert(false),
+        },
+        _ => assert(false),
+    }
+    match live.next(&mut q, &mut buf).block().unwrap() {
+        live.Update.Overflow(n) => assert(n == 2),
+        _ => assert(false),
+    }
+    live.replay(&mut q, "{").unwrap()
+    assert(live.poll(&mut q, &mut buf).is_err())
+    assert(live.poll(&mut q, &mut buf).unwrap().is_none())
+    var too_long: [u8; live.FRAME_MAX + 1] = [0; live.FRAME_MAX + 1]
+    assert(live.replay(&mut q, &too_long) == Err(Error.Limit))
+}
+
+#[test]
+fn live_preserves_reconnect_target_and_checks_authority() {
+    let ep = live.endpoint()
+    var buf: [u8; 64] = [0; 64]
+    let next = live.replacement(&ep, "wss://edge.twitch.tv?token=a%2Bb&n=5", &mut buf).unwrap()
+    assert(str.eq(next.name, "edge.twitch.tv") && str.eq(next.path, "/?token=a%2Bb&n=5"))
+    assert(live.replacement(&ep, "ws://eventsub.wss.twitch.tv/ws", &mut buf).is_err())
+    assert(live.replacement(&ep, "wss://another.example/ws", &mut buf).is_err())
+    assert(live.replacement(&ep, "wss://eviltwitch.tv/ws", &mut buf).is_err())
+    assert(live.replacement(&ep, "wss://user@edge.twitch.tv/ws", &mut buf).is_err())
+    assert(live.replacement(&ep, "wss://edge.twitch.tv:81/ws", &mut buf).is_err())
+    assert(live.replacement(&ep, "wss://edge.twitch.tv/ws#frag", &mut buf).is_err())
+    assert(live.replacement(&ep, "wss://edge.twitch.tv/ws", &mut buf[0..1]).is_err())
+}
+
+struct App { count: u32 }
+fn on_chat(app: &mut App, b: &mut bot.Bot, m: &chat.Message) -> Result<(), Error> {
+    let cmd = bot.dispatch(b, m, 0)?.unwrap()
+    assert(cmd.id == 1)
+    app.count += 1
+    bot.reply(b, m, "pong")
+}
+
+#[test]
+fn live_chat_dispatches_and_propagates_drops_once() {
+    var c = twitch.client("app", "token", "")
+    let script = [Response { status: 200, body: "{\"data\":[{\"is_sent\":false,\"message_id\":\"\",\"drop_reason\":{\"code\":\"automod_held\",\"message\":\"held\"}}]}" }]
+    transport.script(&mut c, &script)
+    transport.expect(&mut c, http.Post, "/helix/chat/messages", "{\"broadcaster_id\":\"42\",\"sender_id\":\"2\",\"message\":\"pong\",\"reply_parent_message_id\":\"chat-id\"}")
+    var app = App { count: 0 }
+    var b = bot.new("2")
+    bot.command(&mut b, "ping", 1).unwrap()
+    var q = live.inbox()
+    live.replay(&mut q, NOTICE).unwrap()
+    assert(twitch.drive(&mut c, &mut q, &mut b, &mut app).block() == Err(Error.Dropped))
+    assert(app.count == 1 && c.consumed == 1 && bot.pending(&b) == 0)
+    live.replay(&mut q, NOTICE).unwrap()
+    assert(twitch.drive(&mut c, &mut q, &mut b, &mut app, false).block() == Err(Error.Forbidden))
+    assert(app.count == 2 && c.consumed == 1)
+}
+
+#[test]
+fn live_chat_requires_user_and_read_scope_before_connecting() {
+    var c = twitch.client("app", "token", "")
+    let script = [
+        Response { status: 200, body: "{\"client_id\":\"app\",\"expires_in\":1}" },
+        Response { status: 200, body: "{\"client_id\":\"app\",\"user_id\":\"2\",\"scopes\":[],\"expires_in\":1}" },
+    ]
+    transport.script(&mut c, &script)
+    var app = App { count: 0 }
+    assert(twitch.run(&mut c, "test", &mut app).block() == Err(Error.Unauthorized))
+    assert(twitch.run(&mut c, "test", &mut app).block() == Err(Error.Forbidden))
+    assert(c.consumed == 2)
+}
+
+struct Store { saved: bool }
+fn save_tokens(store: &mut Store, tokens: &auth.Tokens) -> Result<(), Error> {
+    assert(str.eq(&tokens.access_token, "renewed") && str.eq(&tokens.refresh_token, "next"))
+    store.saved = true
+    Ok(())
+}
+
+#[test]
+fn live_managed_saves_rotated_grant_and_bounds_retries() {
+    var c = twitch.client("app", "", "")
+    let denied = Response { status: 401, body: "" }
+    let script = [
+        denied,
+        Response { status: 200, body: "{\"token_type\":\"bearer\",\"access_token\":\"renewed\",\"refresh_token\":\"next\",\"expires_in\":3600}" },
+        denied,
+    ]
+    transport.script(&mut c, &script)
+    var app = App { count: 0 }
+    var store = Store { saved: false }
+    var s = auth.session("app", auth.Tokens { access_token: [97], refresh_token: [98], expires_in: 1 })
+    assert(twitch.run_managed(&c, &mut s, &mut store, "test", bot.new(""), &mut app).block() == Err(Error.Unauthorized))
+    assert(store.saved && s.generation == 1)
+    let pair = auth.current(&s).unwrap()
+    assert(str.eq(&pair.access_token, "renewed"))
+}

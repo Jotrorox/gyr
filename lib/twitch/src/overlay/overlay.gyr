@@ -1,0 +1,136 @@
+// Display state shared by GUI, game and stream renderers. Everything in a
+// View is owned, including byte offsets and keys for inline emotes.
+use std.collections.ring.Ring
+use std.fmt
+use std.str
+use twitch.chat
+use twitch.bot.Permission
+use twitch.common.Error
+use twitch.emotes
+use twitch.events
+
+pub struct Row {
+    pub id: [u8; ..128],
+    pub author: [u8; ..64],
+    pub name: [u8; ..chat.NAME_MAX],
+    pub text: [u8; ..chat.TEXT_MAX],
+    pub color: [u8; ..7],
+    pub role: Permission,
+    pub matches: emotes.Matches,
+}
+
+pub enum Kind { Follow, Raid, Subscribe, Resubscribe, Gift, Cheer, Redeem }
+
+pub struct Alert {
+    pub kind: Kind,
+    pub name: [u8; ..chat.NAME_MAX],
+    pub amount: u32,
+    pub reward: [u8; ..256],
+}
+
+pub struct View {
+    pub rows: Ring<Row, 32>,
+    queue: Ring<Alert, 8>,
+    duration_ms: u64,
+    pub expires_ms: u64,
+    pub dropped: u64,
+}
+
+// Pass zero to disable alerts. Time comes from the caller's monotonic clock.
+pub fn view(duration_ms: u64 = 6000) -> View {
+    View { rows: Ring.new(), queue: Ring.new(), duration_ms: duration_ms, expires_ms: 0, dropped: 0 }
+}
+
+pub fn role(m: &chat.Message) -> Permission {
+    if chat.is_broadcaster(m) { return Permission.Broadcaster }
+    if chat.is_moderator(m) { return Permission.Moderator }
+    if chat.is_vip(m) { return Permission.Vip }
+    if chat.is_subscriber(m) { return Permission.Subscriber }
+    Permission.Everyone
+}
+
+pub fn row(m: &chat.Message, catalog: &emotes.Catalog) -> Result<Row, Error> {
+    if m.id.len() > 128 || m.author_id.len() > 64 { return Err(Error.Limit) }
+    // A malformed fragment must not make the chat or the message disappear.
+    let spans = emotes.match_chat(catalog, m).unwrap_or(emotes.Matches { spans: [], truncated: false })
+    var out = Row { id: [], author: [], name: m.display_name, text: m.text, color: [], role: role(m), matches: spans }
+    for ch in m.id { let _ = out.id.push(ch) }
+    for ch in m.author_id { let _ = out.author.push(ch) }
+    if m.color.len() == 7 { for ch in m.color { let _ = out.color.push(ch) } }
+    Ok(out)
+}
+
+fn remove(v: &mut View, id: &[u8], author: &[u8]) {
+    let count = v.rows.len()
+    for _ in 0..count {
+        let row = v.rows.pop_front().unwrap()
+        if !str.eq(&row.id, id) && !str.eq(&row.author, author) {
+            let _ = v.rows.push_back(row)
+        }
+    }
+}
+
+fn name(user: Option<[u8; ..chat.NAME_MAX]>, anonymous: bool) -> [u8; ..chat.NAME_MAX] {
+    if !anonymous {
+        if let Some(s) = user { return s }
+    }
+    var out: [u8; ..chat.NAME_MAX] = []
+    for c in "Anonymous" { let _ = out.push(c) }
+    out
+}
+
+pub fn alert(ev: events.Event) -> Option<Alert> {
+    match ev {
+        events.Event.Raid(e) => Some(Alert { kind: Kind.Raid, name: e.from_broadcaster_user_name, amount: e.viewers, reward: [] }),
+        events.Event.Follow(e) => Some(Alert { kind: Kind.Follow, name: e.user_name, amount: 1, reward: [] }),
+        events.Event.Subscription(e) => Some(Alert { kind: Kind.Subscribe, name: e.user_name, amount: 1, reward: [] }),
+        events.Event.Resubscription(e) => Some(Alert { kind: Kind.Resubscribe, name: e.user_name, amount: e.cumulative_months, reward: [] }),
+        events.Event.GiftSubscription(e) => Some(Alert { kind: Kind.Gift, name: name(e.user_name, e.is_anonymous), amount: e.total, reward: [] }),
+        events.Event.Cheer(e) => Some(Alert { kind: Kind.Cheer, name: name(e.user_name, e.is_anonymous), amount: e.bits, reward: [] }),
+        events.Event.Redeem(e) => Some(Alert { kind: Kind.Redeem, name: e.user_name, amount: e.reward.cost, reward: e.reward.title }),
+        _ => None,
+    }
+}
+
+pub fn caption(a: &Alert, out: &mut [u8]) -> Result<usize, Error> {
+    let n = match a.kind {
+        Kind.Raid => if a.amount == 1 { fmt.write(out, "{} raided with 1 viewer", &a.name) } else { fmt.write(out, "{} raided with {} viewers", &a.name, a.amount) },
+        Kind.Follow => fmt.write(out, "{} followed", &a.name),
+        Kind.Subscribe => fmt.write(out, "{} subscribed", &a.name),
+        Kind.Resubscribe => fmt.write(out, "{} subscribed for {} months", &a.name, a.amount),
+        Kind.Gift => if a.amount == 1 { fmt.write(out, "{} gifted a subscription", &a.name) } else { fmt.write(out, "{} gifted {} subscriptions", &a.name, a.amount) },
+        Kind.Cheer => if a.amount == 1 { fmt.write(out, "{} cheered 1 bit", &a.name) } else { fmt.write(out, "{} cheered {} bits", &a.name, a.amount) },
+        Kind.Redeem => fmt.write(out, "{} redeemed {}", &a.name, &a.reward),
+    }
+    match n {
+        Ok(len) => Ok(len),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+fn deadline(start: u64, duration: u64) -> u64 { (start +? duration).unwrap_or(0xFFFF_FFFF_FFFF_FFFF) }
+
+pub fn current(v: &mut View, now_ms: u64) -> Option<Alert> {
+    while !v.queue.is_empty() && now_ms >= v.expires_ms {
+        let _ = v.queue.pop_front()
+        v.expires_ms = deadline(v.expires_ms, v.duration_ms)
+    }
+    if v.queue.is_empty() { v.expires_ms = 0 }
+    v.queue.front()
+}
+
+pub fn apply(v: &mut View, catalog: &emotes.Catalog, ev: events.Event, now_ms: u64) -> Result<(), Error> {
+    match ev {
+        events.Event.Chat(m) => { let _ = v.rows.push_over(row(&m, catalog)?) }
+        events.Event.MessageDeleted(d) => remove(v, d.message_id, ""),
+        events.Event.UserMessagesCleared(d) => remove(v, "", d.target_user_id),
+        events.Event.ChatCleared(_) => v.rows.clear(),
+        _ => if v.duration_ms != 0 {
+            if let Some(a) = alert(ev) {
+                if current(v, now_ms).is_none() { v.expires_ms = deadline(now_ms, v.duration_ms) }
+                if !v.queue.push_back(a) { v.dropped +%= 1 }
+            }
+        },
+    }
+    Ok(())
+}

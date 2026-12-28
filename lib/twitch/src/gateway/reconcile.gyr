@@ -1,0 +1,147 @@
+use std.encoding.json
+use std.encoding.url
+use std.http
+use std.str
+use twitch.common
+use twitch.common.Error
+use twitch.eventsub
+use twitch.transport
+
+const SUBSCRIPTIONS: &[u8] = "/helix/eventsub/subscriptions?"
+const PAGE_MAX: usize = 64
+const REMOTE_MAX: usize = 512
+const CURSOR_MAX: usize = 1024
+
+struct Entry {
+    id: [u8; ..eventsub.ID_MAX],
+    keep: bool,
+}
+
+struct Inventory {
+    found: [bool; TOTAL_MAX],
+    entries: [Entry; ..REMOTE_MAX],
+}
+
+// Reconcile against a full snapshot before deleting anything. Mutating the
+// remote set while following its cursors can skip a whole page of entries.
+fn match_subscription(s: &eventsub.Subscription, item: json.Value) -> bool {
+    if !item.get("type").eq(s.kind) || !item.get("version").eq(s.version) { return false }
+    let condition = item.get("condition")
+    if !condition.is_object() || condition.len() != s.conditions.len() { return false }
+    for field in s.conditions {
+        if !condition.get(field.key).eq(field.value) { return false }
+    }
+    true
+}
+
+fn inspect(p: &Plan, state: &State, item: json.Value, result: &mut Inventory) -> Result<(), Error> {
+    let dest = item.get("transport")
+    if !dest.get("method").is_string() { return Err(Error.Protocol) }
+    if !dest.get("method").eq("conduit") { return Ok(()) }
+    if !dest.get("conduit_id").is_string() { return Err(Error.Protocol) }
+    if !dest.get("conduit_id").eq(&state.conduit_id) { return Ok(()) }
+    let id = common.read<[u8; ..eventsub.ID_MAX]>(item.get("id"))?
+    if id.len() == 0 || !item.get("status").is_string() || !item.get("type").is_string() ||
+        !item.get("version").is_string() || !item.get("condition").is_object() { return Err(Error.Protocol) }
+    for i in 0..result.entries.len() {
+        if str.eq(&result.entries[i].id, &id) { return Ok(()) }
+    }
+    if result.entries.len() == REMOTE_MAX { return Err(Error.Limit) }
+    var keep = false
+    if item.get("status").eq("enabled") {
+        for i in 0..p.channel_ids.len() + p.topics.len() {
+            if result.found[i] { continue }
+            let sub = desired(p, i)
+            if match_subscription(&sub, item) {
+                result.found[i] = true
+                keep = true
+                break
+            }
+        }
+    }
+    result.entries.push(Entry { id: id, keep: keep })
+    Ok(())
+}
+
+fn query(out: &mut [u8], id: &[u8], cursor: &[u8]) -> Result<usize, Error> {
+    if out.len() <= SUBSCRIPTIONS.len() { return Err(Error.Limit) }
+    for i in 0..SUBSCRIPTIONS.len() { out[i] = SUBSCRIPTIONS[i] }
+    var w = url.query_writer(&mut out[SUBSCRIPTIONS.len()..out.len()])
+    w.pair("conduit_id", id)
+    if cursor.len() > 0 { w.pair("after", cursor) }
+    match w.finish() {
+        Ok(n) => Ok(SUBSCRIPTIONS.len() + n),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+async fn scan(c: &mut transport.Client, p: &Plan, state: &State, result: &mut Inventory) -> Result<(), Error> {
+    var cursor: [u8; ..CURSOR_MAX] = []
+    var path: [u8; 4096] = [0; 4096]
+    var out: [u8; 65536] = [0; 65536]
+    var tape: [json.Node; 4096] = [json.NODE; 4096]
+    for _ in 0..PAGE_MAX {
+        let n = query(&mut path, &state.conduit_id, &cursor)?
+        let len = (await transport.request(c, http.Get, &path[0..n], "", &mut out))?
+        let page = match json.parse(&out[0..len], &mut tape) {
+            Ok(obj) => obj,
+            Err(e) => return Err(if e.fault == json.Fault.Full { Error.Limit } else { Error.Json }),
+        }
+        let items = page.get("data")
+        let pagination = page.get("pagination")
+        if !items.is_array() || (pagination.exists() && !pagination.is_object()) { return Err(Error.Protocol) }
+        var it = items.iter()
+        while let Some(item) = it.next() { inspect(p, state, item, result)? }
+        let next = pagination.get("cursor")
+        if !next.exists() { return Ok(()) }
+        if next.eq(&cursor) && cursor.len() > 0 { return Err(Error.Protocol) }
+        cursor = common.read<[u8; ..CURSOR_MAX]>(next)?
+        if cursor.len() == 0 { return Ok(()) }
+    }
+    Err(Error.Limit)
+}
+
+async fn reconcile(c: &mut transport.Client, p: &Plan, state: &State, stopping: bool) -> Result<(), Error> {
+    var result = Inventory { found: [false; TOTAL_MAX], entries: [] }
+    (await scan(c, p, state, &mut result))?
+    for i in 0..result.entries.len() {
+        if !stopping && result.entries[i].keep { continue }
+        match await eventsub.unsubscribe(c, &result.entries[i].id) {
+            Ok(_) | Err(Error.NotFound) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if stopping { return Ok(()) }
+    let dest = eventsub.Destination.Conduit(&state.conduit_id)
+    var checked_conflict = false
+    for i in 0..p.channel_ids.len() + p.topics.len() {
+        if result.found[i] { continue }
+        let sub = desired(p, i)
+        match await eventsub.subscribe(c, &sub, dest) {
+            Ok(created) => if !str.eq(&created.status, "enabled") { return Err(Error.Protocol) },
+            Err(Error.Http(409)) => {
+                // A just-created subscription may not yet have appeared
+                // in the first listing. Recheck once, and only accept an
+                // exact enabled match delivered to this conduit.
+                if checked_conflict { return Err(Error.Http(409)) }
+                checked_conflict = true
+                result = Inventory { found: [false; TOTAL_MAX], entries: [] }
+                (await scan(c, p, state, &mut result))?
+                if !result.found[i] { return Err(Error.Http(409)) }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+// Run after each fresh shard assignment. Repeated binds to a healthy
+// conduit issue only the GETs required to enumerate its subscriptions.
+pub async fn bind(c: &mut transport.Client, p: &Plan, state: &State) -> Result<(), Error> {
+    owner(c, p, state)?
+    for i in 0..p.topics.len() {
+        let sub = desired(p, p.channel_ids.len() + i)
+        check_topic(p, &sub)?
+    }
+    await reconcile(c, p, state, false)
+}

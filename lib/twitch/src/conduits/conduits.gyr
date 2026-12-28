@@ -1,0 +1,200 @@
+// EventSub conduits use an app token even for WebSocket shards.
+use std.encoding.json
+use std.encoding.json.write
+use std.encoding.url
+use std.fmt
+use std.http
+use std.str.utf8
+use twitch.common
+use twitch.common.Error
+use twitch.eventsub
+use twitch.transport
+
+const PATH: &[u8] = "/helix/eventsub/conduits"
+const SHARDS: &[u8] = "/helix/eventsub/conduits/shards"
+pub const SHARD_MAX: u32 = 20000
+pub const BATCH_MAX: usize = 100
+
+pub struct Conduit {
+    pub id: [u8; ..128],
+    pub shard_count: u32,
+}
+
+pub struct List {
+    pub data: [Conduit; ..5],
+}
+
+fn parse(body: &[u8], nodes: &mut [json.Node]) -> Result<json.Value, Error> {
+    match json.parse(body, nodes) {
+        Ok(v) => Ok(v),
+        Err(e) => Err(if e.fault == json.Fault.Full { Error.Limit } else { Error.Json }),
+    }
+}
+
+async fn conduits(c: &mut transport.Client, method: http.Method, body: &[u8]) -> Result<List, Error> {
+    var out: [u8; 4096] = [0; 4096]
+    let n = (await transport.request(c, method, PATH, body, &mut out))?
+    var nodes: [json.Node; 128] = [json.NODE; 128]
+    let result = common.read<List>(parse(&out[0..n], &mut nodes)?)?
+    for i in 0..result.data.len() {
+        if result.data[i].id.len() == 0 || result.data[i].shard_count == 0 { return Err(Error.Protocol) }
+    }
+    Ok(result)
+}
+
+pub async fn list(c: &mut transport.Client) -> Result<List, Error> {
+    await conduits(c, http.Get, "")
+}
+
+async fn set_count(c: &mut transport.Client, method: http.Method, id: &[u8], count: u32) -> Result<Conduit, Error> {
+    if count == 0 || count > SHARD_MAX || !utf8.valid(id) { return Err(Error.Invalid) }
+    var body: [u8; 1024] = [0; 1024]
+    var w = json.writer(&mut body)
+    w.begin_object()
+    if method == http.Patch { w.key("id").str(id) }
+    w.key("shard_count").uint(count as u64).end()
+    let n = match w.finish() {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Limit),
+    }
+    let result = (await conduits(c, method, &body[0..n]))?
+    if result.data.len() != 1 { return Err(Error.Protocol) }
+    Ok(result.data[0])
+}
+
+pub async fn create(c: &mut transport.Client, count: u32) -> Result<Conduit, Error> {
+    await set_count(c, http.Post, "", count)
+}
+
+// Reducing the count removes all shards numbered count and above.
+pub async fn resize(c: &mut transport.Client, id: &[u8], count: u32) -> Result<Conduit, Error> {
+    if id.len() == 0 { return Err(Error.Invalid) }
+    await set_count(c, http.Patch, id, count)
+}
+
+fn path(out: &mut [u8], base: &[u8], key: &[u8], id: &[u8], status: &[u8], after: &[u8]) -> Result<usize, Error> {
+    if id.len() == 0 { return Err(Error.Invalid) }
+    if out.len() <= base.len() { return Err(Error.Limit) }
+    for i in 0..base.len() { out[i] = base[i] }
+    out[base.len()] = b'?'
+    let start = base.len() + 1
+    var q = url.query_writer(&mut out[start..out.len()])
+    q.pair(key, id)
+    if status.len() != 0 { q.pair("status", status) }
+    if after.len() != 0 { q.pair("after", after) }
+    match q.finish() {
+        Ok(n) => Ok(start + n),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+pub async fn delete(c: &mut transport.Client, id: &[u8]) -> Result<(), Error> {
+    var uri: [u8; 1024] = [0; 1024]
+    let n = path(&mut uri, PATH, "id", id, "", "")?
+    var out: [u8; 2048] = [0; 2048]
+    let _ = (await transport.request(c, http.Delete, &uri[0..n], "", &mut out))?
+    Ok(())
+}
+
+pub struct Assignment {
+    pub id: u32,
+    pub destination: eventsub.Destination,
+}
+
+pub struct ShardTransport {
+    pub method: &[u8],
+    pub callback: Option<[u8; ..2048]>,
+    pub session_id: Option<&[u8]>,
+    pub connected_at: Option<&[u8]>,
+    pub disconnected_at: Option<&[u8]>,
+}
+
+pub struct Shard {
+    pub id: &[u8],
+    pub status: &[u8],
+    pub transport: ShardTransport,
+}
+
+pub struct Failure {
+    pub id: &[u8],
+    pub code: &[u8],
+    pub message: [u8; ..1024],
+}
+
+// Large lists and per-shard errors stay in the caller's response and
+// parser buffers. The cursor is copied so those buffers can be reused.
+pub struct Page {
+    pub data: json.Value,
+    pub errors: json.Value,
+    pub cursor: [u8; ..1024],
+}
+
+pub fn shard(p: &Page, index: usize) -> Result<Shard, Error> {
+    if index >= p.data.len() { return Err(Error.Invalid) }
+    common.read<Shard>(p.data.at(index))
+}
+
+pub fn failure(p: &Page, index: usize) -> Result<Failure, Error> {
+    if index >= p.errors.len() { return Err(Error.Invalid) }
+    common.read<Failure>(p.errors.at(index))
+}
+
+fn page(body: &[u8], nodes: &mut [json.Node]) -> Result<Page, Error> {
+    let v = parse(body, nodes)?
+    let data = v.get("data")
+    let errors = v.get("errors")
+    if !data.is_array() || errors.exists() && !errors.is_array() { return Err(Error.Protocol) }
+    var p = Page { data: data, errors: errors, cursor: [] }
+    let cursor = v.path("pagination.cursor")
+    if cursor.exists() { p.cursor = common.read<[u8; ..1024]>(cursor)? }
+    Ok(p)
+}
+
+pub async fn shards(c: &mut transport.Client, id: &[u8], out: &mut [u8], nodes: &mut [json.Node],
+    status: &[u8] = "", after: &[u8] = "") -> Result<Page, Error> {
+    var uri: [u8; 4096] = [0; 4096]
+    let m = path(&mut uri, SHARDS, "conduit_id", id, status, after)?
+    let n = (await transport.request(c, http.Get, &uri[0..m], "", out))?
+    page(&out[0..n], nodes)
+}
+
+fn encode(id: &[u8], changes: &[Assignment], body: &mut [u8]) -> Result<usize, Error> {
+    if id.len() == 0 || !utf8.valid(id) || changes.len() == 0 { return Err(Error.Invalid) }
+    if changes.len() > BATCH_MAX { return Err(Error.Limit) }
+    var w = json.writer(body)
+    w.begin_object().key("conduit_id").str(id).key("shards").begin_array()
+    for i in 0..changes.len() {
+        let change = changes[i]
+        if change.id >= SHARD_MAX { return Err(Error.Invalid) }
+        for j in 0..i {
+            if changes[j].id == change.id { return Err(Error.Invalid) }
+        }
+        match change.destination {
+            eventsub.Destination.Conduit(_) => return Err(Error.Invalid),
+            _ => {}
+        }
+        var number: [u8; 10] = [0; 10]
+        let n = match fmt.write(&mut number, "{}", change.id) {
+            Ok(n) => n,
+            Err(_) => return Err(Error.Limit),
+        }
+        w.begin_object().key("id").str(&number[0..n]).key("transport")
+        eventsub.write_destination(&mut w, change.destination)?
+        w.end()
+    }
+    w.end().end()
+    match w.finish() {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+// HTTP 202 can include failures. Inspect both data and errors on success.
+pub async fn update_shards(c: &mut transport.Client, id: &[u8], changes: &[Assignment],
+    body: &mut [u8], out: &mut [u8], nodes: &mut [json.Node]) -> Result<Page, Error> {
+    let m = encode(id, changes, body)?
+    let n = (await transport.request(c, http.Patch, SHARDS, &body[0..m], out))?
+    let p = page(&out[0..n], nodes)?
+    if p.data.len() + p.errors.len() != changes.len() { return Err(Error.Protocol) }
+    Ok(p)
+}

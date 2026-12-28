@@ -1,0 +1,223 @@
+use std.http
+use std.str
+use std.test.pipe
+use twitch.common.Error
+use twitch.transport
+
+#[test]
+fn transport_fragmentation_and_limits() {
+    var c = transport.client("app", "token", "")
+    var out: [u8; 4] = [0; 4]
+    var s: pipe.Pipe<512> = pipe.new("HTTP/1.1 200 OK\r\nRatelimit-Limit: 800\r\nratelimit-remaining: 1\r\nRatelimit-Reset: 9000000000\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\n3\r\nBCD\r\n0\r\nX-End: done\r\n\r\n", chunk = 1)
+    let n = transport.exchange(&mut c, &mut s, http.Get, "/helix/users?login=x", "", &mut out).block().unwrap()
+    assert(n == 4 && str.eq(&out, "ABCD") && c.status == 200 && c.received == 4)
+    assert(c.limit.limit == 800 && c.limit.remaining == 1 && c.limit.reset == 9000000000)
+    assert(!transport.blocked(c.limit, 0) && c.chat_limit.reset == 0)
+    assert(str.starts_with(s.output(), "GET /helix/users?login=x HTTP/1.1\r\nHost: api.twitch.tv\r\n"))
+    assert(str.contains(s.output(), "\r\nClient-Id: app\r\nAuthorization: Bearer token\r\n"))
+
+    s.clear()
+    s.feed("HTTP/1.1 429 Too Many Requests\r\nRatelimit-Limit: 1600\r\nRatelimit-Remaining: 0\r\nRatelimit-Reset: 9000000000\r\nContent-Length: 4\r\n\r\nwait")
+    match transport.exchange(&mut c, &mut s, http.Post, "/helix/chat/messages", "{}", &mut out).block() {
+        Err(Error.RateLimited) => {}
+        _ => assert(false),
+    }
+    assert(c.status == 429 && c.received == 4 && str.eq(&out, "wait"))
+    assert(c.limit.limit == 800 && c.chat_limit.limit == 1600)
+    assert(transport.blocked(c.chat_limit, 8999999999) && !transport.blocked(c.chat_limit, 9000000000))
+    assert(str.contains(s.output(), "Content-Type: application/json\r\nContent-Length: 2\r\n"))
+    assert(str.ends_with(s.output(), "\r\n\r\n{}"))
+
+    s.clear()
+    s.feed("HTTP/1.1 204 No Content\r\n\r\n")
+    match transport.exchange(&mut c, &mut s, http.Post, "/helix/chat/messages?x=1", "{}", &mut out).block() {
+        Err(Error.RateLimited) => {}
+        _ => assert(false),
+    }
+    assert(s.sent == 0 && c.received == 0 && c.status == 0)
+    assert(transport.exchange(&mut c, &mut s, http.Delete, "/helix/eventsub/subscriptions?id=abc", "", &mut out).block().unwrap() == 0)
+}
+
+#[test]
+fn transport_oauth_credentials_only_for_validation() {
+    var c = transport.client("app", "secret", "")
+    var s: pipe.Pipe<512> = pipe.new("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\npending")
+    var out: [u8; 8] = [0; 8]
+    match transport.exchange(&mut c, &mut s, http.Post, "/oauth2/token", "code=x", &mut out, true).block() {
+        Err(Error.Http(400)) => {}
+        _ => assert(false),
+    }
+    assert(c.received == 7 && str.eq(&out[0..c.received], "pending"))
+    assert(str.contains(s.output(), "\r\nHost: id.twitch.tv\r\nContent-Type: application/x-www-form-urlencoded\r\n"))
+    assert(!str.contains(s.output(), "secret") && !str.contains(s.output(), "Client-Id:"))
+    s.clear()
+    s.feed("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+    match transport.exchange(&mut c, &mut s, http.Get, "/oauth2/validate", "", &mut out, true).block() {
+        Err(Error.Unauthorized) => {}
+        _ => assert(false),
+    }
+    assert(str.contains(s.output(), "\r\nAuthorization: Bearer secret\r\n"))
+}
+
+#[test]
+fn transport_rejects_bad_requests_before_writing() {
+    var c = transport.client("app", "token", "")
+    var s: pipe.Pipe<32> = pipe.new("")
+    var out: [u8; 1] = [0]
+    let bad: [&[u8]; 6] = ["/helix/path\r\nX: y", "/oauth2/validate", "https://example.com/helix/users", "/helix/users#x", "/helix/bad path", "/helix/\x7f"]
+    for path in bad {
+        assert(transport.exchange(&mut c, &mut s, http.Get, path, "", &mut out).block().is_err())
+    }
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out, true).block().is_err())
+    assert(transport.request(&mut c, http.Get, "/helix/users", "", &mut out).block().is_err())
+    c.token = "bad\r\nX: y"
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out).block().is_err())
+    c.token = "ok"
+    c.client_id = "bad\n"
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out).block().is_err())
+    let huge: [u8; transport.HEADER_MAX] = [b'a'; transport.HEADER_MAX]
+    c.client_id = &huge
+    match transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out).block() {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    assert(s.sent == 0)
+}
+
+#[test]
+fn transport_does_not_accept_truncated_or_oversize_responses() {
+    var c = transport.client("app", "token", "")
+    var out: [u8; 2] = [0; 2]
+    var s: pipe.Pipe<32> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{")
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out).block().is_err())
+    assert(c.received == 0)
+    s.feed("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n1\r\n!\r\n0\r\n\r\n")
+    match transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out).block() {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    s.feed("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}!")
+    match transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out).block() {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    assert(c.received == 0)
+    s.feed("HTTP/1.1 302 Found\r\nLocation: https://example.com\r\nContent-Length: 0\r\n\r\n")
+    match transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out).block() {
+        Err(Error.Http(302)) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn transport_script_checks_and_exhaustion() {
+    var c = transport.client("app", "token", "dummy")
+    let replies = [
+        transport.Response { status: 202, body: "ok" },
+        transport.Response { status: 403, body: "no" },
+        transport.Response { status: 404, body: "" },
+    ]
+    transport.script(&mut c, &replies)
+    var out: [u8; 4] = [0; 4]
+    transport.expect(&mut c, http.Post, "/helix/chat/messages", "{}")
+    match transport.request(&mut c, http.Post, "/helix/chat/messages", "oops", &mut out).block() {
+        Err(Error.Protocol) => {}
+        _ => assert(false),
+    }
+    assert(c.consumed == 0)
+    assert(transport.request(&mut c, http.Post, "/helix/chat/messages", "{}", &mut out).block().unwrap() == 2)
+    assert(c.consumed == 1 && c.status == 202 && str.eq(&out[0..c.received], "ok"))
+    match transport.request(&mut c, http.Get, "/helix/users", "", &mut out).block() {
+        Err(Error.Forbidden) => {}
+        _ => assert(false),
+    }
+    match transport.oauth(&mut c, http.Get, "/oauth2/validate", "", &mut out).block() {
+        Err(Error.NotFound) => {}
+        _ => assert(false),
+    }
+    match transport.request(&mut c, http.Get, "/helix/users", "", &mut out).block() {
+        Err(Error.Closed) => {}
+        _ => assert(false),
+    }
+    assert(c.consumed == 3 && c.status == 0 && c.received == 0)
+}
+
+#[test]
+fn transport_fork_snapshots_script_and_policy() {
+    var c = transport.client("app", "token", "anchors")
+    c.timeout_ms = 5555
+    c.limit = transport.RateLimit { limit: 800, remaining: 3, reset: 100 }
+    let replies = [
+        transport.Response { status: 200, body: "ok" },
+        transport.Response { status: 201, body: "yes" },
+    ]
+    transport.script(&mut c, &replies)
+    var out: [u8; 8] = [0; 8]
+    assert(transport.request(&mut c, http.Get, "/helix/users", "", &mut out).block().unwrap() == 2)
+    transport.expect(&mut c, http.Get, "/helix/streams", "")
+    var other = transport.fork(&c)
+    assert(other.received == 0 && other.status == 0 && other.consumed == 1)
+    assert(other.timeout_ms == 5555 && other.limit.remaining == 3 && str.eq(other.anchors, "anchors"))
+    assert(transport.request(&mut other, http.Get, "/helix/users", "", &mut out).block().is_err())
+    assert(transport.request(&mut other, http.Get, "/helix/streams", "", &mut out).block().unwrap() == 3)
+    assert(c.status == 200 && c.consumed == 1 && other.status == 201 && other.consumed == 2)
+    assert(transport.request(&mut c, http.Get, "/helix/streams", "", &mut out).block().unwrap() == 3)
+}
+
+#[test]
+fn transport_persistent_reader_retains_read_ahead_and_retires_on_close() {
+    var c = transport.client("app", "token", "")
+    var out: [u8; 8] = [0; 8]
+    var state = transport.session()
+    var s: pipe.Pipe<512> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nAHTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 1\r\n\r\nB")
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out, reuse = Some(&mut state)).block().unwrap() == 1)
+    assert(out[0] == b'A' && transport.ready(&state))
+    assert(!str.contains(s.output(), "Connection: close"))
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/streams", "", &mut out, reuse = Some(&mut state)).block().unwrap() == 1)
+    assert(out[0] == b'B' && !transport.ready(&state))
+    let sent = s.sent
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out, reuse = Some(&mut state)).block() == Err(Error.Closed))
+    assert(s.sent == sent)
+}
+
+#[test]
+fn transport_failed_exchange_retires_the_connection() {
+    var c = transport.client("app", "token", "")
+    let cfg = transport.config(&c)
+    match transport.open(&cfg).block() {
+        Ok(conn) => { transport.close(conn); assert(false) }
+        Err(e) => assert(e == Error.Invalid),
+    }
+    var out: [u8; 8] = [0; 8]
+    var state = transport.session()
+    var s: pipe.Pipe<512> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nX")
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/users", "", &mut out, reuse = Some(&mut state)).block().is_err())
+    assert(!transport.ready(&state))
+}
+
+#[test]
+fn transport_public_calendar_is_credential_free() {
+    var c = transport.client("app", "secret", "")
+    var out: [u8; 8] = [0; 8]
+    var s: pipe.Pipe<512> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nICS")
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/schedule/icalendar?broadcaster_id=1", "", &mut out).block().unwrap() == 3)
+    assert(!str.contains(s.output(), "Authorization") && !str.contains(s.output(), "Client-Id"))
+    c = transport.client("", "", "")
+    s.clear()
+    s.feed("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/schedule/icalendar", "", &mut out).block().unwrap() == 0)
+    assert(transport.exchange(&mut c, &mut s, http.Get, "/helix/schedule/icalendarx", "", &mut out).block() == Err(Error.Invalid))
+}
+
+#[test]
+fn transport_provider_input_is_checked_before_dial() {
+    var out: [u8; 64] = [0; 64]
+    for name in ["", "http://example.org", "foo..org", "-example.org", "bad@valid.org", "x:443", "bad\r\n"] {
+        assert(transport.public_get(name, "/", "roots", &mut out).block() == Err(Error.Invalid))
+    }
+    for path in ["", "//bad", "url", "/foo\n", "/abc#"] {
+        assert(transport.public_get("example.org", path, "roots", &mut out).block() == Err(Error.Invalid))
+    }
+    assert(transport.post_json("example.org", "/", "roots", "{}", &mut out, "bad\n").block() == Err(Error.Invalid))
+    assert(transport.post_json("example.org", "/", "", "{}", &mut out, "x").block() == Err(Error.Invalid))
+}

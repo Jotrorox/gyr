@@ -1,0 +1,190 @@
+use std.encoding.url
+use std.http
+use std.str
+use twitch.auth
+use twitch.transport
+use twitch.common.Error
+
+const IDENTITY: &[u8] = "{\"client_id\":\"app\",\"user_id\":\"42\",\"login\":\"user\",\"scopes\":[\"user:read:chat\",\"user:write:chat\"],\"expires_in\":1800}"
+const USER: &[u8] = "{\"access_token\":\"new\",\"refresh_token\":\"rotated\",\"expires_in\":12200,\"token_type\":\"bearer\",\"scope\":[\"user:read:chat\"]}"
+
+#[test]
+fn validate_token() {
+    var c = transport.client("app", "token", "")
+    let replies: [transport.Response; 4] = [
+        transport.Response { status: 200, body: IDENTITY },
+        transport.Response { status: 200, body: "{\"client_id\":\"app\",\"scopes\":null,\"expires_in\":600}" },
+        transport.Response { status: 200, body: "{\"client_id\":\"other\",\"expires_in\":60}" },
+        transport.Response { status: 401, body: "{}" },
+    ]
+    transport.script(&mut c, &replies)
+    transport.expect(&mut c, http.Get, "/oauth2/validate", "")
+    let id = auth.validate(&mut c).block().unwrap()
+    assert(str.eq(&id.user_id, "42") && str.eq(&id.login, "user"))
+    assert(auth.has_scope(&id, auth.READ_CHAT) && auth.has_scope(&id, auth.WRITE_CHAT))
+    assert(!auth.has_scope(&id, "user:read") && id.expires_in == 1800)
+    let app = auth.validate(&mut c).block().unwrap()
+    assert(app.user_id.len() == 0 && !auth.has_scope(&app, auth.READ_CHAT))
+    for _ in 0..2 {
+        match auth.validate(&mut c).block() {
+            Err(Error.Unauthorized) => {}
+            _ => assert(false),
+        }
+    }
+}
+
+#[test]
+fn app_token_and_refresh() {
+    var c = transport.client("app", "old", "")
+    let replies: [transport.Response; 2] = [
+        transport.Response { status: 200, body: "{\"access_token\":\"access\",\"expires_in\":600,\"token_type\":\"Bearer\"}" },
+        transport.Response { status: 200, body: USER },
+    ]
+    transport.script(&mut c, &replies)
+    assert(auth.client_credentials(&mut c, "").block().is_err())
+    transport.expect(&mut c, http.Post, "/oauth2/token", "client_id=app&client_secret=secret&grant_type=client_credentials")
+    let app = auth.client_credentials(&mut c, "secret").block().unwrap()
+    assert(str.eq(&app.access_token, "access") && app.refresh_token.len() == 0)
+    transport.expect(&mut c, http.Post, "/oauth2/token", "client_id=app&grant_type=refresh_token&refresh_token=x%2B%2F%3D%25")
+    let pair = auth.refresh(&mut c, "x+/=%").block().unwrap()
+    assert(str.eq(&pair.access_token, "new") && str.eq(&pair.refresh_token, "rotated"))
+    assert(str.eq(c.token, "old"))
+}
+
+fn disk_full(pair: &auth.Tokens) -> Result<(), Error> {
+    assert(str.eq(&pair.refresh_token, "rotated"))
+    Err(Error.Io)
+}
+
+fn saved(pair: &auth.Tokens) -> Result<(), Error> {
+    assert(str.eq(&pair.refresh_token, "rotated"))
+    Ok(())
+}
+
+#[test]
+fn refresh_rotation() {
+    var c = transport.client("app", "old", "")
+    let replies: [transport.Response; 1] = [transport.Response { status: 200, body: USER }]
+    transport.script(&mut c, &replies)
+    var s = auth.session("app", auth.Tokens { access_token: "old", refresh_token: "refresh", expires_in: 0 })
+    let gen = s.generation
+    auth.renew(&mut c, &mut s, gen).block().unwrap()
+    assert(auth.current(&s).is_err())
+    assert(auth.persist(&mut s, disk_full).is_err())
+    auth.renew(&mut c, &mut s, gen).block().unwrap()
+    assert(auth.current(&s).is_err())
+    auth.persist(&mut s, saved).unwrap()
+    auth.renew(&mut c, &mut s, gen).block().unwrap()
+    let fresh = auth.current(&s).unwrap()
+    assert(c.consumed == 1 && s.generation == 1 && str.eq(&fresh.access_token, "new"))
+}
+
+#[test]
+fn login_state_and_exchange() {
+    var c = transport.client("app", "", "")
+    let replies: [transport.Response; 1] = [transport.Response { status: 200, body: USER }]
+    transport.script(&mut c, &replies)
+    var req = auth.login("app", "http://localhost:3000", "user:read:chat user:write:chat").unwrap()
+    let uri = url.parse(&req.url).unwrap()
+    assert(str.eq(uri.host, "id.twitch.tv") && str.eq(uri.path, "/oauth2/authorize"))
+    assert(str.eq(url.find(uri.query, "scope").unwrap().value, "user%3Aread%3Achat+user%3Awrite%3Achat"))
+    assert(str.eq(url.find(uri.query, "code_challenge_method").unwrap().value, "S256"))
+    assert(url.find(uri.query, "code_challenge").unwrap().value.len() == 43)
+    assert(url.find(uri.query, "code_verifier").is_none())
+    let state = url.find(uri.query, "state").unwrap().value
+    assert(state.len() == 43)
+    var buf: [u8; 160] = [0; 160]
+    var w = url.query_writer(&mut buf)
+    w.pair("state", state).pair("code", "a/b+%=")
+    let n = w.finish().unwrap()
+    w.pair("state", state)
+    let k = w.finish().unwrap()
+    assert(auth.exchange(&mut c, &mut req, "code=a").block().is_err())
+    assert(auth.exchange(&mut c, &mut req, "code=a&state=wrong").block().is_err())
+    assert(auth.exchange(&mut c, &mut req, &buf[0..k]).block().is_err())
+    assert(c.consumed == 0)
+    let pair = auth.exchange(&mut c, &mut req, &buf[0..n]).block().unwrap()
+    assert(str.eq(&pair.access_token, "new"))
+    assert(auth.exchange(&mut c, &mut req, &buf[0..n]).block().is_err())
+    assert(c.consumed == 1)
+}
+
+#[test]
+fn device_grant() {
+    var c = transport.client("app", "", "")
+    let replies: [transport.Response; 5] = [
+        transport.Response { status: 200, body: "{\"device_code\":\"a=b\",\"user_code\":\"CODE\",\"interval\":5,\"expires_in\":1800,\"verification_uri\":\"https://www.twitch.tv/activate\"}" },
+        transport.Response { status: 400, body: "{\"message\":\"authorization_pending\"}" },
+        transport.Response { status: 400, body: "{\"message\":\"slow_down\"}" },
+        transport.Response { status: 200, body: USER },
+        transport.Response { status: 200, body: "{\"device_code\":\"abc\",\"user_code\":\"CODE\",\"interval\":5,\"expires_in\":2,\"verification_uri\":\"https://www.twitch.tv/activate\"}" },
+    ]
+    transport.script(&mut c, &replies)
+    transport.expect(&mut c, http.Post, "/oauth2/device", "client_id=app&scopes=user%3Aread%3Achat")
+    let device = auth.start_device(&mut c, auth.READ_CHAT).block().unwrap()
+    assert(str.eq(&device.user_code, "CODE") && device.interval == 5)
+    transport.expect(&mut c, http.Post, "/oauth2/token", "client_id=app&scopes=user%3Aread%3Achat&device_code=a%3Db&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code")
+    match auth.poll_device(&mut c, &device, auth.READ_CHAT).block().unwrap() {
+        auth.DeviceStatus.Pending => {}
+        _ => assert(false),
+    }
+    match auth.poll_device(&mut c, &device, auth.READ_CHAT).block().unwrap() {
+        auth.DeviceStatus.SlowDown => {}
+        _ => assert(false),
+    }
+    match auth.poll_device(&mut c, &device, auth.READ_CHAT).block().unwrap() {
+        auth.DeviceStatus.Granted(pair) => assert(str.eq(&pair.access_token, "new")),
+        _ => assert(false),
+    }
+    let expiring = auth.start_device(&mut c, auth.READ_CHAT).block().unwrap()
+    match auth.finish_device(&mut c, &expiring, auth.READ_CHAT).block() {
+        Err(Error.Timeout) => {}
+        _ => assert(false),
+    }
+    assert(c.consumed == 5)
+}
+
+#[test]
+fn revoke_and_malformed_credentials() {
+    var c = transport.client("app", "a+/=", "")
+    let replies: [transport.Response; 5] = [
+        transport.Response { status: 200, body: "{\"client_id\":\"app\",\"user_id\":\"12345678901234567890123456789012345678901234567890123456789012345\",\"expires_in\":1}" },
+        transport.Response { status: 200, body: "{\"access_token\":\"new\",\"expires_in\":1200,\"token_type\":\"bearer\"}" },
+        transport.Response { status: 200, body: "{\"access_token\":\"\",\"expires_in\":1200,\"token_type\":\"bearer\"}" },
+        transport.Response { status: 400, body: "{\"message\":\"Invalid token\"}" },
+        transport.Response { status: 200, body: "" },
+    ]
+    transport.script(&mut c, &replies)
+    match auth.validate(&mut c).block() {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    transport.expect(&mut c, http.Post, "/oauth2/token", "client_id=app&grant_type=refresh_token&refresh_token=r&client_secret=a%2Bb")
+    match auth.refresh(&mut c, "r", "a+b").block() {
+        Err(Error.Protocol) => {}
+        _ => assert(false),
+    }
+    assert(auth.client_credentials(&mut c, "secret").block().is_err())
+    transport.expect(&mut c, http.Post, "/oauth2/revoke", "client_id=app&token=a%2B%2F%3D")
+    assert(auth.revoke(&mut c).block().is_err())
+    assert(str.eq(c.token, "a+/="))
+    auth.revoke(&mut c).block().unwrap()
+    assert(c.token.len() == 0 && c.consumed == 5)
+}
+
+#[test]
+fn failed_rotation() {
+    var c = transport.client("wrong", "old", "")
+    let replies: [transport.Response; 1] = [transport.Response { status: 401, body: "{}" }]
+    transport.script(&mut c, &replies)
+    var s = auth.session("app", auth.Tokens { access_token: "old", refresh_token: "refresh", expires_in: 0 })
+    assert(auth.renew(&mut c, &mut s, 0).block().is_err())
+    assert(c.consumed == 0)
+    c.client_id = "app"
+    match auth.renew(&mut c, &mut s, 0).block() {
+        Err(Error.Unauthorized) => {}
+        _ => assert(false),
+    }
+    let old = auth.current(&s).unwrap()
+    assert(s.generation == 0 && str.eq(&old.refresh_token, "refresh"))
+}

@@ -1,0 +1,210 @@
+use std.encoding.json
+use std.str
+use twitch.chat
+use twitch.common.Error
+use twitch.events
+use twitch.events.Event
+
+const SAMPLES: [u8] = comptime io.read_bytes("events.json")
+
+#[test]
+fn chat_text_and_roles() {
+    var nodes: [json.Node; 512] = [json.NODE; 512]
+    let data = json.parse(&SAMPLES, &mut nodes).unwrap().get("chat")
+    match events.decode("channel.chat.message", data).unwrap() {
+        Event.Chat(m) => {
+            assert(str.eq(m.id, "first") && str.eq(m.login, "ara"))
+            assert(str.eq(&m.display_name, "Ará") && str.eq(&m.text, "Hi\n🌱 \"hey\" @Cara Test Cheer42"))
+            assert(str.eq(m.color, "#2F6BF5") && m.bits == 42 && m.reward_id.is_none())
+            assert(chat.is_vip(&m) && chat.is_subscriber(&m))
+            assert(str.eq(m.source_channel_id.unwrap(), "12"))
+            assert(!chat.is_moderator(&m) && !chat.is_broadcaster(&m))
+            assert(str.eq(chat.badge(m.badges.at(1)).unwrap().info, "3"))
+            let r = chat.reply(&m).unwrap().unwrap()
+            assert(str.eq(&r.parent_message_body, "Hi\tthere") && str.eq(r.thread_user_id, "20"))
+        }
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn chat_fragments() {
+    var nodes: [json.Node; 512] = [json.NODE; 512]
+    let m = chat.decode(json.parse(&SAMPLES, &mut nodes).unwrap().get("chat")).unwrap()
+    var it = m.fragments.iter()
+    let text = chat.fragment(it.next().unwrap()).unwrap()
+    assert(str.eq(&text.text, "Hi\n🌱 \"hey\" "))
+    match chat.fragment(it.next().unwrap()).unwrap().kind {
+        chat.Kind.Mention(u) => assert(str.eq(u.user_id, "20")),
+        _ => assert(false),
+    }
+    match chat.fragment(it.next().unwrap()).unwrap().kind {
+        chat.Kind.Emote(e) => assert(str.eq(e.id, "17") && e.format.at(1).eq("animated")),
+        _ => assert(false),
+    }
+    match chat.fragment(it.next().unwrap()).unwrap().kind {
+        chat.Kind.Cheermote(c) => assert(c.bits == 42 && c.tier == 1),
+        _ => assert(false),
+    }
+    match chat.fragment(it.next().unwrap()).unwrap().kind {
+        chat.Kind.Gif(g) => assert(str.eq(&g.url, "https://example.com/asset")),
+        _ => assert(false),
+    }
+    match chat.fragment(it.next().unwrap()).unwrap().kind {
+        chat.Kind.Unknown(raw) => assert(raw.get("extra").as_u32().unwrap() == 7),
+        _ => assert(false),
+    }
+    assert(it.next().is_none())
+}
+
+#[test]
+fn twitch_channel_notifications() {
+    var nodes: [json.Node; 512] = [json.NODE; 512]
+    let d = json.parse(&SAMPLES, &mut nodes).unwrap()
+    match events.decode("channel.raid", d.get("raid")).unwrap() {
+        Event.Raid(r) => assert(r.viewers == 358),
+        _ => assert(false),
+    }
+    match events.decode("channel.follow", d.get("follow")).unwrap() {
+        Event.Follow(f) => assert(str.eq(&f.user_name, "Luna")),
+        _ => assert(false),
+    }
+    match events.decode("channel.subscribe", d.get("subscription")).unwrap() {
+        Event.Subscription(s) => assert(s.is_gift && s.is_free_trial.is_none()),
+        _ => assert(false),
+    }
+    match events.decode("channel.subscription.gift", d.get("gift")).unwrap() {
+        Event.GiftSubscription(s) => assert(s.total == 12 && s.is_anonymous && s.user_id.is_none()),
+        _ => assert(false),
+    }
+    match events.decode("channel.cheer", d.get("cheer")).unwrap() {
+        Event.Cheer(c) => assert(c.bits == 210 && c.user_name.is_none()),
+        _ => assert(false),
+    }
+    match events.decode("channel.channel_points_custom_reward_redemption.add", d.get("redemption")).unwrap() {
+        Event.Redeem(r) => assert(str.eq(&r.user_input, "A \"red\" one!") && r.reward.cost == 250),
+        _ => assert(false),
+    }
+    match events.decode("stream.online", d.get("live")).unwrap() {
+        Event.StreamOnline(s) => assert(str.eq(s.kind, "live")),
+        _ => assert(false),
+    }
+    match events.decode("stream.offline", d.get("live")).unwrap() {
+        Event.StreamOffline(s) => assert(str.eq(s.broadcaster_user_login, "host")),
+        _ => assert(false),
+    }
+    match events.decode("channel.chat.message_delete", d.get("deleted")).unwrap() {
+        Event.MessageDeleted(m) => assert(str.eq(m.message_id, "first")),
+        _ => assert(false),
+    }
+    match events.decode("channel.ban", d.get("ban")).unwrap() {
+        Event.Ban(b) => assert(b.is_permanent && b.ends_at.is_none()),
+        _ => assert(false),
+    }
+    match events.decode("channel.unban", d.get("ban")).unwrap() {
+        Event.Unban(b) => assert(str.eq(b.moderator_user_id, "14")),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn twitch_chat_moderation_and_channel_updates() {
+    var nodes: [json.Node; 512] = [json.NODE; 512]
+    let d = json.parse(&SAMPLES, &mut nodes).unwrap()
+    match events.decode("channel.chat.clear", d.get("deleted")).unwrap() {
+        Event.ChatCleared(c) => assert(str.eq(c.broadcaster_user_id, "11")),
+        _ => assert(false),
+    }
+    match events.decode("channel.chat.clear_user_messages", d.get("deleted")).unwrap() {
+        Event.UserMessagesCleared(c) => assert(str.eq(c.target_user_id, "13")),
+        _ => assert(false),
+    }
+    match events.decode("channel.subscription.end", d.get("subscription")).unwrap() {
+        Event.SubscriptionEnd(s) => assert(str.eq(s.user_id, "9")),
+        _ => assert(false),
+    }
+    match events.decode("channel.channel_points_custom_reward_redemption.update", d.get("redemption")).unwrap() {
+        Event.RedemptionUpdate(r) => assert(str.eq(r.id, "r1")),
+        _ => assert(false),
+    }
+    let notice: &[u8] = "{\"user_id\":\"1\",\"user_login\":\"jay\",\"user_name\":\"Jay\",\"broadcaster_user_id\":\"2\",\"tier\":\"1000\",\"message\":{\"text\":\"Hi\"},\"cumulative_months\":3,\"duration_months\":1,\"streak_months\":null}"
+    match events.decode("channel.subscription.message", json.parse(notice, &mut nodes).unwrap()).unwrap() {
+        Event.Resubscription(r) => assert(r.streak_months.is_none() && str.eq(&r.message.text, "Hi")),
+        _ => assert(false),
+    }
+    let update: &[u8] = "{\"broadcaster_user_id\":\"2\",\"title\":\"Live\",\"language\":\"en\",\"category_id\":\"1\",\"category_name\":\"Game\"}"
+    match events.decode("channel.update", json.parse(update, &mut nodes).unwrap()).unwrap() {
+        Event.ChannelUpdate(c) => assert(str.eq(&c.category_name, "Game")),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn twitch_interactive_events() {
+    var nodes: [json.Node; 512] = [json.NODE; 512]
+    let d = json.parse(&SAMPLES, &mut nodes).unwrap()
+    match events.decode("channel.poll.progress", d.get("poll")).unwrap() {
+        Event.Poll { phase, poll } => {
+            assert(phase == events.Phase.Progress)
+            assert(events.choice(poll.choices.at(1)).unwrap().votes.unwrap() == 10)
+        }
+        _ => assert(false),
+    }
+    match events.decode("channel.prediction.end", d.get("prediction")).unwrap() {
+        Event.Prediction { phase, prediction } => {
+            assert(phase == events.Phase.End)
+            let o = events.outcome(prediction.outcomes.at(0)).unwrap()
+            assert(str.eq(o.id, prediction.winning_outcome_id.unwrap()))
+            assert(o.channel_points.unwrap() == 5000000000)
+        }
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn twitch_unknown_and_malformed() {
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    let raw: &[u8] = "{\"extra\":1,\"type\":\"mention\",\"text\":\"@user\"}"
+    let data = json.parse(raw, &mut nodes).unwrap()
+    match events.decode("channel.future", data).unwrap() {
+        Event.Unknown(v) => assert(str.eq(v.kind, "channel.future") && v.data.get("extra").as_u32().unwrap() == 1),
+        _ => assert(false),
+    }
+    assert(events.decode("channel.future", data.get("extra")).is_err())
+    assert(events.decode("", data).is_err())
+    assert(events.decode("channel.chat.message", data).is_err())
+    assert(events.decode("channel.raid", data).is_err())
+    assert(chat.fragment(data).is_err())
+    var too_long: [u8; chat.TEXT_MAX + 1] = [65; chat.TEXT_MAX + 1]
+    var buf: [u8; 2304] = [0; 2304]
+    var w = json.writer(&mut buf)
+    w.begin_object().key("type").str("text").key("text").str(&too_long).end()
+    let n = w.finish().unwrap()
+    match chat.fragment(json.parse(&buf[0..n], &mut nodes).unwrap()) {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn twitch_chat_notifications() {
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    let gift: &[u8] = "{\"broadcaster_user_id\":\"1\",\"message_id\":\"msg\",\"chatter_is_anonymous\":true,\"chatter_user_name\":null,\"notice_type\":\"sub_gift\",\"sub_gift\":{\"sub_tier\":\"1000\",\"community_gift_id\":\"batch\",\"recipient_user_name\":\"A\\u00e9\"}}"
+    match events.decode("channel.chat.notification", json.parse(gift, &mut nodes).unwrap()).unwrap() {
+        Event.ChatNotification(n) => {
+            assert(n.chatter_is_anonymous && n.chatter_user_name.is_none())
+            match n.kind {
+                events.NoticeKind.Gift(g) => assert(str.eq(&g.recipient_user_name, "Aé") && str.eq(g.community_gift_id.unwrap(), "batch")),
+                _ => assert(false),
+            }
+        }
+        _ => assert(false),
+    }
+    let unknown: &[u8] = "{\"broadcaster_user_id\":\"1\",\"message_id\":\"msg\",\"chatter_is_anonymous\":false,\"notice_type\":\"future\"}"
+    match events.notification(json.parse(unknown, &mut nodes).unwrap()).unwrap().kind {
+        events.NoticeKind.Other(raw) => assert(raw.get("notice_type").eq("future")),
+        _ => assert(false),
+    }
+    let bad: &[u8] = "{\"broadcaster_user_id\":\"1\",\"message_id\":\"msg\",\"chatter_is_anonymous\":false,\"notice_type\":\"raid\",\"raid\":null}"
+    assert(events.notification(json.parse(bad, &mut nodes).unwrap()).is_err())
+}

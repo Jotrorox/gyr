@@ -1,0 +1,294 @@
+// Transport-independent notification payloads. The subscription type selects
+// the schema, and JSON members outside that schema are ignored by the decoder.
+use std.encoding.json
+use twitch.chat
+use twitch.common
+use std.str.eq
+use twitch.common.Error
+
+pub struct Follow {
+    pub broadcaster_user_id: &[u8],
+    pub user_id: &[u8],
+    pub user_login: &[u8],
+    pub user_name: [u8; ..chat.NAME_MAX],
+    pub followed_at: &[u8],
+}
+
+pub struct Raid {
+    pub from_broadcaster_user_id: &[u8],
+    pub from_broadcaster_user_login: &[u8],
+    pub from_broadcaster_user_name: [u8; ..chat.NAME_MAX],
+    pub to_broadcaster_user_id: &[u8],
+    pub viewers: u32,
+}
+
+pub struct Subscription {
+    pub broadcaster_user_id: &[u8],
+    pub user_id: &[u8],
+    pub user_login: &[u8],
+    pub user_name: [u8; ..chat.NAME_MAX],
+    pub tier: &[u8],
+    pub is_gift: bool,
+    pub is_free_trial: Option<bool>,
+}
+
+pub struct Notice { pub text: [u8; ..chat.TEXT_MAX] }
+
+pub struct Resubscription {
+    pub broadcaster_user_id: &[u8],
+    pub user_id: &[u8],
+    pub user_login: &[u8],
+    pub user_name: [u8; ..chat.NAME_MAX],
+    pub tier: &[u8],
+    pub message: Notice,
+    pub cumulative_months: u32,
+    pub streak_months: Option<u32>,
+    pub duration_months: u32,
+}
+
+pub struct GiftSubscription {
+    pub broadcaster_user_id: &[u8],
+    pub user_id: Option<&[u8]>,
+    pub user_login: Option<&[u8]>,
+    pub user_name: Option<[u8; ..chat.NAME_MAX]>,
+    pub is_anonymous: bool,
+    pub total: u32,
+    pub tier: &[u8],
+    pub cumulative_total: Option<u32>,
+}
+
+pub struct Cheer {
+    pub broadcaster_user_id: &[u8],
+    pub user_id: Option<&[u8]>,
+    pub user_login: Option<&[u8]>,
+    pub user_name: Option<[u8; ..chat.NAME_MAX]>,
+    pub is_anonymous: bool,
+    pub message: [u8; ..chat.TEXT_MAX],
+    pub bits: u32,
+}
+
+pub struct Reward {
+    pub id: &[u8],
+    pub title: [u8; ..256],
+    pub cost: u32,
+}
+
+pub struct Redemption {
+    pub broadcaster_user_id: &[u8],
+    pub id: &[u8],
+    pub user_id: &[u8],
+    pub user_login: &[u8],
+    pub user_name: [u8; ..chat.NAME_MAX],
+    pub user_input: [u8; ..chat.TEXT_MAX],
+    pub status: &[u8],
+    pub redeemed_at: &[u8],
+    pub reward: Reward,
+}
+
+pub struct StreamOnline {
+    pub id: &[u8],
+    pub broadcaster_user_id: &[u8],
+    pub broadcaster_user_login: &[u8],
+    pub broadcaster_user_name: [u8; ..chat.NAME_MAX],
+    #[name("type")] pub kind: &[u8],
+    pub started_at: &[u8],
+}
+
+pub struct StreamOffline {
+    pub broadcaster_user_id: &[u8],
+    pub broadcaster_user_login: &[u8],
+    pub broadcaster_user_name: [u8; ..chat.NAME_MAX],
+}
+
+pub struct MessageDeleted {
+    pub broadcaster_user_id: &[u8],
+    pub message_id: &[u8],
+    pub target_user_id: &[u8],
+}
+
+pub struct ChatCleared { pub broadcaster_user_id: &[u8] }
+
+pub struct UserMessagesCleared {
+    pub broadcaster_user_id: &[u8],
+    pub target_user_id: &[u8],
+}
+
+pub struct ChannelUpdate {
+    pub broadcaster_user_id: &[u8],
+    pub title: [u8; ..1024],
+    pub language: &[u8],
+    pub category_id: &[u8],
+    pub category_name: [u8; ..512],
+}
+
+pub struct Ban {
+    pub broadcaster_user_id: &[u8],
+    pub user_id: &[u8],
+    pub moderator_user_id: &[u8],
+    pub reason: [u8; ..chat.TEXT_MAX],
+    pub banned_at: &[u8],
+    pub ends_at: Option<&[u8]>,
+    pub is_permanent: bool,
+}
+
+pub struct Unban {
+    pub broadcaster_user_id: &[u8],
+    pub user_id: &[u8],
+    pub moderator_user_id: &[u8],
+}
+
+pub enum Phase { Begin, Progress, Lock, End }
+
+pub struct Poll {
+    pub id: &[u8],
+    pub broadcaster_user_id: &[u8],
+    pub title: [u8; ..512],
+    pub choices: json.Value,
+    pub started_at: &[u8],
+    pub ends_at: Option<&[u8]>,
+    pub ended_at: Option<&[u8]>,
+    pub status: Option<&[u8]>,
+}
+
+pub struct Choice {
+    pub id: &[u8],
+    pub title: [u8; ..256],
+    pub votes: Option<u64>,
+    pub channel_points_votes: Option<u64>,
+}
+
+pub fn choice(data: json.Value) -> Result<Choice, Error> { common.read<Choice>(data) }
+
+pub struct Prediction {
+    pub id: &[u8],
+    pub broadcaster_user_id: &[u8],
+    pub title: [u8; ..512],
+    pub outcomes: json.Value,
+    pub started_at: &[u8],
+    pub locks_at: Option<&[u8]>,
+    pub locked_at: Option<&[u8]>,
+    pub ended_at: Option<&[u8]>,
+    pub status: Option<&[u8]>,
+    pub winning_outcome_id: Option<&[u8]>,
+}
+
+pub struct Outcome {
+    pub id: &[u8],
+    pub title: [u8; ..256],
+    pub color: &[u8],
+    pub users: Option<u32>,
+    pub channel_points: Option<u64>,
+}
+
+pub fn outcome(data: json.Value) -> Result<Outcome, Error> { common.read<Outcome>(data) }
+
+pub struct Raw {
+    pub kind: &[u8],
+    pub data: json.Value,
+}
+
+pub enum Event {
+    Chat(chat.Message),
+    ChatNotification(ChatNotification),
+    Follow(Follow),
+    Raid(Raid),
+    Subscription(Subscription),
+    SubscriptionEnd(Subscription),
+    Resubscription(Resubscription),
+    GiftSubscription(GiftSubscription),
+    Cheer(Cheer),
+    Redeem(Redemption),
+    RedemptionUpdate(Redemption),
+    StreamOnline(StreamOnline),
+    StreamOffline(StreamOffline),
+    ChannelUpdate(ChannelUpdate),
+    MessageDeleted(MessageDeleted),
+    ChatCleared(ChatCleared),
+    UserMessagesCleared(UserMessagesCleared),
+    Ban(Ban),
+    Unban(Unban),
+    Poll { phase: Phase, poll: Poll },
+    Prediction { phase: Phase, prediction: Prediction },
+    Unknown(Raw),
+}
+
+// Identify the receiving channel, including the destination of a raid.
+// Unknown event types never acquire a routing target from untyped JSON.
+pub fn channel_id(event: &Event) -> Option<&[u8]> {
+    let id = match event {
+        Event.Chat(m) => m.channel_id,
+        Event.ChatNotification(n) => n.broadcaster_user_id,
+        Event.Follow(f) => f.broadcaster_user_id,
+        Event.Raid(r) => r.to_broadcaster_user_id,
+        Event.Subscription(s) => s.broadcaster_user_id,
+        Event.SubscriptionEnd(s) => s.broadcaster_user_id,
+        Event.Resubscription(s) => s.broadcaster_user_id,
+        Event.GiftSubscription(s) => s.broadcaster_user_id,
+        Event.Cheer(c) => c.broadcaster_user_id,
+        Event.Redeem(r) => r.broadcaster_user_id,
+        Event.RedemptionUpdate(r) => r.broadcaster_user_id,
+        Event.StreamOnline(v) => v.broadcaster_user_id,
+        Event.StreamOffline(v) => v.broadcaster_user_id,
+        Event.ChannelUpdate(v) => v.broadcaster_user_id,
+        Event.MessageDeleted(v) => v.broadcaster_user_id,
+        Event.ChatCleared(v) => v.broadcaster_user_id,
+        Event.UserMessagesCleared(v) => v.broadcaster_user_id,
+        Event.Ban(v) => v.broadcaster_user_id,
+        Event.Unban(v) => v.broadcaster_user_id,
+        Event.Poll { phase: _, poll } => poll.broadcaster_user_id,
+        Event.Prediction { phase: _, prediction } => prediction.broadcaster_user_id,
+        Event.Unknown(_) => return None,
+    }
+    if id.len() == 0 { None } else { Some(id) }
+}
+
+fn poll_event(phase: Phase, data: json.Value) -> Result<Event, Error> {
+    let poll = common.read<Poll>(data)?
+    if !poll.choices.is_array() { return Err(Error.Json) }
+    Ok(Event.Poll { phase: phase, poll: poll })
+}
+
+fn prediction_event(phase: Phase, data: json.Value) -> Result<Event, Error> {
+    let prediction = common.read<Prediction>(data)?
+    if !prediction.outcomes.is_array() { return Err(Error.Json) }
+    Ok(Event.Prediction { phase: phase, prediction: prediction })
+}
+
+// Pass subscription.type and the notification's event object. Unrecognized
+// subscription types remain available to the caller as their original JSON.
+pub fn decode(kind: &[u8], data: json.Value) -> Result<Event, Error> {
+    if kind.len() == 0 || !data.is_object() { return Err(Error.Json) }
+    if eq(kind, "channel.chat.message") { return Ok(Event.Chat(chat.decode(data)?)) }
+    if eq(kind, "channel.chat.notification") { return Ok(Event.ChatNotification(notification(data)?)) }
+    if eq(kind, "channel.follow") { return Ok(Event.Follow(common.read<Follow>(data)?)) }
+    if eq(kind, "channel.raid") { return Ok(Event.Raid(common.read<Raid>(data)?)) }
+    if eq(kind, "channel.subscribe") { return Ok(Event.Subscription(common.read<Subscription>(data)?)) }
+    if eq(kind, "channel.subscription.end") { return Ok(Event.SubscriptionEnd(common.read<Subscription>(data)?)) }
+    if eq(kind, "channel.subscription.message") { return Ok(Event.Resubscription(common.read<Resubscription>(data)?)) }
+    if eq(kind, "channel.subscription.gift") { return Ok(Event.GiftSubscription(common.read<GiftSubscription>(data)?)) }
+    if eq(kind, "channel.cheer") { return Ok(Event.Cheer(common.read<Cheer>(data)?)) }
+    if eq(kind, "channel.channel_points_custom_reward_redemption.add") {
+        return Ok(Event.Redeem(common.read<Redemption>(data)?))
+    }
+    if eq(kind, "channel.channel_points_custom_reward_redemption.update") {
+        return Ok(Event.RedemptionUpdate(common.read<Redemption>(data)?))
+    }
+    if eq(kind, "stream.online") { return Ok(Event.StreamOnline(common.read<StreamOnline>(data)?)) }
+    if eq(kind, "stream.offline") { return Ok(Event.StreamOffline(common.read<StreamOffline>(data)?)) }
+    if eq(kind, "channel.update") { return Ok(Event.ChannelUpdate(common.read<ChannelUpdate>(data)?)) }
+    if eq(kind, "channel.chat.message_delete") { return Ok(Event.MessageDeleted(common.read<MessageDeleted>(data)?)) }
+    if eq(kind, "channel.chat.clear") { return Ok(Event.ChatCleared(common.read<ChatCleared>(data)?)) }
+    if eq(kind, "channel.chat.clear_user_messages") {
+        return Ok(Event.UserMessagesCleared(common.read<UserMessagesCleared>(data)?))
+    }
+    if eq(kind, "channel.ban") { return Ok(Event.Ban(common.read<Ban>(data)?)) }
+    if eq(kind, "channel.unban") { return Ok(Event.Unban(common.read<Unban>(data)?)) }
+    if eq(kind, "channel.poll.begin") { return poll_event(Phase.Begin, data) }
+    if eq(kind, "channel.poll.progress") { return poll_event(Phase.Progress, data) }
+    if eq(kind, "channel.poll.end") { return poll_event(Phase.End, data) }
+    if eq(kind, "channel.prediction.begin") { return prediction_event(Phase.Begin, data) }
+    if eq(kind, "channel.prediction.progress") { return prediction_event(Phase.Progress, data) }
+    if eq(kind, "channel.prediction.lock") { return prediction_event(Phase.Lock, data) }
+    if eq(kind, "channel.prediction.end") { return prediction_event(Phase.End, data) }
+    Ok(Event.Unknown(Raw { kind: kind, data: data }))
+}

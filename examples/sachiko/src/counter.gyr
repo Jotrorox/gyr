@@ -1,0 +1,112 @@
+use commands.Request
+use deaths
+use fmt
+use hal.timer
+use sqlite
+use thread
+use twitch.common.Error
+use twitch.helix
+
+// One synchronous worker owns the entire SQLite connection. Only flat,
+// owned request and result values cross the thread boundary.
+struct Path { path: [u8; ..4096] }
+struct Query { login: [u8; ..64], request: Request, stream: Option<Broadcast>, automatic: bool }
+struct Broadcast { id: [u8; ..64], started_at: [u8; ..64] }
+struct Answer { result: Result<fmt.Text<2048>, Error> }
+struct Status { result: Result<(), Error> }
+static var IN_FLIGHT: bool = false
+
+fn times(n: u32) -> &[u8] { if n == 1 { "time" } else { "times" } }
+
+fn death_text(db: &mut sqlite.Database, login: &[u8], stream: Option<Broadcast>, r: Request, detected: bool) -> Result<fmt.Text<2048>, Error> {
+    let s = match stream {
+        Some(s) => s,
+        None => {
+            if let Request.Show = r {
+                if let Some(n) = deaths.latest(db, login)? {
+                    if n == 0 { return Ok(fmt.text(n = 2048, "{} didn't die last stream", login)) }
+                    return Ok(fmt.text(n = 2048, "{} died {} {} last stream", login, n, times(n)))
+                }
+                return Ok(fmt.text(n = 2048, "{} is offline right now", login))
+            }
+            return Ok(fmt.text(n = 2048, "The death counter only works while the stream is live"))
+        }
+    }
+    let count = match r {
+        Request.Show => deaths.count(db, login, &s.id)?,
+        Request.Add => deaths.adjust(db, login, &s.id, &s.started_at, 1)?,
+        Request.Remove => deaths.adjust(db, login, &s.id, &s.started_at, -1)?,
+        Request.Set(n) => deaths.set(db, login, &s.id, &s.started_at, n)?,
+        _ => return Err(Error.Invalid),
+    }
+    if detected { return Ok(fmt.text(n = 2048, "{} died! That's {} {} this stream", login, count, times(count))) }
+    if count == 0 { return Ok(fmt.text(n = 2048, "{} hasn't died yet this stream", login)) }
+    Ok(fmt.text(n = 2048, "{} has died {} {} this stream", login, count, times(count)))
+}
+
+#[thread]
+fn database() {
+    let path = thread.qget<Path>()
+    var db = match deaths.open(&path.path) {
+        Ok(db) => db,
+        Err(e) => {
+            thread.qput(Status { result: Err(e) })
+            return
+        }
+    }
+    thread.qput(Status { result: Ok(()) })
+    loop {
+        let q = thread.qget<Query>()
+        if q.login.len() == 0 { break }
+        let result = death_text(&mut db, &q.login, q.stream, q.request, q.automatic)
+        thread.qput(Answer { result: result })
+    }
+    thread.qput(Status { result: deaths.close(db) })
+}
+
+fn start_db(path: [u8; ..4096]) -> Result<thread.Thread, Error> {
+    let t = match thread.spawn(database) {
+        Ok(t) => t,
+        Err(_) => return Err(Error.Io),
+    }
+    thread.qput(Path { path: path })
+    if let Err(e) = thread.qget<Status>().result {
+        thread.join(t)
+        return Err(e)
+    }
+    Ok(t)
+}
+
+fn stop_db(t: thread.Thread) -> Result<(), Error> {
+    if IN_FLIGHT {
+        let _ = thread.qget<Answer>()
+        IN_FLIGHT = false
+    }
+    thread.qput(Query { login: [], request: Request.Show, stream: None, automatic: false })
+    thread.join(t)
+    thread.qget<Status>().result
+}
+
+async fn answer() -> Result<fmt.Text<2048>, Error> {
+    var a = Answer { result: Err(Error.Busy) }
+    while !thread.qpoll(&mut a) { await timer.after(1.ms()) }
+    IN_FLIGHT = false
+    a.result
+}
+
+async fn query_db(room: &Room, j: &Job, s: Option<helix.Stream>) -> Result<fmt.Text<2048>, Error> {
+    if room.login.len() == 0 { return Err(Error.Invalid) }
+    // Drain an abandoned request after an OAuth refresh cancelled the
+    // consumer. Never treat its result as the next request's response.
+    if IN_FLIGHT { let _ = await answer() }
+    let automatic = j.detected_stream.len() != 0
+    var stream: Option<Broadcast> = None
+    if automatic {
+        stream = Some(Broadcast { id: j.detected_stream, started_at: j.detected_at })
+    } else if let Some(live) = s {
+        stream = Some(Broadcast { id: live.id, started_at: live.started_at })
+    }
+    thread.qput(Query { login: room.login, request: j.request, stream: stream, automatic: automatic })
+    IN_FLIGHT = true
+    await answer()
+}

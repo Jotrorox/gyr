@@ -1,0 +1,50 @@
+// A sliding window shared by any set of commands. Keep one slot per
+// accepted invocation. Ring order allows expired slots to be reclaimed
+// without scanning or evicting other users' active reservations.
+use std.collections.ring.Ring
+use std.str
+use twitch.common.Error
+
+pub const WINDOW_MAX: usize = 512
+
+struct Admission {
+    channel: [u8; ..64],
+    user: [u8; ..64],
+    time_ms: u64,
+}
+
+pub struct Window {
+    limit: usize,
+    duration_ms: u64,
+    recent: Ring<Admission, WINDOW_MAX>,
+}
+
+pub fn sliding(limit: usize, window_ms: u64) -> Window {
+    Window { limit: limit, duration_ms: window_ms, recent: Ring.new() }
+}
+
+// Call with nondecreasing times. A disabled window consumes no slots.
+pub fn take(w: &mut Window, channel_id: &[u8], user_id: &[u8], now_ms: u64) -> Result<bool, Error> {
+    if w.limit == 0 || w.duration_ms == 0 { return Ok(true) }
+    if channel_id.len() == 0 || user_id.len() == 0 { return Err(Error.Invalid) }
+    if w.limit > WINDOW_MAX || channel_id.len() > 64 || user_id.len() > 64 { return Err(Error.Limit) }
+    if let Some(last) = w.recent.back() {
+        if now_ms < last.time_ms { return Err(Error.Invalid) }
+    }
+    while let Some(first) = w.recent.front() {
+        if now_ms - first.time_ms < w.duration_ms { break }
+        w.recent.skip(1)
+    }
+    var count: usize = 0
+    for i in 0..w.recent.len() {
+        let entry = w.recent.at(i)
+        if str.eq(&entry.channel, channel_id) && str.eq(&entry.user, user_id) {
+            count += 1
+            if count == w.limit { return Ok(false) }
+        }
+    }
+    var entry = Admission { channel: [], user: [], time_ms: now_ms }
+    for ch in channel_id { let _ = entry.channel.push(ch) }
+    for ch in user_id { let _ = entry.user.push(ch) }
+    if w.recent.push_back(entry) { Ok(true) } else { Err(Error.Limit) }
+}

@@ -1,0 +1,165 @@
+// Owned projections for call_page and record<T>. Page.root preserves extra
+// fields such as the top-level emote URL template and follower totals.
+use std.encoding.json
+use std.fmt
+use std.str
+use twitch.common.Error
+use twitch.transport
+
+pub struct Game {
+    pub id: [u8; ..64],
+    pub name: [u8; ..512],
+    pub box_art_url: [u8; ..1024],
+    pub igdb_id: Option<[u8; ..64]>,
+}
+
+pub struct Video {
+    pub id: [u8; ..64],
+    pub user_id: [u8; ..64],
+    pub title: [u8; ..1024],
+    pub url: [u8; ..1024],
+    pub thumbnail_url: [u8; ..1024],
+    pub view_count: u64,
+    pub created_at: [u8; ..64],
+    pub duration: [u8; ..64],
+    #[name("type")] pub kind: [u8; ..64],
+}
+
+pub struct ChannelUser {
+    pub user_id: [u8; ..64],
+    pub user_login: [u8; ..128],
+    pub user_name: [u8; ..256],
+}
+
+pub struct FollowedChannel {
+    pub broadcaster_id: [u8; ..64],
+    pub broadcaster_login: [u8; ..128],
+    pub broadcaster_name: [u8; ..256],
+    pub followed_at: [u8; ..64],
+}
+
+pub struct Subscription {
+    pub broadcaster_id: [u8; ..64],
+    pub user_id: Option<[u8; ..64]>,
+    pub gifter_id: Option<[u8; ..64]>,
+    pub is_gift: bool,
+    pub tier: [u8; ..64],
+}
+
+pub struct Emote {
+    pub id: [u8; ..128],
+    pub name: [u8; ..256],
+    pub emote_type: Option<[u8; ..64]>,
+    pub emote_set_id: Option<[u8; ..128]>,
+    pub owner_id: Option<[u8; ..64]>,
+}
+
+pub struct Marker {
+    pub id: [u8; ..128],
+    pub created_at: [u8; ..64],
+    pub position_seconds: u32,
+    pub description: [u8; ..1024],
+}
+
+pub struct Raid {
+    pub created_at: [u8; ..64],
+    pub is_mature: bool,
+}
+
+pub async fn user_by_id(c: &mut transport.Client, user_id: &[u8]) -> Result<User, Error> {
+    let args: [Param; 1] = [("id", user_id)]
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let n = (await call(c, GET_USERS, &args, "", &mut out))?
+    single<User>(&out[0..n], Error.NotFound)
+}
+
+pub async fn game(c: &mut transport.Client, name: &[u8]) -> Result<Game, Error> {
+    let args: [Param; 1] = [("name", name)]
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let n = (await call(c, GET_GAMES, &args, "", &mut out))?
+    single<Game>(&out[0..n], Error.NotFound)
+}
+
+pub async fn video(c: &mut transport.Client, id: &[u8]) -> Result<Video, Error> {
+    let args: [Param; 1] = [("id", id)]
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let n = (await call(c, GET_VIDEOS, &args, "", &mut out))?
+    single<Video>(&out[0..n], Error.NotFound)
+}
+
+pub async fn marker(c: &mut transport.Client, channel: &[u8], description: &[u8] = "") -> Result<Marker, Error> {
+    if !valid_text(channel, 64) { return Err(Error.Invalid) }
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object().key("user_id").str(channel)
+    if description.len() != 0 {
+        if !valid_text(description, 140) { return Err(Error.Invalid) }
+        w.key("description").str(description)
+    }
+    let n = finish(w.end())?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await call(c, CREATE_STREAM_MARKER, &NO_PARAMS, &body[0..n], &mut out))?
+    single<Marker>(&out[0..m])
+}
+
+pub async fn start_raid(c: &mut transport.Client, source: &[u8], destination: &[u8]) -> Result<Raid, Error> {
+    if str.eq(source, destination) { return Err(Error.Invalid) }
+    let args: [Param; 2] = [("from_broadcaster_id", source), ("to_broadcaster_id", destination)]
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let n = (await call(c, START_A_RAID, &args, "", &mut out))?
+    single<Raid>(&out[0..n])
+}
+
+async fn action(c: &mut transport.Client, ep: Endpoint, args: &[Param], body: &[u8] = "") -> Result<(), Error> {
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let _ = (await call(c, ep, args, body, &mut out))?
+    Ok(())
+}
+
+pub async fn cancel_raid(c: &mut transport.Client, channel: &[u8]) -> Result<(), Error> {
+    let args: [Param; 1] = [("broadcaster_id", channel)]
+    await action(c, CANCEL_A_RAID, &args)
+}
+
+pub async fn shoutout(c: &mut transport.Client, source: &[u8], destination: &[u8], moderator: &[u8]) -> Result<(), Error> {
+    let args: [Param; 3] = [("from_broadcaster_id", source), ("to_broadcaster_id", destination), ("moderator_id", moderator)]
+    await action(c, SEND_A_SHOUTOUT, &args)
+}
+
+pub async fn warn(c: &mut transport.Client, channel: &[u8], moderator: &[u8], user_id: &[u8], reason: &[u8]) -> Result<(), Error> {
+    if !valid_text(user_id, 64) || !valid_text(reason, 500) { return Err(Error.Invalid) }
+    let args: [Param; 2] = [("broadcaster_id", channel), ("moderator_id", moderator)]
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object().key("data").begin_object().key("user_id").str(user_id).key("reason").str(reason)
+    let n = finish(w.end().end())?
+    await action(c, WARN_CHAT_USER, &args, &body[0..n])
+}
+
+pub async fn pin_message(c: &mut transport.Client, channel: &[u8], moderator: &[u8], message: &[u8], seconds: Option<u32> = None) -> Result<(), Error> {
+    let args: [Param; 3] = [("broadcaster_id", channel), ("moderator_id", moderator), ("message_id", message)]
+    if let Some(duration) = seconds {
+        if duration < 30 || duration > 1800 { return Err(Error.Invalid) }
+        var buf: [u8; 10] = [0; 10]
+        let n = fmt.write(&mut buf, "{}", duration).unwrap()
+        let timed: [Param; 4] = [args[0], args[1], args[2], ("duration_seconds", &buf[0..n])]
+        return await action(c, PIN_CHAT_MESSAGE, &timed)
+    }
+    await action(c, PIN_CHAT_MESSAGE, &args)
+}
+
+pub async fn unpin_message(c: &mut transport.Client, channel: &[u8], moderator: &[u8], message: &[u8]) -> Result<(), Error> {
+    let args: [Param; 3] = [("broadcaster_id", channel), ("moderator_id", moderator), ("message_id", message)]
+    await action(c, UNPIN_CHAT_MESSAGE, &args)
+}
+
+// Stay within the first-contact limit. Twitch may silently drop a whisper
+// even after responding with 204, so success only indicates API acceptance.
+pub async fn whisper(c: &mut transport.Client, source: &[u8], destination: &[u8], message: &[u8]) -> Result<(), Error> {
+    if str.eq(source, destination) || !valid_text(message, 500) { return Err(Error.Invalid) }
+    let args: [Param; 2] = [("from_user_id", source), ("to_user_id", destination)]
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    let n = finish(w.begin_object().key("message").str(message).end())?
+    await action(c, SEND_WHISPER, &args, &body[0..n])
+}

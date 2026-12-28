@@ -1,0 +1,71 @@
+use std.str
+use twitch.common.Error
+use twitch.eventsub
+use twitch.gateway
+use twitch.helix
+use twitch.live
+use twitch.transport
+
+fn subscription(topic: Topic, id: &[u8], sender: &[u8]) -> eventsub.Subscription {
+    match topic {
+        Topic.Follow => eventsub.follow(id, sender),
+        Topic.Raid => eventsub.raid(id),
+        Topic.Subscribe => eventsub.channel("channel.subscribe", id),
+        Topic.Redemption => eventsub.redeem(id),
+        Topic.StreamOnline => eventsub.stream_online(id),
+        Topic.StreamOffline => eventsub.stream_offline(id),
+        Topic.Cheer => eventsub.channel("channel.cheer", id),
+        Topic.Resubscribe => eventsub.channel("channel.subscription.message", id),
+        Topic.Gift => eventsub.channel("channel.subscription.gift", id),
+        Topic.ChatNotification => eventsub.chat(id, sender, "channel.chat.notification"),
+    }
+}
+
+pub type Subscriptions = [eventsub.Subscription; ..live.SUBSCRIPTIONS_MAX]
+
+// WebSocket subscriptions borrow their condition values from the resolved plan.
+pub fn subscriptions(b: &Bot, p: &gateway.Plan) -> Result<Subscriptions, Error> {
+    if (b.topics.len() + 1) * p.channel_ids.len() > live.SUBSCRIPTIONS_MAX { return Err(Error.Limit) }
+    var out: Subscriptions = []
+    for i in 0..p.channel_ids.len() {
+        let id: &[u8] = &p.channel_ids[i]
+        out.push(eventsub.chat(id, &p.sender))
+        for t in b.topics { out.push(subscription(t, id, &p.sender)) }
+    }
+    Ok(out)
+}
+
+async fn lookup(c: &mut transport.Client, login: &[u8]) -> Result<[u8; ..64], Error> {
+    if login.len() == 0 { return Err(Error.Invalid) }
+    let user = (await helix.user(c, login))?
+    if !str.eq_ignore_case(login, &user.login) { return Err(Error.Protocol) }
+    Ok(user.id)
+}
+
+// For direct WebSockets, pass the verified token owner's ID. Hosted bots
+// look up the configured sender using the app token.
+pub async fn resolve(b: &Bot, c: &mut transport.Client, user: &[u8] = "") -> Result<gateway.Plan, Error> {
+    if b.channels.len() == 0 { return Err(Error.Invalid) }
+    let hosted = user.len() == 0
+    let extra = b.channels.len() * b.topics.len()
+    if extra + b.channels.len() > live.SUBSCRIPTIONS_MAX || (hosted && extra > gateway.TOPICS_MAX) { return Err(Error.Limit) }
+    var sender: [u8; ..64] = []
+    if hosted { sender = (await lookup(c, &b.settings.username))? }
+    var ids: [[u8; ..64]; ..gateway.CHANNELS_MAX] = []
+    for i in 0..b.channels.len() {
+        let login: &[u8] = &b.channels[i]
+        if hosted && str.eq(login, &b.settings.username) { ids.push(sender) } else { ids.push((await lookup(c, login))?) }
+    }
+    var channels: [&[u8]; ..gateway.CHANNELS_MAX] = []
+    for i in 0..ids.len() { channels.push(&ids[i]) }
+    var p = gateway.plan(if hosted { &sender } else { user }, &channels)?
+    if hosted {
+        for id in channels {
+            for t in b.topics {
+                let sub = subscription(t, id, &sender)
+                gateway.topic(&mut p, &sub)?
+            }
+        }
+    }
+    Ok(p)
+}

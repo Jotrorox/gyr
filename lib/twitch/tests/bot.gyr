@@ -1,0 +1,175 @@
+use std.fmt
+use std.str
+use twitch.bot
+use twitch.bot.Permission
+use twitch.chat
+use twitch.common.Error
+use twitch.events
+use twitch.mock
+
+#[test]
+fn bot_routes_exact_names_and_borrows_arguments() {
+    var sim = mock.simulator("robot", prefix = "::")
+    var name: [u8; 4] = "echo"
+    bot.command(&mut sim.bot, &name, 7).unwrap()
+    name[0] = b'X'
+    assert(bot.command(&mut sim.bot, "Echo", 8).is_err())
+    assert(bot.command(&mut sim.bot, "", 8).is_err())
+    assert(bot.command(&mut sim.bot, "bad name", 8).is_err())
+    assert(mock.message(&mut sim, "alice", "!echo").unwrap().is_none())
+    assert(mock.message(&mut sim, "alice", " ::echo").unwrap().is_none())
+    assert(mock.message(&mut sim, "alice", ":: echo").unwrap().is_none())
+    assert(mock.message(&mut sim, "alice", "::echoes").unwrap().is_none())
+    assert(mock.message(&mut sim, "robot", "::echo").unwrap().is_none())
+    let cmd = mock.message(&mut sim, "alice", "::eCHO\t  one  two \"é\"  ").unwrap().unwrap()
+    assert(cmd.id == 7 && str.eq(cmd.args, "one  two \"é\""))
+    bot.set_self(&mut sim.bot, "alice")
+    assert(mock.message(&mut sim, "alice", "::echo").unwrap().is_none())
+    assert(mock.message(&mut sim, "robot", "::echo").unwrap().unwrap().args.len() == 0)
+}
+
+#[test]
+fn bot_checks_authority_before_consuming_cooldowns() {
+    var sim = mock.simulator("robot", "room-a")
+    bot.command(&mut sim.bot, "ban", 1, Permission.Moderator, 1000).unwrap()
+    bot.command(&mut sim.bot, "game", 2, Permission.Broadcaster).unwrap()
+    bot.command(&mut sim.bot, "vote", 3, Permission.Subscriber).unwrap()
+    bot.command(&mut sim.bot, "bonus", 4, Permission.Vip).unwrap()
+    assert(mock.message(&mut sim, "a", "!ban").unwrap().is_none())
+    assert(mock.message(&mut sim, "a", "!ban", Permission.Vip).unwrap().is_none())
+    assert(mock.message(&mut sim, "a", "!ban", Permission.Moderator).unwrap().is_some())
+    assert(mock.message(&mut sim, "a", "!ban", Permission.Moderator).unwrap().is_none())
+    assert(mock.message(&mut sim, "a", "!game", Permission.Moderator).unwrap().is_none())
+    assert(mock.message(&mut sim, "a", "!vote", Permission.Vip).unwrap().is_none())
+    assert(mock.message(&mut sim, "a", "!vote", Permission.Subscriber).unwrap().is_some())
+    assert(mock.message(&mut sim, "a", "!bonus", Permission.Vip).unwrap().is_some())
+    assert(mock.message(&mut sim, "owner", "!game", Permission.Broadcaster).unwrap().is_some())
+    assert(mock.message(&mut sim, "owner", "!ban", Permission.Broadcaster).unwrap().is_some())
+    assert(mock.message(&mut sim, "b", "!ban", Permission.Moderator).unwrap().is_some())
+    sim.channel_id = "room-b"
+    assert(mock.message(&mut sim, "a", "!ban", Permission.Moderator).unwrap().is_some())
+    sim.channel_id = "room-a"
+    mock.advance(&mut sim, 999)
+    assert(mock.message(&mut sim, "a", "!ban", Permission.Moderator).unwrap().is_none())
+    mock.advance(&mut sim, 1)
+    assert(mock.message(&mut sim, "a", "!ban", Permission.Moderator).unwrap().is_some())
+}
+
+#[test]
+fn bot_handlers_capture_state_and_queue_owned_responses() {
+    var sim = mock.simulator("robot")
+    bot.command(&mut sim.bot, "echo", 1).unwrap()
+    var count: u32 = 0
+    fn run(b: &mut bot.Bot, msg: &chat.Message, cmd: bot.Command) -> Result<(), Error> {
+        count += 1
+        bot.reply(b, msg, cmd.args)?
+        bot.say(b, msg.channel_id, "done")
+    }
+    let first = mock.receive(&mut sim, "alice", "!echo hello").unwrap()
+    assert(bot.handle(&mut sim.bot, &first, sim.now_ms, run).unwrap())
+    let second = mock.receive(&mut sim, "bob", "ignored").unwrap()
+    assert(!bot.handle(&mut sim.bot, &second, sim.now_ms, run).unwrap())
+    assert(count == 1)
+    assert(bot.pending(&sim.bot) == 2)
+    let reply = bot.pop(&mut sim.bot).unwrap()
+    assert(str.eq(&reply.channel_id, "channel"))
+    assert(str.eq(&reply.reply_id, "chat-1"))
+    assert(str.eq(&reply.text, "hello"))
+    let said = bot.pop(&mut sim.bot).unwrap()
+    assert(said.reply_id.len() == 0 && str.eq(&said.text, "done"))
+    assert(bot.pop(&mut sim.bot).is_none())
+}
+
+#[test]
+fn bot_outgoing_queue_wraps_without_overwriting() {
+    var b = bot.new("robot")
+    let oversized: [u8; 2049] = [65; 2049]
+    assert(bot.say(&mut b, "a", &oversized).is_err())
+    assert(bot.say(&mut b, "", "text").is_err())
+    assert(bot.say(&mut b, "a", " \t").is_err())
+    let malformed: [u8; 1] = [255]
+    assert(bot.say(&mut b, "a", &malformed).is_err())
+    let overlong_id: [u8; 65] = [65; 65]
+    assert(bot.say(&mut b, &overlong_id, "text").is_err())
+    assert(bot.pending(&b) == 0)
+    var symbols: [u8; ..1002] = []
+    for _ in 0..501 {
+        let _ = symbols.push(0xC3)
+        let _ = symbols.push(0xA9)
+    }
+    assert(bot.say(&mut b, "a", &symbols).is_err())
+    bot.say(&mut b, "a", &symbols[0..1000]).unwrap()
+    assert(bot.pop(&mut b).unwrap().text.len() == 1000)
+    for i in 0..bot.ACTIONS_MAX {
+        let data: [u8; 1] = [65 + i as u8]
+        bot.say(&mut b, "room", &data).unwrap()
+    }
+    match bot.say(&mut b, "room", "lost") {
+        Err(Error.QueueFull) => {}
+        _ => assert(false),
+    }
+    assert(bot.pop(&mut b).unwrap().text[0] == 65)
+    bot.say(&mut b, "room", "new").unwrap()
+    for i in 1..bot.ACTIONS_MAX {
+        assert(bot.pop(&mut b).unwrap().text[0] == 65 + i as u8)
+    }
+    assert(str.eq(&bot.pop(&mut b).unwrap().text, "new"))
+    assert(bot.pending(&b) == 0)
+}
+
+#[test]
+fn bot_bounds_and_clock_rollover() {
+    var sim = mock.simulator("robot")
+    var buf: [u8; 64] = [0; 64]
+    for i in 0..bot.COMMANDS_MAX {
+        let n = fmt.write(&mut buf, "cmd{}", i).unwrap()
+        bot.command(&mut sim.bot, &buf[0..n], i as u32, cooldown_ms = 100).unwrap()
+    }
+    assert(bot.command(&mut sim.bot, "extra", 42).is_err())
+    for i in 0..bot.COOLDOWNS_MAX {
+        let n = fmt.write(&mut buf, "user{}", i).unwrap()
+        assert(mock.message(&mut sim, &buf[0..n], "!cmd0").unwrap().is_some())
+    }
+    match mock.message(&mut sim, "new", "!cmd0") {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    assert(mock.message(&mut sim, "user0", "!cmd0").unwrap().is_none())
+    mock.advance(&mut sim, 0xFFFF_FFFF_FFFF_FFFE)
+    assert(mock.message(&mut sim, "new", "!cmd0").unwrap().is_some())
+    mock.advance(&mut sim, 10)
+    assert(mock.message(&mut sim, "new", "!cmd0").unwrap().is_none())
+}
+
+#[test]
+fn bot_simulator_replays_notifications() {
+    var sim = mock.simulator("robot", "123")
+    let msg = mock.receive(&mut sim, "a", "🎉", color = "#3344FF").unwrap()
+    assert(str.eq(msg.color, "#3344FF"))
+    assert(str.eq(&msg.text, "🎉"))
+    match mock.raid(&mut sim, "john", 85).unwrap() {
+        events.Event.Raid(raid) => {
+            assert(str.eq(raid.from_broadcaster_user_login, "john"))
+            assert(str.eq(raid.to_broadcaster_user_id, "123") && raid.viewers == 85)
+        }
+        _ => assert(false),
+    }
+    match mock.follow(&mut sim, "alice").unwrap() {
+        events.Event.Follow(f) => assert(str.eq(f.user_login, "alice")),
+        _ => assert(false),
+    }
+    match mock.redeem(&mut sim, "bob", "Spawn Dragon", 500, "Fly!").unwrap() {
+        events.Event.Redeem(r) => {
+            assert(str.eq(&r.reward.title, "Spawn Dragon") && r.reward.cost == 500)
+            assert(str.eq(&r.user_input, "Fly!"))
+        }
+        _ => assert(false),
+    }
+    let body: &[u8] = "{\"broadcaster_user_id\":\"123\",\"message_id\":\"456\",\"target_user_id\":\"789\"}"
+    match mock.event(&mut sim, "channel.chat.message_delete", body).unwrap() {
+        events.Event.MessageDeleted(d) => assert(str.eq(d.message_id, "456")),
+        _ => assert(false),
+    }
+    assert(mock.event(&mut sim, "channel.raid", "{}").is_err())
+    assert(mock.event(&mut sim, "channel.follow", "{").is_err())
+}

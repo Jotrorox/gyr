@@ -1,0 +1,220 @@
+// One in-memory accumulator per channel. All sample times are monotonic
+// milliseconds. No message or event views survive a call.
+use std.str
+use twitch.chat
+use twitch.common.Error
+use twitch.events
+use twitch.events.Event
+
+pub const CHATTERS_MAX: usize = 512
+
+pub struct Chatter {
+    pub id: [u8; ..64],
+    pub messages: u64,
+    pub commands: u64,
+    pub last_seen_ms: u64,
+}
+
+pub struct Totals {
+    pub messages: u64,
+    pub commands: u64,
+    pub untracked_messages: u64,
+    pub follows: u64,
+    pub raids: u64,
+    pub raid_viewers: u64,
+    pub subscriptions: u64,
+    pub resubscriptions: u64,
+    pub gifted_subscriptions: u64,
+    pub chat_bits: u64,
+    pub cheer_bits: u64,
+    pub redemptions: u64,
+    pub points_redeemed: u64,
+    pub messages_deleted: u64,
+    pub bans: u64,
+    pub timeouts: u64,
+    pub peak_viewers: u32,
+}
+
+pub struct Snapshot {
+    pub totals: Totals,
+    pub chatters: usize,
+    pub top: Option<Chatter>,
+    pub messages_last_minute: u64,
+    pub commands_last_minute: u64,
+    pub online: bool,
+    pub observed_live_ms: u64,
+    pub viewers: Option<u32>,
+}
+
+struct Bucket {
+    second: u64,
+    messages: u64,
+    commands: u64,
+}
+
+const EMPTY: Bucket = Bucket { second: 0, messages: 0, commands: 0 }
+
+pub struct Stats {
+    channel_id: &[u8],
+    prefix: &[u8],
+    totals: Totals,
+    users: [Chatter; ..CHATTERS_MAX],
+    recent: [Bucket; 60],
+    last_ms: u64,
+    live_since: Option<u64>,
+    live_ms: u64,
+    viewers: Option<u32>,
+}
+
+// channel_id and prefix are borrowed until the accumulator is discarded.
+pub fn new(channel_id: &[u8], prefix: &[u8] = "!") -> Stats {
+    let totals = Totals {
+        messages: 0, commands: 0, untracked_messages: 0, follows: 0, raids: 0,
+        raid_viewers: 0, subscriptions: 0, resubscriptions: 0, gifted_subscriptions: 0,
+        chat_bits: 0, cheer_bits: 0, redemptions: 0, points_redeemed: 0,
+        messages_deleted: 0, bans: 0, timeouts: 0, peak_viewers: 0,
+    }
+    Stats {
+        channel_id: channel_id, prefix: prefix, totals: totals, users: [], recent: [EMPTY; 60],
+        last_ms: 0, live_since: None, live_ms: 0, viewers: None,
+    }
+}
+
+fn add(n: u64, amount: u64 = 1) -> u64 { (n +? amount).unwrap_or(0xFFFF_FFFF_FFFF_FFFF) }
+
+fn find(s: &Stats, id: &[u8]) -> usize {
+    for i in 0..s.users.len() {
+        if str.eq(&s.users[i].id, id) { return i }
+    }
+    s.users.len()
+}
+
+pub fn chatter(s: &Stats, id: &[u8]) -> Option<Chatter> {
+    let i = find(s, id)
+    if i == s.users.len() { return None }
+    Some(s.users[i])
+}
+
+pub fn message(s: &mut Stats, m: &chat.Message, now: u64) -> Result<(), Error> {
+    if !str.eq(m.channel_id, s.channel_id) { return Ok(()) }
+    if now < s.last_ms || m.author_id.len() == 0 { return Err(Error.Invalid) }
+    s.last_ms = now
+    let cmd = s.prefix.len() > 0 && m.text.len() > s.prefix.len() &&
+        str.starts_with(&m.text, s.prefix) && !str.is_blank(m.text[s.prefix.len()])
+    let second = now / 1000
+    let slot = &mut s.recent[(second % 60) as usize]
+    if slot.second != second {
+        slot.second = second
+        slot.messages = 0
+        slot.commands = 0
+    }
+    slot.messages = add(slot.messages)
+    s.totals.messages = add(s.totals.messages)
+    s.totals.chat_bits = add(s.totals.chat_bits, m.bits as u64)
+    if cmd {
+        slot.commands = add(slot.commands)
+        s.totals.commands = add(s.totals.commands)
+    }
+    let i = find(s, m.author_id)
+    if i == s.users.len() {
+        if i == CHATTERS_MAX || m.author_id.len() > 64 {
+            s.totals.untracked_messages = add(s.totals.untracked_messages)
+            return Ok(())
+        }
+        var user = Chatter { id: [], messages: 0, commands: 0, last_seen_ms: now }
+        for b in m.author_id { user.id.push(b) }
+        s.users.push(user)
+    }
+    let user = &mut s.users[i]
+    user.messages = add(user.messages)
+    if cmd { user.commands = add(user.commands) }
+    user.last_seen_ms = now
+    Ok(())
+}
+
+fn live(s: &mut Stats, now: u64, online: bool) {
+    if online {
+        if s.live_since.is_none() { s.live_since = Some(now) }
+    } else {
+        if let Some(start) = s.live_since { s.live_ms = add(s.live_ms, now - start) }
+        s.live_since = None
+        s.viewers = None
+    }
+}
+
+// Use a fresh Helix stream lookup to establish initial state or resync
+// after a gap. Some(0) is live. None means the stream is offline.
+pub fn sample(s: &mut Stats, viewers: Option<u32>, now: u64) -> Result<(), Error> {
+    if now < s.last_ms { return Err(Error.Invalid) }
+    s.last_ms = now
+    live(s, now, viewers.is_some())
+    s.viewers = viewers
+    if let Some(n) = viewers {
+        if n > s.totals.peak_viewers { s.totals.peak_viewers = n }
+    }
+    Ok(())
+}
+
+// Feed each deduplicated notification once. Ignore other channels and
+// overlapping sources (chat notices, redemption updates and gift receipts).
+pub fn record(s: &mut Stats, event: &Event, now: u64) -> Result<(), Error> {
+    let channel = match events.channel_id(event) {
+        Some(id) => id,
+        None => return Ok(()),
+    }
+    if !str.eq(channel, s.channel_id) { return Ok(()) }
+    if now < s.last_ms { return Err(Error.Invalid) }
+    let t = &mut s.totals
+    match event {
+        Event.Chat(m) => return message(s, &m, now),
+        Event.Follow(_) => { t.follows = add(t.follows) }
+        Event.Raid(r) => {
+            t.raids = add(t.raids)
+            t.raid_viewers = add(t.raid_viewers, r.viewers as u64)
+        }
+        Event.Subscription(sub) => if !sub.is_gift { t.subscriptions = add(t.subscriptions) },
+        Event.Resubscription(_) => { t.resubscriptions = add(t.resubscriptions) }
+        Event.GiftSubscription(g) => { t.gifted_subscriptions = add(t.gifted_subscriptions, g.total as u64) }
+        Event.Cheer(c) => { t.cheer_bits = add(t.cheer_bits, c.bits as u64) }
+        Event.Redeem(r) => {
+            t.redemptions = add(t.redemptions)
+            t.points_redeemed = add(t.points_redeemed, r.reward.cost as u64)
+        }
+        Event.StreamOnline(_) => live(s, now, true),
+        Event.StreamOffline(_) => live(s, now, false),
+        Event.MessageDeleted(_) => { t.messages_deleted = add(t.messages_deleted) }
+        Event.Ban(v) => {
+            if v.is_permanent { t.bans = add(t.bans) } else { t.timeouts = add(t.timeouts) }
+        }
+        _ => return Ok(()),
+    }
+    s.last_ms = now
+    Ok(())
+}
+
+pub fn snapshot(s: &Stats, now: u64) -> Result<Snapshot, Error> {
+    if now < s.last_ms { return Err(Error.Invalid) }
+    let second = now / 1000
+    var messages: u64 = 0
+    var commands: u64 = 0
+    for b in s.recent {
+        if second - b.second < 60 {
+            messages = add(messages, b.messages)
+            commands = add(commands, b.commands)
+        }
+    }
+    var top: Option<Chatter> = None
+    var most: u64 = 0
+    for u in s.users {
+        if u.messages > most {
+            top = Some(u)
+            most = u.messages
+        }
+    }
+    var elapsed = s.live_ms
+    if let Some(start) = s.live_since { elapsed = add(elapsed, now - start) }
+    Ok(Snapshot {
+        totals: s.totals, chatters: s.users.len(), top: top, messages_last_minute: messages,
+        commands_last_minute: commands, online: s.live_since.is_some(), observed_live_ms: elapsed, viewers: s.viewers,
+    })
+}

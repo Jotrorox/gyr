@@ -1,0 +1,78 @@
+// Optional, explicit text completion. There is deliberately no connection
+// from EventSub to a provider, and no automatic send of a provider response.
+use std.encoding.json
+use std.encoding.json.write
+use std.str
+use std.str.utf8
+use twitch.chat
+use twitch.common
+use twitch.common.Error
+use twitch.transport
+
+pub struct Provider {
+    pub host: &[u8],
+    pub path: &[u8],
+    pub model: &[u8],
+    pub anchors: &[u8],
+    pub timeout_ms: u32,
+    key: &[u8],
+}
+
+pub fn provider(host: &[u8], model: &[u8], anchors: &[u8], key: &[u8] = "",
+    path: &[u8] = "/v1/chat/completions", timeout_ms: u32 = 15000) -> Provider {
+    Provider { host: host, model: model, anchors: anchors, key: key, path: path, timeout_ms: timeout_ms }
+}
+
+pub fn display_provider(_p: &Provider) -> &flash [u8] { "AI provider (credentials hidden)" }
+pub fn debug_provider(_p: &Provider) -> &flash [u8] { "AI provider (credentials hidden)" }
+
+pub fn encode(model: &[u8], prompt: &[u8], out: &mut [u8], system: &[u8] = "", max_tokens: u32 = 100) -> Result<usize, Error> {
+    if !utf8.valid(model) || !utf8.valid(prompt) || !utf8.valid(system) || str.trim(model).len() == 0 ||
+        str.trim(prompt).len() == 0 || max_tokens == 0 || max_tokens > 4096 { return Err(Error.Invalid) }
+    var w = json.writer(out)
+    w.begin_object().key("model").str(model).key("stream").boolean(false)
+    w.key("max_tokens").uint(max_tokens as u64).key("messages").begin_array()
+    if system.len() != 0 { w.begin_object().key("role").str("system").key("content").str(system).end() }
+    w.begin_object().key("role").str("user").key("content").str(prompt).end().end().end()
+    match w.finish() { Ok(n) => Ok(n), Err(_) => Err(Error.Limit) }
+}
+
+pub type Reply = [u8; ..chat.TEXT_MAX]
+
+// Accept exactly one plain-text candidate. Reject tool calls, partial
+// completions, control characters, common command prefixes and excess text.
+pub fn decode(body: &[u8], prefix: &[u8] = "!") -> Result<Reply, Error> {
+    var nodes: [json.Node; 512] = [json.NODE; 512]
+    let root = match json.parse(body, &mut nodes) {
+        Ok(v) => v,
+        Err(e) => return Err(if e.fault == json.Fault.Full { Error.Limit } else { Error.Json }),
+    }
+    let choices = root.get("choices")
+    if !choices.is_array() || choices.len() != 1 || root.has("error") { return Err(Error.Protocol) }
+    let choice = choices.at(0)
+    let msg = choice.get("message")
+    if !choice.get("finish_reason").eq("stop") || !msg.get("role").eq("assistant") ||
+        !msg.get("content").is_string() { return Err(Error.Protocol) }
+    for key in ["tool_calls", "function_call", "refusal"] {
+        let v = msg.get(key)
+        if v.exists() && !v.is_null() { return Err(Error.Forbidden) }
+    }
+    let text = common.read<Reply>(msg.get("content"))?
+    for ch in text { if ch < 32 || ch == 127 { return Err(Error.Invalid) } }
+    let trimmed = str.trim(&text)
+    if trimmed.len() == 0 { return Err(Error.Invalid) }
+    if trimmed[0] == b'/' || trimmed[0] == b'.' || trimmed[0] == b'!' ||
+        (prefix.len() > 0 && str.starts_with(trimmed, prefix)) { return Err(Error.Forbidden) }
+    if utf8.count(trimmed).unwrap_or(501) > 500 { return Err(Error.Limit) }
+    var out: Reply = []
+    for ch in trimmed { out.push(ch) }
+    Ok(out)
+}
+
+pub async fn ask(p: &Provider, prompt: &[u8], system: &[u8] = "", prefix: &[u8] = "!", max_tokens: u32 = 100) -> Result<Reply, Error> {
+    var body: [u8; 16384] = [0; 16384]
+    let n = encode(p.model, prompt, &mut body, system, max_tokens)?
+    var out: [u8; 32768] = [0; 32768]
+    let k = (await transport.post_json(p.host, p.path, p.anchors, &body[0..n], &mut out, p.key, p.timeout_ms))?
+    decode(&out[0..k], prefix)
+}

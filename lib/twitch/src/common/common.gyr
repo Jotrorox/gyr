@@ -1,0 +1,34 @@
+use std.encoding.json
+
+// Shared protocol and resource failures. Never include a credential in an error.
+pub enum Error {
+    Invalid,
+    Limit,
+    Json,
+    Protocol,
+    Io,
+    Tls,
+    Timeout,
+    Closed,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    RateLimited,
+    Http(u16),
+    Revoked,
+    Busy,
+    QueueFull,
+    Dropped,
+}
+
+// Decode a subtree without silently truncating bounded text fields.
+#[reflect]
+pub fn read<T>(data: json.Value) -> Result<T, Error> {
+    match json.decode<T>(data) {
+        Ok(v) => Ok(v),
+        Err(e) => match e.fault {
+            json.Fault.Length => Err(Error.Limit),
+            _ => Err(Error.Json),
+        },
+    }
+}

@@ -1,0 +1,50 @@
+use std.fmt
+use std.time
+use twitch.common.Error
+
+pub fn timestamp(raw: &[u8]) -> Result<i64, Error> {
+    let v = match time.parse_rfc3339(raw) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Protocol),
+    }
+    match time.to_unix(v) {
+        Some(t) => Ok(t),
+        None => Err(Error.Protocol),
+    }
+}
+
+pub fn duration(seconds: i64) -> fmt.Text<64> {
+    let total = if seconds < 0 { 0 } else { seconds }
+    if total >= 3600 { return fmt.text(n = 64, "{}h {}m", total / 3600, total % 3600 / 60) }
+    fmt.text(n = 64, "{}m {}s", total / 60, total % 60)
+}
+
+fn unit(w: &mut fmt.Writer, n: i64, label: &[u8]) {
+    if n <= 0 { return }
+    if w.written() != 0 { w.add_str(", ") }
+    w.add_i64(n)
+    w.add_str(" ")
+    w.add_str(label)
+    if n != 1 { w.add_str("s") }
+}
+
+fn days(d: time.Date) -> i64 { time.days_from_civil(d.year, d.month, d.day) }
+
+// Add calendar months in one step, clamping Jan 31 to the end of February.
+pub fn calendar(since: i64, until: i64) -> fmt.Text<96> {
+    let start = time.date_of(time.from_unix(since))
+    let finish = time.date_of(time.from_unix(until))
+    if days(finish) <= days(start) { return fmt.text(n = 96, "less than a day") }
+    var months = (finish.year as i64 - start.year as i64) * 12 + finish.month as i64 - start.month as i64
+    var anchor = time.add_months(start, months).unwrap()
+    if days(anchor) > days(finish) {
+        months -= 1
+        anchor = time.add_months(start, months).unwrap()
+    }
+    var buf: [u8; 96] = [0; 96]
+    var w = fmt.writer(&mut buf)
+    unit(&mut w, months / 12, "year")
+    unit(&mut w, months % 12, "month")
+    unit(&mut w, days(finish) - days(anchor), "day")
+    fmt.text(n = 96, "{}", &buf[0..w.written()])
+}

@@ -1,0 +1,15 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[dep]]
+name = "sqlite"
+path = "../sqlite"
+
+[[dep]]
+name = "twitch"
+path = ".."
+
+[[read]]
+path = "events.json"
+size = 3638
+sha256 = "a92c810a2a49d42c2e8cf93244c0d971e536c0c80f35b1a4333bd1736769905c"

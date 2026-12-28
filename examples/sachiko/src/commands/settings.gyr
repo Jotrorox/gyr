@@ -1,0 +1,61 @@
+use std.str
+use std.str.utf8
+use twitch.common.Error
+use twitch.config
+
+pub struct Options {
+    pub trusted: [u8; ..2048],
+    pub x: [u8; ..480],
+    pub youtube: [u8; ..480],
+    pub tiktok: [u8; ..480],
+    pub limit: usize,
+    pub window_ms: u64,
+    pub database: [u8; ..4096],
+    pub models: [u8; ..4096],
+}
+
+pub fn defaults() -> Options {
+    Options {
+        trusted: [], x: "https://x.com/itssolyana",
+        youtube: "https://www.youtube.com/@itssolyanaa",
+        tiktok: "https://www.tiktok.com/@itssolyanaa",
+        limit: 3, window_ms: 30000, database: "sachiko.db", models: [],
+    }
+}
+
+fn override<n: usize>(text: &[u8], key: &[u8], dst: &mut [u8; ..n], env: bool) -> Result<(), Error> {
+    var buf: [u8; n] = [0; n]
+    let found = if env { config.value(text, key, &mut buf)? } else { config.get(text, key, &mut buf)? }
+    if let Some(k) = found {
+        let v = str.trim(&buf[0..k])
+        if !utf8.valid(v) { return Err(Error.Invalid) }
+        dst.clear()
+        for b in v {
+            if b < 32 || b == 127 { return Err(Error.Invalid) }
+            dst.push(b)
+        }
+    }
+    Ok(())
+}
+
+pub fn options(text: &[u8], env: bool = false) -> Result<Options, Error> {
+    var opts = defaults()
+    override(text, "TRUSTED_USERS", &mut opts.trusted, env)?
+    override(text, "X_URL", &mut opts.x, env)?
+    override(text, "YOUTUBE_URL", &mut opts.youtube, env)?
+    override(text, "TIKTOK_URL", &mut opts.tiktok, env)?
+    override(text, "DATABASE_FILE", &mut opts.database, env)?
+    override(text, "DEATH_MODELS_DIR", &mut opts.models, env)?
+    var limit: [u8; ..20] = []
+    var window: [u8; ..20] = []
+    override(text, "COOLDOWN_LIMIT", &mut limit, env)?
+    override(text, "COOLDOWN_WINDOW", &mut window, env)?
+    if limit.len() != 0 {
+        if let Some(n) = str.parse_u32(&limit) { opts.limit = n as usize } else { return Err(Error.Invalid) }
+    }
+    if window.len() != 0 {
+        if let Some(n) = str.parse_u32(&window) { opts.window_ms = n as u64 * 1000 } else { return Err(Error.Invalid) }
+    }
+    if opts.database.len() == 0 { opts.database = "sachiko.db" }
+    Ok(opts)
+}

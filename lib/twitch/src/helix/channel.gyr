@@ -1,0 +1,161 @@
+use std.encoding.json
+use std.http
+use twitch.common.Error
+use twitch.transport
+
+pub struct Clip {
+    pub id: [u8; ..256],
+    pub broadcaster_id: [u8; ..64],
+    pub creator_id: [u8; ..64],
+    pub title: [u8; ..1024],
+    pub url: [u8; ..1024],
+    pub view_count: u64,
+    pub created_at: [u8; ..64],
+}
+
+// Creating a clip starts processing. Twitch returns the edit URL immediately.
+pub struct CreatedClip {
+    pub id: [u8; ..256],
+    pub edit_url: [u8; ..1024],
+}
+
+pub struct Reward {
+    pub id: [u8; ..128],
+    pub broadcaster_id: [u8; ..64],
+    pub title: [u8; ..256],
+    pub prompt: [u8; ..1024],
+    pub cost: u32,
+    pub is_enabled: bool,
+    pub is_paused: bool,
+    pub is_in_stock: bool,
+    pub is_user_input_required: bool,
+}
+
+pub enum Collection { Clips, Polls, Predictions }
+
+// An empty cursor requests the first page. Pass the previous page's cursor
+// as after while nonempty. The caller chooses both byte and node capacity.
+pub async fn list(c: &mut transport.Client, kind: Collection, channel: &[u8], out: &mut [u8], nodes: &mut [json.Node], after: &[u8] = "", first: u32 = 10) -> Result<Page, Error> {
+    let base: &[u8] = match kind {
+        Collection.Clips => "/helix/clips",
+        Collection.Polls => "/helix/polls",
+        Collection.Predictions => "/helix/predictions",
+    }
+    let limit: u32 = match kind {
+        Collection.Clips => 100,
+        Collection.Polls => 20,
+        Collection.Predictions => 25,
+    }
+    if first == 0 || first > limit { return Err(Error.Invalid) }
+    let args: [Param; 1] = [("broadcaster_id", channel)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, base, &args, first, after)?
+    let m = (await transport.request(c, http.Get, &path[0..n], "", out))?
+    page(&out[0..m], nodes)
+}
+
+pub async fn rewards(c: &mut transport.Client, channel: &[u8], out: &mut [u8], nodes: &mut [json.Node]) -> Result<Page, Error> {
+    let args: [Param; 1] = [("broadcaster_id", channel)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/channel_points/custom_rewards", &args)?
+    let m = (await transport.request(c, http.Get, &path[0..n], "", out))?
+    page(&out[0..m], nodes)
+}
+
+pub async fn create_clip(c: &mut transport.Client, channel: &[u8]) -> Result<CreatedClip, Error> {
+    let args: [Param; 1] = [("broadcaster_id", channel)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/clips", &args)?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Post, &path[0..n], "", &mut out))?
+    single<CreatedClip>(&out[0..m])
+}
+
+pub async fn create_reward(c: &mut transport.Client, channel: &[u8], title: &[u8], cost: u32, prompt: &[u8] = "") -> Result<Reward, Error> {
+    if !valid_text(title, 45) || cost == 0 || cost > 1000000000 { return Err(Error.Invalid) }
+    let args: [Param; 1] = [("broadcaster_id", channel)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/channel_points/custom_rewards", &args)?
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object().key("title").str(title).key("cost").uint(cost as u64)
+    if prompt.len() > 0 {
+        if !valid_text(prompt, 200) { return Err(Error.Invalid) }
+        w.key("prompt").str(prompt).key("is_user_input_required").boolean(true)
+    }
+    let m = finish(w.end())?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let k = (await transport.request(c, http.Post, &path[0..n], &body[0..m], &mut out))?
+    single<Reward>(&out[0..k])
+}
+
+pub enum RedemptionStatus { Fulfilled, Canceled }
+
+pub async fn update_redemption(c: &mut transport.Client, channel: &[u8], reward_id: &[u8], redemption_id: &[u8], status: RedemptionStatus) -> Result<(), Error> {
+    let args: [Param; 3] = [("broadcaster_id", channel), ("reward_id", reward_id), ("id", redemption_id)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/channel_points/custom_rewards/redemptions", &args)?
+    let body: &[u8] = match status {
+        RedemptionStatus.Fulfilled => "{\"status\":\"FULFILLED\"}",
+        RedemptionStatus.Canceled => "{\"status\":\"CANCELED\"}",
+    }
+    await command(c, http.Patch, &path[0..n], body)
+}
+
+// Leave unmentioned fields untouched. To clear a game, use Some("").
+pub async fn modify_channel(c: &mut transport.Client, channel: &[u8], title: Option<&[u8]> = None, game_id: Option<&[u8]> = None) -> Result<(), Error> {
+    if title.is_none() && game_id.is_none() { return Err(Error.Invalid) }
+    let args: [Param; 1] = [("broadcaster_id", channel)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/channels", &args)?
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object()
+    if let Some(t) = title {
+        if !valid_text(t, 140) { return Err(Error.Invalid) }
+        w.key("title").str(t)
+    }
+    if let Some(id) = game_id {
+        if id.len() > 0 && !valid_text(id, 64) { return Err(Error.Invalid) }
+        w.key("game_id").str(id)
+    }
+    let m = finish(w.end())?
+    await command(c, http.Patch, &path[0..n], &body[0..m])
+}
+
+pub struct Follower {
+    pub user_id: [u8; ..64],
+    pub user_login: [u8; ..128],
+    pub user_name: [u8; ..256],
+    pub followed_at: [u8; ..64],
+}
+
+// Twitch also returns an empty list when the moderator:read:followers
+// grant or the broadcaster/moderator role is missing.
+pub async fn follower(c: &mut transport.Client, channel: &[u8], user_id: &[u8]) -> Result<Option<Follower>, Error> {
+    let args: [Param; 2] = [("broadcaster_id", channel), ("user_id", user_id)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/channels/followers", &args)?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Get, &path[0..n], "", &mut out))?
+    match single<Follower>(&out[0..m], Error.NotFound) {
+        Ok(f) => Ok(Some(f)),
+        Err(Error.NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+// A user-token message can reach every participating channel. Only a
+// successful response containing an empty data array rules out a session.
+pub async fn shared_chat(c: &mut transport.Client, channel: &[u8]) -> Result<bool, Error> {
+    let args: [Param; 1] = [("broadcaster_id", channel)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/shared_chat/session", &args)?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Get, &path[0..n], "", &mut out))?
+    var nodes: [json.Node; NODES_MAX] = [json.NODE; NODES_MAX]
+    let p = page(&out[0..m], &mut nodes)?
+    if p.data.len() == 0 { return Ok(false) }
+    if p.data.len() != 1 || !p.data.at(0).is_object() { return Err(Error.Protocol) }
+    Ok(true)
+}

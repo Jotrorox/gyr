@@ -1,0 +1,50 @@
+use std.str
+use twitch.common.Error
+use twitch.transport
+
+// One owner per user credential on a single executor. Concurrent requests
+// use their own copies from current() and remember the same generation.
+// After a 401 only the first failed request rotates the credentials.
+pub struct Session {
+    pub generation: u64,
+    client_id: &[u8],
+    pair: Tokens,
+    busy: bool,
+    dirty: bool,
+}
+
+pub fn display_session(_v: &Session) -> &flash [u8] { "Session { redacted }" }
+pub fn debug_session(v: &Session) -> &flash [u8] { display_session(v) }
+
+pub fn session(client_id: &[u8], pair: Tokens) -> Session {
+    Session { generation: 0, client_id: client_id, pair: pair, busy: false, dirty: false }
+}
+
+pub fn current(s: &Session) -> Result<Tokens, Error> {
+    if s.busy || s.dirty { return Err(Error.Busy) }
+    Ok(s.pair)
+}
+
+pub async fn renew(c: &mut transport.Client, s: &mut Session, generation: u64, client_secret: &[u8] = "") -> Result<(), Error> {
+    if !str.eq(c.client_id, s.client_id) || generation > s.generation { return Err(Error.Invalid) }
+    if s.busy { return Err(Error.Busy) }
+    if generation < s.generation || s.dirty { return Ok(()) }
+    s.busy = true
+    let result = await refresh(c, &s.pair.refresh_token, client_secret)
+    s.busy = false
+    s.pair = result?
+    s.generation += 1
+    s.dirty = true
+    Ok(())
+}
+
+// A failed write keeps the pending pair for another call to persist().
+// Publishing before the write could strand a session with a used token.
+pub fn persist(s: &mut Session, save: fn(&Tokens) -> Result<(), Error>) -> Result<(), Error> {
+    if s.busy { return Err(Error.Busy) }
+    if s.dirty {
+        save(&s.pair)?
+        s.dirty = false
+    }
+    Ok(())
+}

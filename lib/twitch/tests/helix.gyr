@@ -1,0 +1,202 @@
+use std.encoding.json
+use std.http
+use std.str
+use twitch.common.Error
+use twitch.helix
+use twitch.transport
+use twitch.transport.Response
+
+#[test]
+fn helix_user_and_stream() {
+    var c = transport.client("id", "token", "")
+    let script: [Response; 4] = [
+        Response { status: 200, body: "{\"data\":[{\"id\":\"1\",\"login\":\"first\",\"display_name\":\"Anne\\u00e9\",\"description\":\"hi\",\"profile_image_url\":\"img\"}]}" },
+        Response { status: 200, body: "{\"data\":[]}" },
+        Response { status: 200, body: "{\"data\":[{\"id\":\"test\",\"user_id\":\"1\",\"user_login\":\"first\",\"user_name\":\"name\",\"game_id\":\"3\",\"game_name\":\"Game\",\"title\":\"Live!\",\"viewer_count\":42,\"started_at\":\"2025-03-05T00:00:00Z\",\"tags\":[]}]}" },
+        Response { status: 200, body: "{\"data\":[]}" },
+    ]
+    transport.script(&mut c, &script)
+    transport.expect(&mut c, http.Get, "/helix/users?login=first", "")
+    let u = helix.user(&mut c, "first").block().unwrap()
+    assert(str.eq(&u.id, "1") && str.eq(&u.display_name, "Anneé"))
+    transport.expect(&mut c, http.Get, "/helix/streams?user_id=1", "")
+    assert(helix.stream(&mut c, &u.id).block().unwrap().is_none())
+    let s = helix.stream(&mut c, &u.id).block().unwrap().unwrap()
+    assert(s.viewer_count == 42 && str.eq(&s.title, "Live!"))
+    match helix.user(&mut c, "deleted").block() {
+        Err(Error.NotFound) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn helix_chat_send_result() {
+    var c = transport.client("id", "token", "")
+    let script: [Response; 3] = [
+        Response { status: 200, body: "{\"data\":[{\"message_id\":\"r\",\"is_sent\":true,\"drop_reason\":null}]}" },
+        Response { status: 200, body: "{\"data\":[{\"message_id\":\"\",\"is_sent\":false,\"drop_reason\":{\"code\":\"automod_held\",\"message\":\"held\"}}]}" },
+        Response { status: 200, body: "{\"data\":[]}" },
+    ]
+    transport.script(&mut c, &script)
+    transport.expect(&mut c, http.Post, "/helix/chat/messages", "{\"broadcaster_id\":\"1\",\"sender_id\":\"2\",\"message\":\"a\\\"b\\n\",\"reply_parent_message_id\":\"parent\"}")
+    let r = helix.send_chat(&mut c, "1", "2", "a\"b\n", "parent").block().unwrap()
+    assert(r.is_sent && str.eq(&r.message_id, "r") && r.drop_reason.is_none())
+    transport.expect(&mut c, http.Post, "/helix/chat/messages", "{\"broadcaster_id\":\"1\",\"sender_id\":\"2\",\"message\":\"second\"}")
+    let dropped = helix.send_chat(&mut c, "1", "2", "second").block().unwrap()
+    let why = dropped.drop_reason.unwrap()
+    assert(!dropped.is_sent && str.eq(&why.code, "automod_held"))
+    match helix.send_chat(&mut c, "1", "2", "third").block() {
+        Err(Error.Protocol) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn helix_source_only_reply() {
+    var c = transport.client("id", "app-token", "")
+    let responses = [Response { status: 200, body: "{\"data\":[{\"message_id\":\"r\",\"is_sent\":true,\"drop_reason\":null}]}" }]
+    transport.script(&mut c, &responses)
+    transport.expect(&mut c, http.Post, "/helix/chat/messages", "{\"broadcaster_id\":\"1\",\"sender_id\":\"2\",\"message\":\"Pong!\",\"reply_parent_message_id\":\"m\",\"for_source_only\":true}")
+    let r = helix.send_chat(&mut c, "1", "2", "Pong!", "m", source_only = true).block().unwrap()
+    assert(r.is_sent && c.consumed == 1)
+}
+
+#[test]
+fn helix_moderation() {
+    var c = transport.client("id", "token", "")
+    let accepted = Response { status: 204, body: "" }
+    let script: [Response; 8] = [
+        accepted, accepted, accepted, accepted, accepted, accepted, accepted, Response { status: 403, body: "" },
+    ]
+    transport.script(&mut c, &script)
+    assert(helix.timeout(&mut c, "1", "2", "3", 0).block().is_err())
+    assert(helix.timeout(&mut c, "1", "2", "3", 1209601).block().is_err())
+    assert(helix.delete_message(&mut c, "1", "2", "").block().is_err())
+    assert(helix.chat_setting(&mut c, "1", "2", helix.ChatSetting.Slow(Some(2))).block().is_err())
+    assert(c.consumed == 0)
+    transport.expect(&mut c, http.Post, "/helix/moderation/bans?broadcaster_id=1&moderator_id=2", "{\"data\":{\"user_id\":\"3\",\"duration\":10,\"reason\":\"spam\"}}")
+    helix.timeout(&mut c, "1", "2", "3", 10, "spam").block().unwrap()
+    transport.expect(&mut c, http.Post, "/helix/moderation/bans?broadcaster_id=1&moderator_id=2", "{\"data\":{\"user_id\":\"3\"}}")
+    helix.ban(&mut c, "1", "2", "3").block().unwrap()
+    transport.expect(&mut c, http.Delete, "/helix/moderation/bans?broadcaster_id=1&moderator_id=2&user_id=3", "")
+    helix.unban(&mut c, "1", "2", "3").block().unwrap()
+    transport.expect(&mut c, http.Delete, "/helix/moderation/chat?broadcaster_id=1&moderator_id=2&message_id=m%26id%3D0", "")
+    helix.delete_message(&mut c, "1", "2", "m&id=0").block().unwrap()
+    transport.expect(&mut c, http.Post, "/helix/chat/announcements?broadcaster_id=1&moderator_id=2", "{\"message\":\"Hello\"}")
+    helix.announce(&mut c, "1", "2", "Hello").block().unwrap()
+    transport.expect(&mut c, http.Post, "/helix/moderation/automod/message", "{\"user_id\":\"2\",\"msg_id\":\"3\",\"action\":\"DENY\"}")
+    helix.automod(&mut c, "2", "3", helix.AutoMod.Deny).block().unwrap()
+    transport.expect(&mut c, http.Patch, "/helix/chat/settings?broadcaster_id=1&moderator_id=2", "{\"slow_mode\":true,\"slow_mode_wait_time\":10}")
+    helix.chat_setting(&mut c, "1", "2", helix.ChatSetting.Slow(Some(10))).block().unwrap()
+    match helix.announce(&mut c, "1", "2", "denied").block() {
+        Err(Error.Forbidden) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn helix_channel_and_clips() {
+    var c = transport.client("id", "token", "")
+    let script: [Response; 5] = [
+        Response { status: 200, body: "{\"data\":[{\"broadcaster_id\":\"1\",\"broadcaster_login\":\"x\",\"broadcaster_name\":\"X\",\"broadcaster_language\":\"en\",\"game_id\":\"5\",\"game_name\":\"Game\",\"title\":\"A\",\"tags\":[]}]}" },
+        Response { status: 204, body: "" },
+        Response { status: 202, body: "{\"data\":[{\"id\":\"abc\",\"edit_url\":\"edit\"}]}" },
+        Response { status: 200, body: "{\"data\":[{\"id\":\"abc\",\"broadcaster_id\":\"1\",\"creator_id\":\"2\",\"title\":\"quote\\\"\",\"url\":\"url\",\"view_count\":43,\"created_at\":\"utc\"}],\"pagination\":{\"cursor\":\"a+=&b\"}}" },
+        Response { status: 200, body: "{\"data\":[],\"pagination\":{}}" },
+    ]
+    transport.script(&mut c, &script)
+    transport.expect(&mut c, http.Get, "/helix/channels?broadcaster_id=1", "")
+    let ch = helix.channel(&mut c, "1").block().unwrap()
+    assert(str.eq(&ch.broadcaster_login, "x"))
+    transport.expect(&mut c, http.Patch, "/helix/channels?broadcaster_id=1", "{\"game_id\":\"\"}")
+    helix.modify_channel(&mut c, "1", game_id = Some("")).block().unwrap()
+    transport.expect(&mut c, http.Post, "/helix/clips?broadcaster_id=1", "")
+    let created = helix.create_clip(&mut c, "1").block().unwrap()
+    assert(str.eq(&created.edit_url, "edit"))
+    var buf: [u8; 1024] = [0; 1024]
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    transport.expect(&mut c, http.Get, "/helix/clips?broadcaster_id=1&first=1", "")
+    let p = helix.list(&mut c, helix.Collection.Clips, "1", &mut buf, &mut nodes, first = 1).block().unwrap()
+    let clip = helix.record<helix.Clip>(&p, 0).unwrap()
+    assert(str.eq(&clip.id, &created.id) && clip.view_count == 43 && str.eq(&clip.title, "quote\""))
+    assert(helix.record<helix.Clip>(&p, 1).is_err())
+    transport.expect(&mut c, http.Get, "/helix/clips?broadcaster_id=1&first=1&after=a%2B%3D%26b", "")
+    let next = helix.list(&mut c, helix.Collection.Clips, "1", &mut buf, &mut nodes, &p.cursor, 1).block().unwrap()
+    assert(next.cursor.len() == 0 && next.data.len() == 0 && str.eq(&clip.title, "quote\""))
+}
+
+#[test]
+fn helix_reward_lifecycle() {
+    var c = transport.client("id", "token", "")
+    let reward = Response { status: 200, body: "{\"data\":[{\"id\":\"r\",\"broadcaster_id\":\"1\",\"title\":\"spawn\",\"prompt\":\"name\",\"cost\":23,\"is_enabled\":true,\"is_paused\":false,\"is_in_stock\":true,\"is_user_input_required\":true}]}" }
+    let script: [Response; 3] = [reward, reward, Response { status: 200, body: "{\"data\":[]}" }]
+    transport.script(&mut c, &script)
+    transport.expect(&mut c, http.Post, "/helix/channel_points/custom_rewards?broadcaster_id=1", "{\"title\":\"spawn\",\"cost\":23,\"prompt\":\"name\",\"is_user_input_required\":true}")
+    let created = helix.create_reward(&mut c, "1", "spawn", 23, "name").block().unwrap()
+    assert(created.cost == 23 && created.is_user_input_required)
+    var buf: [u8; 1024] = [0; 1024]
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    transport.expect(&mut c, http.Get, "/helix/channel_points/custom_rewards?broadcaster_id=1", "")
+    let p = helix.rewards(&mut c, "1", &mut buf, &mut nodes).block().unwrap()
+    let item = helix.record<helix.Reward>(&p, 0).unwrap()
+    assert(str.eq(&item.id, &created.id))
+    transport.expect(&mut c, http.Patch, "/helix/channel_points/custom_rewards/redemptions?broadcaster_id=1&reward_id=r&id=3", "{\"status\":\"FULFILLED\"}")
+    helix.update_redemption(&mut c, "1", &item.id, "3", helix.RedemptionStatus.Fulfilled).block().unwrap()
+}
+
+#[test]
+fn helix_poll_and_prediction() {
+    var c = transport.client("id", "token", "")
+    let poll = Response { status: 200, body: "{\"data\":[{\"id\":\"p\",\"broadcaster_id\":\"1\",\"title\":\"A?\",\"status\":\"ACTIVE\",\"duration\":30,\"choices\":[{\"id\":\"y\",\"title\":\"Y\",\"votes\":3,\"channel_points_votes\":0},{\"id\":\"n\",\"title\":\"N\",\"votes\":0,\"channel_points_votes\":0}]}]}" }
+    let prediction = Response { status: 200, body: "{\"data\":[{\"id\":\"q\",\"broadcaster_id\":\"1\",\"title\":\"B?\",\"status\":\"ACTIVE\",\"prediction_window\":15,\"winning_outcome_id\":null,\"outcomes\":[{\"id\":\"y\",\"title\":\"Y\",\"users\":0,\"channel_points\":0},{\"id\":\"n\",\"title\":\"N\",\"users\":1,\"channel_points\":50}]}]}" }
+    let script: [Response; 4] = [poll, poll, prediction, prediction]
+    transport.script(&mut c, &script)
+    let choices: [&[u8]; 2] = ["Y", "N"]
+    assert(helix.create_poll(&mut c, "1", "A?", &choices, 14).block().is_err())
+    assert(helix.create_prediction(&mut c, "1", "B?", &choices[0..1], 15).block().is_err())
+    assert(c.consumed == 0)
+    transport.expect(&mut c, http.Post, "/helix/polls", "{\"broadcaster_id\":\"1\",\"title\":\"A?\",\"choices\":[{\"title\":\"Y\"},{\"title\":\"N\"}],\"duration\":30}")
+    let p = helix.create_poll(&mut c, "1", "A?", &choices, 30).block().unwrap()
+    assert(p.choices.len() == 2 && p.choices[0].votes == 3)
+    transport.expect(&mut c, http.Patch, "/helix/polls", "{\"broadcaster_id\":\"1\",\"id\":\"p\",\"status\":\"TERMINATED\"}")
+    let _ = helix.end_poll(&mut c, "1", &p.id, helix.PollEnd.Terminate).block().unwrap()
+    transport.expect(&mut c, http.Post, "/helix/predictions", "{\"broadcaster_id\":\"1\",\"title\":\"B?\",\"outcomes\":[{\"title\":\"Y\"},{\"title\":\"N\"}],\"prediction_window\":15}")
+    let q = helix.create_prediction(&mut c, "1", "B?", &choices, 15).block().unwrap()
+    assert(q.winning_outcome_id.is_none() && q.outcomes[1].channel_points == 50)
+    transport.expect(&mut c, http.Patch, "/helix/predictions", "{\"broadcaster_id\":\"1\",\"id\":\"q\",\"status\":\"RESOLVED\",\"winning_outcome_id\":\"n\"}")
+    let _ = helix.end_prediction(&mut c, "1", &q.id, helix.PredictionEnd.Resolve(&q.outcomes[1].id)).block().unwrap()
+}
+
+#[test]
+fn helix_input_and_response_limits() {
+    var c = transport.client("a", "t", "")
+    let script: [Response; 2] = [
+        Response { status: 200, body: "{\"data\":[{\"message_id\":\"hi\",\"is_sent\":true}]}" },
+        Response { status: 200, body: "{\"data\":{\"wrong\":1}}" },
+    ]
+    transport.script(&mut c, &script)
+    let long: [u8; 501] = [b'x'; 501]
+    assert(helix.send_chat(&mut c, "1", "2", &long).block().is_err())
+    assert(helix.send_chat(&mut c, "1", "2", b"\xff").block().is_err())
+    let huge: [u8; helix.PATH_MAX] = [b'&'; helix.PATH_MAX]
+    match helix.user(&mut c, &huge).block() {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    assert(c.consumed == 0)
+    var wide: [u8; 1000] = [0; 1000]
+    for i in 0..500 {
+        wide[i * 2] = 0xc3
+        wide[i * 2 + 1] = 0xa9
+    }
+    assert(helix.send_chat(&mut c, "1", "2", &wide).block().unwrap().is_sent)
+    match helix.stream(&mut c, "1").block() {
+        Err(Error.Protocol) => {}
+        _ => assert(false),
+    }
+    var nodes: [json.Node; 1] = [json.NODE; 1]
+    match helix.page("{\"data\":[]}", &mut nodes) {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+}

@@ -1,0 +1,57 @@
+// External providers get their own verified connection and headers. These
+// APIs deliberately accept no Twitch client, cookies, or redirect targets.
+use exec.full.with_timeout
+use std.fmt
+use std.http
+use std.str
+use twitch.common.Error
+
+fn valid_host(name: &[u8]) -> bool {
+    if name.len() == 0 || name.len() > 253 { return false }
+    var n: usize = 0
+    var dash = false
+    for ch in name {
+        if ch == b'.' {
+            if n == 0 || dash { return false }
+            n = 0
+            continue
+        }
+        dash = ch == b'-'
+        if dash && n == 0 { return false }
+        if !dash && !(ch >= b'a' && ch <= b'z' || ch >= b'A' && ch <= b'Z' || ch >= b'0' && ch <= b'9') { return false }
+        n += 1
+        if n > 63 { return false }
+    }
+    n != 0 && !dash
+}
+
+async fn external(name: &[u8], path: &[u8], anchors: &[u8], out: &mut [u8], body: &[u8], bearer: &[u8], timeout_ms: u32) -> Result<usize, Error> {
+    if !valid_host(name) || !visible(path) || path[0] != b'/' || str.starts_with(path, "//") ||
+        str.find(path, b'#').is_some() || anchors.len() == 0 || timeout_ms == 0 { return Err(Error.Invalid) }
+    if path.len() > PATH_MAX { return Err(Error.Limit) }
+    var lines: [u8; HEADER_MAX] = [0; HEADER_MAX]
+    if bearer.len() != 0 && !visible(bearer) { return Err(Error.Invalid) }
+    let written = if bearer.len() != 0 {
+        fmt.write(&mut lines, "Authorization: Bearer {}\r\nConnection: close\r\n", bearer)
+    } else {
+        fmt.write(&mut lines, "Connection: close\r\n")
+    }
+    let n = match written { Ok(n) => n, Err(_) => return Err(Error.Limit) }
+    var c = client("", "", anchors)
+    let r = Request { method: if body.len() == 0 { http.Get } else { http.Post }, path: path, body: body }
+    match await with_timeout(timeout_ms.ms(), secure(&mut c, r, false, &lines[0..n], out, name)) {
+        Ok(v) => v,
+        Err(_) => Err(Error.Timeout),
+    }
+}
+
+// Call only with caller-selected service hosts and origin-form paths.
+pub async fn public_get(host_name: &[u8], path: &[u8], anchors: &[u8], out: &mut [u8], timeout_ms: u32 = 15000) -> Result<usize, Error> {
+    await external(host_name, path, anchors, out, "", "", timeout_ms)
+}
+
+// The bearer belongs to this provider and is never read from a Twitch client.
+pub async fn post_json(host_name: &[u8], path: &[u8], anchors: &[u8], body: &[u8], out: &mut [u8], bearer: &[u8] = "", timeout_ms: u32 = 15000) -> Result<usize, Error> {
+    if body.len() == 0 { return Err(Error.Invalid) }
+    await external(host_name, path, anchors, out, body, bearer, timeout_ms)
+}

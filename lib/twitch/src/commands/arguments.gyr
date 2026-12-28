@@ -1,0 +1,125 @@
+use std.str
+use twitch.common.Error
+
+pub enum Kind {
+    Word,
+    Rest,
+    User,
+    Bool,
+    Integer,
+    Range { min: i64, max: i64 },
+}
+
+struct Parameter {
+    name: [u8; ..ARG_NAME_MAX],
+    kind: Kind,
+    optional: bool,
+}
+
+pub enum Value { Text(&[u8]), Integer(i64), Bool(bool) }
+
+// All text slices borrow the original chat message.
+pub struct Command {
+    pub id: u32,
+    pub args: &[u8],
+    pub values: [Value; ..ARGS_MAX],
+}
+
+pub fn text(c: &Command, index: usize) -> Option<&[u8]> {
+    if index >= c.values.len() { return None }
+    match c.values[index] {
+        Value.Text(s) => Some(s),
+        _ => None,
+    }
+}
+
+pub fn integer(c: &Command, index: usize) -> Option<i64> {
+    if index >= c.values.len() { return None }
+    match c.values[index] {
+        Value.Integer(n) => Some(n),
+        _ => None,
+    }
+}
+
+pub fn boolean(c: &Command, index: usize) -> Option<bool> {
+    if index >= c.values.len() { return None }
+    match c.values[index] {
+        Value.Bool(v) => Some(v),
+        _ => None,
+    }
+}
+
+pub fn argument(r: &mut Router, id: u32, name: &[u8], kind: Kind, optional: bool = false) -> Result<(), Error> {
+    let i = match lookup(r, id) {
+        Some(i) => i,
+        None => return Err(Error.NotFound),
+    }
+    let item = &mut r.routes[i]
+    if item.params.len() == ARGS_MAX || name.len() > ARG_NAME_MAX { return Err(Error.Limit) }
+    if !valid_name(name, false) { return Err(Error.Invalid) }
+    if let Kind.Range { min, max } = kind {
+        if min > max { return Err(Error.Invalid) }
+    }
+    for p in item.params {
+        if str.eq_ignore_case(&p.name, name) || p.optional && !optional { return Err(Error.Invalid) }
+        if let Kind.Rest = p.kind { return Err(Error.Invalid) }
+    }
+    var param = Parameter { name: [], kind: kind, optional: optional }
+    for ch in name { let _ = param.name.push(ch) }
+    let _ = item.params.push(param)
+    Ok(())
+}
+
+fn convert(kind: Kind, token: &[u8]) -> Option<Value> {
+    match kind {
+        Kind.Word | Kind.Rest => Some(Value.Text(token)),
+        Kind.Bool => {
+            if str.eq_ignore_case(token, "true") || str.eq_ignore_case(token, "on") { return Some(Value.Bool(true)) }
+            if str.eq_ignore_case(token, "false") || str.eq_ignore_case(token, "off") { return Some(Value.Bool(false)) }
+            None
+        }
+        Kind.User => {
+            let login = if str.starts_with(token, "@") { &token[1..token.len()] } else { token }
+            if login.len() == 0 || login.len() > 25 { return None }
+            for ch in login { if !str.is_alnum(ch) && ch != b'_' { return None } }
+            Some(Value.Text(login))
+        }
+        Kind.Integer | Kind.Range { .. } => {
+            let n = match str.parse_i64(token) {
+                Some(v) => v,
+                None => return None,
+            }
+            if let Kind.Range { min, max } = kind {
+                if n < min || n > max { return None }
+            }
+            Some(Value.Integer(n))
+        }
+    }
+}
+
+struct Invalid { reason: Reason, index: usize }
+
+fn parse(item: &Route, args: &[u8]) -> Result<Command, Invalid> {
+    var cmd = Command { id: item.id, args: args, values: [] }
+    if !item.strict && item.params.len() == 0 { return Ok(cmd) }
+    var rest = args
+    for i, param in item.params {
+        if rest.len() == 0 {
+            if param.optional { break }
+            return Err(Invalid { reason: Reason.Missing, index: i })
+        }
+        var end: usize = 0
+        if let Kind.Rest = param.kind {
+            end = rest.len()
+        } else {
+            while end < rest.len() && !str.is_blank(rest[end]) { end += 1 }
+        }
+        match convert(param.kind, &rest[0..end]) {
+            Some(value) => { let _ = cmd.values.push(value) }
+            None => return Err(Invalid { reason: Reason.Invalid, index: i }),
+        }
+        rest = str.trim_start(&rest[end..rest.len()])
+    }
+    if rest.len() != 0 { return Err(Invalid { reason: Reason.Extra, index: cmd.values.len() }) }
+    Ok(cmd)
+}

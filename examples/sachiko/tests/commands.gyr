@@ -1,0 +1,98 @@
+use std.fmt
+use std.str
+use sachiko.commands
+use sachiko.commands.{Command, Request}
+use twitch.bot.Permission
+use twitch.mock
+
+fn send(app: &mut commands.App, opts: &commands.Options, sim: &mut mock.Simulator, user: &[u8], text: &[u8], role: Permission = Permission.Everyone) -> Option<Command> {
+    let m = mock.receive(sim, user, text, role).unwrap()
+    commands.parse(app, opts, &m, sim.now_ms).unwrap()
+}
+
+fn reply(cmd: Option<Command>, expected: &[u8]) {
+    match cmd.unwrap() {
+        Command.Reply(t) => assert(str.eq(t.bytes(), expected)),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn command_permissions() {
+    var sim = mock.simulator("bot", "room")
+    let o = commands.options("TRUSTED_USERS=Friend, Friend2\nX_URL=\nCOOLDOWN_LIMIT=1").unwrap()
+    var a = commands.new(&o, "bot", "!", 1).unwrap()
+    assert(send(&mut a, &o, &mut sim, "alex", "!deaths+").is_none())
+    assert(send(&mut a, &o, &mut sim, "alex", "!deaths set 5").is_none())
+    assert(send(&mut a, &o, &mut sim, "alex", "!x").is_none())
+    assert(send(&mut a, &o, &mut sim, "bot", "!dc").is_none())
+    reply(send(&mut a, &o, &mut sim, "alex", "  !  YT  "), "YouTube: https://www.youtube.com/@itssolyanaa")
+    assert(send(&mut a, &o, &mut sim, "alex", "!dc").is_none())
+    match send(&mut a, &o, &mut sim, "alex", "!deaths   -", Permission.Moderator).unwrap() {
+        Command.Lookup(Request.Remove) => {}
+        _ => assert(false),
+    }
+    match send(&mut a, &o, &mut sim, "friend2", "!Deaths SET 23").unwrap() {
+        Command.Lookup(Request.Set(n)) => assert(n == 23),
+        _ => assert(false),
+    }
+    reply(send(&mut a, &o, &mut sim, "friend2", "!deaths set -1"), "Usage: !deaths set <number>")
+    reply(send(&mut a, &o, &mut sim, "room", "!followage", Permission.Broadcaster), "room, you can't follow your own channel :)")
+    mock.advance(&mut sim, 30000)
+    reply(send(&mut a, &o, &mut sim, "alex", "!dc"), "Sadly none yet :(")
+}
+
+fn span(start: &[u8], end: &[u8], expected: &[u8]) {
+    let t = commands.calendar(commands.timestamp(start).unwrap(), commands.timestamp(end).unwrap())
+    assert(str.eq(fmt.bytes(&t), expected))
+}
+
+#[test]
+fn calendar_and_duration() {
+    span("2026-03-05T00:00:00Z", "2026-03-05T15:00:00Z", "less than a day")
+    span("2026-01-20T00:00:00Z", "2026-03-05T00:00:00Z", "1 month, 13 days")
+    span("2025-10-01T00:00:00Z", "2026-11-24T00:00:00Z", "1 year, 1 month, 23 days")
+    span("2026-01-31T00:00:00Z", "2026-02-28T00:00:00Z", "1 month")
+    span("2026-01-31T00:00:00Z", "2026-02-27T00:00:00Z", "27 days")
+    span("2026-01-31T00:00:00Z", "2026-03-01T00:00:00Z", "1 month, 1 day")
+    assert(str.eq(commands.duration(7559).bytes(), "2h 5m"))
+    assert(str.eq(commands.duration(-3).bytes(), "0m 0s"))
+    assert(str.eq(commands.duration(312).bytes(), "5m 12s"))
+}
+
+#[test]
+fn command_options_and_aliases() {
+    var sim = mock.simulator("bot", "room")
+    let o = commands.options("TRUSTED_USERS=\nCOOLDOWN_LIMIT=0\nTIKTOK_URL=https://example.com").unwrap()
+    var a = commands.new(&o, "bot", "??", 1).unwrap()
+    assert(send(&mut a, &o, &mut sim, "jotrorox", "??deaths-").is_none())
+    assert(send(&mut a, &o, &mut sim, "maya", "!x").is_none())
+    reply(send(&mut a, &o, &mut sim, "maya", "??x"), "X: https://x.com/itssolyana")
+    reply(send(&mut a, &o, &mut sim, "maya", "??youtube"), "YouTube: https://www.youtube.com/@itssolyanaa")
+    reply(send(&mut a, &o, &mut sim, "maya", "??tiktok"), "TikTok: https://example.com")
+    reply(send(&mut a, &o, &mut sim, "maya", "??lurk"), "maya is now lurking. Enjoy the stream!")
+    let names: [&[u8]; 2] = ["??flip", "??coinflip"]
+    for name in names {
+        match send(&mut a, &o, &mut sim, "maya", name).unwrap() {
+            Command.Reply(t) => assert(str.eq(t.bytes(), "maya flipped a coin: Heads!") || str.eq(t.bytes(), "maya flipped a coin: Tails!")),
+            _ => assert(false),
+        }
+    }
+    assert(commands.options("COOLDOWN_LIMIT=-2").is_err())
+    assert(commands.options("COOLDOWN_WINDOW=NaN").is_err())
+}
+
+#[test]
+fn no_implicit_trust_or_video_access() {
+    var sim = mock.simulator("bot", "room")
+    let o = commands.options("").unwrap()
+    assert(o.trusted.len() == 0 && o.models.len() == 0)
+    var a = commands.new(&o, "bot", "!", 1).unwrap()
+    assert(send(&mut a, &o, &mut sim, "jotrorox", "!deaths+").is_none())
+    var missing_login = mock.receive(&mut sim, "viewer", "!deaths set 42").unwrap()
+    missing_login.login = ""
+    assert(commands.parse(&mut a, &o, &missing_login, 0).unwrap().is_none())
+    let enabled = commands.options("TRUSTED_USERS=Friend\nDEATH_MODELS_DIR=/trusted/models").unwrap()
+    assert(str.eq(&enabled.models, "/trusted/models"))
+    assert(send(&mut a, &enabled, &mut sim, "friend", "!deaths+").is_some())
+}

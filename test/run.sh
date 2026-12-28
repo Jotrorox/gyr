@@ -582,6 +582,11 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run quic sh "$root/lib/quic/tests/run.sh" "$OUT/gyr"
 	run gyr_test:irc "$OUT/gyr" test --locked "$root/lib/irc/tests"
 	run irc sh "$root/test/irc/run.sh" "$OUT/gyr" "$root"
+	# Twitch fixtures, local TLS EventSub handoff and offline example smoke tests.
+	run gyr_test:twitch "$OUT/gyr" test --locked "$root/lib/twitch/tests"
+	run gyr_test:storage:twitch "$OUT/gyr" test --locked "$root/lib/twitch/storage_tests"
+	run sachiko:twitch sh "$root/examples/sachiko/tests/run.sh" "$OUT/gyr" "$root"
+	run twitch sh "$root/test/twitch/run.sh" "$OUT/gyr" "$root"
 	# lib/mqtt, pure Gyr MQTT 3.1/3.1.1/5.0 library outside std: its #[test]s
 	# natively (wire, properties, all 15 packets, wildcards/shared subs, QoS
 	# 0/1/2 sessions, broker state machine, client over pipe) and live TCP

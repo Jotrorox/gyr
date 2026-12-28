@@ -1,0 +1,99 @@
+use os.file
+use std.encoding.json
+use std.fmt
+
+pub const MARKS_MAX: usize = 512
+
+pub struct Mark {
+    pub start: f64,
+    pub end: Option<f64>,
+}
+
+struct Labels {
+    deaths: [Mark; ..MARKS_MAX],
+}
+
+// Allow detections up to a second early and five seconds after the
+// annotated screen disappears. Labels without an end span four seconds.
+pub fn matches(mark: &Mark, at: f64) -> bool {
+    at >= mark.start - 1.0 && at <= mark.end.unwrap_or(mark.start + 4.0) + 5.0
+}
+
+fn labels(video: &[u8]) -> Result<Option<Labels>, Error> {
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = fmt.write(&mut path, "{}.deaths.json", video).unwrap_or(0)
+    if n == 0 { return Err(Error.Limit) }
+    var buf: [u8; 131073] = [0; 131073]
+    let k = match read(&path[0..n], &mut buf) {
+        Ok(k) => k,
+        Err(Error.Missing) => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    var nodes: [json.Node; 4096] = [json.NODE; 4096]
+    let marks = match json.from_text<Labels>(&buf[0..k], &mut nodes) {
+        Ok(v) => v,
+        Err(e) => return Err(if e.fault == json.Fault.Full || e.fault == json.Fault.Length { Error.Limit } else { Error.Marks }),
+    }
+    for i in 0..marks.deaths.len() {
+        let mark = marks.deaths[i]
+        if !(mark.start >= 0.0 && mark.end.unwrap_or(mark.start) >= mark.start) { return Err(Error.Marks) }
+    }
+    Ok(Some(marks))
+}
+
+async fn scan(w: &mut Worker, m: &Meta, video: &[u8], marked: &Option<Labels>) -> Result<(), Error> {
+    var d = debouncer(m)
+    var frames: u64 = 0
+    var deaths: u64 = 0
+    var false_alarms: u64 = 0
+    var found: [bool; MARKS_MAX] = [false; MARKS_MAX]
+    while let Some(p) = (await next(w))? {
+        let ms = frames * (1000 / FPS) as u64
+        frames += 1
+        if !update(&mut d, p, ms) { continue }
+        deaths += 1
+        fmt.println("  death at {}:{:02}.{} (probability {:.2})", ms / 60000, ms / 1000 % 60, ms / 100 % 10, p)
+        if let Some(marks) = marked {
+            let at = ms as f64 / 1000.0
+            var matched = false
+            for i in 0..marks.deaths.len() {
+                if matches(&marks.deaths[i], at) {
+                    matched = true
+                    found[i] = true
+                }
+            }
+            if !matched {
+                fmt.println("  false alarm at {:.1}s", at)
+                false_alarms += 1
+            }
+        }
+    }
+    (await ended(w))?
+    if frames == 0 { return Err(Error.Worker) }
+    fmt.println("{}: {} deaths detected in {:.1}s", video, deaths, frames as f64 / FPS as f64)
+    if let Some(marks) = marked {
+        var missed: usize = 0
+        for i in 0..marks.deaths.len() {
+            if !found[i] {
+                fmt.println("  missed at {:.1}s", marks.deaths[i].start)
+                missed += 1
+            }
+        }
+        let count = marks.deaths.len()
+        fmt.println("  compared with {} marked deaths: {} found, {} missed, {} false alarms", count, count - missed, missed, false_alarms)
+    }
+    Ok(())
+}
+
+// Local files only. Use frame time instead of wall time for the cooldown.
+// No Twitch requests or database writes are made by this mode.
+pub async fn test_video(models: &[u8], game_id: &[u8], video: &[u8]) -> Result<(), Error> {
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let (m, n) = model(models, game_id, &mut path)?
+    if !file.is_file(video) { return Err(Error.Missing) }
+    let marks = labels(video)?
+    var w = launch(&path[0..n], &m, video, false)?
+    let result = await scan(&mut w, &m, video, &marks)
+    close(w)
+    result
+}

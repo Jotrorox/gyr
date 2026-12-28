@@ -1,0 +1,20 @@
+[project]
+name = "sachiko_tests"
+
+[target]
+host = "native"
+
+[deps]
+sachiko = { path = ".." }
+sqlite = { path = "../../../lib/sqlite" }
+twitch = { path = "../../../lib/twitch" }
+
+[std]
+features = { net = ["tls"] }
+exec = "full"
+
+[memory]
+tls = { connections = 8 }
+
+[build]
+mono_budget = 260000

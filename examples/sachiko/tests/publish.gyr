@@ -1,0 +1,29 @@
+use sachiko.publish
+use sachiko.publish.Delivery
+use std.fmt
+use twitch.transport
+use twitch.transport.Response
+
+#[test]
+fn guarded_delivery() {
+    var c = transport.client("demo", "script", "")
+    let alone = Response { status: 200, body: "{\"data\":[]}" }
+    let ok = Response { status: 200, body: "{\"data\":[{\"is_sent\":true,\"message_id\":\"a\",\"drop_reason\":null}]}" }
+    let responses = [
+        Response { status: 200, body: "{\"data\":[{\"session_id\":\"x\"}]}" },
+        Response { status: 503, body: "" },
+        alone, ok, alone, ok, alone, ok,
+    ]
+    transport.script(&mut c, &responses)
+    let text = fmt.text(n = 2048, "thank you")
+    var history = publish.EMPTY
+    assert(publish.send(&mut c, &mut history, "1", "2", &text, "", 1).block().unwrap() == Delivery.SharedChat)
+    assert(publish.send(&mut c, &mut history, "1", "2", &text, "", 2).block().is_err())
+    assert(c.consumed == 2)
+    assert(publish.send(&mut c, &mut history, "1", "2", &text, "", 3).block().unwrap() == Delivery.Sent)
+    assert(publish.send(&mut c, &mut history, "1", "2", &text, "", 4).block().unwrap() == Delivery.Duplicate)
+    assert(c.consumed == 4)
+    assert(publish.send(&mut c, &mut history, "1", "2", &text, "parent", 5).block().unwrap() == Delivery.Sent)
+    assert(publish.send(&mut c, &mut history, "1", "2", &text, "", 30003).block().unwrap() == Delivery.Sent)
+    assert(c.consumed == responses.len())
+}

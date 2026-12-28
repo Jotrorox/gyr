@@ -1,0 +1,109 @@
+use std.encoding.json
+use std.http
+use std.str
+use twitch.common.Error
+use twitch.transport
+
+pub enum Access { User, App, Either, Extension, Public }
+
+// See catalog.gyr for the complete list. Scopes are a guide to the grants
+// involved, including alternatives and grants made by different accounts.
+// Twitch checks the token, roles and grants when it receives the request.
+pub struct Endpoint {
+    pub method: http.Method,
+    pub path: &[u8],
+    pub query: &[u8],
+    pub body: &[u8],
+    pub access: Access,
+    pub scopes: &[u8],
+}
+
+pub const NO_PARAMS: [Param; 0] = []
+pub const REQUEST_NODES_MAX: usize = 4096
+
+// Count selected keys, not values. Get Videos accepts multiple id values
+// but never an id and a game_id in the same request.
+fn check_params(ep: &Endpoint, args: &[Param], after: &[u8]) -> Result<(), Error> {
+    var matched: usize = 0
+    var required_group = false
+    var exclusive = false
+    var selected: usize = 0
+    var paged = false
+    var has_cursor = after.len() != 0
+    var fields = str.fields(ep.query)
+    while let Some(field) = fields.next() {
+        let marker = field[field.len() - 1]
+        let group = marker == b'+' || marker == b'^'
+        let required = marker == b'!'
+        let name = if required || group { &field[0..field.len() - 1] } else { field }
+        let cursor = str.eq(name, "after") || str.eq(name, "before")
+        if after.len() != 0 && str.eq(name, "after") { paged = true }
+        var found = false
+        for arg in args {
+            if !str.eq(arg.0, name) { continue }
+            if arg.1.len() == 0 && !str.eq(name, "description") { return Err(Error.Invalid) }
+            if cursor {
+                if has_cursor { return Err(Error.Invalid) }
+                has_cursor = true
+            }
+            matched += 1
+            found = true
+        }
+        if required && !found { return Err(Error.Invalid) }
+        if group {
+            required_group = true
+            if marker == b'^' { exclusive = true }
+            if found { selected += 1 }
+        }
+    }
+    if matched != args.len() || after.len() > 0 && !paged { return Err(Error.Invalid) }
+    if required_group && selected == 0 || exclusive && selected != 1 { return Err(Error.Invalid) }
+    Ok(())
+}
+
+// The raw body is sent unchanged, including fields added after this release.
+// Validate the top-level required fields without re-encoding nested values.
+fn check_body(ep: &Endpoint, body: &[u8]) -> Result<(), Error> {
+    if ep.body.len() == 0 {
+        if body.len() != 0 { return Err(Error.Invalid) }
+        return Ok(())
+    }
+    if body.len() == 0 { return Err(Error.Invalid) }
+    var nodes: [json.Node; REQUEST_NODES_MAX] = [json.NODE; REQUEST_NODES_MAX]
+    let obj = match json.parse(body, &mut nodes) {
+        Ok(v) => v,
+        Err(e) => return Err(json_error(e)),
+    }
+    if !obj.is_object() || obj.len() == 0 { return Err(Error.Invalid) }
+    var fields = str.fields(ep.body)
+    while let Some(field) = fields.next() {
+        if !str.ends_with(field, "!") { continue }
+        let v = obj.get(&field[0..field.len() - 1])
+        if !v.exists() || v.is_null() { return Err(Error.Invalid) }
+    }
+    Ok(())
+}
+
+// Build the encoded path and query for a named endpoint. Key order and
+// duplicate keys are preserved. Values must be supplied unescaped.
+pub fn target(ep: Endpoint, args: &[Param], out: &mut [u8], after: &[u8] = "") -> Result<usize, Error> {
+    check_params(&ep, args, after)?
+    query(out, ep.path, args, after = after, allow_empty = true)
+}
+
+// Return the exact response length, including zero on 204. A completed
+// HTTP error leaves the response bytes in out[0..c.received].
+pub async fn call(c: &mut transport.Client, ep: Endpoint, args: &[Param], body: &[u8], out: &mut [u8], after: &[u8] = "") -> Result<usize, Error> {
+    c.status = 0
+    c.received = 0
+    var path: [u8; transport.PATH_MAX] = [0; transport.PATH_MAX]
+    let n = target(ep, args, &mut path, after)?
+    check_body(&ep, body)?
+    await transport.request(c, ep.method, &path[0..n], body, out)
+}
+
+// For endpoints that return a JSON envelope with a data array.
+pub async fn call_page(c: &mut transport.Client, ep: Endpoint, args: &[Param], out: &mut [u8], nodes: &mut [json.Node], after: &[u8] = "", body: &[u8] = "") -> Result<Page, Error> {
+    let n = (await call(c, ep, args, body, out, after))?
+    page(&out[0..n], nodes)
+}

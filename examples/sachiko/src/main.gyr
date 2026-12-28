@@ -1,0 +1,192 @@
+// The default run is a credential-free, in-memory replay. Only --live reads
+// Twitch configuration, opens a persistent database or sends messages.
+use commands
+use detector
+use exec.event
+use hal.timer
+use fmt
+use os
+use os.clock
+use os.env
+use std.str
+use std.ws.reconnect
+use tls
+use twitch.auth
+use twitch.common.Error
+use twitch.config
+use twitch.eventsub
+use twitch.helix
+use twitch.keychain
+use twitch.live
+use twitch.transport
+
+static var ROOTS: [u8; 524288] = [0; 524288]
+
+static STOP: Atomic<bool> = Atomic.new(false)
+
+#[isr(SIGINT)]
+fn interrupt() {
+    STOP.store(true)
+    event.wake()
+}
+
+#[isr(SIGTERM)]
+fn terminate() {
+    STOP.store(true)
+    event.wake()
+}
+
+async fn interrupted() {
+    while !STOP.load() { await timer.after(100.ms()) }
+}
+
+async fn connected(c: &mut transport.Client, id: &auth.Identity, settings: &config.Settings, opts: &commands.Options) -> Result<(), Error> {
+    let user: &[u8] = &id.user_id
+    var rooms: [Room; ..ROOMS] = []
+    for i in 0..settings.channels.len() {
+        let login = &settings.channels[i]
+        let u = (await helix.user(c, login))?
+        if !str.eq_ignore_case(&u.login, login) || u.id.len() == 0 || room_index(&rooms, &u.id).is_some() {
+            return Err(Error.Protocol)
+        }
+        rooms.push(Room { id: u.id, login: settings.channels[i] })
+    }
+    var subs: [eventsub.Subscription; ..ROOMS * 2] = []
+    for i in 0..rooms.len() {
+        subs.push(eventsub.chat(&rooms[i].id, user))
+        subs.push(eventsub.chat(&rooms[i].id, user, "channel.chat.notification"))
+        fmt.println("Joining #{} as {}.", &rooms[i].login, &id.login)
+    }
+    // Never reuse unsent actions across refreshed identities or room lists.
+    POSTS.clear()
+    LOOKUPS.clear()
+    var a = commands.new(opts, user, &settings.prefix, clock.realtime_ns())?
+    var q = live.inbox()
+    let ep = live.endpoint()
+    let base = transport.fork(c)
+    var lookups = transport.fork(c)
+    var output = transport.fork(c)
+    let followers = auth.has_scope(id, "moderator:read:followers")
+    select {
+        _ = interrupted() => Ok(()),
+        r = live.validated(c, user, &subs, &mut q, &ep, reconnect.policy()) => r,
+        r = process(&mut q, &mut a, opts, &rooms) => r,
+        r = worker(&mut lookups, &rooms, followers) => r,
+        r = writer(&mut output, &rooms, user) => r,
+        r = monitor(&base, &rooms, 0, &opts.models) => r,
+        r = monitor(&base, &rooms, 1, &opts.models) => r,
+        r = monitor(&base, &rooms, 2, &opts.models) => r,
+        r = monitor(&base, &rooms, 3, &opts.models) => r,
+    }
+}
+
+async fn run(settings: &config.Settings, opts: &commands.Options, roots: &[u8]) -> Result<(), Error> {
+    let login = &settings.username
+    let client = &settings.client_id
+    var pair = auth.Tokens { access_token: settings.token, refresh_token: settings.refresh_token, expires_in: 0 }
+    // A configured pair may seed an empty profile only after Twitch has
+    // confirmed this account, client and the required chat permissions.
+    var pending_save = false
+    if settings.token.len() == 0 || settings.refresh_token.len() != 0 {
+        match keychain.load(client, login) {
+            Ok(saved) => { pair = saved }
+            Err(Error.NotFound) => {
+                if pair.access_token.len() == 0 { return Err(Error.NotFound) }
+                pending_save = true
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    var refreshed = false
+    loop {
+        var c = transport.client(client, &pair.access_token, roots)
+        let start = clock.now()
+        let result = match await auth.validate(&mut c) {
+            Ok(id) => {
+                auth.verify_user(&id, login, "user:read:chat user:write:chat")?
+                if pending_save {
+                    keychain.save(client, &pair, login)?
+                    pending_save = false
+                }
+                await connected(&mut c, &id, settings, opts)
+            }
+            Err(e) => Err(e),
+        }
+        match result {
+            Err(Error.Unauthorized) => {
+                if pending_save || pair.refresh_token.len() == 0 || refreshed && clock.elapsed(&start) < 60.s() {
+                    return Err(Error.Unauthorized)
+                }
+                let next = (await auth.refresh(&mut c, &pair.refresh_token, &settings.client_secret))?
+                pending_save = true
+                pair = next
+                refreshed = true
+            }
+            other => return other,
+        }
+    }
+}
+
+async fn start(path: &[u8]) -> Result<(), Error> {
+    var buf: [u8; config.FILE_MAX] = [0; config.FILE_MAX]
+    let n = config.read(path, &mut buf)?
+    let s = config.parse(&buf[0..n], true)?
+    let opts = commands.options(&buf[0..n], true)?
+    if s.username.len() == 0 || s.channels.len() == 0 || s.client_id.len() == 0 { return Err(Error.Invalid) }
+    if s.channels.len() > ROOMS { return Err(Error.Limit) }
+    let size = match tls.system_roots(&mut ROOTS) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Tls),
+    }
+    let db = start_db(opts.database)?
+    let result = await run(&s, &opts, &ROOTS[0..size])
+    stop_db(db)?
+    result
+}
+
+async fn launch() -> Result<(), Error> {
+    var arg: [u8; 32] = [0; 32]
+    var second: [u8; 4096] = [0; 4096]
+    var third: [u8; 4096] = [0; 4096]
+    let count = env.count()
+    if count == 1 { return await demo() }
+    let a = env.arg(1, &mut arg).unwrap_or(0)
+    let b = env.arg(2, &mut second).unwrap_or(0)
+    if a >= arg.len() || b >= second.len() { return Err(Error.Limit) }
+    let mode = &arg[0..a]
+    if str.eq(mode, "--demo") && count == 2 { return await demo() }
+    if str.eq(mode, "--live") && count <= 3 {
+        if b == 0 { return await start(".env") }
+        return await start(&second[0..b])
+    }
+    if str.eq(mode, "test-video") && count == 4 {
+        let k = env.arg(3, &mut third).unwrap_or(0)
+        if k >= third.len() { return Err(Error.Limit) }
+        var dir: [u8; 4096] = [0; 4096]
+        let len = env.get("DEATH_MODELS_DIR", &mut dir).unwrap_or(0)
+        if len >= dir.len() { return Err(Error.Limit) }
+        var models: [u8; ..4096] = "models"
+        if len != 0 {
+            models.clear()
+            for i in 0..len { models.push(dir[i]) }
+        }
+        let tested: Result<(), detector.Error> = select {
+            _ = interrupted() => Ok(()),
+            r = detector.test_video(&models, &second[0..b], &third[0..k]) => r,
+        }
+        if let Err(e) = tested {
+            fmt.println("Video test failed ({:?}).", e)
+            return Err(Error.Io)
+        }
+        return Ok(())
+    }
+    fmt.println("Usage: sachiko [--demo | --live [env-file] | test-video GAME_ID PATH]")
+    Err(Error.Invalid)
+}
+
+async fn main() {
+    if let Err(e) = await launch() {
+        fmt.println("Sachiko stopped ({:?}).", e)
+        os.exit(1)
+    }
+}

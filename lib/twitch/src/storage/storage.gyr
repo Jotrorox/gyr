@@ -1,0 +1,123 @@
+// SQLite-backed bot state. All SQL is fixed. Channel IDs and user data
+// travel only as bound parameters. A blank owner denotes channel scope.
+use sqlite
+use sqlite.{Error, Value}
+
+pub const VALUE_MAX: usize = 4096
+pub type Text = [u8; ..VALUE_MAX]
+const TEXT: i64 = 0
+const COUNTER: i64 = 1
+const MAX: i64 = 9223372036854775807
+const MIN: i64 = -9223372036854775807 - 1
+const SELECT: &[u8] = "SELECT payload FROM twitch_state WHERE channel=? AND owner=? AND name=? AND category=?"
+const UPSERT: &[u8] = "INSERT INTO twitch_state(channel,owner,name,category,payload) VALUES(?,?,?,?,?) ON CONFLICT(channel,owner,name,category) DO UPDATE SET payload=excluded.payload"
+
+// Keep the payload column without affinity so settings like "001" stay text.
+pub fn init(db: &mut sqlite.Database) -> Result<(), Error> {
+    sqlite.exec(db, "CREATE TABLE IF NOT EXISTS twitch_state(channel TEXT NOT NULL, owner TEXT NOT NULL, name TEXT NOT NULL, category INTEGER NOT NULL, payload NOT NULL, PRIMARY KEY(channel,owner,name,category))")
+}
+
+pub fn open(path: &[u8]) -> Result<sqlite.Database, Error> {
+    var db = sqlite.open(path, uri = false)?
+    if let Err(e) = init(&mut db) {
+        let _ = sqlite.close(db)
+        return Err(e)
+    }
+    Ok(db)
+}
+
+pub fn close(db: sqlite.Database) -> Result<(), Error> { sqlite.close(db) }
+
+fn validate(channel: &[u8], user_id: &[u8], name: &[u8]) -> Result<(), Error> {
+    if channel.len() == 0 || name.len() == 0 { return Err(Error.InvalidInput) }
+    if channel.len() > 64 || user_id.len() > 64 || name.len() > 256 { return Err(Error.TooLarge) }
+    Ok(())
+}
+
+pub fn get_counter(db: &mut sqlite.Database, channel: &[u8], name: &[u8], user_id: &[u8] = "") -> Result<i64, Error> {
+    validate(channel, user_id, name)?
+    var n: i64 = 0
+    let args = [Value.Text(channel), Value.Text(user_id), Value.Text(name), Value.Integer(COUNTER)]
+    sqlite.each(db, SELECT, &args, fn(row: &sqlite.Statement) -> Result<(), Error> {
+        n = sqlite.integer(row, 0)?
+        Ok(())
+    })?
+    Ok(n)
+}
+
+pub fn set_counter(db: &mut sqlite.Database, channel: &[u8], name: &[u8], value: i64, user_id: &[u8] = "") -> Result<(), Error> {
+    validate(channel, user_id, name)?
+    sqlite.execute(db, UPSERT, &[Value.Text(channel), Value.Text(user_id), Value.Text(name), Value.Integer(COUNTER), Value.Integer(value)])
+}
+
+// Guard the sum *before* adding so SQLite never converts overflow to REAL.
+// A conditional UPSERT with no returned row means the old value is intact.
+pub fn add(db: &mut sqlite.Database, channel: &[u8], name: &[u8], delta: i64 = 1, user_id: &[u8] = "") -> Result<i64, Error> {
+    validate(channel, user_id, name)?
+    let min = if delta < 0 { MIN - delta } else { MIN }
+    let max = if delta > 0 { MAX - delta } else { MAX }
+    let args = [Value.Text(channel), Value.Text(user_id), Value.Text(name), Value.Integer(COUNTER),
+        Value.Integer(delta), Value.Integer(min), Value.Integer(max)]
+    let sql = "INSERT INTO twitch_state(channel,owner,name,category,payload) VALUES(?,?,?,?,?) ON CONFLICT(channel,owner,name,category) DO UPDATE SET payload=payload+excluded.payload WHERE payload>=? AND payload<=? RETURNING payload"
+    var updated: Option<i64> = None
+    sqlite.each(db, sql, &args, fn(row: &sqlite.Statement) -> Result<(), Error> {
+        updated = Some(sqlite.integer(row, 0)?)
+        Ok(())
+    })?
+    match updated {
+        Some(n) => Ok(n),
+        None => Err(Error.TooLarge),
+    }
+}
+
+fn save(db: &mut sqlite.Database, channel: &[u8], user: &[u8], name: &[u8], value: &[u8]) -> Result<(), Error> {
+    validate(channel, user, name)?
+    if value.len() > VALUE_MAX { return Err(Error.TooLarge) }
+    sqlite.execute(db, UPSERT, &[Value.Text(channel), Value.Text(user), Value.Text(name), Value.Integer(TEXT), Value.Text(value)])
+}
+
+fn load(db: &mut sqlite.Database, channel: &[u8], user: &[u8], name: &[u8]) -> Result<Option<Text>, Error> {
+    validate(channel, user, name)?
+    var result: Option<Text> = None
+    let args = [Value.Text(channel), Value.Text(user), Value.Text(name), Value.Integer(TEXT)]
+    sqlite.each(db, SELECT, &args, fn(row: &sqlite.Statement) -> Result<(), Error> {
+        let bytes = sqlite.text(row, 0)?
+        if bytes.len() > VALUE_MAX { return Err(Error.TooLarge) }
+        var copy: Text = []
+        for b in bytes { let _ = copy.push(b) }
+        result = Some(copy)
+        Ok(())
+    })?
+    Ok(result)
+}
+
+pub fn set_setting(db: &mut sqlite.Database, channel: &[u8], name: &[u8], value: &[u8]) -> Result<(), Error> {
+    save(db, channel, "", name, value)
+}
+
+pub fn get_setting(db: &mut sqlite.Database, channel: &[u8], name: &[u8]) -> Result<Option<Text>, Error> {
+    load(db, channel, "", name)
+}
+
+pub fn set_user(db: &mut sqlite.Database, channel: &[u8], user: &[u8], name: &[u8], value: &[u8]) -> Result<(), Error> {
+    if user.len() == 0 { return Err(Error.InvalidInput) }
+    save(db, channel, user, name, value)
+}
+
+pub fn get_user(db: &mut sqlite.Database, channel: &[u8], user: &[u8], name: &[u8]) -> Result<Option<Text>, Error> {
+    if user.len() == 0 { return Err(Error.InvalidInput) }
+    load(db, channel, user, name)
+}
+
+// Remove one setting (or a user field if user_id is supplied).
+pub fn remove(db: &mut sqlite.Database, channel: &[u8], name: &[u8], user_id: &[u8] = "") -> Result<(), Error> {
+    validate(channel, user_id, name)?
+    let args = [Value.Text(channel), Value.Text(user_id), Value.Text(name), Value.Integer(TEXT)]
+    sqlite.execute(db, "DELETE FROM twitch_state WHERE channel=? AND owner=? AND name=? AND category=?", &args)
+}
+
+// Remove all per-user counters and text in one channel, preserving settings.
+pub fn forget_user(db: &mut sqlite.Database, channel: &[u8], user: &[u8]) -> Result<(), Error> {
+    if user.len() == 0 || channel.len() == 0 { return Err(Error.InvalidInput) }
+    sqlite.execute(db, "DELETE FROM twitch_state WHERE channel=? AND owner=?", &[Value.Text(channel), Value.Text(user)])
+}

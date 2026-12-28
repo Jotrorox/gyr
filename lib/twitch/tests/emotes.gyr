@@ -1,0 +1,109 @@
+use std.encoding.json
+use std.http
+use std.str
+use twitch.chat
+use twitch.common.Error
+use twitch.emotes
+use twitch.emotes.Provider
+use twitch.transport
+
+const TWITCH: &[u8] = "{\"data\":[{\"id\":\"25\",\"name\":\"Kappa\",\"format\":[\"static\",\"animated\"]}]}"
+const GLOBAL: &[u8] = "{\"emotes\":[{\"id\":\"abc\",\"name\":\"Wave\"}]}"
+const SEVEN: &[u8] = "{\"emote_set\":{\"emotes\":[{\"id\":\"abcd\",\"name\":\"Wave\",\"data\":{\"name\":\"Original\",\"animated\":true}}]}}"
+const BTTV: &[u8] = "{\"channelEmotes\":[{\"id\":\"b1\",\"code\":\"Wave\"}],\"sharedEmotes\":[{\"id\":\"b2\",\"code\":\"Hello\",\"imageType\":\"gif\"}]}"
+const FFZ: &[u8] = "{\"default_sets\":[23],\"sets\":{\"23\":{\"emoticons\":[{\"name\":\"Hi\",\"id\":459}]},\"42\":{\"emoticons\":[{\"name\":\"Other\",\"id\":2}]}}}"
+
+#[test]
+fn emote_catalogs_and_priority() {
+    var c = emotes.EMPTY
+    var nodes = [json.NODE; 160]
+    assert(emotes.decode(&mut c, Provider.Twitch, false, TWITCH, &mut nodes).unwrap() == 1)
+    assert(emotes.decode(&mut c, Provider.SevenTV, false, GLOBAL, &mut nodes).unwrap() == 1)
+    assert(emotes.decode(&mut c, Provider.BTTV, true, BTTV, &mut nodes).unwrap() == 2)
+    assert(emotes.find(&c, "Wave").unwrap().key.provider == Provider.BTTV)
+    assert(emotes.decode(&mut c, Provider.SevenTV, true, SEVEN, &mut nodes).unwrap() == 1)
+    assert(emotes.decode(&mut c, Provider.FFZ, false, FFZ, &mut nodes).unwrap() == 1)
+    let room: &[u8] = "{\"room\":{\"set\":1},\"sets\":{\"1\":{\"emoticons\":[{\"name\":\"GG\",\"id\":202,\"animated\":{\"1\":\"unused\"}}]}}}"
+    assert(emotes.decode(&mut c, Provider.FFZ, true, room, &mut nodes).unwrap() == 1)
+    let waves = emotes.find(&c, "Wave").unwrap()
+    assert(waves.animated && waves.channel && str.eq(&waves.key.id, "abcd"))
+    assert(emotes.find(&c, "Original").is_none())
+    assert(emotes.find(&c, "Other").is_none())
+    assert(emotes.find(&c, "Hello").unwrap().animated)
+    assert(str.eq(&emotes.find(&c, "Hi").unwrap().key.id, "459"))
+    assert(emotes.find(&c, "GG").unwrap().animated)
+    assert(emotes.get(&c, 0).unwrap().animated && emotes.get(&c, 7).is_none())
+    assert(emotes.len(&c) == 7)
+    let still: &[u8] = "{\"emotes\":[{\"id\":\"new\",\"name\":\"Still\",\"data\":{\"host\":{\"url\":\"//untrusted\",\"files\":[{\"name\":\"1x.webp\"},{\"name\":\"1x.png\"}]}}}]}"
+    emotes.decode(&mut c, Provider.SevenTV, false, still, &mut nodes).unwrap()
+    let ep = emotes.image(&emotes.find(&c, "Still").unwrap().key).unwrap()
+    assert(str.eq(ep.host, "cdn.7tv.app") && str.eq(&ep.path, "/emote/new/1x.png"))
+    emotes.clear(&mut c)
+    assert(emotes.len(&c) == 0 && emotes.find(&c, "Hi").is_none())
+}
+
+#[test]
+fn emote_invalid_input_is_atomic() {
+    var c = emotes.EMPTY
+    var nodes = [json.NODE; 64]
+    let bad: &[u8] = "[{\"code\":\"Wave\",\"id\":\"b\"},{\"code\":\"Bad\",\"id\":\"../../oops\"}]"
+    assert(emotes.decode(&mut c, Provider.BTTV, false, bad, &mut nodes).is_err())
+    assert(emotes.len(&c) == 0 && emotes.find(&c, "Wave").is_none())
+    assert(emotes.decode(&mut c, Provider.SevenTV, true, "{}", &mut nodes).is_err())
+    assert(emotes.decode(&mut c, Provider.SevenTV, true, "{\"emote_set\":null}", &mut nodes).unwrap() == 0)
+    assert(emotes.decode(&mut c, Provider.FFZ, false, "{\"sets\":{}}", &mut nodes).is_err())
+    assert(emotes.decode(&mut c, Provider.Twitch, false, TWITCH, &mut nodes[0..1]).is_err())
+    let good: &[u8] = "[{\"code\":\"Mo\\u006fn\",\"id\":\"b\"}]"
+    emotes.decode(&mut c, Provider.BTTV, false, good, &mut nodes).unwrap()
+    assert(emotes.find(&c, "Moon").is_some())
+}
+
+#[test]
+fn emote_match_offsets_and_fragments() {
+    var c = emotes.EMPTY
+    var nodes = [json.NODE; 128]
+    emotes.decode(&mut c, Provider.SevenTV, false, GLOBAL, &mut nodes).unwrap()
+    let text: &[u8] = "🌊 Wave  Wave! wave\tWave"
+    let hits = emotes.match_text(&c, text)
+    assert(hits.spans.len() == 2 && hits.spans[0].start == 5 && hits.spans[0].end == 9)
+    assert(hits.spans[1].end == text.len())
+    let body: &[u8] = "{\"message_id\":\"a\",\"broadcaster_user_id\":\"1\",\"chatter_user_id\":\"2\",\"chatter_user_name\":\"A\",\"chatter_user_login\":\"a\",\"badges\":[],\"reply\":null,\"message\":{\"text\":\"Wave \\u03bb Wave Wave\",\"fragments\":[{\"type\":\"emote\",\"text\":\"Wave\",\"emote\":{\"id\":\"42\"}},{\"type\":\"text\",\"text\":\" λ Wave \"},{\"type\":\"mention\",\"text\":\"Wave\"}]}}"
+    var msg = chat.decode(json.parse(body, &mut nodes).unwrap()).unwrap()
+    let matches = emotes.match_chat(&c, &msg).unwrap()
+    assert(matches.spans.len() == 2)
+    assert(matches.spans[0].key.provider == Provider.Twitch && str.eq(&matches.spans[0].key.id, "42"))
+    assert(matches.spans[1].key.provider == Provider.SevenTV && matches.spans[1].start == 8)
+    msg.text[0] = b'Z'
+    assert(emotes.match_chat(&c, &msg).is_err())
+    var many: [u8; ..256] = []
+    for _ in 0..40 { for b in "Wave " { let _ = many.push(b) } }
+    let capped = emotes.match_text(&c, &many)
+    assert(capped.truncated && capped.spans.len() == emotes.SPANS_MAX)
+}
+
+#[test]
+fn emote_fetch_and_constrained_hosts() {
+    var c = emotes.EMPTY
+    var client = transport.client("app", "fake", "")
+    let replies = [transport.Response { status: 200, body: TWITCH }]
+    transport.script(&mut client, &replies)
+    transport.expect(&mut client, http.Get, "/helix/chat/emotes?broadcaster_id=123", "")
+    var body: [u8; 1024] = [0; 1024]
+    var nodes = [json.NODE; 128]
+    assert(emotes.fetch(&mut c, &mut client, Provider.Twitch, "123", &mut body, &mut nodes).block().unwrap() == 1)
+    match emotes.fetch(&mut c, &mut client, Provider.BTTV, "123", &mut body, &mut nodes).block() {
+        Err(Error.Invalid) => {}
+        _ => assert(false),
+    }
+    assert(emotes.source(Provider.FFZ, "123&x=3").is_err())
+    assert(emotes.key(Provider.Twitch, "a/b").is_err())
+    let k = emotes.find(&c, "Kappa").unwrap().key
+    let ep = emotes.image(&k).unwrap()
+    assert(str.eq(ep.host, "static-cdn.jtvnw.net") && str.eq(&ep.path, "/emoticons/v2/25/static/dark/1.0"))
+    assert(str.eq(&emotes.source(Provider.SevenTV).unwrap().path, "/v3/emote-sets/global"))
+    assert(str.eq(&emotes.source(Provider.BTTV, "42").unwrap().path, "/3/cached/users/twitch/42"))
+    assert(str.eq(&emotes.source(Provider.FFZ, "42").unwrap().path, "/v1/room/id/42"))
+    assert(str.eq(&emotes.image(&emotes.key(Provider.SevenTV, "abcd").unwrap()).unwrap().path, "/emote/abcd/1x.webp"))
+    assert(str.eq(&emotes.image(&emotes.key(Provider.BTTV, "abcd").unwrap()).unwrap().path, "/emote/abcd/1x.png"))
+    assert(str.eq(&emotes.image(&emotes.key(Provider.FFZ, "123").unwrap()).unwrap().path, "/emote/123/1"))
+}

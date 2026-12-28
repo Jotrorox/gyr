@@ -1,0 +1,19 @@
+[package]
+name = "twitch_overlay"
+
+[target]
+host = "native"
+
+[deps]
+gfx = { path = "../../lib/gfx" }
+twitch = { path = "../../lib/twitch" }
+
+[std]
+features = { net = ["tls"] }
+exec = "full"
+
+[memory]
+tls = { connections = 4 }
+
+[build]
+mono_budget = 160000

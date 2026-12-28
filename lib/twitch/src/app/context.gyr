@@ -1,0 +1,86 @@
+use twitch.bot
+use twitch.chat
+use twitch.commands
+use twitch.common.Error
+use twitch.events
+use twitch.scheduler
+
+pub trait Listener {
+    fn on_event(&mut self, ctx: &mut Context) -> Result<(), Error>
+}
+
+pub struct Context {
+    pub event: events.Event,
+    pub channel_id: &[u8],
+    pub command: Option<commands.Command>,
+    pub issue: Option<commands.Issue>,
+    pub now_ms: u64,
+    queue: &mut bot.Bot,
+    timers: &mut scheduler.Scheduler,
+    stop_requested: bool,
+}
+
+pub fn reply(ctx: &mut Context, text: &[u8]) -> Result<(), Error> {
+    match ctx.event {
+        events.Event.Chat(m) => bot.reply(ctx.queue, &m, text),
+        _ => Err(Error.Invalid),
+    }
+}
+
+pub fn say(ctx: &mut Context, text: &[u8]) -> Result<(), Error> { bot.say(ctx.queue, ctx.channel_id, text) }
+
+pub fn schedule(ctx: &mut Context, delay_ms: u64, text: &[u8], every_ms: u64 = 0) -> Result<u64, Error> {
+    scheduler.schedule(ctx.timers, ctx.now_ms, delay_ms, ctx.channel_id, text, every_ms)
+}
+
+pub fn cancel(ctx: &mut Context, id: u64) -> bool { scheduler.cancel(ctx.timers, id) }
+pub fn stop(ctx: &mut Context) { ctx.stop_requested = true }
+
+pub fn on_command(ctx: &mut Context, id: u32, run: fn(&mut Context, &commands.Command) -> Result<(), Error>) -> Result<(), Error> {
+    if let Some(cmd) = ctx.command { if id == cmd.id { return run(ctx, &cmd) } }
+    Ok(())
+}
+
+pub fn on_chat(ctx: &mut Context, run: fn(&mut Context, &chat.Message) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.Chat(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_follow(ctx: &mut Context, run: fn(&mut Context, &events.Follow) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.Follow(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_raid(ctx: &mut Context, run: fn(&mut Context, &events.Raid) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.Raid(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_subscribe(ctx: &mut Context, run: fn(&mut Context, &events.Subscription) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.Subscription(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_redemption(ctx: &mut Context, run: fn(&mut Context, &events.Redemption) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.Redeem(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_stream_online(ctx: &mut Context, run: fn(&mut Context, &events.StreamOnline) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.StreamOnline(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_stream_offline(ctx: &mut Context, run: fn(&mut Context, &events.StreamOffline) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.StreamOffline(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_cheer(ctx: &mut Context, run: fn(&mut Context, &events.Cheer) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.Cheer(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_resubscribe(ctx: &mut Context, run: fn(&mut Context, &events.Resubscription) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.Resubscription(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_gift(ctx: &mut Context, run: fn(&mut Context, &events.GiftSubscription) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.GiftSubscription(v) => run(ctx, &v), _ => Ok(()) }
+}
+
+pub fn on_chat_notification(ctx: &mut Context, run: fn(&mut Context, &events.ChatNotification) -> Result<(), Error>) -> Result<(), Error> {
+    match ctx.event { events.Event.ChatNotification(v) => run(ctx, &v), _ => Ok(()) }
+}

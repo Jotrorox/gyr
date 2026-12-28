@@ -1,0 +1,118 @@
+// ONNX + video decoding live in a supervised child. Its only output is
+// one little-endian f64 probability per RGB frame, sampled at 2 Hz.
+use exec.full.with_timeout
+use hal.timer
+use os.env
+use os.file
+use os.process
+use os.sys
+use os.wake
+use std.bytes
+use std.encoding.num
+use std.fmt
+
+affine struct Worker {
+    child: process.Child,
+    output: file.File,
+}
+
+// Called by cancellation glue too. The unreaped process pins the group ID.
+fn close(w: Worker) {
+    let Worker { child, output } = w
+    let _ = process.kill_group(&child, 9)
+    let _ = process.kill(&child, 9)
+    let _ = file.close(output)
+    let _ = process.wait(child)
+}
+
+fn launch(path: &[u8], m: &Meta, source: &[u8], live: bool) -> Result<Worker, Error> {
+    var helper: [u8; PATH_MAX] = [0; PATH_MAX]
+    var n = env.get("SACHIKO_INFERENCE_HELPER", &mut helper).unwrap_or(0)
+    if n == PATH_MAX { return Err(Error.Limit) }
+    if n == 0 { n = fmt.write(&mut helper, "examples/sachiko/src/detector/infer.py").unwrap() }
+    let script = &helper[0..n]
+    if !file.is_file(script) { return Err(Error.Worker) }
+    var cmd = process.command("python3")
+    // Pass only the video tools' search path and home, never bot tokens.
+    process.env_clear(&mut cmd)
+    var value: [u8; 16384] = [0; 16384]
+    for key in ["PATH", "HOME"] {
+        if let Some(k) = env.get(key, &mut value) {
+            if k == value.len() { return Err(Error.Limit) }
+            process.env(&mut cmd, key, &value[0..k])
+        }
+    }
+    process.new_group(&mut cmd)
+    var buf: [u8; 64] = [0; 64]
+    let parent = fmt.write(&mut buf, "{}", sys.getpid()).unwrap()
+    process.env(&mut cmd, "SACHIKO_PARENT_PID", &buf[0..parent])
+    process.arg(&mut cmd, "-I")
+    process.arg(&mut cmd, "--")
+    process.arg(&mut cmd, script)
+    process.arg(&mut cmd, path)
+    process.arg(&mut cmd, if live { "live" } else { "file" })
+    process.arg(&mut cmd, source)
+    let count = fmt.write(&mut buf, "{}", m.input_size).unwrap()
+    process.arg(&mut cmd, &buf[0..count])
+    for f in m.crop {
+        let k = fmt.write(&mut buf, "{}", f).unwrap()
+        process.arg(&mut cmd, &buf[0..k])
+    }
+    let pipe = match process.pipe() {
+        Ok(p) => p,
+        Err(_) => return Err(Error.Io),
+    }
+    let process.Pipe { read: r, write: w } = pipe
+    if sys.set_nonblocking(file.fd(&r)).is_err() {
+        let _ = file.close(w)
+        let _ = file.close(r)
+        return Err(Error.Io)
+    }
+    process.stdout(&mut cmd, &w)
+    let started = process.start(&cmd)
+    let _ = file.close(w)
+    match started {
+        Ok(child) => Ok(Worker { child: child, output: r }),
+        Err(_) => {
+            let _ = file.close(r)
+            Err(Error.Worker)
+        }
+    }
+}
+
+async fn read_frame(w: &mut Worker) -> Result<Option<f64>, Error> {
+    var buf: [u8; 8] = [0; 8]
+    var pos: usize = 0
+    while pos < buf.len() {
+        match file.read(&mut w.output, &mut buf[pos..buf.len()]) {
+            Ok(0) => if pos == 0 { return Ok(None) } else { return Err(Error.Probability) },
+            Ok(n) => { pos += n }
+            Err(e) => {
+                if e.code != sys.EAGAIN { return Err(Error.Io) }
+                if (await wake.ready(file.fd(&w.output), wake.Interest.Read)).is_err() { return Err(Error.Io) }
+            }
+        }
+    }
+    let p = num.from_bits(bytes.get_u64le(&buf, 0))
+    if !(p >= 0.0 && p <= 1.0) { return Err(Error.Probability) }
+    Ok(Some(p))
+}
+
+async fn next(w: &mut Worker) -> Result<Option<f64>, Error> {
+    match await with_timeout(90.s(), read_frame(w)) {
+        Ok(r) => r,
+        Err(_) => Err(Error.Timeout),
+    }
+}
+
+async fn ended(w: &mut Worker) -> Result<(), Error> {
+    // At EOF the worker should exit promptly, even if a decoder crashed.
+    for _i in 0..200 {
+        match process.try_wait(&mut w.child) {
+            Ok(Some(s)) => return if s.success() { Ok(()) } else { Err(Error.Worker) },
+            Ok(None) => await timer.after(10.ms()),
+            Err(_) => return Err(Error.Io),
+        }
+    }
+    Err(Error.Timeout)
+}

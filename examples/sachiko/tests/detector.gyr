@@ -1,0 +1,60 @@
+use sachiko.detector
+
+#[test]
+fn detector_validates_model_settings() {
+    let m = detector.metadata("{\"input_size\":224}").unwrap()
+    assert(m.input_size == 224 && m.threshold == 0.8 && m.min_frames == 2 && m.cooldown_secs == 20)
+    assert(m.crop[0] == 0.0 && m.crop[1] == 0.0 && m.crop[2] == 1.0 && m.crop[3] == 1.0)
+    let custom = detector.metadata("{\"game\":\"test\",\"crop\":[0.15,0.05,0.7,0.55],\"input_size\":224,\"threshold\":0.95,\"min_frames\":4,\"cooldown_secs\":8}").unwrap()
+    assert(custom.crop[0] == 0.15 && custom.min_frames == 4 && custom.cooldown_secs == 8 && custom.threshold == 0.95)
+    assert(detector.metadata("{}").is_err())
+    assert(detector.metadata("{\"input_size\":15}").is_err())
+    assert(detector.metadata("{\"input_size\":1025}").is_err())
+    assert(detector.metadata("{\"input_size\":224,\"crop\":[0.5,0.5,0.6,0.2]}").is_err())
+    assert(detector.metadata("{\"input_size\":224,\"crop\":[0.0,0.0,0.0,1.0]}").is_err())
+    assert(detector.metadata("{\"input_size\":224,\"threshold\":1.1}").is_err())
+    assert(detector.metadata("{\"input_size\":224,\"min_frames\":0}").is_err())
+    assert(detector.metadata("{\"input_size\":224,\"cooldown_secs\":18446744073709552}").is_err())
+    assert(detector.valid_id("488632"))
+    assert(!detector.valid_id("../tmp") && !detector.valid_id("") && !detector.valid_id("42/3"))
+}
+
+#[test]
+fn detector_requires_streak_and_cooldown() {
+    let m = detector.metadata("{\"input_size\":224}").unwrap()
+    var d = detector.debouncer(&m)
+    assert(!detector.update(&mut d, 0.9, 0))
+    assert(!detector.update(&mut d, 0.1, 500))
+    assert(!detector.update(&mut d, 0.8, 1000))
+    assert(detector.update(&mut d, 1.0, 1500))
+    for i in 0..4 { assert(!detector.update(&mut d, 0.0, 2000 + i as u64 * 500)) }
+    assert(!detector.update(&mut d, 1.0, 21000))
+    assert(!detector.update(&mut d, 1.0, 21500))
+    for i in 0..4 { assert(!detector.update(&mut d, 0.0, 22000 + i as u64 * 500)) }
+    assert(!detector.update(&mut d, 1.0, 24000))
+    assert(detector.update(&mut d, 0.8, 24500))
+}
+
+#[test]
+fn detector_long_screen_only_counts_once() {
+    let m = detector.metadata("{\"input_size\":224}").unwrap()
+    var d = detector.debouncer(&m)
+    assert(!detector.update(&mut d, 1.0, 0))
+    assert(detector.update(&mut d, 1.0, 500))
+    for i in 1..240 {
+        let p: f64 = if i % 7 == 0 { 0.1 } else { 0.9 }
+        assert(!detector.update(&mut d, p, 500 + i as u64 * 500))
+    }
+    for i in 0..4 { assert(!detector.update(&mut d, 0.0, 121000 + i as u64 * 500)) }
+    assert(!detector.update(&mut d, 1.0, 123000))
+    assert(detector.update(&mut d, 1.0, 123500))
+}
+
+#[test]
+fn detector_label_windows() {
+    let m = detector.Mark { start: 5.0, end: Some(12.0) }
+    assert(!detector.matches(&m, 3.9) && detector.matches(&m, 4.0))
+    assert(detector.matches(&m, 17.0) && !detector.matches(&m, 17.1))
+    let open = detector.Mark { start: 8.0, end: None }
+    assert(detector.matches(&open, 17.0) && !detector.matches(&open, 17.1))
+}

@@ -1,0 +1,17 @@
+[project]
+name = "twitch_bot"
+
+[target]
+host = "native"
+
+[deps]
+twitch = { path = "../../lib/twitch" }
+
+[std]
+features = { net = ["tls"] }
+
+[memory]
+tls = { connections = 4 }
+
+[build]
+mono_budget = 120000

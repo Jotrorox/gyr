@@ -1,0 +1,370 @@
+// EventSub WebSockets only carry inbound traffic. Create subscriptions on
+// Helix, and let ws.receive answer Ping. A Pong is not a Twitch keepalive.
+use exec.event
+use exec.full.with_timeout
+use hal.timer
+use net
+use os.clock
+use std.encoding.json
+use std.encoding.url
+use std.str
+use std.ws
+use std.ws.reconnect
+use tls
+use twitch.auth
+use twitch.common.Error
+use twitch.conduits
+use twitch.eventsub
+use twitch.transport
+
+const HOST: &[u8] = "eventsub.wss.twitch.tv"
+
+affine struct Link {
+    stream: tls.Conn<net.TcpStream>,
+    socket: ws.Session,
+    session: eventsub.Session,
+    id: [u8; ..eventsub.ID_MAX],
+}
+
+fn close(l: Link) {
+    let Link { stream, socket: _, session: _, id: _ } = l
+    stream.close()
+}
+
+fn now() -> u64 { clock.monotonic_us() / 1000 }
+
+fn failure(e: ws.Error) -> Error {
+    match e {
+        ws.Error.Io => Error.Io,
+        ws.Error.Timeout => Error.Timeout,
+        ws.Error.Closed => Error.Closed,
+        ws.Error.TooLarge | ws.Error.HeadTooLarge | ws.Error.BufferTooSmall => Error.Limit,
+        _ => Error.Protocol,
+    }
+}
+
+async fn connect(ep: &reconnect.Endpoint, cfg: &tls.ClientConfig) -> Result<Link, Error> {
+    let raw = match await reconnect.dial(ep) {
+        Ok(s) => s,
+        Err(e) => return Err(failure(e)),
+    }
+    var conn = match await tls.connect(raw, cfg, "http/1.1") {
+        Ok(c) => c,
+        Err(tls.Error.Closed) | Err(tls.Error.Io) => return Err(Error.Io),
+        Err(tls.Error.Busy) => return Err(Error.Busy),
+        Err(_) => return Err(Error.Tls),
+    }
+    var head: [u8; 8192] = [0; 8192]
+    match await reconnect.upgrade(&mut conn, ep, &mut head, reconnect.policy(), 443) {
+        Ok(s) => Ok(Link { stream: conn, socket: s, session: eventsub.session(jitter_ms = 2000), id: [] }),
+        Err(e) => {
+            conn.close()
+            Err(failure(e))
+        }
+    }
+}
+
+async fn receive(l: &mut Link, buf: &mut Buffer, deadline: u64) -> Result<usize, Error> {
+    loop {
+        let start = now()
+        if start >= deadline { return Err(Error.Timeout) }
+        let msg = match await with_timeout((deadline - start).ms(), ws.receive(&mut l.stream, &mut l.socket, &mut buf.data)) {
+            Ok(Ok(m)) => m,
+            Ok(Err(e)) => return Err(failure(e)),
+            Err(_) => return Err(Error.Timeout),
+        }
+        match msg.kind {
+            ws.Kind.Text => return Ok(msg.len),
+            ws.Kind.Close => return Err(Error.Closed),
+            ws.Kind.Pong => {}
+            _ => return Err(Error.Protocol),
+        }
+    }
+}
+
+async fn welcome(l: &mut Link, buf: &mut Buffer) -> Result<(), Error> {
+    let n = (await receive(l, buf, now() + 10000))?
+    let env = eventsub.parse(&buf.data[0..n], &mut buf.nodes)?
+    eventsub.observe(&mut l.session, &env, now())?
+    if env.session_id.len() > eventsub.ID_MAX { return Err(Error.Limit) }
+    for ch in env.session_id { l.id.push(ch) }
+    Ok(())
+}
+
+// A migration is a new verified connection to the exact target supplied
+// by Twitch. No OAuth header is ever sent to a WebSocket endpoint.
+pub fn replacement(base: &reconnect.Endpoint, raw: &[u8], target: &mut [u8]) -> Result<reconnect.Endpoint, Error> {
+    let u = match url.parse(raw) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Protocol),
+    }
+    if !u.scheme_is("wss") || u.userinfo.len() != 0 || u.has_fragment || u.ip_literal || u.host.len() == 0 {
+        return Err(Error.Protocol)
+    }
+    let port = if u.port.len() == 0 { 443 } else { u.port_number().unwrap_or(0) }
+    if port != base.port { return Err(Error.Protocol) }
+    if !str.eq(u.host, base.name) && !(str.eq(base.name, HOST) && str.ends_with(u.host, ".twitch.tv")) {
+        return Err(Error.Protocol)
+    }
+    let path: &[u8] = if u.path.len() == 0 { "/" } else { u.path }
+    let n = path.len() + if u.has_query { 1 + u.query.len() } else { 0 }
+    if n > target.len() { return Err(Error.Limit) }
+    for i in 0..path.len() { target[i] = path[i] }
+    if u.has_query {
+        target[path.len()] = b'?'
+        for i in 0..u.query.len() { target[path.len() + 1 + i] = u.query[i] }
+    }
+    Ok(reconnect.endpoint(u.host, port, &target[0..n], address = base.address))
+}
+
+async fn migrate(ep: &reconnect.Endpoint, cfg: &tls.ClientConfig) -> Result<Link, Error> {
+    var link = (await connect(ep, cfg))?
+    var buf = buffer()
+    match await welcome(&mut link, &mut buf) {
+        Ok(_) => {
+            eventsub.subscribed(&mut link.session)
+            Ok(link)
+        }
+        Err(e) => {
+            close(link)
+            Err(e)
+        }
+    }
+}
+
+pub const SUBSCRIPTIONS_MAX: usize = 300
+
+// Map server IDs back to the requested subscriptions. A revoked grant
+// stays disabled across disconnects, even when other topics reconnect.
+struct Registration {
+    id: [u8; ..eventsub.ID_MAX],
+    revoked: bool,
+}
+
+const UNUSED: Registration = Registration { id: [], revoked: false }
+
+struct Registry {
+    items: [Registration; SUBSCRIPTIONS_MAX],
+    cursor: usize,
+    next_join: u64,
+    remaining: usize,
+    conduit: &[u8],
+    shard: u32,
+}
+
+fn revoke(reg: &mut Registry, id: &[u8]) -> Result<(), Error> {
+    // Conduit subscriptions outlive sockets and belong to the application.
+    // Their revocations are delivered through the inbox for reconciliation.
+    if reg.conduit.len() != 0 { return Ok(()) }
+    for i in 0..reg.cursor {
+        if str.eq(&reg.items[i].id, id) {
+            if !reg.items[i].revoked {
+                reg.items[i].revoked = true
+                reg.remaining -= 1
+            }
+            return Ok(())
+        }
+    }
+    // The creation response may still be in flight. Stop instead of
+    // inadvertently recreating a subscription without a valid grant.
+    Err(Error.Revoked)
+}
+
+async fn attach(c: &mut transport.Client, reg: &Registry, session_id: &[u8]) -> Result<(), Error> {
+    let update = [conduits.Assignment { id: reg.shard, destination: eventsub.Destination.WebSocket(session_id) }]
+    var body: [u8; 1024] = [0; 1024]
+    var out: [u8; 4096] = [0; 4096]
+    var nodes: [json.Node; 128] = [json.NODE; 128]
+    let p = (await conduits.update_shards(c, reg.conduit, &update, &mut body, &mut out, &mut nodes))?
+    if p.errors.len() != 0 || p.data.len() != 1 { return Err(Error.Protocol) }
+    let assigned = conduits.shard(&p, 0)?
+    if str.parse_u32(assigned.id) != Some(reg.shard) || !str.eq(assigned.status, "enabled") ||
+        !str.eq(assigned.transport.method, "websocket") { return Err(Error.Protocol) }
+    if let Some(id) = assigned.transport.session_id {
+        if !str.eq(id, session_id) { return Err(Error.Protocol) }
+    }
+    Ok(())
+}
+
+async fn read_until_move(l: &mut Link, q: &mut Inbox, ids: &mut eventsub.Dedup, buf: &mut Buffer, reg: &mut Registry) -> Result<[u8; ..eventsub.URL_MAX], Error> {
+    loop {
+        let n = (await receive(l, buf, l.session.deadline_ms))?
+        let raw = &buf.data[0..n]
+        let env = eventsub.parse(raw, &mut buf.nodes)?
+        eventsub.observe(&mut l.session, &env, now())?
+        match env.kind {
+            eventsub.Kind.Notification | eventsub.Kind.Revocation => {
+                if !eventsub.duplicate(ids, env.id) {
+                    if enqueue(q, Tag.Frame, raw).is_err() && env.kind == eventsub.Kind.Revocation { return Err(Error.Revoked) }
+                    if env.kind == eventsub.Kind.Revocation { revoke(reg, env.subscription_id)? }
+                    // Let a ready consumer run even when a whole burst is
+                    // already buffered in one TLS record.
+                    event.wake_set(event.me())
+                    await event.pending()
+                    if reg.conduit.len() == 0 && reg.remaining == 0 { return Err(Error.Revoked) }
+                }
+            }
+            eventsub.Kind.Reconnect => return Ok(env.reconnect_url),
+            _ => {}
+        }
+    }
+}
+
+// Twitch requires the *first* subscription before the welcome deadline.
+// Keep draining the socket while Helix establishes the others. The cursor
+// survives a handoff, so completed subscriptions are never recreated there.
+async fn register(c: &mut transport.Client, subs: &[eventsub.Subscription], session_id: &[u8], reg: &mut Registry) -> Result<(), Error> {
+    if reg.conduit.len() != 0 { return await attach(c, reg, session_id) }
+    while reg.cursor < subs.len() && reg.items[reg.cursor].revoked { reg.cursor += 1 }
+    if reg.cursor == subs.len() { return Ok(()) }
+    let i = reg.cursor
+    if str.starts_with(subs[i].kind, "channel.chat.") {
+        // Regular accounts may join 20 rooms per ten seconds.
+        let t = now()
+        if t < reg.next_join { await timer.after((reg.next_join - t).ms()) }
+        reg.next_join = now() + 500
+    }
+    let created = (await eventsub.subscribe(c, &subs[i], eventsub.Destination.WebSocket(session_id)))?
+    if !str.eq(&created.status, "enabled") { return Err(Error.Protocol) }
+    reg.items[i].id = created.id
+    reg.cursor += 1
+    Ok(())
+}
+
+async fn additional(c: &mut transport.Client, subs: &[eventsub.Subscription], session_id: &[u8], reg: &mut Registry) -> Error {
+    while reg.cursor < subs.len() {
+        if let Err(e) = await register(c, subs, session_id, reg) { return e }
+    }
+    loop { await event.pending() }
+}
+
+async fn start(l: &mut Link, c: &mut transport.Client, subs: &[eventsub.Subscription], buf: &mut Buffer, reg: &mut Registry) -> Result<(), Error> {
+    (await welcome(l, buf))?
+    reg.cursor = 0
+    match await with_timeout(l.session.timeout_ms.ms(), register(c, subs, &l.id, reg)) {
+        Ok(r) => r?,
+        Err(_) => return Err(Error.Timeout),
+    }
+    eventsub.subscribed(&mut l.session)
+    Ok(())
+}
+
+async fn attempt(c: &mut transport.Client, subs: &[eventsub.Subscription], q: &mut Inbox,
+    ids: &mut eventsub.Dedup, ep: &reconnect.Endpoint, policy: reconnect.Policy, reg: &mut Registry) -> Result<(), Error> {
+    var raw: [u8; ..eventsub.URL_MAX] = []
+    var target: [u8; eventsub.URL_MAX] = [0; eventsub.URL_MAX]
+    var next_ep: reconnect.Endpoint = ep
+    var cfg = tls.ClientConfig { host: ep.name, anchors: c.anchors, verify: true }
+    let timeout = if policy.handshake_ms == 0 { 15000 } else { policy.handshake_ms }
+    var link = match await with_timeout(timeout.ms(), connect(ep, &cfg)) {
+        Ok(r) => r?,
+        Err(_) => return Err(Error.Timeout),
+    }
+    var buf = buffer()
+    if let Err(e) = await start(&mut link, c, subs, &mut buf, reg) {
+        close(link)
+        return Err(e)
+    }
+    let _ = enqueue(q, Tag.Connected, "")
+    loop {
+        let read: Result<[u8; ..eventsub.URL_MAX], Error> = select {
+            e = additional(c, subs, &link.id, reg) => Err(e),
+            r = read_until_move(&mut link, q, ids, &mut buf, reg) => r,
+        }
+        raw = match read {
+            Ok(raw) => raw,
+            Err(e) => {
+                close(link)
+                return Err(e)
+            }
+        }
+        next_ep = match replacement(ep, &raw, &mut target) {
+            Ok(v) => v,
+            Err(e) => {
+                close(link)
+                return Err(e)
+            }
+        }
+        cfg.host = next_ep.name
+        // Keep the first socket reading until its replacement welcomes us.
+        let moved: Result<Link, Error> = select {
+            r = migrate(&next_ep, &cfg) => r,
+            old = read_until_move(&mut link, q, ids, &mut buf, reg) => match old {
+                Err(e) => Err(e),
+                Ok(_) => Err(Error.Protocol),
+            },
+        }
+        close(link)
+        link = moved?
+        let _ = enqueue(q, Tag.Migrated, "")
+    }
+}
+
+async fn maintain(c: &mut transport.Client, subs: &[eventsub.Subscription], q: &mut Inbox,
+    ep: &reconnect.Endpoint, policy: reconnect.Policy, conduit: &[u8] = "", shard: u32 = 0) -> Result<(), Error> {
+    if subs.len() > SUBSCRIPTIONS_MAX { return Err(Error.Limit) }
+    var reg = Registry {
+        items: [UNUSED; SUBSCRIPTIONS_MAX], cursor: 0, next_join: 0, remaining: subs.len(),
+        conduit: conduit, shard: shard,
+    }
+    var ids = eventsub.dedup()
+    var retry = reconnect.backoff(policy)
+    loop {
+        let start = now()
+        let result = await attempt(c, subs, q, &mut ids, ep, policy, &mut reg)
+        match result {
+            Err(Error.Io) | Err(Error.Timeout) | Err(Error.Closed) => {
+                let _ = enqueue(q, Tag.Gap, "")
+                // Repeated short-lived sessions must exhaust the retry budget.
+                if now() - start >= 60000 { retry = reconnect.backoff(policy) }
+                if !(await retry.pause()) { return result }
+            }
+            _ => return result,
+        }
+    }
+}
+
+async fn monitor(c: &mut transport.Client, user: &[u8]) -> Result<(), Error> {
+    loop {
+        await timer.after(3500.s())
+        let check = (await auth.validate(c))?
+        if !str.eq(&check.user_id, user) { return Err(Error.Unauthorized) }
+    }
+}
+
+pub async fn validated(c: &mut transport.Client, user: &[u8], subs: &[eventsub.Subscription], q: &mut Inbox,
+    ep: &reconnect.Endpoint, policy: reconnect.Policy) -> Result<(), Error> {
+    if user.len() == 0 { return Err(Error.Unauthorized) }
+    if subs.len() == 0 || ep.name.len() == 0 || c.anchors.len() == 0 { return Err(Error.Invalid) }
+    var check = transport.fork(c)
+    select {
+        r = maintain(c, subs, q, ep, policy) => r,
+        r = monitor(&mut check, user) => r,
+    }
+}
+
+pub fn endpoint() -> reconnect.Endpoint { reconnect.endpoint(HOST, 443, "/ws") }
+
+pub async fn listen(c: &mut transport.Client, subs: &[eventsub.Subscription], q: &mut Inbox) -> Result<(), Error> {
+    let identity = (await auth.validate(c))?
+    let ep = endpoint()
+    await validated(c, &identity.user_id, subs, q, &ep, reconnect.policy())
+}
+
+// Assign an existing conduit shard on each fresh socket. Connected confirms
+// the assignment. The caller owns the conduit's persistent subscriptions.
+pub async fn listen_shard(c: &mut transport.Client, conduit: &[u8], shard: u32, q: &mut Inbox,
+    server: Option<&reconnect.Endpoint> = None) -> Result<(), Error> {
+    if conduit.len() == 0 || shard >= conduits.SHARD_MAX || c.anchors.len() == 0 { return Err(Error.Invalid) }
+    let identity = (await auth.validate(c))?
+    if identity.user_id.len() != 0 { return Err(Error.Unauthorized) }
+    let default_ep = endpoint()
+    let ep = server.unwrap_or(&default_ep)
+    if ep.name.len() == 0 { return Err(Error.Invalid) }
+    var check = transport.fork(c)
+    let subs: [eventsub.Subscription; 0] = []
+    select {
+        r = maintain(c, &subs, q, ep, reconnect.policy(), conduit, shard) => r,
+        r = monitor(&mut check, "") => r,
+    }
+}

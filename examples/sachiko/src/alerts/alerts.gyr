@@ -1,0 +1,42 @@
+// Feed only channel.chat.notification. Subscribing to the corresponding
+// per-channel topics as well would announce the same event twice.
+use std.fmt
+use std.str
+use twitch.events.{ChatNotification, NoticeKind}
+
+fn plan(tier: &[u8], prime: bool = false) -> &[u8] {
+    if prime { return " with Prime" }
+    if str.eq(tier, "2000") { return " at Tier 2" }
+    if str.eq(tier, "3000") { return " at Tier 3" }
+    ""
+}
+
+fn plural(n: u32) -> &[u8] { if n == 1 { "" } else { "s" } }
+
+pub fn announce(n: &ChatNotification) -> Option<fmt.Text<2048>> {
+    if let Some(origin) = n.source_broadcaster_user_id {
+        if !str.eq(origin, n.broadcaster_user_id) { return None }
+    }
+    var sender = n.chatter_user_name.unwrap_or([])
+    if n.chatter_is_anonymous || sender.len() == 0 { sender = "An anonymous gifter" }
+    let name = &sender
+    match n.kind {
+        NoticeKind.Raid(r) => Some(fmt.text(n = 2048, "Thanks for the raid with {} viewer{}, {}! Welcome in, everyone! Go check them out at twitch.tv/{}", r.viewer_count, plural(r.viewer_count), &r.user_name, r.user_login)),
+        NoticeKind.Sub(s) => Some(fmt.text(n = 2048, "Thank you for subscribing{}, {}! Welcome <3", plan(s.sub_tier, s.is_prime), name)),
+        NoticeKind.Resub(s) => Some(fmt.text(n = 2048, "Thank you for resubscribing{}, {}! {} month{} <3", plan(s.sub_tier, s.is_prime), name, s.cumulative_months, plural(s.cumulative_months))),
+        NoticeKind.CommunityGift(g) => Some(fmt.text(n = 2048, "{} just gifted {} sub{}{} to the community! Thank you so much <3", name, g.total, plural(g.total), plan(g.sub_tier))),
+        NoticeKind.Gift(g) => {
+            // EventSub marks every recipient of a community gift, even when
+            // the individual notices arrive first or after a reconnect.
+            if g.community_gift_id.is_some() { return None }
+            Some(fmt.text(n = 2048, "{} gifted a sub{} to {}! Thank you <3", name, plan(g.sub_tier), &g.recipient_user_name))
+        }
+        NoticeKind.Upgrade(g) => {
+            var gifter = g.gifter_user_name.unwrap_or([])
+            if g.gifter_is_anonymous || gifter.len() == 0 { gifter = "an anonymous gifter" }
+            let who = &gifter
+            Some(fmt.text(n = 2048, "{} is continuing the gift sub they got from {}! Thank you <3", name, who))
+        }
+        NoticeKind.Other(_) => None,
+    }
+}

@@ -1,0 +1,72 @@
+use std.encoding.json
+use std.fmt
+use std.http
+use twitch.common.Error
+use twitch.transport
+
+pub struct Endpoint {
+    pub host: &[u8],
+    pub path: [u8; ..256],
+}
+
+fn endpoint(host: &[u8], path: &[u8]) -> Endpoint {
+    var ep = Endpoint { host: host, path: [] }
+    for ch in path { let _ = ep.path.push(ch) }
+    ep
+}
+
+// An empty broadcaster ID requests the provider's global emotes.
+pub fn source(provider: Provider, broadcaster_id: &[u8] = "") -> Result<Endpoint, Error> {
+    if broadcaster_id.len() > 64 { return Err(Error.Limit) }
+    for ch in broadcaster_id { if ch < b'0' || ch > b'9' { return Err(Error.Invalid) } }
+    let global = broadcaster_id.len() == 0
+    var ep = match provider {
+        Provider.Twitch => if global { endpoint("api.twitch.tv", "/helix/chat/emotes/global") } else { endpoint("api.twitch.tv", "/helix/chat/emotes?broadcaster_id=") },
+        Provider.SevenTV => if global { endpoint("7tv.io", "/v3/emote-sets/global") } else { endpoint("7tv.io", "/v3/users/twitch/") },
+        Provider.BTTV => if global { endpoint("api.betterttv.net", "/3/cached/emotes/global") } else { endpoint("api.betterttv.net", "/3/cached/users/twitch/") },
+        Provider.FFZ => if global { endpoint("api.frankerfacez.com", "/v1/set/global") } else { endpoint("api.frankerfacez.com", "/v1/room/id/") },
+    }
+    for ch in broadcaster_id { let _ = ep.path.push(ch) }
+    Ok(ep)
+}
+
+pub fn image(k: &Key) -> Result<Endpoint, Error> {
+    if !valid_id(&k.id) { return Err(Error.Invalid) }
+    var buf: [u8; 256] = [0; 256]
+    let (host, n) = match k.provider {
+        Provider.Twitch => ("static-cdn.jtvnw.net", fmt.write(&mut buf, "/emoticons/v2/{}/static/dark/1.0", &k.id)),
+        Provider.SevenTV => {
+            let filename: &[u8] = match k.format {
+                Format.Png => "1x.png",
+                Format.StaticPng => "1x_static.png",
+                Format.WebP => "1x.webp",
+            }
+            ("cdn.7tv.app", fmt.write(&mut buf, "/emote/{}/{}", &k.id, filename))
+        }
+        Provider.BTTV => ("cdn.betterttv.net", fmt.write(&mut buf, "/emote/{}/1x.png", &k.id)),
+        Provider.FFZ => ("cdn.frankerfacez.com", fmt.write(&mut buf, "/emote/{}/1", &k.id)),
+    }
+    match n {
+        Ok(len) => Ok(endpoint(host, &buf[0..len])),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+// Catalog and CDN hosts never receive the caller's Twitch credentials.
+// A scripted client must never fall through to a public network request.
+pub async fn fetch(c: &mut Catalog, client: &mut transport.Client, provider: Provider, broadcaster_id: &[u8],
+    body: &mut [u8], nodes: &mut [json.Node]) -> Result<usize, Error> {
+    let ep = source(provider, broadcaster_id)?
+    let n = if provider == Provider.Twitch {
+        (await transport.request(client, http.Get, &ep.path, "", body))?
+    } else {
+        if transport.scripted(client) { return Err(Error.Invalid) }
+        (await transport.public_get(ep.host, &ep.path, client.anchors, body, client.timeout_ms))?
+    }
+    decode(c, provider, broadcaster_id.len() != 0, &body[0..n], nodes)
+}
+
+pub async fn download(k: &Key, anchors: &[u8], out: &mut [u8], timeout_ms: u32 = 10000) -> Result<usize, Error> {
+    let ep = image(k)?
+    await transport.public_get(ep.host, &ep.path, anchors, out, timeout_ms)
+}

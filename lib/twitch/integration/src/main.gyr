@@ -1,0 +1,146 @@
+// Talk to a real TLS WebSocket on an ephemeral loopback port. Helix is
+// scripted so this exercise never needs a Twitch account or public DNS.
+use exec.full.join
+use fmt
+use hal.timer
+use net
+use os.socket
+use std.http
+use std.str
+use std.ws
+use std.ws.reconnect
+use tls
+use twitch
+use twitch.bot
+use twitch.chat
+use twitch.common.Error
+use twitch.events
+use twitch.eventsub
+use twitch.live
+use twitch.transport
+use twitch.transport.Response
+
+const KEY: [u8] = comptime io.read_bytes("../../../test/tls/certs/p256.key.der")
+const CERT: [u8] = comptime io.read_bytes("../../../test/tls/certs/p256.der")
+const WELCOME: &[u8] = "{\"metadata\":{\"message_type\":\"session_welcome\",\"message_id\":\"w\"},\"payload\":{\"session\":{\"id\":\"session\",\"keepalive_timeout_seconds\":10}}}"
+const CHAT: &[u8] = "{\"metadata\":{\"message_type\":\"notification\",\"message_id\":\"d1\"},\"payload\":{\"subscription\":{\"type\":\"channel.chat.message\",\"id\":\"sub\"},\"event\":{\"message_id\":\"m\",\"broadcaster_user_id\":\"1\",\"chatter_user_id\":\"3\",\"chatter_user_login\":\"sam\",\"chatter_user_name\":\"Sam\",\"message\":{\"text\":\"!ping\",\"fragments\":[]},\"badges\":[],\"reply\":null}}}"
+const REVOKE: &[u8] = "{\"metadata\":{\"message_type\":\"revocation\",\"message_id\":\"r\"},\"payload\":{\"subscription\":{\"type\":\"channel.chat.message\",\"id\":\"sub\",\"status\":\"authorization_revoked\"}}}"
+
+async fn server(listener: &mut socket.TcpListener, port: u16) {
+    let cred = tls.credentials(&KEY, &CERT).unwrap()
+    var buf: [u8; 2048] = [0; 2048]
+    let raw = (await socket.accept(listener)).unwrap()
+    var old = (await tls.accept(raw, &cred, "http/1.1")).unwrap()
+    var one = (await ws.accept(&mut old, &mut buf)).unwrap()
+    (await ws.send_text(&mut old, &mut one, WELCOME)).unwrap()
+    let n = fmt.write(&mut buf, "{{\"metadata\":{{\"message_type\":\"session_reconnect\",\"message_id\":\"move\"}},\"payload\":{{\"session\":{{\"reconnect_url\":\"wss://gyr.local:{}/ws?ticket=a%2Bb&n=5\"}}}}}}", port).unwrap()
+    (await ws.send_text(&mut old, &mut one, &buf[0..n])).unwrap()
+    let second = (await socket.accept(listener)).unwrap()
+    var replacement = (await tls.accept(second, &cred, "http/1.1")).unwrap()
+    var reader = http.reader()
+    let head = (await http.read_request_head(&mut replacement, &mut reader, &mut buf)).unwrap()
+    assert(str.eq(head.query, "ticket=a%2Bb&n=5") && head.headers.get("Authorization").is_none())
+    var two = (await ws.upgrade(&mut replacement, reader, &head)).unwrap()
+    // Demand a pong on the old connection *during* the handoff.
+    (await ws.send_text(&mut old, &mut one, CHAT, 48)).unwrap()
+    (await ws.ping(&mut old, &mut one, "check")).unwrap()
+    let pong = (await ws.receive(&mut old, &mut one, &mut buf)).unwrap()
+    assert(pong.kind == ws.Kind.Pong && str.eq(&buf[0..pong.len], "check"))
+    (await ws.send_text(&mut replacement, &mut two, WELCOME)).unwrap()
+    (await ws.send_text(&mut replacement, &mut two, CHAT)).unwrap()
+    (await ws.send_text(&mut replacement, &mut two, REVOKE)).unwrap()
+    assert((await old.read(&mut buf)).unwrap_or(0) == 0)
+    old.close()
+    // Force a fresh connection, which must restore only the live subscription.
+    replacement.close()
+    let third = (await socket.accept(listener)).unwrap()
+    var fresh = (await tls.accept(third, &cred, "http/1.1")).unwrap()
+    var three = (await ws.accept(&mut fresh, &mut buf)).unwrap()
+    (await ws.send_text(&mut fresh, &mut three, WELCOME)).unwrap()
+    (await ws.send_text(&mut fresh, &mut three, CHAT)).unwrap()
+    (await ws.send_text(&mut fresh, &mut three, "{}")).unwrap()
+    assert((await fresh.read(&mut buf)).unwrap_or(0) == 0)
+    fresh.close()
+}
+
+async fn client(port: u16, shard: bool = false) {
+    let ep = reconnect.endpoint("gyr.local", port, "/ws", address = Some(net.IpAddr.V4([127, 0, 0, 1])))
+    let subs = [eventsub.chat("1", "2"), eventsub.stream_online("1")]
+    var c = transport.client("app", "token", &CERT)
+    let created = Response { status: 202, body: "{\"data\":[{\"id\":\"sub\",\"status\":\"enabled\"}]}" }
+    let online = Response { status: 202, body: "{\"data\":[{\"id\":\"online\",\"status\":\"enabled\"}]}" }
+    let app = Response { status: 200, body: "{\"client_id\":\"app\",\"expires_in\":3600}" }
+    let assigned = Response { status: 202, body: "{\"data\":[{\"id\":\"0\",\"status\":\"enabled\",\"transport\":{\"method\":\"websocket\",\"session_id\":\"session\"}}],\"errors\":[]}" }
+    // Both paths make three calls. The shard moves with its session, and
+    // reattaches once after hard loss without recreating subscriptions.
+    let script = if shard { [app, assigned, assigned] } else { [created, online, online] }
+    transport.script(&mut c, &script)
+    var q = live.inbox()
+    let result = if shard {
+        await live.listen_shard(&mut c, "conduit", 0, &mut q, Some(&ep))
+    } else {
+        await live.validated(&mut c, "2", &subs, &mut q, &ep, reconnect.policy(1, 1))
+    }
+    assert(result == Err(Error.Protocol) && c.consumed == 3)
+    var buf = live.buffer()
+    let first = live.poll(&mut q, &mut buf).unwrap().unwrap()
+    match first { live.Update.Connected => {}, _ => assert(false) }
+    match (await live.next(&mut q, &mut buf)).unwrap() {
+        live.Update.Notification(e) => match e {
+            events.Event.Chat(m) => assert(str.eq(&m.text, "!ping") && str.eq(m.author_id, "3")),
+            _ => assert(false),
+        },
+        _ => assert(false),
+    }
+    match live.poll(&mut q, &mut buf).unwrap().unwrap() { live.Update.Migrated => {}, _ => assert(false) }
+    match live.poll(&mut q, &mut buf).unwrap().unwrap() {
+        live.Update.Revoked { id, kind: _, status } => assert(str.eq(id, "sub") && str.eq(status, "authorization_revoked")),
+        _ => assert(false),
+    }
+    match live.poll(&mut q, &mut buf).unwrap().unwrap() { live.Update.Gap => {}, _ => assert(false) }
+    match live.poll(&mut q, &mut buf).unwrap().unwrap() { live.Update.Connected => {}, _ => assert(false) }
+    assert(live.poll(&mut q, &mut buf).unwrap().is_none())
+}
+
+struct App { count: u32 }
+
+fn on_chat(app: &mut App, commands: &mut bot.Bot, msg: &chat.Message) -> Result<(), Error> {
+    let cmd = bot.dispatch(commands, msg, 0)?.unwrap()
+    assert(cmd.id == 1)
+    app.count += 1
+    bot.reply(commands, msg, "pong")
+}
+
+// Wake the waiting handler, then revoke while its send worker is pacing.
+async fn produce(q: &mut live.Inbox) {
+    await timer.after(1.ms())
+    live.replay(q, CHAT).unwrap()
+    await timer.after(10.ms())
+    live.replay(q, REVOKE).unwrap()
+}
+
+async fn bot_session(q: &mut live.Inbox) {
+    var c = twitch.client("app", "token", "")
+    let script = [Response { status: 200, body: "{\"data\":[{\"is_sent\":true,\"message_id\":\"sent\",\"drop_reason\":null}]}" }]
+    transport.script(&mut c, &script)
+    transport.expect(&mut c, http.Post, "/helix/chat/messages", "{\"broadcaster_id\":\"1\",\"sender_id\":\"2\",\"message\":\"pong\",\"reply_parent_message_id\":\"m\"}")
+    var b = bot.new("2")
+    bot.command(&mut b, "ping", 1).unwrap()
+    var app = App { count: 0 }
+    let result = await twitch.drive(&mut c, q, &mut b, &mut app)
+    assert(result == Err(Error.Revoked))
+    assert(app.count == 1 && c.consumed == 1 && bot.pending(&b) == 0)
+}
+
+async fn main() {
+    var listener = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&listener).unwrap().port
+    let _ = await join(server(&mut listener, port), client(port))
+    fmt.println("Twitch WSS migration and recovery passed")
+    let _ = await join(server(&mut listener, port), client(port, true))
+    socket.close(listener)
+    fmt.println("Twitch conduit shard migration and recovery passed")
+    var q = live.inbox()
+    let _ = await join(bot_session(&mut q), produce(&mut q))
+    fmt.println("Twitch chat reply and revocation passed")
+}

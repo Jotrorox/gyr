@@ -1,0 +1,232 @@
+// Owned emote codes and keys. No catalog entry or match borrows a response
+// body or EventSub message. The hash table is at most half full.
+use std.encoding.json
+use std.str
+use twitch.chat
+use twitch.common
+use twitch.common.Error
+
+pub enum Provider { Twitch, SevenTV, BTTV, FFZ }
+pub enum Format { Png, StaticPng, WebP }
+pub const ENTRIES_MAX: usize = 2048
+pub const CODE_MAX: usize = 128
+pub const ID_MAX: usize = 96
+pub const SPANS_MAX: usize = 32
+
+pub struct Key {
+    pub provider: Provider,
+    pub format: Format,
+    pub id: [u8; ..ID_MAX],
+}
+
+pub struct Entry {
+    pub code: [u8; ..CODE_MAX],
+    pub key: Key,
+    pub channel: bool,
+    pub animated: bool,
+}
+
+pub struct Catalog {
+    entries: [Entry; ..ENTRIES_MAX],
+    index: [u16; 4096],
+}
+
+pub const EMPTY: Catalog = Catalog { entries: [], index: [0; 4096] }
+
+pub fn len(c: &Catalog) -> usize { c.entries.len() }
+pub fn clear(c: &mut Catalog) {
+    c.entries.clear()
+    c.index = [0; 4096]
+}
+
+pub fn get(c: &Catalog, i: usize) -> Option<Entry> {
+    if i < c.entries.len() { Some(c.entries[i]) } else { None }
+}
+
+pub fn same(a: &Key, b: &Key) -> bool {
+    a.provider == b.provider && a.format == b.format && str.eq(&a.id, &b.id)
+}
+
+// IDs are single path components. Never follow URLs supplied by a catalog.
+fn valid_id(id: &[u8]) -> bool {
+    if id.len() == 0 { return false }
+    for ch in id {
+        if !(ch >= b'0' && ch <= b'9' || ch >= b'A' && ch <= b'Z' || ch >= b'a' && ch <= b'z' || ch == b'_' || ch == b'-') { return false }
+    }
+    true
+}
+
+pub fn key(provider: Provider, id: &[u8]) -> Result<Key, Error> {
+    if id.len() > ID_MAX { return Err(Error.Limit) }
+    if !valid_id(id) { return Err(Error.Invalid) }
+    let format = if provider == Provider.SevenTV { Format.WebP } else { Format.Png }
+    var result = Key { provider: provider, format: format, id: [] }
+    for b in id { let _ = result.id.push(b) }
+    Ok(result)
+}
+
+fn slot(c: &Catalog, code: &[u8]) -> usize {
+    var hash: u32 = 2166136261
+    for ch in code { hash = (hash ^ ch as u32) *% 16777619 }
+    var i = hash as usize % 4096
+    while c.index[i] != 0 && !str.eq(&c.entries[c.index[i] as usize - 1].code, code) {
+        i = (i + 1) % 4096
+    }
+    i
+}
+
+fn priority(e: &Entry) -> u8 {
+    let source: u8 = match e.key.provider {
+        Provider.Twitch => 4,
+        Provider.SevenTV => 3,
+        Provider.BTTV => 2,
+        Provider.FFZ => 1,
+    }
+    if e.channel { source + 4 } else { source }
+}
+
+pub fn find(c: &Catalog, code: &[u8]) -> Option<Entry> {
+    if code.len() == 0 || code.len() > CODE_MAX { return None }
+    let i = c.index[slot(c, code)]
+    if i == 0 { None } else { Some(c.entries[i as usize - 1]) }
+}
+
+fn add(c: &mut Catalog, provider: Provider, channel: bool, rows: json.Value) -> Result<(), Error> {
+    if !rows.is_array() { return Err(Error.Json) }
+    var it = rows.iter()
+    while let Some(row) = it.next() {
+        let field = if provider == Provider.BTTV { row.get("code") } else { row.get("name") }
+        let code = common.read<[u8; ..CODE_MAX]>(field)?
+        if code.len() == 0 { return Err(Error.Json) }
+        let id = row.get("id")
+        let bytes = if provider == Provider.FFZ && id.as_u64().is_some() { id.raw() } else { id.as_str().unwrap_or("") }
+        var k = key(provider, bytes)?
+        var animated = false
+        match provider {
+            Provider.Twitch => {
+                var formats = row.get("format").iter()
+                while let Some(f) = formats.next() { if f.eq("animated") { animated = true } }
+            }
+            Provider.BTTV => { animated = row.get("animated").as_bool().unwrap_or(row.get("imageType").eq("gif")) }
+            Provider.SevenTV => {
+                animated = row.path("data.animated").as_bool().unwrap_or(false)
+                // Prefer a supported still image when this upload offers one.
+                var files = row.path("data.host.files").iter()
+                while let Some(file) = files.next() {
+                    let filename = file.get("name")
+                    if filename.eq("1x.png") { k.format = Format.Png; break }
+                    if filename.eq("1x_static.png") { k.format = Format.StaticPng }
+                }
+            }
+            Provider.FFZ => { animated = row.get("animated").is_object() }
+        }
+        if c.entries.len() == ENTRIES_MAX { return Err(Error.Limit) }
+        let _ = c.entries.push(Entry { code: code, key: k, channel: channel, animated: animated })
+    }
+    Ok(())
+}
+
+fn ffz(c: &mut Catalog, channel: bool, sets: json.Value, id: json.Value) -> Result<(), Error> {
+    let name = if id.as_u64().is_some() { id.raw() } else { id.as_str().unwrap_or("") }
+    if name.len() == 0 { return Err(Error.Json) }
+    add(c, Provider.FFZ, channel, sets.get(name).get("emoticons"))
+}
+
+fn collect(c: &mut Catalog, provider: Provider, channel: bool, root: json.Value) -> Result<(), Error> {
+    match provider {
+        Provider.Twitch => add(c, provider, channel, root.get("data")),
+        Provider.SevenTV => {
+            if channel && root.get("emote_set").is_null() { return Ok(()) }
+            add(c, provider, channel, if channel { root.path("emote_set.emotes") } else { root.get("emotes") })
+        }
+        Provider.BTTV => {
+            if !channel { return add(c, provider, channel, root) }
+            add(c, provider, channel, root.get("sharedEmotes"))?
+            add(c, provider, channel, root.get("channelEmotes"))
+        }
+        Provider.FFZ => {
+            let sets = root.get("sets")
+            if !sets.is_object() { return Err(Error.Json) }
+            if channel { return ffz(c, true, sets, root.path("room.set")) }
+            let ids = root.get("default_sets")
+            if !ids.is_array() { return Err(Error.Json) }
+            var it = ids.iter()
+            while let Some(id) = it.next() { ffz(c, false, sets, id)? }
+            Ok(())
+        }
+    }
+}
+
+// Commit a provider's rows together. On any failure, prior lookups and
+// iteration order survive unchanged. Channel overrides global, then priority.
+pub fn decode(c: &mut Catalog, provider: Provider, channel: bool, body: &[u8], nodes: &mut [json.Node]) -> Result<usize, Error> {
+    let root = match json.parse(body, nodes) {
+        Ok(v) => v,
+        Err(e) => return Err(if e.fault == json.Fault.Full { Error.Limit } else { Error.Json }),
+    }
+    let old = c.entries.len()
+    if let Err(e) = collect(c, provider, channel, root) {
+        while c.entries.len() > old { let _ = c.entries.pop() }
+        return Err(e)
+    }
+    for i in old..c.entries.len() {
+        let k = slot(c, &c.entries[i].code)
+        let prev = c.index[k]
+        if prev == 0 || priority(&c.entries[i]) >= priority(&c.entries[prev as usize - 1]) {
+            c.index[k] = (i + 1) as u16
+        }
+    }
+    Ok(c.entries.len() - old)
+}
+
+// Half-open byte offsets into the original UTF-8 message. Leaving the text
+// intact lets a renderer display the code until an image becomes available.
+pub struct Span { pub start: usize, pub end: usize, pub key: Key }
+pub struct Matches { pub spans: [Span; ..SPANS_MAX], pub truncated: bool }
+
+fn emit(out: &mut Matches, start: usize, end: usize, k: Key) {
+    if out.spans.len() == SPANS_MAX { out.truncated = true; return }
+    let _ = out.spans.push(Span { start: start, end: end, key: k })
+}
+
+fn words(c: &Catalog, out: &mut Matches, text: &[u8], start: usize, end: usize) {
+    var i = start
+    while i < end && !out.truncated {
+        while i < end && text[i] <= 32 { i += 1 }
+        let lo = i
+        while i < end && text[i] > 32 { i += 1 }
+        if lo != i && (lo == 0 || text[lo - 1] <= 32) && (i == text.len() || text[i] <= 32) {
+            if let Some(item) = find(c, &text[lo..i]) { emit(out, lo, i, item.key) }
+        }
+    }
+}
+
+pub fn match_text(c: &Catalog, text: &[u8]) -> Matches {
+    var out = Matches { spans: [], truncated: false }
+    words(c, &mut out, text, 0, text.len())
+    out
+}
+
+// Twitch's explicit emote fragments always win, even for an emote from a
+// different channel. Never replace mentions, cheers or unknown fragments.
+pub fn match_chat(c: &Catalog, m: &chat.Message) -> Result<Matches, Error> {
+    if m.fragments.len() == 0 { return Ok(match_text(c, &m.text)) }
+    var out = Matches { spans: [], truncated: false }
+    var it = m.fragments.iter()
+    var start: usize = 0
+    while let Some(f) = it.next() {
+        let part = f.get("text")
+        let end = start + part.text_len()
+        if end > m.text.len() || !part.eq(&m.text[start..end]) { return Err(Error.Protocol) }
+        if f.get("type").eq("emote") {
+            if end == start { return Err(Error.Protocol) }
+            let id = f.path("emote.id").as_str().unwrap_or("")
+            emit(&mut out, start, end, key(Provider.Twitch, id)?)
+        } else if f.get("type").eq("text") {
+            words(c, &mut out, &m.text, start, end)
+        }
+        start = end
+    }
+    if start != m.text.len() { return Err(Error.Protocol) }
+    Ok(out)
+}

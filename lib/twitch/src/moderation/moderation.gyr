@@ -1,0 +1,183 @@
+// Local, deterministic review. Only an explicit call to apply can change chat.
+use std.str
+use std.str.casefold
+use std.str.utf8
+use twitch.chat
+use twitch.common.Error
+use twitch.helix
+use twitch.transport
+
+pub const TERMS_MAX: usize = 64
+pub const TERM_BYTES: usize = 256
+pub const EXEMPT_MAX: usize = 256
+const EMPTY: [&[u8]; 0] = []
+
+pub enum Action { Report, Delete, Timeout(u32) }
+pub enum Reason { Term(usize), Link, Mentions, Repetition, Capitals }
+
+pub struct Rules {
+    pub blocked_terms: &[&[u8]],
+    pub block_links: bool,
+    pub max_mentions: usize,
+    pub max_run: usize,
+    pub max_caps_percent: u32,
+    pub min_letters: u32,
+    pub exempt_users: &[&[u8]],
+    pub exempt_moderators: bool,
+    pub exempt_vips: bool,
+    pub exempt_subscribers: bool,
+    pub action: Action,
+}
+
+// These IDs are copied before the caller reuses the event buffer.
+pub struct Decision {
+    pub action: Action,
+    pub reason: Reason,
+    pub channel_id: [u8; ..64],
+    pub author_id: [u8; ..64],
+    pub message_id: [u8; ..128],
+}
+
+pub fn rules() -> Rules {
+    Rules {
+        blocked_terms: &EMPTY, block_links: false, max_mentions: 0, max_run: 0,
+        max_caps_percent: 0, min_letters: 12, exempt_users: &EMPTY,
+        exempt_moderators: true, exempt_vips: false, exempt_subscribers: false, action: Action.Report,
+    }
+}
+
+pub fn validate(r: &Rules) -> Result<(), Error> {
+    if r.blocked_terms.len() > TERMS_MAX || r.exempt_users.len() > EXEMPT_MAX { return Err(Error.Limit) }
+    if r.max_caps_percent > 100 { return Err(Error.Invalid) }
+    if let Action.Timeout(seconds) = r.action {
+        if seconds == 0 || seconds > 1209600 { return Err(Error.Invalid) }
+    }
+    for term in r.blocked_terms {
+        if term.len() > TERM_BYTES { return Err(Error.Limit) }
+        if str.trim(term).len() == 0 || !utf8.valid(term) { return Err(Error.Invalid) }
+    }
+    for id in r.exempt_users {
+        if id.len() == 0 || id.len() > 64 { return Err(Error.Invalid) }
+    }
+    Ok(())
+}
+
+pub fn exempt(r: &Rules, msg: &chat.Message, self_id: &[u8] = "") -> bool {
+    if let Some(source) = msg.source_channel_id {
+        if !str.eq(source, msg.channel_id) { return true }
+    }
+    if chat.is_broadcaster(msg) || str.eq(msg.author_id, self_id) { return true }
+    if r.exempt_moderators && chat.is_moderator(msg) { return true }
+    if r.exempt_vips && chat.is_vip(msg) { return true }
+    if r.exempt_subscribers && chat.is_subscriber(msg) { return true }
+    for id in r.exempt_users { if str.eq(id, msg.author_id) { return true } }
+    false
+}
+
+// Full Unicode case folding can expand one non-ASCII scalar to three.
+// Each source uses at least two bytes and each output at most four.
+fn fold(text: &[u8], buf: &mut [u8]) -> Result<usize, Error> {
+    var it = casefold.chars(text)
+    var n: usize = 0
+    while let Some(cp) = it.next() {
+        n += match utf8.encode(cp, &mut buf[n..buf.len()]) {
+            Some(m) => m,
+            None => return Err(Error.Limit),
+        }
+    }
+    Ok(n)
+}
+
+fn blocked(r: &Rules, text: &[u8]) -> Result<Option<usize>, Error> {
+    var haystack: [u8; 6 * chat.TEXT_MAX] = [0; 6 * chat.TEXT_MAX]
+    var needle: [u8; 6 * TERM_BYTES] = [0; 6 * TERM_BYTES]
+    let n = fold(text, &mut haystack)?
+    for i, term in r.blocked_terms {
+        let m = fold(term, &mut needle)?
+        if str.contains(&haystack[0..n], &needle[0..m]) { return Ok(Some(i)) }
+    }
+    Ok(None)
+}
+
+fn name_byte(c: u8) -> bool { c == b'_' || str.is_alnum(c) }
+
+fn link(text: &[u8], start: usize, prefix: &[u8]) -> bool {
+    let end = start + prefix.len()
+    end < text.len() && str.eq_ignore_case(&text[start..end], prefix) && !str.is_blank(text[end])
+}
+
+fn check(r: &Rules, text: &[u8]) -> Result<Option<Reason>, Error> {
+    if r.blocked_terms.len() != 0 {
+        if let Some(i) = blocked(r, text)? { return Ok(Some(Reason.Term(i))) }
+    }
+    var mentions: usize = 0
+    var upper: u32 = 0
+    var letters: u32 = 0
+    for i, ch in text {
+        if str.is_alpha(ch) {
+            letters += 1
+            if ch >= b'A' && ch <= b'Z' { upper += 1 }
+        }
+        if i != 0 && name_byte(text[i - 1]) { continue }
+        if r.block_links && (link(text, i, "https://") || link(text, i, "http://") || link(text, i, "www.")) {
+            return Ok(Some(Reason.Link))
+        }
+        if ch == b'@' && i + 1 < text.len() && name_byte(text[i + 1]) { mentions += 1 }
+    }
+    if r.max_mentions > 0 && mentions > r.max_mentions { return Ok(Some(Reason.Mentions)) }
+    if r.max_run > 0 {
+        var chars = utf8.chars(text)
+        var last: u32 = 0
+        var run: usize = 0
+        while let Some(cp) = chars.next() {
+            run = if cp == last { run + 1 } else { 1 }
+            if run > r.max_run { return Ok(Some(Reason.Repetition)) }
+            last = cp
+        }
+    }
+    if r.max_caps_percent > 0 && letters >= r.min_letters && upper * 100 > letters * r.max_caps_percent {
+        return Ok(Some(Reason.Capitals))
+    }
+    Ok(None)
+}
+
+pub fn decide(r: &Rules, msg: &chat.Message, self_id: &[u8] = "") -> Result<Option<Decision>, Error> {
+    validate(r)?
+    if msg.channel_id.len() == 0 || msg.author_id.len() == 0 || msg.id.len() == 0 { return Err(Error.Invalid) }
+    if exempt(r, msg, self_id) { return Ok(None) }
+    let reason = match check(r, &msg.text)? {
+        Some(why) => why,
+        None => return Ok(None),
+    }
+    if msg.channel_id.len() > 64 || msg.author_id.len() > 64 || msg.id.len() > 128 { return Err(Error.Limit) }
+    var d = Decision { action: r.action, reason: reason, channel_id: [], author_id: [], message_id: [] }
+    for b in msg.channel_id { d.channel_id.push(b) }
+    for b in msg.author_id { d.author_id.push(b) }
+    for b in msg.id { d.message_id.push(b) }
+    Ok(Some(d))
+}
+
+pub fn describe(reason: Reason) -> &[u8] {
+    match reason {
+        Reason.Term(_) => "Blocked term",
+        Reason.Link => "Link",
+        Reason.Mentions => "Too many mentions",
+        Reason.Repetition => "Repeated characters",
+        Reason.Capitals => "Excessive capitals",
+    }
+}
+
+// Report is always local. Never replay a failed request automatically.
+pub async fn apply(c: &mut transport.Client, moderator_id: &[u8], decision: &Decision) -> Result<bool, Error> {
+    if let Action.Report = decision.action { return Ok(false) }
+    if moderator_id.len() == 0 || decision.channel_id.len() == 0 || decision.author_id.len() == 0 || decision.message_id.len() == 0 {
+        return Err(Error.Invalid)
+    }
+    if str.eq(&decision.author_id, moderator_id) || str.eq(&decision.author_id, &decision.channel_id) { return Err(Error.Forbidden) }
+    match decision.action {
+        Action.Delete => (await helix.delete_message(c, &decision.channel_id, moderator_id, &decision.message_id))?,
+        Action.Timeout(seconds) => (await helix.timeout(c, &decision.channel_id, moderator_id, &decision.author_id, seconds, describe(decision.reason)))?,
+        Action.Report => return Ok(false),
+    }
+    Ok(true)
+}

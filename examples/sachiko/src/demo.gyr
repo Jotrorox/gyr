@@ -1,0 +1,63 @@
+// Fixed Twitch responses and a private in-memory database. This path does
+// not read configuration, open a socket, or initialize a video worker.
+use commands
+use fmt
+use twitch.bot.Permission
+use twitch.common.Error
+use twitch.events
+use twitch.mock
+use twitch.transport
+use twitch.transport.Response
+
+const LIVE: &[u8] = "{\"data\":[{\"id\":\"sample\",\"user_id\":\"42\",\"user_login\":\"demo\",\"user_name\":\"Demo\",\"game_id\":\"1\",\"game_name\":\"Example\",\"title\":\"Live\",\"viewer_count\":5,\"started_at\":\"2026-11-24T10:00:00Z\"}]}"
+const ON: Response = Response { status: 200, body: LIVE }
+
+async fn replay() -> Result<(), Error> {
+    let opts = commands.defaults()
+    let rooms = [Room { id: "42", login: "demo" }]
+    var app = commands.new(&opts, "bot", "!", 1)?
+    var sim = mock.simulator("bot", "42")
+    let replies = [
+        ON,
+        Response { status: 200, body: "{\"data\":[{\"user_id\":\"1\",\"user_login\":\"maya\",\"user_name\":\"Maya\",\"followed_at\":\"2025-10-01T10:05:00Z\"}]}" },
+        ON, ON, ON, ON, ON,
+        Response { status: 200, body: "{\"data\":[]}" },
+    ]
+    var c = transport.client("demo", "script", "")
+    transport.script(&mut c, &replies)
+    let now = commands.timestamp("2026-11-24T12:05:00Z")?
+    let lines: [&[u8]; 11] = [
+        "!yt", "!uptime", "!followage", "!deaths+", "!deaths set 5",
+        "!deaths -", "!deaths", "!deaths+", "!deaths", "!deaths", "!lurk",
+    ]
+    for i, line in lines {
+        let author: &[u8] = if i < 4 { "Maya" } else { "Ash" }
+        let role = if i < 4 { Permission.Everyone } else { Permission.Moderator }
+        let msg = mock.receive(&mut sim, author, line, role)?
+        let event = events.Event.Chat(msg)
+        handle(&mut app, &opts, &rooms, &event)?
+        if let Some(j) = LOOKUPS.pop_front() {
+            let text = (await lookup(&mut c, &rooms[0], &j, now, true))?
+            post(Post { room: 0, text: text, parent: j.parent })
+        }
+        if let Some(p) = POSTS.pop_front() {
+            fmt.println("{} {} → {}", author, line, p.text.bytes())
+        } else if i != 3 { return Err(Error.Protocol) }
+    }
+    if c.consumed != replies.len() { return Err(Error.Protocol) }
+    let raw: &[u8] = "{\"broadcaster_user_id\":\"42\",\"message_id\":\"event\",\"chatter_is_anonymous\":false,\"chatter_user_name\":\"Sky\",\"notice_type\":\"community_sub_gift\",\"community_sub_gift\":{\"id\":\"bundle\",\"total\":5,\"sub_tier\":\"1000\"}}"
+    let alert = mock.event(&mut sim, "channel.chat.notification", raw)?
+    handle(&mut app, &opts, &rooms, &alert)?
+    if let Some(p) = POSTS.pop_front() {
+        fmt.println("{}", p.text.bytes())
+        return Ok(())
+    }
+    Err(Error.Protocol)
+}
+
+async fn demo() -> Result<(), Error> {
+    let db = start_db(":memory:")?
+    let result = await replay()
+    stop_db(db)?
+    result
+}

@@ -1,0 +1,228 @@
+use exec.full.with_timeout
+use std.encoding.json
+use std.fmt
+use std.http
+use std.str
+use twitch
+use twitch.app
+use twitch.bot
+use twitch.chat
+use twitch.commands
+use twitch.common.Error
+use twitch.config
+use twitch.events
+use twitch.gateway
+use twitch.live
+use twitch.mock
+use twitch.scheduler
+use twitch.transport
+use twitch.transport.Response
+
+struct FrameworkListener { seen: u32, stop: bool }
+struct FrameworkPolicy { checks: u32 }
+
+fn guard(_p: &mut FrameworkPolicy, id: u32, m: &chat.Message) -> bool {
+    id == 10 && str.eq(m.author_id, "3")
+}
+
+fn before(p: &mut FrameworkPolicy, _m: &chat.Message, cmd: &commands.Command) -> bool {
+    p.checks += 1
+    !str.eq(cmd.args, "13")
+}
+
+fn on_event(h: &mut FrameworkListener, ctx: &mut twitch.Context) -> Result<(), Error> {
+    fn ping(c: &mut twitch.Context, _cmd: &commands.Command) -> Result<(), Error> {
+        c.reply("Pong!")?
+        if h.stop { c.stop() }
+        Ok(())
+    }
+    fn later(c: &mut twitch.Context, cmd: &commands.Command) -> Result<(), Error> {
+        let delay = commands.integer(cmd, 0).unwrap() as u64
+        let _ = c.schedule(delay, "later")?
+        let id = c.schedule(delay, "canceled")?
+        assert(c.cancel(id))
+        Ok(())
+    }
+    fn follow(c: &mut twitch.Context, f: &events.Follow) -> Result<(), Error> {
+        assert(str.eq(f.user_login, "alice"))
+        assert(c.reply("no chat parent") == Err(Error.Invalid))
+        c.say("Welcome!")
+    }
+    fn chat_seen(_c: &mut twitch.Context, _m: &chat.Message) -> Result<(), Error> {
+        h.seen += 1
+        Ok(())
+    }
+    ctx.on_chat(chat_seen)?
+    ctx.on_command(1, ping)?
+    ctx.on_command(2, later)?
+    ctx.on_follow(follow)
+}
+
+#[test]
+fn framework_channels_topics_and_redaction() {
+    var b = app.new(config.parse("TWITCH_TOKEN=hidden\nTWITCH_CHANNELS=main,Other\nTWITCH_BOT_USERNAME=main").unwrap())
+    assert(b.join("outside") == Err(Error.Forbidden) && b.joined() == 0)
+    assert(b.join("#").is_err() && b.join("a,b").is_err())
+    b.join("Other").unwrap()
+    b.join("#other").unwrap()
+    assert(b.joined() == 1)
+    b.join_configured().unwrap()
+    b.watch(app.Topic.Follow).unwrap()
+    b.watch(app.Topic.Follow).unwrap()
+    b.watch(app.Topic.Raid).unwrap()
+    b.watch(app.Topic.Redemption).unwrap()
+    b.watch(app.Topic.StreamOnline).unwrap()
+    b.watch(app.Topic.StreamOffline).unwrap()
+    b.watch(app.Topic.Cheer).unwrap()
+    b.watch(app.Topic.ChatNotification).unwrap()
+    b.watch(app.Topic.Subscribe).unwrap()
+    b.watch(app.Topic.Gift).unwrap()
+    b.watch(app.Topic.Resubscribe).unwrap()
+    var c = twitch.client("app", "secret", "")
+    let script = [
+        Response { status: 200, body: "{\"data\":[{\"id\":\"1\",\"login\":\"main\",\"display_name\":\"Main\",\"description\":\"\",\"profile_image_url\":\"\"}]}" },
+        Response { status: 200, body: "{\"data\":[{\"id\":\"2\",\"login\":\"other\",\"display_name\":\"Other\",\"description\":\"\",\"profile_image_url\":\"\"}]}" },
+    ]
+    transport.script(&mut c, &script)
+    let p = b.resolve(&mut c).block().unwrap()
+    assert(c.consumed == 2 && b.joined() == 2 && gateway.allowed(&p, "2") && str.eq(&p.sender, "1"))
+    let subs = b.subscriptions(&p).unwrap()
+    assert(subs.len() == 22 && str.eq(subs[0].kind, "channel.chat.message"))
+    assert(str.eq(subs[1].version, "2") && str.eq(subs[1].conditions[1].value, "1"))
+    assert(str.eq(subs[13].conditions[0].key, "to_broadcaster_user_id"))
+    assert(str.eq(subs[13].conditions[0].value, "2"))
+    var out: [u8; 128] = [0; 128]
+    let n = fmt.write(&mut out, "{} {:?}", b, b).unwrap()
+    assert(!str.contains(&out[0..n], "hidden") && str.contains(&out[0..n], "redacted"))
+}
+
+#[test]
+fn framework_policy_help_and_timers() {
+    var b = app.new(config.parse("BOT_PREFIX=?").unwrap())
+    assert(b.join_configured() == Err(Error.Invalid))
+    b.command("ping", 1, cooldown_ms = 100).unwrap()
+    b.alias(1, "p").unwrap()
+    b.command("later", 2, guard = 10).unwrap()
+    b.argument(2, "ms", commands.Kind.Range { min: 1, max: 100 }).unwrap()
+    b.command("mod", 3, bot.Permission.Moderator).unwrap()
+    b.enable_help().unwrap()
+    let p = gateway.plan("2", &["42"]).unwrap()
+    var h = FrameworkListener { seen: 0, stop: false }
+    var policy = FrameworkPolicy { checks: 0 }
+    var sim = mock.simulator("2", "42")
+    for s in ["?p", "?ping", "!ping", "?help", "?later 13", "?later 10"] {
+        let m = mock.receive(&mut sim, "3", s).unwrap()
+        b.dispatch_with(&p, events.Event.Chat(m), 1, &mut h, &mut policy).unwrap()
+    }
+    assert(h.seen == 5 && b.stats.commands == 3 && b.stats.rejected == 2)
+    assert(str.eq(&b.pop().unwrap().text, "Pong!"))
+    assert(str.eq(&b.pop().unwrap().text, "?ping, ?later, ?help"))
+    assert(b.pending() == 0 && scheduler.pending(&b.timers) == 1)
+    assert(scheduler.pop(&mut b.timers, 10).unwrap().is_none())
+    assert(str.eq(&scheduler.pop(&mut b.timers, 11).unwrap().unwrap().action.text, "later"))
+    let hidden = mock.receive(&mut sim, "5", "?help").unwrap()
+    b.dispatch(&p, events.Event.Chat(hidden), 12, &mut h).unwrap()
+    assert(str.eq(&b.pop().unwrap().text, "?ping, ?help"))
+    assert(policy.checks == 5)
+}
+
+#[test]
+fn framework_filters_sources_and_unrequested_events() {
+    var b = app.new(config.parse("").unwrap())
+    b.command("ping", 1).unwrap()
+    let p = gateway.plan("2", &["42"]).unwrap()
+    var h = FrameworkListener { seen: 0, stop: false }
+    var sim = mock.simulator("2", "42")
+    var msg = mock.receive(&mut sim, "2", "!ping").unwrap()
+    b.dispatch(&p, events.Event.Chat(msg), 0, &mut h).unwrap()
+    b.allow_self = true
+    msg.source_channel_id = Some("77")
+    b.dispatch(&p, events.Event.Chat(msg), 0, &mut h).unwrap()
+    msg.source_channel_id = None
+    msg.channel_id = "77"
+    b.dispatch(&p, events.Event.Chat(msg), 0, &mut h).unwrap()
+    assert(h.seen == 0 && b.pending() == 0)
+    msg.channel_id = "42"
+    b.dispatch(&p, events.Event.Chat(msg), 0, &mut h).unwrap()
+    assert(h.seen == 1 && b.pop().is_some())
+    let f = mock.event(&mut sim, "channel.follow", "{\"broadcaster_user_id\":\"42\",\"user_id\":\"8\",\"user_login\":\"alice\",\"user_name\":\"Alice\",\"followed_at\":\"now\"}").unwrap()
+    b.dispatch(&p, f, 1, &mut h).unwrap()
+    b.watch(app.Topic.Follow).unwrap()
+    b.dispatch(&p, f, 2, &mut h).unwrap()
+    assert(b.stats.ignored == 4 && b.stats.received == 6)
+    let action = b.pop().unwrap()
+    assert(str.eq(&action.channel_id, "42") && str.eq(&action.text, "Welcome!") && action.reply_id.len() == 0)
+}
+
+const SENT_OK: Response = Response { status: 200, body: "{\"data\":[{\"message_id\":\"sent\",\"is_sent\":true,\"drop_reason\":null}]}" }
+
+#[test]
+fn framework_send_checks_target_and_never_retries_ambiguous_writes() {
+    var b = app.new(config.parse("").unwrap())
+    var c = twitch.client("app", "secret", "")
+    let script = [
+        Response { status: 200, body: "{\"data\":[{\"session_id\":\"active\"}]}" },
+        Response { status: 200, body: "{\"data\":[]}" }, SENT_OK,
+        Response { status: 503, body: "" },
+    ]
+    transport.script(&mut c, &script)
+    let p = gateway.plan("2", &["42"]).unwrap()
+    bot.say(&mut b.router.bot, "43", "oops").unwrap()
+    assert(b.flush_one(&mut c, &p, app.Delivery.Hosted).block() == Err(Error.Forbidden))
+    bot.say(&mut b.router.bot, "42", "readonly").unwrap()
+    assert(b.flush_one(&mut c, &p, app.Delivery.ReadOnly).block() == Err(Error.Forbidden))
+    assert(c.consumed == 0)
+    bot.say(&mut b.router.bot, "42", "shared").unwrap()
+    assert(b.flush_one(&mut c, &p, app.Delivery.User).block() == Err(Error.Forbidden))
+    assert(c.consumed == 1)
+    bot.say(&mut b.router.bot, "42", "unshared").unwrap()
+    assert(b.flush_one(&mut c, &p, app.Delivery.User).block().unwrap())
+    bot.say(&mut b.router.bot, "42", "maybe").unwrap()
+    assert(b.flush_one(&mut c, &p, app.Delivery.Hosted).block() == Err(Error.Http(503)))
+    assert(!b.flush_one(&mut c, &p, app.Delivery.Hosted).block().unwrap())
+    assert(b.stats.sent == 1 && b.stats.dropped == 4 && c.consumed == 4)
+}
+
+#[test]
+fn framework_replay_graceful_stop_and_metrics() {
+    var b = app.new(config.parse("").unwrap())
+    b.command("ping", 1).unwrap()
+    let p = gateway.plan("2", &["42"]).unwrap()
+    var h = FrameworkListener { seen: 0, stop: true }
+    var policy = app.DefaultPolicy {}
+    var c = twitch.client("app", "secret", "")
+    let script = [SENT_OK]
+    transport.script(&mut c, &script)
+    transport.expect(&mut c, http.Post, "/helix/chat/messages", "{\"broadcaster_id\":\"42\",\"sender_id\":\"2\",\"message\":\"Pong!\",\"reply_parent_message_id\":\"chat-id\",\"for_source_only\":true}")
+    var q = live.inbox()
+    live.replay(&mut q, NOTICE).unwrap()
+    live.replay(&mut q, NOTICE).unwrap()
+    b.drive(&mut h, &mut policy, &p, &mut c, &mut q, app.Delivery.Hosted).block().unwrap()
+    assert(b.stopping && h.seen == 1 && b.pending() == 0 && c.consumed == 1)
+    var out: [u8; 512] = [0; 512]
+    assert(app.snapshot(&b.stats, &mut out[0..8]) == Err(Error.Limit))
+    let n = app.snapshot(&b.stats, &mut out).unwrap()
+    var tape: [json.Node; 64] = [json.NODE; 64]
+    let v = json.parse(&out[0..n], &mut tape).unwrap()
+    assert(v.get("commands").as_u32() == Some(1) && v.get("sent").as_u32() == Some(1))
+    assert(!str.contains(&out[0..n], "secret") && !str.contains(&out[0..n], "Pong"))
+}
+
+async fn scheduled_delivery() -> Result<(), Error> {
+    var b = app.new(config.parse("").unwrap())
+    let p = gateway.plan("2", &["42"]).unwrap()
+    var h = FrameworkListener { seen: 0, stop: false }
+    var policy = app.DefaultPolicy {}
+    var c = twitch.client("app", "secret", "")
+    let script = [Response { status: 403, body: "" }]
+    transport.script(&mut c, &script)
+    var q = live.inbox()
+    let _ = scheduler.schedule(&mut b.timers, scheduler.now_ms(), 5, "42", "wake up").unwrap()
+    let result = await with_timeout(2.s(), b.drive(&mut h, &mut policy, &p, &mut c, &mut q, app.Delivery.Hosted))
+    assert(result.unwrap() == Err(Error.Forbidden))
+    assert(h.seen == 0 && c.consumed == 1 && scheduler.pending(&b.timers) == 0)
+    Ok(())
+}
+
+#[test]
+fn framework_timer_fires_without_chat_traffic() { scheduled_delivery().block().unwrap() }

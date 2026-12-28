@@ -1,0 +1,146 @@
+// One app-token bot, explicitly selected channels and one dedicated conduit.
+use std.str
+use std.str.utf8
+use twitch.bot
+use twitch.chat
+use twitch.common.Error
+use twitch.eventsub
+use twitch.helix
+use twitch.transport
+
+pub const CHANNELS_MAX: usize = 100
+pub const TOPICS_MAX: usize = 200
+pub const TOPIC_BYTES_MAX: usize = 65535
+const TOTAL_MAX: usize = CHANNELS_MAX + TOPICS_MAX
+
+// Offsets survive copying a Plan, including returning a locally built one.
+struct Span { start: u16, end: u16 }
+struct Field { key: Span, value: Span }
+struct Topic { kind: Span, version: Span, fields: [Field; ..eventsub.CONDITIONS_MAX] }
+
+pub struct Plan {
+    pub sender: [u8; ..64],
+    pub channel_ids: [[u8; ..64]; ..CHANNELS_MAX],
+    topics: [Topic; ..TOPICS_MAX],
+    text: [u8; ..TOPIC_BYTES_MAX],
+}
+
+fn user_id(value: &[u8]) -> Result<[u8; ..64], Error> {
+    if value.len() == 0 || value[0] == b'0' { return Err(Error.Invalid) }
+    if value.len() > 64 { return Err(Error.Limit) }
+    var out: [u8; ..64] = []
+    for b in value {
+        if b < b'0' || b > b'9' { return Err(Error.Invalid) }
+        out.push(b)
+    }
+    Ok(out)
+}
+
+pub fn allowed(p: &Plan, channel_id: &[u8]) -> bool {
+    for i in 0..p.channel_ids.len() {
+        if str.eq(&p.channel_ids[i], channel_id) { return true }
+    }
+    false
+}
+
+pub fn plan(sender: &[u8], channels: &[&[u8]]) -> Result<Plan, Error> {
+    if channels.len() == 0 { return Err(Error.Invalid) }
+    if channels.len() > CHANNELS_MAX { return Err(Error.Limit) }
+    var p = Plan { sender: user_id(sender)?, channel_ids: [], topics: [], text: [] }
+    for id in channels {
+        if allowed(&p, id) { return Err(Error.Invalid) }
+        p.channel_ids.push(user_id(id)?)
+    }
+    Ok(p)
+}
+
+// Commands and permissions should only apply in the originating channel.
+pub fn accept(p: &Plan, m: &chat.Message, allow_self: bool = false) -> bool {
+    if !allowed(p, m.channel_id) || m.author_id.len() == 0 { return false }
+    if !allow_self && str.eq(m.author_id, &p.sender) { return false }
+    if let Some(source) = m.source_channel_id {
+        if !str.eq(source, m.channel_id) { return false }
+    }
+    true
+}
+
+pub async fn send(c: &mut transport.Client, p: &Plan, action: &bot.Action) -> Result<helix.SendResult, Error> {
+    if !allowed(p, &action.channel_id) { return Err(Error.Forbidden) }
+    await helix.send_chat(c, &action.channel_id, &p.sender, &action.text, &action.reply_id, source_only = true)
+}
+
+fn check_topic(p: &Plan, s: &eventsub.Subscription) -> Result<(), Error> {
+    if s.kind.len() == 0 || s.version.len() == 0 || str.eq(s.kind, "channel.chat.message") { return Err(Error.Invalid) }
+    if !utf8.valid(s.kind) || !utf8.valid(s.version) { return Err(Error.Invalid) }
+    var scoped = false
+    var user = false
+    for i in 0..s.conditions.len() {
+        let c = s.conditions[i]
+        if c.key.len() == 0 || c.value.len() == 0 || !utf8.valid(c.key) || !utf8.valid(c.value) { return Err(Error.Invalid) }
+        for j in 0..i {
+            if str.eq(s.conditions[j].key, c.key) { return Err(Error.Invalid) }
+        }
+        if str.eq(c.key, "broadcaster_user_id") || str.eq(c.key, "to_broadcaster_user_id") || str.eq(c.key, "from_broadcaster_user_id") {
+            if !allowed(p, c.value) { return Err(Error.Forbidden) }
+            scoped = true
+        } else if str.eq(c.key, "user_id") {
+            if !str.eq(c.value, &p.sender) { return Err(Error.Forbidden) }
+            user = true
+        } else if str.eq(c.key, "moderator_user_id") {
+            if !str.eq(c.value, &p.sender) && !allowed(p, c.value) { return Err(Error.Forbidden) }
+        }
+    }
+    if !scoped || (str.starts_with(s.kind, "channel.chat.") && !user) { return Err(Error.Forbidden) }
+    Ok(())
+}
+
+fn same(a: &eventsub.Subscription, b: &eventsub.Subscription) -> bool {
+    if !str.eq(a.kind, b.kind) || !str.eq(a.version, b.version) || a.conditions.len() != b.conditions.len() { return false }
+    for left in a.conditions {
+        var found = false
+        for right in b.conditions {
+            if str.eq(left.key, right.key) && str.eq(left.value, right.value) { found = true; break }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+fn store(p: &mut Plan, s: &[u8]) -> Span {
+    let start = p.text.len() as u16
+    for b in s { p.text.push(b) }
+    Span { start: start, end: p.text.len() as u16 }
+}
+
+fn view(p: &Plan, span: Span) -> &[u8] {
+    &p.text[(span.start as usize)..(span.end as usize)]
+}
+
+// Check the entire space requirement before copying any part of the topic.
+pub fn topic(p: &mut Plan, s: &eventsub.Subscription) -> Result<(), Error> {
+    if p.topics.len() == TOPICS_MAX { return Err(Error.Limit) }
+    check_topic(p, s)?
+    for i in 0..p.topics.len() {
+        let current = desired(p, p.channel_ids.len() + i)
+        if same(&current, s) { return Err(Error.Invalid) }
+    }
+    var n = s.kind.len() + s.version.len()
+    for c in s.conditions { n += c.key.len() + c.value.len() }
+    if n > TOPIC_BYTES_MAX - p.text.len() { return Err(Error.Limit) }
+    var snapshot = Topic { kind: store(p, s.kind), version: store(p, s.version), fields: [] }
+    for c in s.conditions {
+        snapshot.fields.push(Field { key: store(p, c.key), value: store(p, c.value) })
+    }
+    p.topics.push(snapshot)
+    Ok(())
+}
+
+fn desired(p: &Plan, index: usize) -> eventsub.Subscription {
+    if index < p.channel_ids.len() { return eventsub.chat(&p.channel_ids[index], &p.sender) }
+    let t = p.topics[index - p.channel_ids.len()]
+    var s = eventsub.subscription(view(p, t.kind), view(p, t.version))
+    for f in t.fields {
+        s.conditions.push(eventsub.Condition { key: view(p, f.key), value: view(p, f.value) })
+    }
+    s
+}

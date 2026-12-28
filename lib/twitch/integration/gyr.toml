@@ -1,0 +1,20 @@
+[project]
+name = "twitch_integration"
+
+[target]
+host = "native"
+
+[std]
+features = { net = ["tls"] }
+
+[deps]
+twitch = { path = ".." }
+
+[build]
+mono_budget = 120000
+
+[memory]
+tls = { connections = 4 }
+
+[comptime]
+allow = ["../../../test/tls/certs"]

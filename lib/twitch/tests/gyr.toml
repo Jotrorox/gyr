@@ -1,0 +1,14 @@
+[project]
+name = "twitch_tests"
+
+[target]
+host = "native"
+
+[std]
+features = { net = ["tls"] }
+
+[deps]
+twitch = { path = ".." }
+
+[build]
+mono_budget = 280000

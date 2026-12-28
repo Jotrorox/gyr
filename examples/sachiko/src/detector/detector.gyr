@@ -1,0 +1,140 @@
+use os.clock
+use std.encoding.json
+use std.fmt
+use os.file
+use os.sys
+
+pub enum Error { Invalid, Missing, Metadata, Limit, Io, Worker, Timeout, Probability, Marks }
+
+const FPS: u32 = 2
+const CLEAR_FRAMES: u32 = 2 * FPS
+const PATH_MAX: usize = 4096
+
+pub struct Meta {
+    pub crop: [f64; 4],
+    pub input_size: u32,
+    pub threshold: f64,
+    pub min_frames: u32,
+    pub cooldown_secs: u64,
+}
+
+pub fn metadata(text: &[u8]) -> Result<Meta, Error> {
+    var nodes: [json.Node; 128] = [json.NODE; 128]
+    let value = match json.parse(text, &mut nodes) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Metadata),
+    }
+    var m = Meta { crop: [0.0, 0.0, 1.0, 1.0], input_size: 0, threshold: 0.8, min_frames: 2, cooldown_secs: 20 }
+    if json.update(value, &mut m).is_err() { return Err(Error.Metadata) }
+    let a = m.crop
+    if !(a[0] >= 0.0 && a[1] >= 0.0 && a[2] > 0.0 && a[3] > 0.0 &&
+        a[0] + a[2] <= 1.0 && a[1] + a[3] <= 1.0 &&
+        m.input_size >= 16 && m.input_size <= 1024 && m.threshold >= 0.0 && m.threshold <= 1.0 &&
+        m.min_frames > 0 && m.cooldown_secs <= 18446744073709551) {
+        return Err(Error.Metadata)
+    }
+    Ok(m)
+}
+
+pub fn valid_id(game_id: &[u8]) -> bool {
+    if game_id.len() == 0 { return false }
+    for ch in game_id { if ch < b'0' || ch > b'9' { return false } }
+    true
+}
+
+fn read(path: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let source = match file.open(path) {
+        Ok(f) => f,
+        Err(e) => return Err(if e.code == sys.ENOENT { Error.Missing } else { Error.Io }),
+    }
+    var f = source
+    let r = file.read_all(&mut f, out)
+    let _ = file.close(f)
+    match r {
+        Ok(n) => if n == out.len() { Err(Error.Limit) } else { Ok(n) },
+        Err(_) => Err(Error.Io),
+    }
+}
+
+fn model(models: &[u8], game_id: &[u8], path: &mut [u8]) -> Result<(Meta, usize), Error> {
+    if !valid_id(game_id) || models.len() == 0 { return Err(Error.Invalid) }
+    let n = fmt.write(path, "{}/{}/model.onnx", models, game_id).unwrap_or(0)
+    if n == 0 { return Err(Error.Limit) }
+    if !file.is_file(&path[0..n]) { return Err(Error.Missing) }
+    var name: [u8; PATH_MAX] = [0; PATH_MAX]
+    let k = fmt.write(&mut name, "{}/{}/model.json", models, game_id).unwrap_or(0)
+    if k == 0 { return Err(Error.Limit) }
+    var buf: [u8; 8193] = [0; 8193]
+    let len = read(&name[0..k], &mut buf)?
+    Ok((metadata(&buf[0..len])?, n))
+}
+
+pub struct Debouncer {
+    streak: u32,
+    clear: u32,
+    last: Option<u64>,
+    min_frames: u32,
+    cooldown_ms: u64,
+    threshold: f64,
+}
+
+pub fn debouncer(m: &Meta) -> Debouncer {
+    Debouncer { streak: 0, clear: CLEAR_FRAMES, last: None, min_frames: m.min_frames,
+        cooldown_ms: m.cooldown_secs * 1000, threshold: m.threshold }
+}
+
+// Four consecutive clear frames and the full cooldown are both required.
+// A persistent screen, even with isolated classification misses, counts once.
+pub fn update(d: &mut Debouncer, probability: f64, now_ms: u64) -> bool {
+    if probability < d.threshold {
+        d.streak = 0
+        if d.clear < CLEAR_FRAMES { d.clear += 1 }
+        return false
+    }
+    if let Some(last) = d.last {
+        if now_ms < last || now_ms - last < d.cooldown_ms || d.clear < CLEAR_FRAMES {
+            d.clear = 0
+            return false
+        }
+    }
+    d.streak += 1
+    if d.streak < d.min_frames { return false }
+    d.streak = 0
+    d.clear = 0
+    d.last = Some(now_ms)
+    true
+}
+
+pub trait Handler {
+    async fn detected(&mut self, channel: &[u8], stream_id: &[u8], started_at: &[u8])
+}
+
+fn valid_channel(name: &[u8]) -> bool {
+    if name.len() == 0 || name.len() > 25 { return false }
+    for ch in name {
+        if !(ch >= b'a' && ch <= b'z' || ch >= b'A' && ch <= b'Z' || ch >= b'0' && ch <= b'9' || ch == b'_') { return false }
+    }
+    true
+}
+
+async fn observe<H: Handler>(handler: &mut H, w: &mut Worker, m: &Meta, channel: &[u8], stream_id: &[u8], started_at: &[u8]) -> Result<(), Error> {
+    var d = debouncer(m)
+    while let Some(p) = (await next(w))? {
+        if update(&mut d, p, clock.monotonic_ns() / 1000000) {
+            await handler.detected(channel, stream_id, started_at)
+        }
+    }
+    await ended(w)
+}
+
+// The owner cancels this future on a category change, offline transition
+// or shutdown. It may retry Error.Missing after a model is installed.
+pub async fn watch<H: Handler>(handler: &mut H, models: &[u8], channel: &[u8], game_id: &[u8], stream_id: &[u8], started_at: &[u8]) -> Result<(), Error> {
+    if !valid_channel(channel) || stream_id.len() == 0 || started_at.len() == 0 { return Err(Error.Invalid) }
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let (m, n) = model(models, game_id, &mut path)?
+    var w = launch(&path[0..n], &m, channel, true)?
+    let result = await observe(handler, &mut w, &m, channel, stream_id, started_at)
+    close(w)
+    result
+}

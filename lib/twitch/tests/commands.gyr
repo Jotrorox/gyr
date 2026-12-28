@@ -1,0 +1,223 @@
+use std.fmt
+use std.str
+use twitch.bot
+use twitch.chat
+use twitch.commands
+use twitch.commands.{Kind, Reason}
+use twitch.common.Error
+use twitch.mock
+
+#[test]
+fn commands_alias_and_subcommand_precedence() {
+    var r = commands.new("robot")
+    var sim = mock.simulator("robot")
+    commands.command(&mut r, "music", 1).unwrap()
+    commands.command(&mut r, "music add", 2, bot.Permission.Moderator).unwrap()
+    commands.alias(&mut r, 2, "queue").unwrap()
+    commands.alias(&mut r, 2, "song request").unwrap()
+    let nested = mock.receive(&mut sim, "amy", "!Music\t ADD rock").unwrap()
+    assert(commands.dispatch(&mut r, &nested, 1).unwrap().is_none())
+    assert(commands.issue(&r).unwrap().reason == Reason.Denied)
+    let denied = mock.receive(&mut sim, "amy", "!queue jazz").unwrap()
+    assert(commands.dispatch(&mut r, &denied, 1).unwrap().is_none())
+    assert(commands.issue(&r).unwrap().id == 2)
+    let parent = mock.receive(&mut sim, "amy", "!music address").unwrap()
+    let parent_cmd = commands.dispatch(&mut r, &parent, 2).unwrap().unwrap()
+    assert(parent_cmd.id == 1 && str.eq(parent_cmd.args, "address"))
+    assert(commands.issue(&r).is_none())
+    let self_msg = mock.receive(&mut sim, "robot", "!music").unwrap()
+    assert(commands.dispatch(&mut r, &self_msg, 2).unwrap().is_none())
+    commands.set_prefix(&mut r, "::")
+    commands.set_trim(&mut r, true)
+    let privileged = mock.receive(&mut sim, "amy", "  ::  song   ReQuest  blues", bot.Permission.Moderator).unwrap()
+    let c = commands.dispatch(&mut r, &privileged, 2).unwrap().unwrap()
+    assert(c.id == 2 && str.eq(c.args, "blues"))
+    assert(commands.find(&r, "Music  add").unwrap() == 2)
+    assert(commands.find(&r, "QUEUE").unwrap() == 2)
+    assert(commands.find(&r, "music extra").is_none())
+}
+
+#[test]
+fn commands_typed_arguments_are_checked_before_admission() {
+    var r = commands.new("robot")
+    var sim = mock.simulator("robot")
+    commands.command(&mut r, "give", 1, cooldown_ms = 100).unwrap()
+    commands.argument(&mut r, 1, "person", Kind.User).unwrap()
+    commands.argument(&mut r, 1, "points", Kind.Range { min: -5, max: 50 }).unwrap()
+    commands.argument(&mut r, 1, "public", Kind.Bool).unwrap()
+    commands.argument(&mut r, 1, "reason", Kind.Rest, optional = true).unwrap()
+    let too_few = mock.receive(&mut sim, "amy", "!give other 1").unwrap()
+    assert(commands.dispatch(&mut r, &too_few, 0).unwrap().is_none())
+    assert(commands.issue(&r).unwrap().reason == Reason.Missing)
+    assert(commands.issue(&r).unwrap().argument.unwrap() == 2)
+    let invalid: [&[u8]; 6] = [
+        "!give @ 5 true", "!give bad+name 5 true", "!give user -6 on",
+        "!give user 51 off", "!give user 9223372036854775808 true", "!give user 2 maybe",
+    ]
+    for input in invalid {
+        let msg = mock.receive(&mut sim, "amy", input).unwrap()
+        assert(commands.dispatch(&mut r, &msg, 0).unwrap().is_none())
+        assert(commands.issue(&r).unwrap().reason == Reason.Invalid)
+    }
+    let valid = mock.receive(&mut sim, "amy", "!give @cool_2 -5 OFF   rock   & roll").unwrap()
+    let cmd = commands.dispatch(&mut r, &valid, 0).unwrap().unwrap()
+    assert(str.eq(commands.text(&cmd, 0).unwrap(), "cool_2"))
+    assert(commands.integer(&cmd, 1).unwrap() == -5)
+    assert(!commands.boolean(&cmd, 2).unwrap())
+    assert(str.eq(commands.text(&cmd, 3).unwrap(), "rock   & roll"))
+    assert(commands.integer(&cmd, 0).is_none() && commands.text(&cmd, 8).is_none())
+    let min = mock.receive(&mut sim, "amy", "!give cool_2 50 true").unwrap()
+    let short = commands.dispatch(&mut r, &min, 100).unwrap().unwrap()
+    assert(short.values.len() == 3 && commands.boolean(&short, 2).unwrap())
+    commands.command(&mut r, "ping", 2, strict = true).unwrap()
+    let extra = mock.receive(&mut sim, "amy", "!ping extra").unwrap()
+    assert(commands.dispatch(&mut r, &extra, 0).unwrap().is_none())
+    assert(commands.issue(&r).unwrap().reason == Reason.Extra)
+}
+
+#[test]
+fn commands_aliases_share_both_cooldowns() {
+    var r = commands.new("robot")
+    var sim = mock.simulator("robot")
+    commands.command(&mut r, "play", 1, cooldown_ms = 100, global_ms = 25).unwrap()
+    commands.alias(&mut r, 1, "p").unwrap()
+    let m = mock.receive(&mut sim, "amy", "!play").unwrap()
+    assert(commands.dispatch(&mut r, &m, 0).unwrap().is_some())
+    let other = mock.receive(&mut sim, "bob", "!p").unwrap()
+    assert(commands.dispatch(&mut r, &other, 20).unwrap().is_none())
+    assert(commands.issue(&r).unwrap().reason == Reason.GlobalCooldown)
+    assert(commands.issue(&r).unwrap().retry_ms == 5)
+    assert(commands.dispatch(&mut r, &other, 25).unwrap().is_some())
+    let alias = mock.receive(&mut sim, "amy", "!p").unwrap()
+    assert(commands.dispatch(&mut r, &alias, 99).unwrap().is_none())
+    assert(commands.issue(&r).unwrap().reason == Reason.Cooldown)
+    assert(commands.issue(&r).unwrap().retry_ms == 1)
+    assert(commands.dispatch(&mut r, &alias, 100).unwrap().is_some())
+}
+
+fn trusted(rule: u32, msg: &chat.Message) -> bool {
+    rule == 1 && str.eq(msg.author_id, "trusted")
+}
+
+#[test]
+fn commands_guard_middleware_and_error_recovery() {
+    var r = commands.new("robot")
+    var sim = mock.simulator("robot")
+    commands.command(&mut r, "song", 1, guard = 1, cooldown_ms = 100).unwrap()
+    commands.argument(&mut r, 1, "title", Kind.Word).unwrap()
+    var runs: usize = 0
+    var successes: usize = 0
+    var failures: usize = 0
+    fn run(b: &mut bot.Bot, m: &chat.Message, cmd: commands.Command) -> Result<(), Error> {
+        runs += 1
+        if str.eq(cmd.args, "fail") { return Err(Error.Io) }
+        bot.reply(b, m, cmd.args)
+    }
+    fn filter(_m: &chat.Message, cmd: &commands.Command) -> bool { !str.eq(cmd.args, "skip") }
+    fn success(_b: &mut bot.Bot, _m: &chat.Message, _cmd: commands.Command) -> Result<(), Error> {
+        successes += 1
+        Ok(())
+    }
+    fn recover(_b: &mut bot.Bot, _m: &chat.Message, issue: commands.Issue) -> Result<(), Error> {
+        failures += 1
+        assert(issue.reason == Reason.Failed && issue.error.is_some())
+        Ok(())
+    }
+    let denied = mock.receive(&mut sim, "untrusted", "!song rock", bot.Permission.Broadcaster).unwrap()
+    assert(!commands.handle(&mut r, &denied, 0, run, guard = trusted).unwrap())
+    let skip = mock.receive(&mut sim, "trusted", "!song skip").unwrap()
+    assert(!commands.handle(&mut r, &skip, 0, run).unwrap())
+    assert(commands.issue(&r).unwrap().reason == Reason.Denied)
+    assert(!commands.handle(&mut r, &skip, 0, run, guard = trusted, before = filter).unwrap())
+    assert(commands.issue(&r).unwrap().reason == Reason.Filtered)
+    let valid = mock.receive(&mut sim, "trusted", "!song jazz").unwrap()
+    assert(commands.handle(&mut r, &valid, 0, run, guard = trusted, before = filter, after = success).unwrap())
+    assert(runs == 1 && successes == 1 && bot.pending(&r.bot) == 1)
+    let failure = mock.receive(&mut sim, "trusted", "!song fail").unwrap()
+    assert(commands.handle(&mut r, &failure, 100, run, guard = trusted).is_err())
+    assert(!commands.handle(&mut r, &failure, 200, run, guard = trusted, after = success, on_error = recover).unwrap())
+    assert(runs == 3 && successes == 1 && failures == 1)
+}
+
+#[test]
+fn commands_help_is_derived_from_accessible_routes() {
+    var r = commands.new("robot")
+    var sim = mock.simulator("robot")
+    var out: [u8; 256] = [0; 256]
+    commands.command(&mut r, "music add", 1, description = "Queue a song").unwrap()
+    commands.alias(&mut r, 1, "q").unwrap()
+    commands.argument(&mut r, 1, "score", Kind.Range { min: -2, max: 5 }).unwrap()
+    commands.argument(&mut r, 1, "title", Kind.Rest, optional = true).unwrap()
+    commands.command(&mut r, "staff", 2, bot.Permission.Moderator).unwrap()
+    commands.command(&mut r, "private", 3, guard = 1).unwrap()
+    let msg = mock.receive(&mut sim, "trusted", "!help q").unwrap()
+    let n = commands.help_for(&r, &msg, "q", &mut out).unwrap()
+    assert(str.eq(&out[0..n], "!music add <score -2..5> [title...] (also !q) — Queue a song"))
+    assert(commands.help(&r, 1, &mut out[0..3]).is_err())
+    assert(commands.help(&r, 99, &mut out).is_err())
+    assert(commands.help_for(&r, &msg, "staff", &mut out).is_err())
+    assert(commands.help_for(&r, &msg, "private", &mut out).is_err())
+    let a = commands.list(&r, &msg, &mut out).unwrap()
+    assert(str.eq(&out[0..a], "!music add"))
+    let b = commands.help_for(&r, &msg, "", &mut out, trusted).unwrap()
+    assert(str.eq(&out[0..b], "!music add, !private"))
+    let c = commands.help_for(&r, &msg, "private", &mut out, trusted).unwrap()
+    assert(str.eq(&out[0..c], "!private"))
+    commands.command(&mut r, "help", 4).unwrap()
+    fn run(b: &mut bot.Bot, m: &chat.Message, cmd: commands.Command) -> Result<(), Error> {
+        let written = commands.help_for(&r, m, cmd.args, &mut out)?
+        bot.reply(b, m, &out[0..written])
+    }
+    assert(commands.handle(&mut r, &msg, 0, run).unwrap())
+    assert(str.eq(&bot.pop(&mut r.bot).unwrap().text, &out[0..n]))
+}
+
+#[test]
+fn commands_reject_ambiguous_routes_and_schemas() {
+    var r = commands.new("robot")
+    assert(commands.command(&mut r, "double  space", 1).is_err())
+    assert(commands.command(&mut r, " leading", 1).is_err())
+    assert(commands.alias(&mut r, 1, "ghost").is_err())
+    commands.command(&mut r, "vote", 1).unwrap()
+    commands.alias(&mut r, 1, "v").unwrap()
+    assert(commands.command(&mut r, "other", 1).is_err())
+    assert(commands.command(&mut r, "V", 2).is_err())
+    assert(commands.alias(&mut r, 1, "Vote").is_err())
+    assert(commands.argument(&mut r, 1, "score", Kind.Range { min: 2, max: 1 }).is_err())
+    commands.argument(&mut r, 1, "score", Kind.Integer, optional = true).unwrap()
+    assert(commands.argument(&mut r, 1, "name", Kind.Word).is_err())
+    assert(commands.argument(&mut r, 1, "SCORE", Kind.Word, optional = true).is_err())
+    commands.argument(&mut r, 1, "reason", Kind.Rest, optional = true).unwrap()
+    assert(commands.argument(&mut r, 1, "last", Kind.Word, optional = true).is_err())
+    var buf: [u8; 32] = [0; 32]
+    for i in 1..commands.ALIASES_MAX {
+        let n = fmt.write(&mut buf, "alias{}", i).unwrap()
+        commands.alias(&mut r, 1, &buf[0..n]).unwrap()
+    }
+    assert(commands.alias(&mut r, 1, "final").is_err())
+    assert(commands.find(&r, "alias1").unwrap() == 1)
+}
+
+#[test]
+fn commands_sliding_window_keeps_users_and_channels_separate() {
+    var w = commands.sliding(2, 1000)
+    assert(commands.take(&mut w, "room", "bob", 10).unwrap())
+    assert(commands.take(&mut w, "room", "bob", 999).unwrap())
+    assert(!commands.take(&mut w, "room", "bob", 1000).unwrap())
+    assert(commands.take(&mut w, "room", "amy", 1000).unwrap())
+    assert(commands.take(&mut w, "other", "bob", 1000).unwrap())
+    assert(commands.take(&mut w, "room", "bob", 1010).unwrap())
+    assert(!commands.take(&mut w, "room", "bob", 1011).unwrap())
+    assert(commands.take(&mut w, "room", "bob", 1).is_err())
+    assert(commands.take(&mut w, "room", "bob", 1999).unwrap())
+    var free = commands.sliding(0, 1000)
+    for _ in 0..commands.WINDOW_MAX + 1 {
+        assert(commands.take(&mut free, "room", "bob", 0).unwrap())
+    }
+    var full = commands.sliding(commands.WINDOW_MAX, 100)
+    for _ in 0..commands.WINDOW_MAX {
+        assert(commands.take(&mut full, "room", "amy", 1).unwrap())
+    }
+    assert(commands.take(&mut full, "room", "bob", 1).is_err())
+    assert(commands.take(&mut full, "room", "bob", 101).unwrap())
+}

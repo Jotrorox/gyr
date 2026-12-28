@@ -1,0 +1,89 @@
+// Chat-room notifications are delivered with user:read:chat, independently
+// of the streamer's channel subscription permissions.
+use std.encoding.json
+use std.str
+use twitch.chat
+use twitch.common
+use twitch.common.Error
+
+pub struct SubNotice {
+    pub sub_tier: &[u8],
+    pub is_prime: bool,
+}
+
+pub struct ResubNotice {
+    pub sub_tier: &[u8],
+    pub is_prime: bool,
+    pub cumulative_months: u32,
+}
+
+pub struct RaidNotice {
+    pub user_login: &[u8],
+    pub user_name: [u8; ..chat.NAME_MAX],
+    pub viewer_count: u32,
+}
+
+pub struct GiftNotice {
+    pub sub_tier: &[u8],
+    pub recipient_user_name: [u8; ..chat.NAME_MAX],
+    pub community_gift_id: Option<&[u8]>,
+}
+
+pub struct CommunityGiftNotice {
+    pub sub_tier: &[u8],
+    pub id: &[u8],
+    pub total: u32,
+}
+
+pub struct UpgradeNotice {
+    pub gifter_is_anonymous: bool,
+    pub gifter_user_name: Option<[u8; ..chat.NAME_MAX]>,
+}
+
+pub enum NoticeKind {
+    Sub(SubNotice),
+    Resub(ResubNotice),
+    Raid(RaidNotice),
+    Gift(GiftNotice),
+    CommunityGift(CommunityGiftNotice),
+    Upgrade(UpgradeNotice),
+    Other(json.Value),
+}
+
+pub struct ChatNotification {
+    pub broadcaster_user_id: &[u8],
+    pub source_broadcaster_user_id: Option<&[u8]>,
+    pub message_id: &[u8],
+    pub chatter_user_id: Option<&[u8]>,
+    pub chatter_user_name: Option<[u8; ..chat.NAME_MAX]>,
+    pub chatter_is_anonymous: bool,
+    pub notice_type: &[u8],
+    pub kind: NoticeKind,
+}
+
+fn notice_kind(tag: &[u8], data: json.Value) -> Result<NoticeKind, Error> {
+    let v = data.get(tag)
+    if str.eq(tag, "sub") { return Ok(NoticeKind.Sub(common.read<SubNotice>(v)?)) }
+    if str.eq(tag, "resub") { return Ok(NoticeKind.Resub(common.read<ResubNotice>(v)?)) }
+    if str.eq(tag, "raid") { return Ok(NoticeKind.Raid(common.read<RaidNotice>(v)?)) }
+    if str.eq(tag, "sub_gift") { return Ok(NoticeKind.Gift(common.read<GiftNotice>(v)?)) }
+    if str.eq(tag, "community_sub_gift") { return Ok(NoticeKind.CommunityGift(common.read<CommunityGiftNotice>(v)?)) }
+    if str.eq(tag, "gift_paid_upgrade") { return Ok(NoticeKind.Upgrade(common.read<UpgradeNotice>(v)?)) }
+    Ok(NoticeKind.Other(data))
+}
+
+pub fn notification(data: json.Value) -> Result<ChatNotification, Error> {
+    let tag = common.read<&[u8]>(data.get("notice_type"))?
+    let channel = common.read<&[u8]>(data.get("broadcaster_user_id"))?
+    let id = common.read<&[u8]>(data.get("message_id"))?
+    if tag.len() == 0 || channel.len() == 0 || id.len() == 0 { return Err(Error.Json) }
+    Ok(ChatNotification {
+        broadcaster_user_id: channel,
+        source_broadcaster_user_id: common.read<Option<&[u8]>>(data.get("source_broadcaster_user_id"))?,
+        message_id: id,
+        chatter_user_id: common.read<Option<&[u8]>>(data.get("chatter_user_id"))?,
+        chatter_user_name: common.read<Option<[u8; ..chat.NAME_MAX]>>(data.get("chatter_user_name"))?,
+        chatter_is_anonymous: common.read<bool>(data.get("chatter_is_anonymous"))?,
+        notice_type: tag, kind: notice_kind(tag, data)?,
+    })
+}

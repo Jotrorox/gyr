@@ -1,0 +1,171 @@
+use std.str
+use alerts
+use commands
+use commands.{Command, Request}
+use std.collections.ring.Ring
+use exec.event
+use fmt
+use hal.timer
+use os.clock
+use publish
+use publish.Delivery
+use twitch.chat
+use twitch.common.Error
+use twitch.events
+use twitch.helix
+use twitch.live
+use twitch.transport
+
+// Queue owned values. In particular, never keep a chat event past live.next.
+const ROOMS: usize = 4
+struct Room { id: [u8; ..64], login: [u8; ..64] }
+struct Post { room: usize, text: fmt.Text<2048>, parent: [u8; ..128] }
+struct Job {
+    room: usize,
+    request: Request,
+    author_id: [u8; ..64],
+    name: [u8; ..chat.NAME_MAX],
+    parent: [u8; ..128],
+    detected_stream: [u8; ..64],
+    detected_at: [u8; ..64],
+}
+
+// Producers and consumers run as arms of one select on the same executor.
+static var LOOKUPS: Ring<Job, 16> = Ring.new()
+static var POSTS: Ring<Post, 32> = Ring.new()
+
+fn offer(j: Job) -> bool {
+    if !LOOKUPS.push_back(j) { return false }
+    event.wake_set(event.me())
+    true
+}
+
+fn now_ms() -> u64 { clock.monotonic_us() / 1000 }
+
+fn room_index(rooms: &[Room], id: &[u8]) -> Option<usize> {
+    for i, room in rooms { if str.eq(&room.id, id) { return Some(i) } }
+    None
+}
+
+fn post(p: Post) {
+    if p.text.full || !POSTS.push_back(p) { fmt.println("Dropped an outgoing message at the local queue limit.") } else { event.wake_set(event.me()) }
+}
+
+fn job(m: &chat.Message, room: usize, request: Request) -> Result<Job, Error> {
+    if m.author_id.len() > 64 || m.id.len() > 128 { return Err(Error.Limit) }
+    var j = Job {
+        room: room, request: request, author_id: [], name: m.display_name,
+        parent: [], detected_stream: [], detected_at: [],
+    }
+    for c in m.author_id { j.author_id.push(c) }
+    for c in m.id { j.parent.push(c) }
+    Ok(j)
+}
+
+fn handle(a: &mut commands.App, opts: &commands.Options, rooms: &[Room], ev: &events.Event) -> Result<(), Error> {
+    match ev {
+        events.Event.Chat(m) => {
+            if let Some(i) = room_index(rooms, m.channel_id) {
+                if let Some(cmd) = commands.parse(a, opts, &m, now_ms())? {
+                    match cmd {
+                        Command.Reply(t) => {
+                            let j = job(&m, i, Request.Show)?
+                            post(Post { room: i, text: t, parent: j.parent })
+                        }
+                        Command.Lookup(r) => if !offer(job(&m, i, r)?) { return Err(Error.QueueFull) },
+                    }
+                }
+            }
+        }
+        events.Event.ChatNotification(n) => {
+            if let Some(i) = room_index(rooms, n.broadcaster_user_id) {
+                if let Some(text) = alerts.announce(&n) {
+                    post(Post { room: i, text: text, parent: [] })
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn process(q: &mut live.Inbox, a: &mut commands.App, opts: &commands.Options, rooms: &[Room]) -> Result<(), Error> {
+    var buf = live.buffer()
+    loop {
+        match await live.next(q, &mut buf) {
+            Ok(live.Update.Notification(ev)) => {
+                if let Err(e) = handle(a, opts, rooms, &ev) { fmt.println("Skipped event ({:?}).", e) }
+            }
+            Ok(live.Update.Revoked { id: _, kind: _, status: _ }) => return Err(Error.Revoked),
+            Ok(live.Update.Overflow(n)) => fmt.println("Dropped {} updates.", n),
+            Ok(live.Update.Gap) => fmt.println("Reconnecting. Some notifications may have been lost."),
+            Ok(live.Update.Connected) => fmt.println("Connected to EventSub."),
+            Ok(live.Update.Migrated) => fmt.println("Moved to the replacement connection."),
+            Err(e) => fmt.println("Skipped an unreadable notification ({:?}).", e),
+        }
+    }
+}
+
+async fn lookup(c: &mut transport.Client, room: &Room, j: &Job, now: i64, followers: bool) -> Result<fmt.Text<2048>, Error> {
+    let login = &room.login
+    if j.detected_stream.len() != 0 {
+        return await query_db(room, j, None)
+    }
+    if let Request.Followage = j.request {
+        if !followers { return Err(Error.Forbidden) }
+        if let Some(f) = (await helix.follower(c, &room.id, &j.author_id))? {
+            let span = commands.calendar(commands.timestamp(&f.followed_at)?, now)
+            return Ok(fmt.text(n = 2048, "{} has been following {} for {}", &j.name, login, span.bytes()))
+        }
+        return Ok(fmt.text(n = 2048, "I couldn't find a follow for {} in {}", &j.name, login))
+    }
+    let live_stream = (await helix.stream(c, &room.id))?
+    if let Request.Uptime = j.request {
+        if let Some(s) = live_stream {
+            let d = commands.duration(now - commands.timestamp(&s.started_at)?)
+            return Ok(fmt.text(n = 2048, "{} has been live for {}", login, d.bytes()))
+        }
+        return Ok(fmt.text(n = 2048, "{} is offline right now", login))
+    }
+    await query_db(room, j, live_stream)
+}
+
+async fn worker(c: &mut transport.Client, rooms: &[Room], followers: bool) -> Result<(), Error> {
+    loop {
+        while LOOKUPS.len() == 0 { await event.pending() }
+        let j = LOOKUPS.pop_front().unwrap()
+        let text = match await lookup(c, &rooms[j.room], &j, clock.timestamp().secs, followers) {
+            Ok(t) => t,
+            Err(Error.Unauthorized) => return Err(Error.Unauthorized),
+            Err(e) => {
+                fmt.println("Lookup failed ({:?}).", e)
+                if j.detected_stream.len() != 0 { continue }
+                match j.request {
+                    Request.Followage => fmt.text(n = 2048, "Couldn't check the followage right now, sorry!"),
+                    Request.Uptime => fmt.text(n = 2048, "Couldn't check the uptime right now, sorry!"),
+                    _ => fmt.text(n = 2048, "Couldn't reach the death counter right now, sorry!"),
+                }
+            }
+        }
+        post(Post { room: j.room, parent: j.parent, text: text })
+    }
+}
+
+// One writer owns the account budget. A failed POST may have reached chat.
+async fn writer(c: &mut transport.Client, rooms: &[Room], sender: &[u8]) -> Result<(), Error> {
+    var history = [publish.EMPTY; ROOMS]
+    loop {
+        while POSTS.len() == 0 { await event.pending() }
+        let p = POSTS.pop_front().unwrap()
+        let id = &rooms[p.room].id
+        match await publish.send(c, &mut history[p.room], id, sender, &p.text, &p.parent, now_ms()) {
+            Ok(Delivery.Sent) => {}
+            Ok(Delivery.Duplicate) => continue,
+            Ok(Delivery.SharedChat) => fmt.println("Skipped send during Shared Chat."),
+            Ok(Delivery.Declined) => fmt.println("Twitch declined the message."),
+            Err(Error.Unauthorized) => return Err(Error.Unauthorized),
+            Err(e) => fmt.println("Send failed ({:?}).", e),
+        }
+        await timer.after(1500.ms())
+    }
+}

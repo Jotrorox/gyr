@@ -1,0 +1,110 @@
+// One producer and one consumer on the same executor. Queue complete frames,
+// never references into a WebSocket reader's scratch space. The caller's
+// Buffer keeps the last delivered event valid across subsequent arrivals.
+use exec.event
+use std.encoding.json
+use twitch.common.Error
+use twitch.events
+use twitch.eventsub
+
+pub const FRAME_MAX: usize = 32768
+pub const NODE_MAX: usize = 2048
+pub const QUEUE_MAX: usize = 8
+
+pub enum Update {
+    Connected,
+    Gap,
+    Migrated,
+    Notification(events.Event),
+    Revoked { id: &[u8], kind: &[u8], status: &[u8] },
+    Overflow(u64),
+}
+
+enum Tag { Frame, Connected, Gap, Migrated }
+struct Packet { tag: Tag, len: usize, data: [u8; FRAME_MAX] }
+const EMPTY: Packet = Packet { tag: Tag.Frame, len: 0, data: [0; FRAME_MAX] }
+
+pub struct Inbox {
+    packets: [Packet; QUEUE_MAX],
+    head: usize,
+    len: usize,
+    capacity: usize,
+    waiter: u32,
+    lost: u64,
+}
+
+pub fn inbox(capacity: usize = QUEUE_MAX) -> Inbox {
+    let n = if capacity == 0 || capacity > QUEUE_MAX { QUEUE_MAX } else { capacity }
+    Inbox { packets: [EMPTY; QUEUE_MAX], head: 0, len: 0, capacity: n, waiter: 0, lost: 0 }
+}
+
+pub struct Buffer {
+    data: [u8; FRAME_MAX],
+    nodes: [json.Node; NODE_MAX],
+}
+
+pub fn buffer() -> Buffer {
+    Buffer { data: [0; FRAME_MAX], nodes: [json.NODE; NODE_MAX] }
+}
+
+// Once full, report a single gap after the backlog, in arrival order.
+// Don't let a burst starve the receive task or silence the keepalive.
+fn enqueue(q: &mut Inbox, tag: Tag, raw: &[u8]) -> Result<(), Error> {
+    if raw.len() > FRAME_MAX { return Err(Error.Limit) }
+    if q.len == q.capacity || q.lost != 0 {
+        q.lost +%= 1
+        return Err(Error.QueueFull)
+    }
+    let i = (q.head + q.len) % q.capacity
+    q.packets[i].tag = tag
+    q.packets[i].len = raw.len()
+    for j in 0..raw.len() { q.packets[i].data[j] = raw[j] }
+    q.len += 1
+    if q.waiter != 0 { event.wake_set(q.waiter) }
+    Ok(())
+}
+
+// Replay a captured EventSub notification through the same queue and decoder.
+pub fn replay(q: &mut Inbox, raw: &[u8]) -> Result<(), Error> {
+    enqueue(q, Tag.Frame, raw)
+}
+
+fn decode(buf: &mut Buffer, n: usize) -> Result<Update, Error> {
+    let env = eventsub.parse(&buf.data[0..n], &mut buf.nodes)?
+    match env.kind {
+        eventsub.Kind.Notification => Ok(Update.Notification(events.decode(env.subscription_type, env.event)?)),
+        eventsub.Kind.Revocation => Ok(Update.Revoked { id: env.subscription_id, kind: env.subscription_type, status: env.status }),
+        _ => Err(Error.Protocol),
+    }
+}
+
+pub fn poll(q: &mut Inbox, buf: &mut Buffer) -> Result<Option<Update>, Error> {
+    if q.len == 0 {
+        if q.lost == 0 { return Ok(None) }
+        let count = q.lost
+        q.lost = 0
+        return Ok(Some(Update.Overflow(count)))
+    }
+    let i = q.head
+    q.head = (i + 1) % q.capacity
+    q.len -= 1
+    match q.packets[i].tag {
+        Tag.Connected => Ok(Some(Update.Connected)),
+        Tag.Gap => Ok(Some(Update.Gap)),
+        Tag.Migrated => Ok(Some(Update.Migrated)),
+        Tag.Frame => {
+            let n = q.packets[i].len
+            for j in 0..n { buf.data[j] = q.packets[i].data[j] }
+            Ok(Some(decode(buf, n)?))
+        }
+    }
+}
+
+pub async fn next(q: &mut Inbox, buf: &mut Buffer) -> Result<Update, Error> {
+    while q.len == 0 && q.lost == 0 {
+        q.waiter = event.me()
+        await event.pending()
+    }
+    q.waiter = 0
+    Ok(poll(q, buf)?.unwrap())
+}

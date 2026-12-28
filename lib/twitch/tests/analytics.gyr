@@ -1,0 +1,85 @@
+use std.fmt
+use std.str
+use twitch.analytics
+use twitch.events
+use twitch.mock
+
+#[test]
+fn analytics_rollover_and_channels() {
+    var sim = mock.simulator("bot", "c")
+    var s = analytics.new("c")
+    let a = mock.receive(&mut sim, "alice", "!ping").unwrap()
+    analytics.record(&mut s, &events.Event.Chat(a), 999).unwrap()
+    let b = mock.receive(&mut sim, "bob", "! ignored").unwrap()
+    analytics.message(&mut s, &b, 1000).unwrap()
+    let c = mock.receive(&mut sim, "alice", "hello").unwrap()
+    analytics.message(&mut s, &c, 59999).unwrap()
+    assert(analytics.snapshot(&s, 59999).unwrap().messages_last_minute == 3)
+    let view = analytics.snapshot(&s, 60000).unwrap()
+    assert(view.chatters == 2 && view.totals.messages == 3 && view.totals.commands == 1)
+    assert(view.messages_last_minute == 2 && view.commands_last_minute == 0)
+    assert(str.eq(&view.top.unwrap().id, "alice"))
+    assert(analytics.chatter(&s, "alice").unwrap().messages == 2)
+    assert(analytics.chatter(&s, "alice").unwrap().last_seen_ms == 59999)
+    assert(analytics.snapshot(&s, 120000).unwrap().messages_last_minute == 0)
+    assert(analytics.snapshot(&s, 1).is_err())
+    sim.channel_id = "other"
+    let ignored = mock.receive(&mut sim, "eve", "!hey").unwrap()
+    analytics.message(&mut s, &ignored, 80000).unwrap()
+    assert(analytics.chatter(&s, "eve").is_none())
+}
+
+#[test]
+fn analytics_live_and_events() {
+    var sim = mock.simulator("bot", "c")
+    var s = analytics.new("c")
+    analytics.sample(&mut s, Some(0), 50).unwrap()
+    analytics.sample(&mut s, Some(29), 100).unwrap()
+    analytics.record(&mut s, &mock.raid(&mut sim, "a", 321).unwrap(), 101).unwrap()
+    analytics.record(&mut s, &mock.follow(&mut sim, "bob").unwrap(), 110).unwrap()
+    analytics.record(&mut s, &mock.redeem(&mut sim, "bob", "dance", 800).unwrap(), 120).unwrap()
+    let v = analytics.snapshot(&s, 130).unwrap()
+    assert(v.online && v.observed_live_ms == 80 && v.viewers.unwrap() == 29)
+    assert(v.totals.follows == 1 && v.totals.raids == 1 && v.totals.raid_viewers == 321)
+    assert(v.totals.redemptions == 1 && v.totals.points_redeemed == 800)
+    let offline = mock.event(&mut sim, "stream.offline", "{\"broadcaster_user_id\":\"c\",\"broadcaster_user_login\":\"name\",\"broadcaster_user_name\":\"Name\"}").unwrap()
+    analytics.record(&mut s, &offline, 150).unwrap()
+    let after = analytics.snapshot(&s, 400).unwrap()
+    assert(!after.online && after.observed_live_ms == 100 && after.totals.peak_viewers == 29)
+    analytics.sample(&mut s, Some(15), 410).unwrap()
+    assert(analytics.snapshot(&s, 420).unwrap().observed_live_ms == 110)
+}
+
+#[test]
+fn analytics_reports_untracked_users() {
+    var sim = mock.simulator("bot", "c")
+    var m = mock.receive(&mut sim, "first", "hello").unwrap()
+    var s = analytics.new("c")
+    var id: [u8; 20] = [0; 20]
+    for i in 0..analytics.CHATTERS_MAX + 1 {
+        let n = fmt.write(&mut id, "{}", i).unwrap()
+        m.author_id = &id[0..n]
+        analytics.message(&mut s, &m, i as u64).unwrap()
+    }
+    let view = analytics.snapshot(&s, analytics.CHATTERS_MAX as u64).unwrap()
+    assert(view.chatters == analytics.CHATTERS_MAX)
+    assert(view.totals.untracked_messages == 1 && view.totals.messages == analytics.CHATTERS_MAX as u64 + 1)
+    assert(analytics.chatter(&s, "0").unwrap().messages == 1)
+}
+
+#[test]
+fn receiving_channel_routes_typed_events() {
+    var sim = mock.simulator("bot", "dest")
+    var msg = mock.receive(&mut sim, "alice", "hello").unwrap()
+    msg.source_channel_id = Some("source")
+    assert(str.eq(events.channel_id(&events.Event.Chat(msg)).unwrap(), "dest"))
+    let raid = mock.raid(&mut sim, "source", 4).unwrap()
+    assert(str.eq(events.channel_id(&raid).unwrap(), "dest"))
+    var source = analytics.new("source")
+    analytics.record(&mut source, &raid, 1000).unwrap()
+    assert(analytics.snapshot(&source, 10).unwrap().totals.raids == 0)
+    let unknown = mock.event(&mut sim, "unknown", "{\"broadcaster_user_id\":\"source\"}").unwrap()
+    assert(events.channel_id(&unknown).is_none())
+    let empty = mock.event(&mut sim, "channel.chat.clear", "{\"broadcaster_user_id\":\"\"}").unwrap()
+    assert(events.channel_id(&empty).is_none())
+}

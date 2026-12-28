@@ -1,0 +1,87 @@
+// Configuration owns its strings. No callback pointer or reference into the
+// builder is retained when it moves. Bind the prefix only during dispatch.
+use std.str
+use twitch.bot
+use twitch.commands
+use twitch.common.Error
+use twitch.config
+use twitch.scheduler
+
+pub enum Topic { Follow, Raid, Subscribe, Redemption, StreamOnline, StreamOffline, Cheer, Resubscribe, Gift, ChatNotification }
+const TOPICS: usize = 10
+const HELP: u32 = 0xFFFF_FFFF
+
+pub struct Bot {
+    settings: config.Settings,
+    channels: [[u8; ..64]; ..config.CHANNELS_MAX],
+    topics: [Topic; ..TOPICS],
+    help: bool,
+    pub router: commands.Router,
+    pub timers: scheduler.Scheduler,
+    pub allow_self: bool,
+    pub logging: bool,
+    pub stats: Metrics,
+    pub stopping: bool,
+}
+
+pub fn new(settings: config.Settings) -> Bot {
+    Bot {
+        settings: settings, channels: [], topics: [], help: false, router: commands.new(""),
+        timers: scheduler.new(), allow_self: false, logging: false, stats: metrics(), stopping: false,
+    }
+}
+
+pub fn from_env(path: &[u8] = ".env") -> Result<Bot, Error> { Ok(new(config.load(path)?)) }
+
+pub fn display_bot(_b: &Bot) -> &flash [u8] { "Bot { redacted }" }
+pub fn debug_bot(b: &Bot) -> &flash [u8] { display_bot(b) }
+
+// An explicit join may narrow a configured allowlist, never expand it.
+pub fn join(b: &mut Bot, login: &[u8]) -> Result<(), Error> {
+    let name = config.username(if str.starts_with(login, "#") { &login[1..login.len()] } else { login })?
+    var allowed = b.settings.channels.len() == 0
+    for i in 0..b.settings.channels.len() {
+        if str.eq(&name, &b.settings.channels[i]) { allowed = true; break }
+    }
+    if !allowed { return Err(Error.Forbidden) }
+    for i in 0..b.channels.len() { if str.eq(&name, &b.channels[i]) { return Ok(()) } }
+    if b.channels.len() == config.CHANNELS_MAX { return Err(Error.Limit) }
+    b.channels.push(name)
+    Ok(())
+}
+
+pub fn join_configured(b: &mut Bot) -> Result<(), Error> {
+    if b.settings.channels.len() == 0 { return Err(Error.Invalid) }
+    b.channels = b.settings.channels
+    Ok(())
+}
+
+pub fn joined(b: &Bot) -> usize { b.channels.len() }
+
+pub fn watch(b: &mut Bot, topic: Topic) -> Result<(), Error> {
+    for existing in b.topics { if existing == topic { return Ok(()) } }
+    if b.topics.len() == TOPICS { return Err(Error.Limit) }
+    b.topics.push(topic)
+    Ok(())
+}
+
+pub fn command(b: &mut Bot, name: &[u8], id: u32, permission: bot.Permission = bot.Permission.Everyone,
+    cooldown_ms: u64 = 0, global_ms: u64 = 0, description: &[u8] = "", guard: u32 = 0, strict: bool = false) -> Result<(), Error> {
+    if id == HELP { return Err(Error.Invalid) }
+    commands.command(&mut b.router, name, id, permission, cooldown_ms, global_ms, description, guard, strict)
+}
+
+pub fn alias(b: &mut Bot, id: u32, name: &[u8]) -> Result<(), Error> { commands.alias(&mut b.router, id, name) }
+
+pub fn argument(b: &mut Bot, id: u32, name: &[u8], kind: commands.Kind, optional: bool = false) -> Result<(), Error> {
+    commands.argument(&mut b.router, id, name, kind, optional)
+}
+
+pub fn enable_help(b: &mut Bot, name: &[u8] = "help", cooldown_ms: u64 = 5000) -> Result<(), Error> {
+    commands.command(&mut b.router, name, HELP, cooldown_ms = cooldown_ms, description = "List commands or show usage")?
+    b.help = true
+    Ok(())
+}
+
+pub fn pending(b: &Bot) -> usize { bot.pending(&b.router.bot) }
+pub fn pop(b: &mut Bot) -> Option<bot.Action> { bot.pop(&mut b.router.bot) }

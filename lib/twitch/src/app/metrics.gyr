@@ -1,0 +1,40 @@
+use std.encoding.json
+use std.encoding.json.write
+use std.fmt
+use twitch.common.Error
+
+pub struct Metrics {
+    pub received: u64,
+    pub ignored: u64,
+    pub commands: u64,
+    pub rejected: u64,
+    pub connections: u64,
+    pub gaps: u64,
+    pub migrations: u64,
+    pub lost: u64,
+    pub sent: u64,
+    pub dropped: u64,
+    pub errors: u64,
+}
+
+pub fn metrics() -> Metrics {
+    Metrics {
+        received: 0, ignored: 0, commands: 0, rejected: 0, connections: 0, gaps: 0,
+        migrations: 0, lost: 0, sent: 0, dropped: 0, errors: 0,
+    }
+}
+
+pub fn snapshot(m: &Metrics, out: &mut [u8], event: &[u8] = "metrics") -> Result<usize, Error> {
+    var w = json.writer(out)
+    w.begin_object().key("event").str(event).key("received").uint(m.received).key("ignored").uint(m.ignored)
+    w.key("commands").uint(m.commands).key("rejected").uint(m.rejected)
+    w.key("connections").uint(m.connections).key("gaps").uint(m.gaps).key("migrations").uint(m.migrations)
+    w.key("lost").uint(m.lost).key("sent").uint(m.sent).key("dropped").uint(m.dropped).key("errors").uint(m.errors).end()
+    match w.finish() { Ok(n) => Ok(n), Err(_) => Err(Error.Limit) }
+}
+
+fn log(b: &Bot, event: &[u8]) {
+    if !b.logging { return }
+    var buf: [u8; 512] = [0; 512]
+    if let Ok(n) = snapshot(&b.stats, &mut buf, event) { fmt.println("{}", &buf[0..n]) }
+}

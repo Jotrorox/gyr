@@ -1,0 +1,387 @@
+// A native, read-only chat window. The network task owns the socket.
+// The window consumes notifications from its inbox between frames.
+use exec.event
+use fmt
+use gfx
+use gfx.font.Font
+use gfx.layout
+use gfx.sysfont
+use gpu
+use hal.timer
+use os
+use os.clock
+use os.env
+use std.encoding.hex
+use std.str
+use std.str.utf8
+use std.ws.reconnect
+use tls
+use twitch.auth
+use twitch.bot.Permission
+use twitch.common.Error
+use twitch.emotes
+use twitch.events
+use twitch.eventsub
+use twitch.helix
+use twitch.live
+use twitch.mock
+use twitch.overlay
+use twitch.transport
+use win
+use win.{Event, Key}
+
+static var ROOTS: [u8; 524288] = [0; 524288]
+
+fn accent(hex_color: &[u8]) -> gfx.Color {
+    var rgb: [u8; 3] = [0; 3]
+    if hex_color.len() != 7 || hex_color[0] != b'#' || hex.decode(&hex_color[1..7], &mut rgb).is_err() {
+        return gfx.rgb(0xBAA4FF)
+    }
+    let c = gfx.rgb((rgb[0] as u32 << 16) | (rgb[1] as u32 << 8) | rgb[2] as u32)
+    // Keep dark user colors legible over the capture background.
+    if c.r * 0.213 + c.g * 0.715 + c.b * 0.072 >= 0.35 { return c }
+    gfx.Color { r: 0.35 + c.r * 0.65, g: 0.35 + c.g * 0.65, b: 0.35 + c.b * 0.65, a: 1.0 }
+}
+
+fn now() -> u64 { clock.monotonic_us() / 1000 }
+
+fn apply(v: &mut overlay.View, ev: events.Event) -> Result<(), Error> {
+    overlay.apply(v, &CATALOG, ev, now())?
+    if let events.Event.Chat(_) = ev { request(v.rows.at(v.rows.len() - 1)) }
+    Ok(())
+}
+
+fn sample(v: &mut overlay.View, sim: &mut mock.Simulator, name: &[u8], text: &[u8], color: &[u8], badge: Permission) {
+    let msg = mock.receive(sim, name, text, badge, color).unwrap()
+    apply(v, events.Event.Chat(msg)).unwrap()
+}
+
+// An original 16-pixel star sent through the same PNG path as live emotes.
+fn demo_catalog() {
+    let source: &[u8] = "{\"data\":[{\"id\":\"star\",\"name\":\"Spark\"}]}"
+    emotes.decode(&mut CATALOG, emotes.Provider.Twitch, false, source, &mut NODES).unwrap()
+    STAGED = hex.decode("89504e470d0a1a0a0000000d4948445200000010000000100203000000629d17f200000009504c5445000000ffbe32fff8bc325864ac0000000174524e530040e6d8660000002849444154789c6360607460402658036084d814a050d4520786d0ac95a11002cc054b20a94331000093870a295d5f35930000000049454e44ae426082", &mut PNG).unwrap()
+}
+
+fn demo(v: &mut overlay.View) {
+    var sim = mock.simulator("overlay", "nightshift")
+    sample(v, &mut sim, "Mika", "Wait, did chat just open the door?", "#FFC476", Permission.Subscriber)
+    sample(v, &mut sim, "sable", "We did! Try the switch up on the left.", "#F896BF", Permission.Everyone)
+    sample(v, &mut sim, "atlas", "We need one more key for the last gate.", "#8AE6D5", Permission.Moderator)
+    sample(v, &mut sim, "June", "I love how the music changes in here.", "#96C9FF", Permission.Vip)
+    sample(v, &mut sim, "rune", "Can we vote on the next room?", "", Permission.Everyone)
+    sample(v, &mut sim, "nightshift", "Yep, vote in chat. Forest or glacier?", "#E99FFF", Permission.Broadcaster)
+    sample(v, &mut sim, "Mika", "Forest!", "#FFC476", Permission.Subscriber)
+    sample(v, &mut sim, "Sol", "Glacier! I want to see the caves. Spark", "#98B5FF", Permission.Everyone)
+}
+
+fn label(role: Permission) -> &[u8] {
+    match role {
+        Permission.Broadcaster => "HOST",
+        Permission.Moderator => "MOD",
+        Permission.Vip => "VIP",
+        Permission.Subscriber => "SUB",
+        Permission.Everyone => "",
+    }
+}
+
+// Build the frame from the bottom so that a resize always keeps the latest
+// message on screen. Cap long posts at four lines and show an ellipsis.
+fn draw(v: &mut overlay.View, atlas: &gpu.Texture, r: &mut gfx.Renderer, face: &Font, fallback: &Font, k: f32, channel: &[u8], status: &[u8], key: bool) {
+    gfx.begin(r)
+    let (w, h) = gfx.size(r)
+    let white = gfx.rgb(0xF5F5FA)
+    let left = 62.0 * k
+    var top: f32 = if key { 0.0 } else { 64.0 * k }
+    gfx.rect(r, 0.0, 0.0, w, h, gfx.rgb(if key { 0x00FF00 } else { 0x111016 }))
+    if !key {
+        gfx.rect(r, 0.0, top - k, w, k, gfx.rgb(0x302E39))
+        let _ = gfx.text(r, face, 22.0 * k, 19.0 * k, 40.0 * k, "#", gfx.rgb(0xBC9FFF))
+        gfx.push_clip(r, 40.0 * k, 0.0, (w - 145.0 * k).max(0.0), top)
+        let _ = gfx.text(r, face, 22.0 * k, 40.0 * k, 40.0 * k, channel, white)
+        gfx.pop_clip(r)
+        gfx.circle(r, w - 76.0 * k, 32.0 * k, 3.5 * k, gfx.rgb(if str.eq(status, "LIVE") { 0x8AE6D5 } else { 0xFFC476 }))
+        let _ = gfx.text(r, face, 12.0 * k, w - 65.0 * k, 36.0 * k, status, gfx.rgb(0xCDCBD8))
+        if v.rows.is_empty() && overlay.current(v, now()).is_none() {
+            let _ = gfx.text(r, face, 16.0 * k, 20.0 * k, top + 36.0 * k, "Waiting for chat…", gfx.rgb(0xA29CAF))
+        }
+    }
+    if let Some(alert) = overlay.current(v, now()) {
+        var text: [u8; 640] = [0; 640]
+        let n = overlay.caption(&alert, &mut text).unwrap()
+        gfx.round_rect(r, 10.0 * k, top + 8.0 * k, w - 20.0 * k, 42.0 * k, 10.0 * k, gfx.rgb(0x422C72))
+        gfx.push_clip(r, 24.0 * k, top, (w - 48.0 * k).max(0.0), 52.0 * k)
+        let _ = gfx.text_fb(r, face, fallback, 16.0 * k, 24.0 * k, top + 35.0 * k, &text[0..n], white)
+        gfx.pop_clip(r)
+        top += 52.0 * k
+    }
+    var lines: [layout.Line; >..<] = []
+    let width = (w - left - 22.0 * k).max(1.0)
+    var y = h - 8.0 * k
+    var i = v.rows.len()
+    while i > 0 && y > top {
+        i -= 1
+        let row = v.rows.at(i)
+        lines.clear()
+        let n = layout.wrap_fb(face, fallback, 17.0 * k, &row.text, width, &mut lines)
+        let count = if n > 4 { 4 } else { n }
+        let block = (46.0 + 23.0 * count as f32) * k
+        y -= block
+        if y < top { break }
+        if key {
+            gfx.round_rect(r, 9.0 * k, y + 2.0 * k, w - 18.0 * k, block - 4.0 * k, 10.0 * k, gfx.rgb(0x111016))
+        }
+        let cx = 34.0 * k
+        let cy = y + 28.0 * k
+        // Pure green names would disappear under a green chroma key.
+        let tint = accent(&row.color)
+        let color = if key && tint.g > tint.r + 0.25 && tint.g > tint.b + 0.25 { white } else { tint }
+        gfx.circle(r, cx, cy, 15.0 * k, color)
+        if let Some((_, end)) = utf8.decode(&row.name) {
+            let initial = &row.name[0..end]
+            let dx = layout.measure_text_fb(face, fallback, 15.0 * k, initial) * 0.5
+            let _ = gfx.text_fb(r, face, fallback, 15.0 * k, cx - dx, cy + 5.0 * k, initial, gfx.rgb(0x171420))
+        }
+        gfx.push_clip(r, left, y, width, block)
+        let name_end = gfx.text_fb(r, face, fallback, 16.0 * k, left, y + 24.0 * k, &row.name, color)
+        let badge = label(row.role)
+        if badge.len() > 0 && name_end + 56.0 * k < left + width {
+            let _ = gfx.text(r, face, 11.0 * k, name_end + 10.0 * k, y + 23.0 * k, badge, gfx.rgb(0xB1ACBF))
+        }
+        for j in 0..count {
+            let l = lines[j]
+            let baseline = y + (48.0 + j as f32 * 23.0) * k
+            let more = l.width > width || (j + 1 == count && n > count)
+            if more { gfx.push_clip(r, left, y, (width - 20.0 * k).max(0.0), block) }
+            draw_line(r, face, fallback, atlas, row, l, left, baseline, k)
+            if more {
+                gfx.pop_clip(r)
+                let _ = gfx.text(r, face, 17.0 * k, left + width - 18.0 * k, baseline, "…", white)
+            }
+        }
+        gfx.pop_clip(r)
+    }
+    gfx.end(r)
+}
+
+async fn listen(c: &mut transport.Client, name: &[u8], q: &mut live.Inbox, providers: bool) -> Result<(), Error> {
+    let identity = (await auth.validate(c))?
+    if identity.user_id.len() == 0 { return Err(Error.Unauthorized) }
+    if !auth.has_scope(&identity, auth.READ_CHAT) { return Err(Error.Forbidden) }
+    let broadcaster = (await helix.user(c, name))?
+    let id: &[u8] = &broadcaster.id
+    let user: &[u8] = &identity.user_id
+    var subs: [eventsub.Subscription; ..12] = []
+    let _ = subs.push(eventsub.chat(id, user))
+    let _ = subs.push(eventsub.chat(id, user, "channel.chat.message_delete"))
+    let _ = subs.push(eventsub.chat(id, user, "channel.chat.clear_user_messages"))
+    let _ = subs.push(eventsub.chat(id, user, "channel.chat.clear"))
+    let _ = subs.push(eventsub.raid(id))
+    if str.eq(id, user) {
+        if auth.has_scope(&identity, "moderator:read:followers") { let _ = subs.push(eventsub.follow(id, user)) }
+        if auth.has_scope(&identity, auth.READ_REDEMPTIONS) || auth.has_scope(&identity, "channel:manage:redemptions") {
+            let _ = subs.push(eventsub.redeem(id))
+        }
+        if auth.has_scope(&identity, "bits:read") { let _ = subs.push(eventsub.channel("channel.cheer", id)) }
+        if auth.has_scope(&identity, auth.READ_SUBSCRIPTIONS) {
+            let _ = subs.push(eventsub.channel("channel.subscribe", id))
+            let _ = subs.push(eventsub.channel("channel.subscription.gift", id))
+            let _ = subs.push(eventsub.channel("channel.subscription.message", id))
+        }
+    }
+    let ep = live.endpoint()
+    var images = transport.fork(c)
+    select {
+        done = live.validated(c, user, &subs, q, &ep, reconnect.policy()) => done,
+        _ = load(&mut images, id, providers) => Ok(()),
+    }
+}
+
+enum Status { Waiting, Demo, Live, Retry }
+
+fn status_text(state: Status) -> &[u8] {
+    match state {
+        Status.Waiting => "WAIT",
+        Status.Demo => "DEMO",
+        Status.Live => "LIVE",
+        Status.Retry => "RETRY",
+    }
+}
+
+// Clear the history on a gap. A disconnect or a full queue can hide deletions.
+fn update(v: &mut overlay.View, u: live.Update, status: &mut Status) -> Result<(), Error> {
+    match u {
+        live.Update.Notification(ev) => apply(v, ev)?,
+        live.Update.Connected | live.Update.Migrated => { status = Status.Live }
+        live.Update.Gap => { v.rows.clear(); status = Status.Retry }
+        live.Update.Overflow(_) => v.rows.clear(),
+        live.Update.Revoked { .. } => return Err(Error.Revoked),
+    }
+    Ok(())
+}
+
+enum Input { Window(Event), Chat(Result<live.Update, Error>), Image, Expired }
+
+async fn expire(deadline: u64) {
+    if deadline == 0 { loop { await event.pending() } }
+    let t = now()
+    if deadline > t { await timer.after((deadline - t).ms()) }
+}
+
+async fn display(atlas: &gpu.Texture, w: &mut win.Window, r: &mut gfx.Renderer, channel: &[u8], offline: bool, q: &mut live.Inbox) -> Result<(), Error> {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    let face = sysfont.text(&mut a)
+    let fallback = sysfont.fallback(&mut b)
+    var v = overlay.view()
+    if offline {
+        demo_catalog()
+        demo(&mut v)
+        upload(atlas, r)
+        var sim = mock.simulator("overlay")
+        apply(&mut v, mock.raid(&mut sim, "Nova", 42).unwrap())?
+    }
+    var buf = live.buffer()
+    var key = false
+    var status = if offline { Status.Demo } else { Status.Waiting }
+    var dirty = true
+    loop {
+        if dirty {
+            draw(&mut v, atlas, r, &face, &fallback, win.scale(w), channel, status_text(status), key)
+            await gpu.present(gfx.device(r))
+            dirty = false
+        }
+        let next: Input = select {
+            e = win.next(w) => Input.Window(e),
+            u = live.next(q, &mut buf) => Input.Chat(u),
+            _ = ready() => Input.Image,
+            _ = expire(v.expires_ms) => Input.Expired,
+        }
+        match next {
+            Input.Image => { upload(atlas, r); dirty = true }
+            Input.Expired => { dirty = true }
+            Input.Chat(first) => {
+                update(&mut v, first?, &mut status)?
+                while let Some(u) = live.poll(q, &mut buf)? { update(&mut v, u, &mut status)? }
+                dirty = true
+            }
+            Input.Window(e) => match e {
+                Event.Close | Event.Quit | Event.KeyDown { key: Key.Escape, .. } => break,
+                Event.KeyDown { key: Key.G, repeat: false, .. } => { key = !key; dirty = true }
+                Event.KeyDown { key: Key.Backspace, .. } => { v.rows.clear(); dirty = true }
+                Event.Resize { .. } | Event.ScaleChanged(_) => { dirty = true }
+                _ => {}
+            },
+        }
+    }
+    Ok(())
+}
+
+fn verify() {
+    var v = overlay.view()
+    demo_catalog()
+    demo(&mut v)
+    assert(SLOTS.len() == 1 && v.rows.at(7).matches.spans.len() == 1)
+    var rgba: [u8; >..] = []
+    assert(decode_png(&PNG[0..STAGED], &mut rgba))
+    assert(rgba.len() == 1024 && SLOTS[0].width == 16 && SLOTS[0].height == 16)
+    assert(v.rows.len() == 8)
+    assert(str.eq(&v.rows.at(5).name, "nightshift"))
+    assert(v.rows.at(5).role == Permission.Broadcaster)
+    assert(str.eq(&v.rows.at(6).text, "Forest!"))
+    assert(accent("#000000").r >= 0.35)
+    assert(accent("#ff80zz").r == accent("").r)
+    for _ in 0..5 { demo(&mut v) }
+    assert(v.rows.len() == 32)
+    assert(str.eq(&v.rows.at(0).name, "Mika"))
+    assert(v.rows.at(2).role == Permission.Moderator)
+    assert(v.rows.at(3).role == Permission.Vip)
+    assert(v.rows.at(6).role == Permission.Subscriber)
+    assert(v.rows.at(7).role == Permission.Everyone)
+    var sim = mock.simulator("overlay", "nightshift")
+    var status = Status.Waiting
+    update(&mut v, live.Update.Connected, &mut status).unwrap()
+    assert(status == Status.Live)
+    v.rows.clear()
+    demo(&mut v)
+    let deletion = mock.event(&mut sim, "channel.chat.message_delete", "{\"broadcaster_user_id\":\"nightshift\",\"target_user_id\":\"sable\",\"message_id\":\"chat-2\"}").unwrap()
+    update(&mut v, live.Update.Notification(deletion), &mut status).unwrap()
+    assert(v.rows.len() == 7 && str.eq(&v.rows.at(1).name, "atlas"))
+    let clear = mock.event(&mut sim, "channel.chat.clear_user_messages", "{\"broadcaster_user_id\":\"nightshift\",\"target_user_id\":\"Mika\"}").unwrap()
+    apply(&mut v, clear).unwrap()
+    assert(v.rows.len() == 5 && str.eq(&v.rows.at(0).name, "atlas") && str.eq(&v.rows.at(4).name, "Sol"))
+    apply(&mut v, mock.event(&mut sim, "channel.chat.clear", "{\"broadcaster_user_id\":\"nightshift\"}").unwrap()).unwrap()
+    assert(v.rows.is_empty())
+    demo(&mut v)
+    update(&mut v, live.Update.Gap, &mut status).unwrap()
+    assert(status == Status.Retry && v.rows.is_empty())
+    demo(&mut v)
+    update(&mut v, live.Update.Overflow(2), &mut status).unwrap()
+    assert(v.rows.is_empty())
+    fmt.println("twitch overlay ok")
+}
+
+async fn main() {
+    var arg: [u8; 65] = [0; 65]
+    let n = env.arg(1, &mut arg).unwrap_or(0)
+    let name = &arg[0..n]
+    if env.count() == 2 && str.eq(name, "--headless") { verify(); return }
+    let offline = env.count() == 1 || str.eq(name, "--demo")
+    var opt: [u8; 32] = [0; 32]
+    let m = env.arg(2, &mut opt).unwrap_or(0)
+    let providers = env.count() == 3 && !offline && str.eq(&opt[0..m], "--providers")
+    if (env.count() > 2 && !providers) || (!offline && (n == 0 || n >= arg.len() || name[0] == b'-' || name[0] == b'#')) {
+        fmt.println("Usage: twitch_overlay [CHANNEL [--providers] | --demo | --headless]")
+        os.exit(2)
+    }
+    let channel: &[u8] = if offline { "nightshift" } else { name }
+    var id: [u8; 129] = [0; 129]
+    var token: [u8; 1025] = [0; 1025]
+    var il: usize = 0
+    var tl: usize = 0
+    var roots: usize = 0
+    if !offline {
+        il = env.get("TWITCH_CLIENT_ID", &mut id).unwrap_or(0)
+        tl = env.get("TWITCH_TOKEN", &mut token).unwrap_or(0)
+        if il == 0 || il == id.len() || tl == 0 || tl == token.len() {
+            fmt.println("Set TWITCH_CLIENT_ID and TWITCH_TOKEN to use live chat.")
+            os.exit(2)
+        }
+        roots = match tls.system_roots(&mut ROOTS) {
+            Ok(size) => size,
+            Err(_) => { fmt.println("Could not load system trust roots."); os.exit(1) }
+        }
+    }
+    var (w, dev) = match await gfx.open_window("Twitch chat", 430, 640) {
+        Ok(pair) => pair,
+        Err(e) => { fmt.println("Window error: {}", gfx.describe(e)); os.exit(1) }
+    }
+    win.set_min_size(&w, 280, 250)
+    var r = match gfx.new(&mut dev) {
+        Ok(renderer) => renderer,
+        Err(e) => { fmt.println("Graphics error: {}", gfx.describe(e)); gfx.close_window(dev, w); os.exit(1) }
+    }
+    let atlas = match gpu.texture(&dev, SIDE, SIDE, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            fmt.println("Could not allocate the emote atlas.")
+            gfx.close(r)
+            gfx.close_window(dev, w)
+            os.exit(1)
+        }
+    }
+    var q = live.inbox()
+    var c = transport.client(&id[0..il], &token[0..tl], &ROOTS[0..roots])
+    let result: Result<(), Error> = if offline {
+        await display(&atlas, &mut w, &mut r, channel, true, &mut q)
+    } else {
+        select {
+            done = display(&atlas, &mut w, &mut r, channel, false, &mut q) => done,
+            done = listen(&mut c, channel, &mut q, providers) => done,
+        }
+    }
+    gfx.close(r)
+    atlas.release_texture()
+    gfx.close_window(dev, w)
+    if let Err(e) = result { fmt.println("Chat error: {:?}", e); os.exit(1) }
+}

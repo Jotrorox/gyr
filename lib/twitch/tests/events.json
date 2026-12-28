@@ -1,0 +1,84 @@
+{
+  "chat": {
+    "broadcaster_user_id": "11",
+    "chatter_user_id": "12",
+    "chatter_user_login": "ara",
+    "chatter_user_name": "Ar\u00e1",
+    "message_id": "first",
+    "message": {
+      "text": "Hi\n\ud83c\udf31 \"hey\" @Cara Test Cheer42",
+      "fragments": [
+        {"type": "text", "text": "Hi\n\ud83c\udf31 \"hey\" "},
+        {"type": "mention", "text": "@Cara", "mention": {"user_id": "20", "user_name": "Cara", "user_login": "cara"}},
+        {"type": "emote", "text": "Test", "emote": {"id": "17", "emote_set_id": "23", "owner_id": "12", "format": ["static", "animated"]}},
+        {"type": "cheermote", "text": "Cheer42", "cheermote": {"prefix": "cheer", "bits": 42, "tier": 1}},
+        {"type": "gif", "text": "", "gif": {"id": "abc", "url": "https:\/\/example.com\/asset"}},
+        {"type": "future", "text": "", "extra": 7}
+      ]
+    },
+    "cheer": {"bits": 42},
+    "color": "#2F6BF5",
+    "badges": [
+      {"set_id": "vip", "id": "1", "info": ""},
+      {"set_id": "subscriber", "id": "2", "info": "3"}
+    ],
+    "source_badges": [{"set_id": "moderator", "id": "1", "info": ""}],
+    "source_broadcaster_user_id": "12",
+    "channel_points_custom_reward_id": null,
+    "reply": {
+      "parent_message_id": "second",
+      "parent_message_body": "Hi\tthere",
+      "parent_user_id": "20",
+      "parent_user_name": "Cara",
+      "parent_user_login": "cara",
+      "thread_message_id": "second",
+      "thread_user_id": "20",
+      "thread_user_name": "Cara",
+      "thread_user_login": "cara"
+    }
+  },
+  "raid": {
+    "from_broadcaster_user_id": "10", "from_broadcaster_user_login": "sender",
+    "from_broadcaster_user_name": "Sender", "to_broadcaster_user_id": "11", "viewers": 358
+  },
+  "follow": {
+    "broadcaster_user_id": "11", "user_id": "9", "user_login": "luna",
+    "user_name": "Luna", "followed_at": "2025-01-03T00:00:00Z"
+  },
+  "subscription": {
+    "broadcaster_user_id": "11", "user_id": "9", "user_login": "luna",
+    "user_name": "Luna", "tier": "1000", "is_gift": true
+  },
+  "gift": {
+    "broadcaster_user_id": "11", "user_id": null, "user_name": null, "user_login": null,
+    "tier": "1000", "is_anonymous": true, "total": 12, "cumulative_total": null
+  },
+  "cheer": {
+    "broadcaster_user_id": "11", "user_id": null, "user_name": null, "user_login": null,
+    "bits": 210, "is_anonymous": true, "message": "Cheer210"
+  },
+  "redemption": {
+    "broadcaster_user_id": "11", "user_id": "9", "user_login": "luna",
+    "user_name": "Luna", "id": "r1", "user_input": "A \"red\" one!",
+    "reward": {"id": "17", "title": "Spawn", "cost": 250},
+    "status": "unfulfilled", "redeemed_at": "2025-01-03T00:00:00Z"
+  },
+  "live": {
+    "broadcaster_user_id": "11", "broadcaster_user_login": "host", "broadcaster_user_name": "Host",
+    "id": "109", "type": "live", "started_at": "2025-01-03T00:00:00Z"
+  },
+  "deleted": {"broadcaster_user_id": "11", "target_user_id": "13", "message_id": "first"},
+  "ban": {
+    "broadcaster_user_id": "11", "user_id": "13", "moderator_user_id": "14", "reason": "spam",
+    "banned_at": "2025-01-03T00:00:00Z", "is_permanent": true, "ends_at": null
+  },
+  "poll": {
+    "id": "P", "broadcaster_user_id": "11", "title": "Color?", "started_at": "2025-01-03T00:00:00Z",
+    "choices": [{"id": "a", "title": "Blue", "votes": 8}, {"id": "b", "title": "Green", "votes": 10}]
+  },
+  "prediction": {
+    "id": "D", "broadcaster_user_id": "11", "title": "Will it run?", "started_at": "2025-01-03T00:00:00Z",
+    "outcomes": [{"id": "a", "title": "Yes", "color": "blue", "channel_points": 5000000000}],
+    "winning_outcome_id": "a", "status": "resolved"
+  }
+}

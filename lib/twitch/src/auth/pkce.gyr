@@ -1,0 +1,99 @@
+use os.sys
+use std.crypto.sha256
+use std.encoding.base64
+use std.encoding.url
+use std.str
+use twitch.common.Error
+use twitch.transport
+
+// Keep this value private until the redirect arrives. Only url should be
+// given to the browser. The client ID and redirect URI are borrowed.
+pub struct Login {
+    pub url: [u8; ..FORM_MAX],
+    client_id: &[u8],
+    redirect_uri: &[u8],
+    state: [u8; 43],
+    verifier: [u8; 43],
+    used: bool,
+}
+
+pub fn display_login(_v: &Login) -> &flash [u8] { "Login { redacted }" }
+pub fn debug_login(v: &Login) -> &flash [u8] { display_login(v) }
+
+fn encode(data: &[u8; 32]) -> [u8; 43] {
+    var out: [u8; 43] = [0; 43]
+    // 32 bytes always occupy 43 base64url characters without padding.
+    let _ = base64.encode_with(data, &mut out, base64.URL_NO_PAD).unwrap()
+    out
+}
+
+fn nonce() -> Result<[u8; 43], Error> {
+    var data: [u8; 32] = [0; 32]
+    if sys.try_random(&mut data).is_err() { return Err(Error.Io) }
+    Ok(encode(&data))
+}
+
+pub fn login(client_id: &[u8], redirect_uri: &[u8], scopes: &[u8]) -> Result<Login, Error> {
+    if client_id.len() == 0 || redirect_uri.len() == 0 { return Err(Error.Invalid) }
+    let verifier = nonce()?
+    let challenge = encode(&sha256.digest_of(&verifier))
+    let state = nonce()?
+    var buf: [u8; FORM_MAX] = [0; FORM_MAX]
+    var w = url.query_writer(&mut buf)
+    w.pair("response_type", "code").pair("client_id", client_id).pair("redirect_uri", redirect_uri)
+    w.pair("scope", scopes).pair("state", &state)
+    w.pair("code_challenge", &challenge).pair("code_challenge_method", "S256")
+    let n = finish(&mut w)?
+    var link: [u8; ..FORM_MAX] = "https://id.twitch.tv/oauth2/authorize?"
+    if n > FORM_MAX - link.len() { return Err(Error.Limit) }
+    for i in 0..n { link.push(buf[i]) }
+    Ok(Login {
+        url: link, client_id: client_id, redirect_uri: redirect_uri,
+        state: state, verifier: verifier, used: false,
+    })
+}
+
+// Accept a single authorization code and matching state. A forged callback
+// must not consume the real login. A valid callback is single-use even if
+// the request to Twitch subsequently fails.
+fn callback(req: &mut Login, query: &[u8], code: &mut [u8]) -> Result<usize, Error> {
+    if req.used { return Err(Error.Unauthorized) }
+    var q = url.query(query)
+    var state_ok = false
+    var denied = false
+    var n: usize = 0
+    while let Some(p) = q.next() {
+        if p.key_is("state") {
+            if state_ok || !url.eq_decoded(p.value, &req.state) { return Err(Error.Unauthorized) }
+            state_ok = true
+        } else if p.key_is("code") {
+            if n > 0 || p.value.len() == 0 { return Err(Error.Invalid) }
+            n = match p.value_into(code) {
+                Ok(k) => k,
+                Err(url.Error.Short) => return Err(Error.Limit),
+                Err(_) => return Err(Error.Invalid),
+            }
+        } else if p.key_is("error") {
+            denied = true
+        }
+    }
+    if !state_ok { return Err(Error.Unauthorized) }
+    req.used = true
+    if denied { return Err(Error.Forbidden) }
+    if n == 0 { return Err(Error.Invalid) }
+    Ok(n)
+}
+
+// query is the raw query string of the registered redirect, with optional '?'.
+pub async fn exchange(c: &mut transport.Client, req: &mut Login, query: &[u8], client_secret: &[u8] = "") -> Result<Tokens, Error> {
+    if !str.eq(req.client_id, c.client_id) { return Err(Error.Invalid) }
+    var code: [u8; TOKEN_MAX] = [0; TOKEN_MAX]
+    let len = callback(req, query, &mut code)?
+    var form: [u8; FORM_MAX] = [0; FORM_MAX]
+    var w = url.query_writer(&mut form)
+    w.pair("client_id", c.client_id).pair("code", &code[0..len]).pair("code_verifier", &req.verifier)
+    w.pair("grant_type", "authorization_code").pair("redirect_uri", req.redirect_uri)
+    if client_secret.len() > 0 { w.pair("client_secret", client_secret) }
+    let n = finish(&mut w)?
+    await grant(c, &form[0..n], true)
+}

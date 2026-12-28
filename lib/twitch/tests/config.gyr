@@ -1,0 +1,84 @@
+use os.env
+use os.file
+use os.temp
+use std.fmt
+use std.str
+use twitch.config
+use twitch.common.Error
+
+#[test]
+fn config_parse() {
+    let name = config.username("Mixed_Case01").unwrap()
+    assert(str.eq(&name, "mixed_case01") && config.username("#room").is_err())
+    let s = config.parse("# hello\r\nexport TWITCH_CLIENT_ID = app\nTWITCH_CLIENT_SECRET='x+=y#'\nTWITCH_ACCESS_TOKEN=oauth:abc # ok\nTWITCH_REFRESH_TOKEN=a=b\nTWITCH_BOT_USERNAME=Bot_01\nTWITCH_CHANNELS=#ONE, #two, one THREE # comment\nBOT_PREFIX=\"!#\" # ignored").unwrap()
+    assert(str.eq(&s.client_id, "app") && str.eq(&s.client_secret, "x+=y#"))
+    assert(str.eq(&s.token, "abc") && str.eq(&s.refresh_token, "a=b"))
+    assert(str.eq(&s.username, "bot_01") && str.eq(&s.prefix, "!#"))
+    assert(s.channels.len() == 3 && str.eq(&s.channels[0], "one"))
+    assert(str.eq(&s.channels[1], "two") && str.eq(&s.channels[2], "three"))
+}
+
+#[test]
+fn config_custom_values() {
+    var out: [u8; 64] = [0; 64]
+    let text: &[u8] = "URL=https://example.com/a#b\nEMPTY=one\nEMPTY=\nLITERAL='$(echo no)'\nQUOTE=\"one \\\"two\\\"\""
+    assert(config.get(text, "MISSING", &mut out).unwrap().is_none())
+    assert(config.get(text, "EMPTY", &mut out).unwrap().unwrap() == 0)
+    let n = config.get(text, "URL", &mut out).unwrap().unwrap()
+    assert(str.eq(&out[0..n], "https://example.com/a#b"))
+    let k = config.get(text, "LITERAL", &mut out).unwrap().unwrap()
+    assert(str.eq(&out[0..k], "$(echo no)"))
+    let j = config.get(text, "QUOTE", &mut out).unwrap().unwrap()
+    assert(str.eq(&out[0..j], "one \"two\""))
+    assert(config.get(text, "URL", &mut out[0..2]).is_err())
+    env.set("GYR_TWITCH_FIXTURE", "").unwrap()
+    assert(config.value("GYR_TWITCH_FIXTURE=file", "GYR_TWITCH_FIXTURE", &mut out).unwrap().unwrap() == 0)
+}
+
+#[test]
+fn config_limits_and_redaction() {
+    let defaults = config.parse("").unwrap()
+    assert(str.eq(&defaults.prefix, "!") && defaults.channels.len() == 0)
+    assert(config.parse("TWITCH_CHANNELS=ok,invalid/name").is_err())
+    assert(config.parse("TWITCH_CHANNELS=#").is_err())
+    assert(config.parse("TWITCH_TOKEN=hidden\0junk").is_err())
+    assert(config.parse("TWITCH_TOKEN='unfinished").is_err())
+    assert(config.parse("TWITCH_CLIENT_SECRET='ok' junk").is_err())
+    assert(config.parse("TWITCH_CLIENT_ID").is_err())
+    match config.parse("BOT_PREFIX=123456789012345678901234567890123") {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    let s = config.parse("TWITCH_TOKEN=secret\nTWITCH_CLIENT_SECRET=other").unwrap()
+    var buf: [u8; 128] = [0; 128]
+    let n = fmt.write(&mut buf, "{} {:?}", s, s).unwrap()
+    assert(str.eq(&buf[0..n], "Settings { redacted } Settings { redacted }"))
+}
+
+#[test]
+fn config_load_and_override() {
+    // All process variables are synthetic, independent of the invoking shell.
+    env.set("TWITCH_CLIENT_ID", "env-client").unwrap()
+    env.set("TWITCH_CLIENT_SECRET", "").unwrap()
+    env.set("TWITCH_ACCESS_TOKEN", "alias").unwrap()
+    env.set("TWITCH_TOKEN", "token").unwrap()
+    env.set("TWITCH_REFRESH_TOKEN", "refresh").unwrap()
+    env.set("TWITCH_BOT_USERNAME", "tester").unwrap()
+    env.set("TWITCH_CHANNELS", "#a,b").unwrap()
+    env.set("TWITCH_PREFIX", "!").unwrap()
+    env.set("BOT_PREFIX", "?").unwrap()
+    env.set("TWITCH_SCOPES", "user:bot").unwrap()
+    var path: [u8; >..] = []
+    var f = temp.create_file("twitch-env-", &mut path).unwrap()
+    let text: &[u8] = "TWITCH_CLIENT_ID=file\nTWITCH_CLIENT_SECRET=hidden"
+    file.write(&mut f, text).unwrap()
+    file.close(f).unwrap()
+    var out: [u8; 16] = [0; 16]
+    assert(config.read(&path, &mut out).is_err())
+    let settings = config.load(&path).unwrap()
+    file.remove(&path).unwrap()
+    assert(str.eq(&settings.client_id, "env-client") && settings.client_secret.len() == 0)
+    assert(str.eq(&settings.token, "token") && str.eq(&settings.prefix, "?"))
+    let env_only = config.load(&path).unwrap()
+    assert(str.eq(&env_only.scopes, "user:bot") && env_only.channels.len() == 2)
+}

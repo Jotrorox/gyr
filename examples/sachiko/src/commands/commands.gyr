@@ -1,0 +1,105 @@
+use std.fmt
+use std.math.rng
+use std.str
+use twitch.chat
+use twitch.commands as routes
+use twitch.common.Error
+
+const X: u32 = 1
+const VIDEO: u32 = 2
+const TIKTOK: u32 = 3
+const DISCORD: u32 = 4
+const FLIP: u32 = 5
+const LURK: u32 = 6
+const UPTIME: u32 = 7
+const FOLLOWAGE: u32 = 8
+const SHOW: u32 = 9
+const ADD: u32 = 10
+const REMOVE: u32 = 11
+const SET: u32 = 12
+
+pub enum Request { Uptime, Followage, Show, Add, Remove, Set(u32) }
+pub enum Command { Reply(fmt.Text<2048>), Lookup(Request) }
+
+pub struct App {
+    router: routes.Router,
+    window: routes.Window,
+    random: rng.Rng,
+    prefix: &[u8],
+}
+
+pub fn new(opts: &Options, self_id: &[u8], prefix: &[u8], seed: u64) -> Result<App, Error> {
+    if opts.limit > routes.WINDOW_MAX { return Err(Error.Limit) }
+    var r = routes.new(self_id, prefix)
+    routes.set_trim(&mut r, true)
+    if opts.x.len() > 0 { routes.command(&mut r, "x", X)? }
+    if opts.youtube.len() > 0 {
+        routes.command(&mut r, "youtube", VIDEO)?
+        routes.alias(&mut r, VIDEO, "yt")?
+    }
+    if opts.tiktok.len() > 0 { routes.command(&mut r, "tiktok", TIKTOK)? }
+    routes.command(&mut r, "dc", DISCORD)?
+    routes.command(&mut r, "coinflip", FLIP)?
+    routes.alias(&mut r, FLIP, "flip")?
+    routes.command(&mut r, "lurk", LURK)?
+    routes.command(&mut r, "uptime", UPTIME)?
+    routes.command(&mut r, "followage", FOLLOWAGE)?
+    routes.command(&mut r, "deaths", SHOW)?
+    routes.command(&mut r, "deaths+", ADD, guard = 1)?
+    routes.alias(&mut r, ADD, "deaths +")?
+    routes.command(&mut r, "deaths-", REMOVE, guard = 1)?
+    routes.alias(&mut r, REMOVE, "deaths -")?
+    routes.command(&mut r, "deaths set", SET, guard = 1)?
+    Ok(App { router: r, prefix: prefix, random: rng.new(seed), window: routes.sliding(opts.limit, opts.window_ms) })
+}
+
+fn privileged(m: &chat.Message, opts: &Options) -> bool {
+    if chat.is_moderator(m) || chat.is_broadcaster(m) { return true }
+    if m.login.len() == 0 { return false }
+    var names = str.split(&opts.trusted, b',')
+    while let Some(login) = names.next() {
+        if str.eq_ignore_case(str.trim(login), m.login) { return true }
+    }
+    false
+}
+
+pub fn parse(app: &mut App, opts: &Options, m: &chat.Message, now_ms: u64) -> Result<Option<Command>, Error> {
+    if let Some(origin) = m.source_channel_id {
+        if !str.eq(origin, m.channel_id) { return Ok(None) }
+    }
+    let admin = privileged(m, opts)
+    fn guard(id: u32, _m: &chat.Message) -> bool { id == 1 && admin }
+    let cmd = match routes.dispatch(&mut app.router, m, now_ms, guard)? {
+        Some(cmd) => cmd,
+        None => return Ok(None),
+    }
+    if !admin && !routes.take(&mut app.window, m.channel_id, m.author_id, now_ms)? { return Ok(None) }
+    let name = &m.display_name
+    let response = match cmd.id {
+        X => Command.Reply(fmt.text(n = 2048, "X: {}", &opts.x)),
+        VIDEO => Command.Reply(fmt.text(n = 2048, "YouTube: {}", &opts.youtube)),
+        TIKTOK => Command.Reply(fmt.text(n = 2048, "TikTok: {}", &opts.tiktok)),
+        DISCORD => Command.Reply(fmt.text(n = 2048, "Sadly none yet :(")),
+        FLIP => {
+            let side = if rng.next_u32(&mut app.random) & 1 == 0 { "Heads" } else { "Tails" }
+            Command.Reply(fmt.text(n = 2048, "{} flipped a coin: {}!", name, side))
+        }
+        LURK => Command.Reply(fmt.text(n = 2048, "{} is now lurking. Enjoy the stream!", name)),
+        UPTIME => Command.Lookup(Request.Uptime),
+        FOLLOWAGE => if chat.is_broadcaster(m) {
+            Command.Reply(fmt.text(n = 2048, "{}, you can't follow your own channel :)", name))
+        } else { Command.Lookup(Request.Followage) },
+        SHOW => Command.Lookup(Request.Show),
+        ADD => Command.Lookup(Request.Add),
+        REMOVE => Command.Lookup(Request.Remove),
+        SET => {
+            var words = str.fields(cmd.args)
+            match str.parse_u32(words.next().unwrap_or("")) {
+                Some(n) => Command.Lookup(Request.Set(n)),
+                None => Command.Reply(fmt.text(n = 2048, "Usage: {}deaths set <number>", app.prefix)),
+            }
+        }
+        _ => return Err(Error.Invalid),
+    }
+    Ok(Some(response))
+}

@@ -1,0 +1,235 @@
+// Configuration is an owned snapshot. Never source the file or expand
+// expressions in it. parse() ignores the process environment by default.
+use os.env
+use os.file
+use os.sys
+use std.str
+use std.str.utf8
+use twitch.auth
+use twitch.common.Error
+
+pub const FILE_MAX: usize = 65536
+pub const VALUE_MAX: usize = 8192
+pub const CHANNELS_MAX: usize = 100
+pub const SCOPES_MAX: usize = 4096
+
+pub struct Settings {
+    pub client_id: [u8; ..128],
+    pub client_secret: [u8; ..1024],
+    pub token: [u8; ..auth.TOKEN_MAX],
+    pub refresh_token: [u8; ..auth.TOKEN_MAX],
+    pub username: [u8; ..64],
+    pub channels: [[u8; ..64]; ..CHANNELS_MAX],
+    pub prefix: [u8; ..32],
+    pub scopes: [u8; ..SCOPES_MAX],
+}
+
+// A missing file permits environment-only configuration. Other failures
+// and oversized files are errors. No partial prefix is ever parsed.
+pub fn read(path: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if path.len() == 0 { return Ok(0) }
+    var f = match file.open(path) {
+        Ok(f) => f,
+        Err(e) => if e.code == sys.ENOENT { return Ok(0) } else { return Err(Error.Io) },
+    }
+    let limit = if out.len() < FILE_MAX { out.len() } else { FILE_MAX }
+    let result = file.read_all(&mut f, &mut out[0..limit])
+    var extra: [u8; 1] = [0]
+    let tail = file.read(&mut f, &mut extra)
+    if file.close(f).is_err() || tail.is_err() || result.is_err() { return Err(Error.Io) }
+    if tail.unwrap() != 0 { return Err(Error.Limit) }
+    Ok(result.unwrap())
+}
+
+fn key_valid(key: &[u8]) -> bool {
+    if key.len() == 0 || str.is_digit(key[0]) { return false }
+    for c in key { if !str.is_alnum(c) && c != b'_' { return false } }
+    true
+}
+
+struct Entry { key: &[u8], raw: &[u8] }
+
+fn entry(line: &[u8]) -> Result<Option<Entry>, Error> {
+    var text = str.trim(line)
+    if text.len() == 0 || text[0] == b'#' { return Ok(None) }
+    if str.starts_with(text, "export ") || str.starts_with(text, "export\t") {
+        text = str.trim_start(&text[7..text.len()])
+    }
+    let (lhs, rhs) = match str.split_once(text, b'=') {
+        Some(parts) => parts,
+        None => return Err(Error.Invalid),
+    }
+    let key = str.trim_end(lhs)
+    if !key_valid(key) { return Err(Error.Invalid) }
+    Ok(Some(Entry { key: key, raw: str.trim_start(rhs) }))
+}
+
+// A leading # can be a channel or prefix. A comment following an
+// unquoted value needs whitespace. Preserve #names in channel lists.
+fn decode(e: Entry, out: &mut [u8]) -> Result<usize, Error> {
+    let v = e.raw
+    if v.len() == 0 { return Ok(0) }
+    if v[0] == b'#' && v.len() > 1 && str.is_blank(v[1]) { return Ok(0) }
+    if v[0] != 39 && v[0] != 34 {
+        var end = v.len()
+        for i in 1..v.len() {
+            if v[i] == b'#' && str.is_blank(v[i - 1]) {
+                if str.eq(e.key, "TWITCH_CHANNELS") && i + 1 < v.len() && !str.is_blank(v[i + 1]) { continue }
+                end = i
+                break
+            }
+        }
+        let text = str.trim_end(&v[0..end])
+        if text.len() > out.len() { return Err(Error.Limit) }
+        for i in 0..text.len() { out[i] = text[i] }
+        return Ok(text.len())
+    }
+    var i: usize = 1
+    var n: usize = 0
+    while i < v.len() {
+        if v[i] == v[0] {
+            let tail = str.trim_start(&v[i + 1..v.len()])
+            if tail.len() > 0 && tail[0] != b'#' { return Err(Error.Invalid) }
+            return Ok(n)
+        }
+        if v[0] == 34 && v[i] == 92 && i + 1 < v.len() && (v[i + 1] == 34 || v[i + 1] == 92) { i += 1 }
+        if n == out.len() { return Err(Error.Limit) }
+        out[n] = v[i]
+        n += 1
+        i += 1
+    }
+    Err(Error.Invalid)
+}
+
+// Look up an application-specific key. Distinguish an explicit empty
+// value (Some(0)) from absence (None).
+pub fn get(text: &[u8], name: &[u8], out: &mut [u8]) -> Result<Option<usize>, Error> {
+    if text.len() > FILE_MAX { return Err(Error.Limit) }
+    if !key_valid(name) || str.find(text, 0).is_some() { return Err(Error.Invalid) }
+    var found: Option<Entry> = None
+    var lines = str.lines(text)
+    while let Some(line) = lines.next() {
+        if let Some(e) = entry(line)? {
+            if str.eq(e.key, name) { found = Some(e) }
+        }
+    }
+    if let Some(e) = found { return Ok(Some(decode(e, out)?)) }
+    Ok(None)
+}
+
+pub fn value(text: &[u8], name: &[u8], out: &mut [u8]) -> Result<Option<usize>, Error> {
+    if !key_valid(name) { return Err(Error.Invalid) }
+    var buf: [u8; VALUE_MAX + 1] = [0; VALUE_MAX + 1]
+    if let Some(n) = env.get(name, &mut buf) {
+        if n > VALUE_MAX || n > out.len() { return Err(Error.Limit) }
+        for i in 0..n { out[i] = buf[i] }
+        return Ok(Some(n))
+    }
+    get(text, name, out)
+}
+
+fn assign<n: usize>(dst: &mut [u8; ..n], v: &[u8]) -> Result<(), Error> {
+    if v.len() > n { return Err(Error.Limit) }
+    dst.clear()
+    for c in v {
+        if c < 32 || c == 127 { return Err(Error.Invalid) }
+        dst.push(c)
+    }
+    Ok(())
+}
+
+// Normalize a bare Twitch login. The caller removes a leading # if accepted.
+pub fn username(name: &[u8]) -> Result<[u8; ..64], Error> {
+    if name.len() == 0 { return Err(Error.Invalid) }
+    if name.len() > 64 { return Err(Error.Limit) }
+    var result: [u8; ..64] = []
+    for c in name {
+        if !str.is_alnum(c) && c != b'_' { return Err(Error.Invalid) }
+        result.push(str.lower(c))
+    }
+    Ok(result)
+}
+
+fn add_channel(s: &mut Settings, word: &[u8]) -> Result<(), Error> {
+    let name = username(if word[0] == b'#' { &word[1..word.len()] } else { word })?
+    for i in 0..s.channels.len() {
+        if str.eq(&s.channels[i], &name) { return Ok(()) }
+    }
+    if s.channels.len() == CHANNELS_MAX { return Err(Error.Limit) }
+    s.channels.push(name)
+    Ok(())
+}
+
+// In the process environment the canonical spelling (last alias) wins.
+const KEYS: [&[u8]; 10] = [
+    "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", "TWITCH_ACCESS_TOKEN", "TWITCH_TOKEN", "TWITCH_REFRESH_TOKEN",
+    "TWITCH_BOT_USERNAME", "TWITCH_CHANNELS", "TWITCH_PREFIX", "BOT_PREFIX", "TWITCH_SCOPES",
+]
+
+fn set(s: &mut Settings, key: &[u8], v: &[u8]) -> Result<(), Error> {
+    if str.eq(key, "TWITCH_CLIENT_ID") { return assign(&mut s.client_id, v) }
+    if str.eq(key, "TWITCH_CLIENT_SECRET") { return assign(&mut s.client_secret, v) }
+    if str.eq(key, "TWITCH_TOKEN") || str.eq(key, "TWITCH_ACCESS_TOKEN") {
+        let raw = if str.starts_with(v, "oauth:") { &v[6..v.len()] } else { v }
+        for c in raw { if c <= 32 || c >= 127 { return Err(Error.Invalid) } }
+        return assign(&mut s.token, raw)
+    }
+    if str.eq(key, "TWITCH_REFRESH_TOKEN") { return assign(&mut s.refresh_token, v) }
+    if str.eq(key, "TWITCH_BOT_USERNAME") {
+        if v.len() == 0 { s.username.clear() } else { s.username = username(v)? }
+    } else if str.eq(key, "TWITCH_CHANNELS") {
+        s.channels.clear()
+        var list = str.split(v, b',')
+        while let Some(field) = list.next() {
+            var names = str.fields(field)
+            while let Some(word) = names.next() { add_channel(s, word)? }
+        }
+    } else if str.eq(key, "BOT_PREFIX") || str.eq(key, "TWITCH_PREFIX") {
+        if v.len() == 0 || !utf8.valid(v) { return Err(Error.Invalid) }
+        return assign(&mut s.prefix, v)
+    } else if str.eq(key, "TWITCH_SCOPES") {
+        return assign(&mut s.scopes, v)
+    }
+    Ok(())
+}
+
+pub fn parse(text: &[u8], environment: bool = false) -> Result<Settings, Error> {
+    if text.len() > FILE_MAX { return Err(Error.Limit) }
+    if str.find(text, 0).is_some() { return Err(Error.Invalid) }
+    var s = Settings {
+        client_id: [], client_secret: [], token: [], refresh_token: [], username: [], channels: [],
+        prefix: "!", scopes: "user:read:chat user:write:chat",
+    }
+    var buf: [u8; VALUE_MAX + 1] = [0; VALUE_MAX + 1]
+    var lines = str.lines(text)
+    while let Some(line) = lines.next() {
+        if let Some(e) = entry(line)? {
+            for key in KEYS {
+                if str.eq(key, e.key) {
+                    let n = decode(e, &mut buf[0..VALUE_MAX])?
+                    set(&mut s, key, &buf[0..n])?
+                    break
+                }
+            }
+        }
+    }
+    if environment {
+        for key in KEYS {
+            if let Some(k) = env.get(key, &mut buf) {
+                if k > VALUE_MAX { return Err(Error.Limit) }
+                set(&mut s, key, &buf[0..k])?
+            }
+        }
+    }
+    Ok(s)
+}
+
+pub fn load(path: &[u8] = ".env") -> Result<Settings, Error> {
+    var buf: [u8; FILE_MAX] = [0; FILE_MAX]
+    let n = read(path, &mut buf)?
+    parse(&buf[0..n], true)
+}
+
+// Do not accidentally include credentials in a log of the whole object.
+pub fn display_settings(_s: &Settings) -> &flash [u8] { "Settings { redacted }" }
+pub fn debug_settings(s: &Settings) -> &flash [u8] { display_settings(s) }

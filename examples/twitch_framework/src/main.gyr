@@ -1,0 +1,90 @@
+// The same handlers run offline and on Twitch. No argument means simulation.
+use fmt
+use os
+use os.env
+use std.str
+use twitch
+use twitch.app
+use twitch.bot
+use twitch.commands
+use twitch.config
+use twitch.events
+use twitch.gateway
+use twitch.mock
+use twitch.common.Error
+
+struct Example { pings: u64 }
+
+fn configure(b: &mut twitch.Bot) -> Result<(), Error> {
+    b.join_configured()?
+    b.command("ping", 1, cooldown_ms = 2000, description = "Check that the bot is awake", strict = true)?
+    b.alias(1, "p")?
+    b.command("remind", 2, bot.Permission.Moderator, global_ms = 10000)?
+    b.argument(2, "seconds", commands.Kind.Range { min: 1, max: 3600 })?
+    b.argument(2, "message", commands.Kind.Rest)?
+    b.enable_help()?
+    b.watch(app.Topic.Raid)?
+    Ok(())
+}
+
+fn reminder(ctx: &mut twitch.Context, cmd: &commands.Command) -> Result<(), Error> {
+    let seconds = commands.integer(cmd, 0).unwrap() as u64
+    let _ = ctx.schedule(seconds * 1000, commands.text(cmd, 1).unwrap())?
+    ctx.reply("Reminder set.")
+}
+
+fn raid(ctx: &mut twitch.Context, _r: &events.Raid) -> Result<(), Error> { ctx.say("Welcome, raiders!") }
+
+fn on_event(ex: &mut Example, ctx: &mut twitch.Context) -> Result<(), Error> {
+    fn ping(c: &mut twitch.Context, _cmd: &commands.Command) -> Result<(), Error> {
+        ex.pings += 1
+        c.reply("Pong!")
+    }
+    ctx.on_command(1, ping)?
+    ctx.on_command(2, reminder)?
+    ctx.on_raid(raid)
+}
+
+fn demo() -> Result<(), Error> {
+    var b = app.new(config.parse("TWITCH_CHANNELS=demo")?)
+    configure(&mut b)?
+    let p = gateway.plan("10", &["20"])?
+    var ex = Example { pings: 0 }
+    var sim = mock.simulator("10", "20")
+    for s in ["!p", "!ping", "!remind 10 hello", "!help"] {
+        let msg = mock.receive(&mut sim, "30", s)?
+        b.dispatch(&p, events.Event.Chat(msg), 0, &mut ex)?
+    }
+    let ev = mock.event(&mut sim, "channel.raid", "{\"from_broadcaster_user_id\":\"40\",\"from_broadcaster_user_login\":\"alice\",\"from_broadcaster_user_name\":\"Alice\",\"to_broadcaster_user_id\":\"20\",\"viewers\":42}")?
+    b.dispatch(&p, ev, 1, &mut ex)?
+    while let Some(action) = b.pop() { fmt.println("{}", &action.text) }
+    assert(ex.pings == 1 && b.stats.rejected == 2)
+    Ok(())
+}
+
+async fn run() -> Result<(), Error> {
+    if env.count() == 1 { return demo() }
+    var arg: [u8; 32] = [0; 32]
+    let n = env.arg(1, &mut arg).unwrap_or(0)
+    let mode = &arg[0..n]
+    if env.count() != 2 { return Err(Error.Invalid) }
+    if str.eq(mode, "--demo") { return demo() }
+    let hosted = str.eq(mode, "--hosted")
+    let cleanup = str.eq(mode, "--cleanup")
+    if !hosted && !cleanup && !str.eq(mode, "--user") { return Err(Error.Invalid) }
+    var b = twitch.bot_from_env()?
+    configure(&mut b)?
+    b.logging = true
+    let state: &[u8] = "framework.conduit.json"
+    if cleanup { return await b.cleanup(state) }
+    var ex = Example { pings: 0 }
+    let access = if hosted { app.Mode.Hosted(state) } else { app.Mode.User }
+    await b.serve(&mut ex, access, stop_file = "framework.stop")
+}
+
+async fn main() {
+    if let Err(e) = await run() {
+        fmt.println("Bot stopped ({:?})", e)
+        os.exit(1)
+    }
+}

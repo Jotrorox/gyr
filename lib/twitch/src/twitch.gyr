@@ -1,0 +1,133 @@
+// A chat-only runner for local bots and overlays. For arbitrary subscriptions
+// use twitch.live.listen and consume its Inbox with live.next or live.poll.
+use exec.event
+use hal.timer
+use os.clock
+use std.ws.reconnect
+use twitch.app as framework
+use twitch.auth
+use twitch.bot
+use twitch.chat
+use twitch.common
+use twitch.events
+use twitch.eventsub
+use twitch.helix
+use twitch.live
+use twitch.transport
+
+pub type Error = common.Error
+pub type Client = transport.Client
+pub type Event = events.Event
+pub type Message = chat.Message
+pub type Context = framework.Context
+pub type Bot = framework.Bot
+
+pub fn bot_from_env(path: &[u8] = ".env") -> Result<Bot, Error> { framework.from_env(path) }
+
+pub fn client(client_id: &[u8], token: &[u8], anchors: &[u8]) -> Client {
+    transport.client(client_id, token, anchors)
+}
+
+pub trait Handler {
+    fn on_chat(&mut self, commands: &mut bot.Bot, msg: &chat.Message) -> Result<(), Error>
+}
+
+async fn dispatch<H: Handler>(inbox: &mut live.Inbox, commands: &mut bot.Bot, app: &mut H) -> Result<(), Error> {
+    var buf = live.buffer()
+    loop {
+        match (await live.next(inbox, &mut buf))? {
+            live.Update.Notification(ev) => match ev {
+                events.Event.Chat(msg) => {
+                    app.on_chat(commands, &msg)?
+                    if bot.pending(commands) > 0 { event.wake_set(event.me()) }
+                }
+                _ => {}
+            },
+            live.Update.Overflow(_) => return Err(common.Error.QueueFull),
+            live.Update.Revoked { id: _, kind: _, status: _ } => return Err(common.Error.Revoked),
+            _ => {}
+        }
+    }
+}
+
+// One worker for the whole queue. A failed send may already have reached
+// chat. Pop before submitting and never replay on transport failure.
+async fn send(c: &mut Client, commands: &mut bot.Bot, writable: bool) -> Result<(), Error> {
+    loop {
+        while bot.pending(commands) == 0 { await event.pending() }
+        if !writable { return Err(common.Error.Forbidden) }
+        let action = bot.pop(commands).unwrap()
+        let result = (await helix.send_chat(c, &action.channel_id, commands.self_id, &action.text, &action.reply_id))?
+        if !result.is_sent { return Err(common.Error.Dropped) }
+        // Regular accounts have a shared 20 messages / 30 seconds budget.
+        await timer.after(1500.ms())
+    }
+}
+
+// A custom source can drive the same handlers and send worker as run_bot.
+// Pass a separate HTTP client from the EventSub reader.
+pub async fn drive<H: Handler>(writer: &mut Client, q: &mut live.Inbox, commands: &mut bot.Bot, app: &mut H,
+    writable: bool = true) -> Result<(), Error> {
+    select {
+        r = dispatch(q, commands, app) => r,
+        r = send(writer, commands, writable) => r,
+    }
+}
+
+pub async fn run_bot<H: Handler>(c: &mut Client, channel: &[u8], var commands: bot.Bot, app: &mut H) -> Result<(), Error> {
+    let identity = (await auth.validate(c))?
+    if identity.user_id.len() == 0 { return Err(common.Error.Unauthorized) }
+    if !auth.has_scope(&identity, auth.READ_CHAT) { return Err(common.Error.Forbidden) }
+    let broadcaster = (await helix.user(c, channel))?
+    let user: &[u8] = &identity.user_id
+    bot.set_self(&mut commands, user)
+    let subs = [eventsub.chat(&broadcaster.id, user)]
+    let ep = live.endpoint()
+    var q = live.inbox()
+    var writer = transport.fork(c)
+    let writable = auth.has_scope(&identity, auth.WRITE_CHAT)
+    select {
+        r = live.validated(c, user, &subs, &mut q, &ep, reconnect.policy()) => r,
+        r = drive(&mut writer, &mut q, &mut commands, app, writable) => r,
+    }
+}
+
+pub async fn run<H: Handler>(c: &mut Client, channel: &[u8], app: &mut H) -> Result<(), Error> {
+    await run_bot(c, channel, bot.new(""), app)
+}
+
+// Credential storage remains application-owned. Publish the rotated pair
+// only after the store confirms it has saved the replacement.
+pub trait Store {
+    fn save_tokens(&mut self, tokens: &auth.Tokens) -> Result<(), Error>
+}
+
+fn commit<S: Store>(s: &mut auth.Session, store: &mut S) -> Result<(), Error> {
+    fn save(t: &auth.Tokens) -> Result<(), Error> { store.save_tokens(t) }
+    auth.persist(s, save)
+}
+
+// Renew a grant after a 401. A second immediate denial requires new consent.
+// A fresh run drops pending actions, which may have already reached Twitch.
+pub async fn run_managed<H: Handler, S: Store>(client: &Client, session: &mut auth.Session, store: &mut S,
+    channel: &[u8], commands: bot.Bot, app: &mut H, secret: &[u8] = "") -> Result<(), Error> {
+    if bot.pending(&commands) != 0 { return Err(common.Error.Invalid) }
+    var tokens = auth.current(session)?
+    var c = transport.fork(client)
+    var renewed = false
+    loop {
+        c.token = &tokens.access_token
+        let generation = session.generation
+        let start = clock.now()
+        match await run_bot(&mut c, channel, commands, app) {
+            Err(common.Error.Unauthorized) => {
+                if renewed && clock.elapsed(&start) < 60.s() { return Err(common.Error.Unauthorized) }
+                (await auth.renew(&mut c, session, generation, secret))?
+                commit(session, store)?
+                tokens = auth.current(session)?
+                renewed = true
+            }
+            result => return result,
+        }
+    }
+}

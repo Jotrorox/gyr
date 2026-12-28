@@ -1,0 +1,187 @@
+use std.encoding.json
+use std.encoding.json.write
+use std.encoding.url
+use std.http
+use std.str
+use std.str.utf8
+use twitch.common
+use twitch.common.Error
+use twitch.transport
+
+const PATH: &[u8] = "/helix/eventsub/subscriptions"
+
+pub enum Destination {
+    WebSocket(&[u8]),
+    Webhook { callback: &[u8], secret: &[u8] },
+    Conduit(&[u8]),
+}
+
+pub struct Condition {
+    pub key: &[u8],
+    pub value: &[u8],
+}
+
+pub const CONDITIONS_MAX: usize = 8
+
+// The string slices in a subscription must survive any resubscriptions.
+pub struct Subscription {
+    pub kind: &[u8],
+    pub version: &[u8],
+    pub conditions: [Condition; ..CONDITIONS_MAX],
+}
+
+pub fn subscription(kind: &[u8], version: &[u8] = "1") -> Subscription {
+    Subscription { kind: kind, version: version, conditions: [] }
+}
+
+pub fn condition(sub: &mut Subscription, key: &[u8], value: &[u8]) -> Result<(), Error> {
+    if sub.conditions.len() == CONDITIONS_MAX { return Err(Error.Limit) }
+    if key.len() == 0 || value.len() == 0 { return Err(Error.Invalid) }
+    for i in 0..sub.conditions.len() {
+        if str.eq(sub.conditions[i].key, key) { return Err(Error.Invalid) }
+    }
+    sub.conditions.push(Condition { key: key, value: value })
+    Ok(())
+}
+
+pub fn channel(kind: &[u8], channel_id: &[u8], version: &[u8] = "1") -> Subscription {
+    var sub = subscription(kind, version)
+    sub.conditions.push(Condition { key: "broadcaster_user_id", value: channel_id })
+    sub
+}
+
+pub fn chat(channel_id: &[u8], user_id: &[u8], kind: &[u8] = "channel.chat.message") -> Subscription {
+    var sub = channel(kind, channel_id)
+    sub.conditions.push(Condition { key: "user_id", value: user_id })
+    sub
+}
+
+pub fn follow(channel_id: &[u8], moderator_id: &[u8]) -> Subscription {
+    var sub = channel("channel.follow", channel_id, "2")
+    sub.conditions.push(Condition { key: "moderator_user_id", value: moderator_id })
+    sub
+}
+
+pub fn raid(channel_id: &[u8]) -> Subscription {
+    var sub = subscription("channel.raid")
+    sub.conditions.push(Condition { key: "to_broadcaster_user_id", value: channel_id })
+    sub
+}
+
+pub fn redeem(channel_id: &[u8], reward_id: &[u8] = "") -> Subscription {
+    var sub = channel("channel.channel_points_custom_reward_redemption.add", channel_id)
+    if reward_id.len() > 0 { sub.conditions.push(Condition { key: "reward_id", value: reward_id }) }
+    sub
+}
+
+pub fn stream_online(channel_id: &[u8]) -> Subscription { channel("stream.online", channel_id) }
+pub fn stream_offline(channel_id: &[u8]) -> Subscription { channel("stream.offline", channel_id) }
+
+fn valid(text: &[u8]) -> bool { text.len() != 0 && utf8.valid(text) }
+
+// Also used by the Conduits API when assigning a delivery method to a shard.
+pub fn write_destination(w: &mut write.Writer, dest: Destination) -> Result<(), Error> {
+    w.begin_object()
+    match dest {
+        Destination.WebSocket(id) => {
+            if !valid(id) { return Err(Error.Invalid) }
+            w.key("method").str("websocket").key("session_id").str(id)
+        }
+        Destination.Conduit(id) => {
+            if !valid(id) { return Err(Error.Invalid) }
+            w.key("method").str("conduit").key("conduit_id").str(id)
+        }
+        Destination.Webhook { callback, secret } => {
+            let uri = match url.parse(callback) {
+                Ok(u) => u,
+                Err(_) => return Err(Error.Invalid),
+            }
+            if !uri.scheme_is("https") || uri.host.len() == 0 || uri.has_fragment || uri.userinfo.len() > 0 {
+                return Err(Error.Invalid)
+            }
+            if uri.port.len() != 0 && uri.port_number().unwrap_or(0) != 443 { return Err(Error.Invalid) }
+            if secret.len() < 10 || secret.len() > 100 { return Err(Error.Invalid) }
+            for b in secret { if b > 127 { return Err(Error.Invalid) } }
+            w.key("method").str("webhook").key("callback").str(callback).key("secret").str(secret)
+        }
+    }
+    w.end()
+    Ok(())
+}
+
+pub fn encode(sub: &Subscription, dest: Destination, out: &mut [u8]) -> Result<usize, Error> {
+    if !valid(sub.kind) || !valid(sub.version) { return Err(Error.Invalid) }
+    var w = json.writer(out)
+    w.begin_object().key("type").str(sub.kind).key("version").str(sub.version)
+    w.key("condition").begin_object()
+    for i in 0..sub.conditions.len() {
+        let c = sub.conditions[i]
+        if !valid(c.key) || !valid(c.value) { return Err(Error.Invalid) }
+        w.key(c.key).str(c.value)
+    }
+    w.end().key("transport")
+    write_destination(&mut w, dest)?
+    w.end()
+    match w.finish() {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+pub struct Created {
+    pub id: [u8; ..ID_MAX],
+    pub status: [u8; ..96],
+    pub cost: Option<u32>,
+}
+
+fn created(body: &[u8]) -> Result<Created, Error> {
+    var nodes: [json.Node; 160] = [json.NODE; 160]
+    let obj = document(body, &mut nodes)?
+    let first = obj.get("data").at(0)
+    if !first.is_object() { return Err(Error.Protocol) }
+    let item = common.read<Created>(first)?
+    if item.id.len() == 0 || item.status.len() == 0 { return Err(Error.Protocol) }
+    Ok(item)
+}
+
+pub async fn subscribe(c: &mut transport.Client, sub: &Subscription, dest: Destination) -> Result<Created, Error> {
+    var body: [u8; 8192] = [0; 8192]
+    let len = encode(sub, dest, &mut body)?
+    var out: [u8; 16384] = [0; 16384]
+    let n = (await transport.request(c, http.Post, PATH, &body[0..len], &mut out))?
+    created(&out[0..n])
+}
+
+fn path(out: &mut [u8], key: &[u8], value: &[u8]) -> Result<usize, Error> {
+    if out.len() <= PATH.len() { return Err(Error.Limit) }
+    for i in 0..PATH.len() { out[i] = PATH[i] }
+    if value.len() == 0 { return Ok(PATH.len()) }
+    out[PATH.len()] = b'?'
+    let start = PATH.len() + 1
+    var query = url.query_writer(&mut out[start..out.len()])
+    query.pair(key, value)
+    match query.finish() {
+        Ok(len) => Ok(start + len),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+pub async fn unsubscribe(c: &mut transport.Client, id: &[u8]) -> Result<(), Error> {
+    if id.len() == 0 { return Err(Error.Invalid) }
+    var uri: [u8; 1024] = [0; 1024]
+    let n = path(&mut uri, "id", id)?
+    var buf: [u8; 2048] = [0; 2048]
+    let _ = (await transport.request(c, http.Delete, &uri[0..n], "", &mut buf))?
+    Ok(())
+}
+
+// The list can be large. Borrow one page from caller-owned buffers at a
+// time, and copy its pagination.cursor before reusing them.
+pub async fn list(c: &mut transport.Client, out: &mut [u8], nodes: &mut [json.Node], after: &[u8] = "") -> Result<json.Value, Error> {
+    var uri: [u8; 4096] = [0; 4096]
+    let m = path(&mut uri, "after", after)?
+    let n = (await transport.request(c, http.Get, &uri[0..m], "", out))?
+    let root = document(&out[0..n], nodes)?
+    if !root.get("data").is_array() { return Err(Error.Protocol) }
+    Ok(root)
+}

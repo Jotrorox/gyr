@@ -1,0 +1,192 @@
+// The single-resource calls return owned records. For lists the application
+// provides the response buffer and JSON tape, and can decode one item at a time.
+use std.encoding.json
+use std.encoding.json.write
+use std.encoding.url
+use std.fmt
+use std.http
+use std.str.utf8
+use twitch.common
+use twitch.common.Error
+use twitch.transport
+
+pub const PATH_MAX: usize = 4096
+pub const BODY_MAX: usize = 8192
+pub const RESPONSE_MAX: usize = 16384
+pub const NODES_MAX: usize = 512
+
+pub struct Page {
+    pub root: json.Value,
+    pub data: json.Value,
+    pub cursor: [u8; ..1024],
+}
+
+fn json_error(e: json.Error) -> Error {
+    match e.fault {
+        json.Fault.Full => Error.Limit,
+        json.Fault.Depth => Error.Limit,
+        _ => Error.Json,
+    }
+}
+
+// The returned data borrows both arguments. Copy or process the records
+// before fetching the next page. The cursor survives buffer reuse.
+pub fn page(text: &[u8], nodes: &mut [json.Node]) -> Result<Page, Error> {
+    let v = match json.parse(text, nodes) {
+        Ok(v) => v,
+        Err(e) => return Err(json_error(e)),
+    }
+    let data = v.get("data")
+    let p = v.get("pagination")
+    if !data.is_array() || p.exists() && !p.is_object() { return Err(Error.Protocol) }
+    var cursor: [u8; ..1024] = []
+    if p.has("cursor") {
+        cursor = common.read<[u8; ..1024]>(p.get("cursor"))?
+    }
+    Ok(Page { root: v, data: data, cursor: cursor })
+}
+
+#[reflect]
+pub fn record<T>(p: &Page, index: usize) -> Result<T, Error> {
+    if index >= p.data.len() { return Err(Error.NotFound) }
+    common.read<T>(p.data.at(index))
+}
+
+#[reflect]
+fn single<T>(text: &[u8], empty: Error = Error.Protocol) -> Result<T, Error> {
+    var nodes: [json.Node; NODES_MAX] = [json.NODE; NODES_MAX]
+    let p = page(text, &mut nodes)?
+    if p.data.len() == 0 { return Err(empty) }
+    if p.data.len() != 1 { return Err(Error.Protocol) }
+    record<T>(&p, 0)
+}
+
+pub type Param = (&[u8], &[u8])
+
+// All keys supplied here are required. Omitting a filter can dangerously
+// widen a request (DELETE /moderation/chat without message_id clears chat).
+fn query(out: &mut [u8], base: &[u8], args: &[Param], first: u32 = 0, after: &[u8] = "", allow_empty: bool = false) -> Result<usize, Error> {
+    if base.len() > out.len() { return Err(Error.Limit) }
+    for i in 0..base.len() { out[i] = base[i] }
+    if args.len() == 0 && first == 0 && after.len() == 0 { return Ok(base.len()) }
+    if base.len() == out.len() { return Err(Error.Limit) }
+    out[base.len()] = b'?'
+    let start = base.len() + 1
+    var q = url.query_writer(&mut out[start..out.len()])
+    for arg in args {
+        if !allow_empty && arg.1.len() == 0 { return Err(Error.Invalid) }
+        q.pair(arg.0, arg.1)
+    }
+    if first != 0 {
+        var count: [u8; 10] = [0; 10]
+        let n = fmt.write(&mut count, "{}", first).unwrap()
+        q.pair("first", &count[0..n])
+    }
+    if after.len() > 0 { q.pair("after", after) }
+    match q.finish() {
+        Ok(n) => Ok(start + n),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+fn finish(w: &mut write.Writer) -> Result<usize, Error> {
+    match w.finish() {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+fn valid_text(s: &[u8], max_chars: usize) -> bool {
+    s.len() > 0 && utf8.count(s).unwrap_or(max_chars + 1) <= max_chars
+}
+
+pub struct User {
+    pub id: [u8; ..64],
+    pub login: [u8; ..128],
+    pub display_name: [u8; ..256],
+    pub description: [u8; ..2048],
+    pub profile_image_url: [u8; ..1024],
+}
+
+pub struct Stream {
+    pub id: [u8; ..64],
+    pub user_id: [u8; ..64],
+    pub user_login: [u8; ..128],
+    pub user_name: [u8; ..256],
+    pub game_id: [u8; ..64],
+    pub game_name: [u8; ..512],
+    pub title: [u8; ..1024],
+    pub viewer_count: u32,
+    pub started_at: [u8; ..64],
+}
+
+pub struct Channel {
+    pub broadcaster_id: [u8; ..64],
+    pub broadcaster_login: [u8; ..128],
+    pub broadcaster_name: [u8; ..256],
+    pub broadcaster_language: [u8; ..64],
+    pub game_id: [u8; ..64],
+    pub game_name: [u8; ..512],
+    pub title: [u8; ..1024],
+}
+
+pub async fn user(c: &mut transport.Client, login: &[u8]) -> Result<User, Error> {
+    let args: [Param; 1] = [("login", login)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/users", &args)?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Get, &path[0..n], "", &mut out))?
+    single<User>(&out[0..m], Error.NotFound)
+}
+
+pub async fn stream(c: &mut transport.Client, user_id: &[u8]) -> Result<Option<Stream>, Error> {
+    let args: [Param; 1] = [("user_id", user_id)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/streams", &args)?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Get, &path[0..n], "", &mut out))?
+    match single<Stream>(&out[0..m], Error.NotFound) {
+        Ok(s) => Ok(Some(s)),
+        Err(Error.NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn channel(c: &mut transport.Client, channel_id: &[u8]) -> Result<Channel, Error> {
+    let args: [Param; 1] = [("broadcaster_id", channel_id)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/channels", &args)?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Get, &path[0..n], "", &mut out))?
+    single<Channel>(&out[0..m], Error.NotFound)
+}
+
+pub struct DropReason {
+    pub code: [u8; ..128],
+    pub message: [u8; ..1024],
+}
+
+pub struct SendResult {
+    pub message_id: [u8; ..128],
+    pub is_sent: bool,
+    pub drop_reason: Option<DropReason>,
+}
+
+// source_only requires an app access token. Twitch rejects this field on
+// user tokens, which otherwise broadcast to every room in a Shared Chat.
+pub async fn send_chat(c: &mut transport.Client, channel: &[u8], sender: &[u8], text: &[u8], reply_id: &[u8] = "", source_only: bool = false) -> Result<SendResult, Error> {
+    if !valid_text(channel, 64) || !valid_text(sender, 64) || !valid_text(text, 500) || !utf8.valid(reply_id) {
+        return Err(Error.Invalid)
+    }
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object().key("broadcaster_id").str(channel).key("sender_id").str(sender).key("message").str(text)
+    if reply_id.len() > 0 { w.key("reply_parent_message_id").str(reply_id) }
+    if source_only { w.key("for_source_only").boolean(true) }
+    let n = finish(w.end())?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Post, "/helix/chat/messages", &body[0..n], &mut out))?
+    let sent = single<SendResult>(&out[0..m])?
+    if sent.is_sent && sent.message_id.len() == 0 { return Err(Error.Protocol) }
+    Ok(sent)
+}

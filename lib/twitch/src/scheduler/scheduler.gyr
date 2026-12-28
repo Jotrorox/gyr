@@ -1,0 +1,117 @@
+// A bounded, caller-driven clock. An overdue recurring message fires once
+// and keeps its original cadence instead of flooding chat to catch up.
+use os.clock
+use twitch.bot
+use twitch.common.Error
+
+pub const JOBS_MAX: usize = 32
+
+pub struct Job {
+    pub id: u64,
+    pub deadline_ms: u64,
+    pub every_ms: u64,
+    pub action: bot.Action,
+}
+
+pub struct Scheduler {
+    jobs: [Job; ..JOBS_MAX],
+    last_id: u64,
+    last_ms: u64,
+}
+
+pub fn new() -> Scheduler { Scheduler { jobs: [], last_id: 0, last_ms: 0 } }
+pub fn now_ms() -> u64 { clock.monotonic_ns() / 1000000 }
+pub fn pending(q: &Scheduler) -> usize { q.jobs.len() }
+
+pub fn schedule(q: &mut Scheduler, now: u64, delay_ms: u64, channel_id: &[u8], text: &[u8],
+    every_ms: u64 = 0) -> Result<u64, Error> {
+    if now < q.last_ms { return Err(Error.Invalid) }
+    if q.jobs.len() == JOBS_MAX { return Err(Error.QueueFull) }
+    let deadline = match now +? delay_ms {
+        Some(ms) => ms,
+        None => return Err(Error.Limit),
+    }
+    let id = match q.last_id +? 1 {
+        Some(id) => id,
+        None => return Err(Error.Limit),
+    }
+    let action = bot.action(channel_id, text)?
+    let _ = q.jobs.push(Job { id: id, deadline_ms: deadline, every_ms: every_ms, action: action })
+    q.last_id = id
+    q.last_ms = now
+    Ok(id)
+}
+
+fn remove(q: &mut Scheduler, i: usize) {
+    let tail = q.jobs.pop().unwrap()
+    if i < q.jobs.len() { q.jobs[i] = tail }
+}
+
+pub fn cancel(q: &mut Scheduler, id: u64) -> bool {
+    for i in 0..q.jobs.len() {
+        if q.jobs[i].id == id {
+            remove(q, i)
+            return true
+        }
+    }
+    false
+}
+
+// IDs preserve insertion order when deadlines tie, even after cancellation.
+fn first(q: &Scheduler) -> Option<usize> {
+    if q.jobs.len() == 0 { return None }
+    var best: usize = 0
+    for i in 1..q.jobs.len() {
+        let a = &q.jobs[i]
+        let b = &q.jobs[best]
+        if a.deadline_ms < b.deadline_ms || a.deadline_ms == b.deadline_ms && a.id < b.id { best = i }
+    }
+    Some(best)
+}
+
+pub fn next_deadline(q: &Scheduler) -> Option<u64> {
+    if let Some(i) = first(q) { return Some(q.jobs[i].deadline_ms) }
+    None
+}
+
+fn due(q: &mut Scheduler, now: u64) -> Result<Option<usize>, Error> {
+    if now < q.last_ms { return Err(Error.Invalid) }
+    q.last_ms = now
+    if let Some(i) = first(q) {
+        if q.jobs[i].deadline_ms <= now { return Ok(Some(i)) }
+    }
+    Ok(None)
+}
+
+fn advance(q: &mut Scheduler, i: usize) {
+    let period = q.jobs[i].every_ms
+    if period > 0 {
+        let elapsed = q.last_ms - q.jobs[i].deadline_ms
+        if let Some(next) = q.last_ms +? (period - elapsed % period) {
+            q.jobs[i].deadline_ms = next
+            return
+        }
+    }
+    // A one-shot or the final representable occurrence.
+    remove(q, i)
+}
+
+pub fn pop(q: &mut Scheduler, now: u64) -> Result<Option<Job>, Error> {
+    if let Some(i) = due(q, now)? {
+        let job = q.jobs[i]
+        advance(q, i)
+        return Ok(Some(job))
+    }
+    Ok(None)
+}
+
+// Move just one due job to the bot queue. A full queue leaves it pending.
+pub fn enqueue_due(q: &mut Scheduler, b: &mut bot.Bot, now: u64) -> Result<Option<u64>, Error> {
+    if let Some(i) = due(q, now)? {
+        let id = q.jobs[i].id
+        bot.say(b, &q.jobs[i].action.channel_id, &q.jobs[i].action.text)?
+        advance(q, i)
+        return Ok(Some(id))
+    }
+    Ok(None)
+}

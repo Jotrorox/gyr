@@ -1,0 +1,704 @@
+// Operations from https://dev.twitch.tv/docs/api/reference/. Each section
+// links to the parameter details, scope alternatives and role constraints.
+// Query suffixes: ! required, + at least one, ^ exactly one distinct key.
+// The body column covers top-level JSON fields. See call.gyr for validation.
+use std.http
+
+// https://dev.twitch.tv/docs/api/reference/ads
+pub const GET_AD_SCHEDULE: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/channels/ads", access: Access.Either,
+    query: "broadcaster_id!", body: "", scopes: "channel:read:ads",
+}
+pub const SNOOZE_NEXT_AD: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/channels/ads/schedule/snooze", access: Access.Either,
+    query: "broadcaster_id!", body: "", scopes: "channel:manage:ads",
+}
+pub const START_COMMERCIAL: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/channels/commercial", access: Access.Either,
+    query: "", body: "broadcaster_id! length!", scopes: "channel:edit:commercial",
+}
+
+// https://dev.twitch.tv/docs/api/reference/analytics
+pub const GET_EXTENSION_ANALYTICS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/analytics/extensions", access: Access.User,
+    query: "extension_id type started_at ended_at first after", body: "", scopes: "analytics:read:extensions",
+}
+pub const GET_GAME_ANALYTICS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/analytics/games", access: Access.User,
+    query: "game_id type started_at ended_at first after", body: "", scopes: "analytics:read:games",
+}
+
+// https://dev.twitch.tv/docs/api/reference/bits
+pub const GET_CHEERMOTES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/bits/cheermotes", access: Access.Either,
+    query: "broadcaster_id", body: "", scopes: "",
+}
+pub const GET_CUSTOM_POWER_UP: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/bits/custom_power_ups", access: Access.Either,
+    query: "broadcaster_id! id only_manageable_rewards", body: "", scopes: "bits:read channel:manage:power_ups",
+}
+pub const CREATE_CUSTOM_POWER_UP: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/bits/custom_power_ups", access: Access.Either,
+    query: "broadcaster_id!", body: "title! bits! prompt is_enabled background_color is_user_input_required is_max_per_stream_enabled max_per_stream is_max_per_user_per_stream_enabled max_per_user_per_stream is_global_cooldown_enabled global_cooldown_seconds", scopes: "channel:manage:power_ups",
+}
+pub const UPDATE_CUSTOM_POWER_UP: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/bits/custom_power_ups", access: Access.Either,
+    query: "broadcaster_id! id!", body: "is_paused title bits prompt is_enabled background_color is_user_input_required is_max_per_stream_enabled max_per_stream is_max_per_user_per_stream_enabled max_per_user_per_stream is_global_cooldown_enabled global_cooldown_seconds", scopes: "channel:manage:power_ups",
+}
+pub const DELETE_CUSTOM_POWER_UP: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/bits/custom_power_ups", access: Access.Either,
+    query: "broadcaster_id! id!", body: "", scopes: "channel:manage:power_ups",
+}
+pub const GET_BITS_LEADERBOARD: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/bits/leaderboard", access: Access.User,
+    query: "count period started_at user_id", body: "", scopes: "bits:read",
+}
+pub const GET_EXTENSION_TRANSACTIONS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/extensions/transactions", access: Access.App,
+    query: "extension_id! id first after", body: "", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/ccls
+pub const GET_CONTENT_CLASSIFICATION_LABELS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/content_classification_labels", access: Access.Either,
+    query: "locale", body: "", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/channel-points
+pub const GET_CUSTOM_REWARD: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/channel_points/custom_rewards", access: Access.User,
+    query: "broadcaster_id! id only_manageable_rewards", body: "", scopes: "channel:read:redemptions channel:manage:redemptions",
+}
+pub const CREATE_CUSTOM_REWARDS: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/channel_points/custom_rewards", access: Access.User,
+    query: "broadcaster_id!", body: "title! cost! prompt is_enabled background_color is_user_input_required is_max_per_stream_enabled max_per_stream is_max_per_user_per_stream_enabled max_per_user_per_stream is_global_cooldown_enabled global_cooldown_seconds should_redemptions_skip_request_queue", scopes: "channel:manage:redemptions",
+}
+pub const UPDATE_CUSTOM_REWARD: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/channel_points/custom_rewards", access: Access.User,
+    query: "broadcaster_id! id!", body: "title prompt cost background_color is_enabled is_user_input_required is_max_per_stream_enabled max_per_stream is_max_per_user_per_stream_enabled max_per_user_per_stream is_global_cooldown_enabled global_cooldown_seconds is_paused should_redemptions_skip_request_queue", scopes: "channel:manage:redemptions",
+}
+pub const DELETE_CUSTOM_REWARD: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/channel_points/custom_rewards", access: Access.User,
+    query: "broadcaster_id! id!", body: "", scopes: "channel:manage:redemptions",
+}
+pub const GET_CUSTOM_REWARD_REDEMPTION: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/channel_points/custom_rewards/redemptions", access: Access.User,
+    query: "broadcaster_id! reward_id! status+ id+ sort after first", body: "", scopes: "channel:read:redemptions channel:manage:redemptions",
+}
+pub const UPDATE_REDEMPTION_STATUS: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/channel_points/custom_rewards/redemptions", access: Access.User,
+    query: "id! broadcaster_id! reward_id!", body: "status!", scopes: "channel:manage:redemptions",
+}
+
+// https://dev.twitch.tv/docs/api/reference/channels
+pub const GET_CHANNEL_INFORMATION: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/channels", access: Access.Either,
+    query: "broadcaster_id!", body: "", scopes: "",
+}
+pub const MODIFY_CHANNEL_INFORMATION: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/channels", access: Access.User,
+    query: "broadcaster_id!", body: "game_id broadcaster_language title delay tags content_classification_labels is_branded_content", scopes: "channel:manage:broadcast user:edit:broadcast",
+}
+pub const GET_CHANNEL_EDITORS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/channels/editors", access: Access.User,
+    query: "broadcaster_id!", body: "", scopes: "channel:read:editors",
+}
+pub const GET_FOLLOWED_CHANNELS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/channels/followed", access: Access.User,
+    query: "user_id! broadcaster_id first after", body: "", scopes: "user:read:follows",
+}
+pub const GET_CHANNEL_FOLLOWERS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/channels/followers", access: Access.User,
+    query: "user_id broadcaster_id! first after", body: "", scopes: "moderator:read:followers",
+}
+
+// https://dev.twitch.tv/docs/api/reference/charity
+pub const GET_CHARITY_CAMPAIGN: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/charity/campaigns", access: Access.User,
+    query: "broadcaster_id!", body: "", scopes: "channel:read:charity",
+}
+pub const GET_CHARITY_CAMPAIGN_DONATIONS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/charity/donations", access: Access.User,
+    query: "broadcaster_id! first after", body: "", scopes: "channel:read:charity",
+}
+
+// https://dev.twitch.tv/docs/api/reference/chat
+pub const SEND_CHAT_ANNOUNCEMENT: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/chat/announcements", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "message! color for_source_only", scopes: "moderator:manage:announcements user:bot channel:bot",
+}
+pub const GET_CHANNEL_CHAT_BADGES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/badges", access: Access.Either,
+    query: "broadcaster_id!", body: "", scopes: "",
+}
+pub const GET_GLOBAL_CHAT_BADGES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/badges/global", access: Access.Either,
+    query: "", body: "", scopes: "",
+}
+pub const GET_CHATTERS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/chatters", access: Access.Either,
+    query: "broadcaster_id! moderator_id! first after", body: "", scopes: "moderator:read:chatters",
+}
+pub const GET_USER_CHAT_COLOR: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/color", access: Access.Either,
+    query: "user_id!", body: "", scopes: "",
+}
+pub const UPDATE_USER_CHAT_COLOR: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/chat/color", access: Access.User,
+    query: "user_id! color!", body: "", scopes: "user:manage:chat_color",
+}
+pub const GET_CHANNEL_EMOTES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/emotes", access: Access.Either,
+    query: "broadcaster_id!", body: "", scopes: "",
+}
+pub const GET_GLOBAL_EMOTES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/emotes/global", access: Access.Either,
+    query: "", body: "", scopes: "",
+}
+pub const GET_EMOTE_SETS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/emotes/set", access: Access.Either,
+    query: "emote_set_id!", body: "", scopes: "",
+}
+pub const GET_USER_EMOTES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/emotes/user", access: Access.User,
+    query: "user_id! after broadcaster_id", body: "", scopes: "user:read:emotes",
+}
+pub const SEND_CHAT_MESSAGE: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/chat/messages", access: Access.Either,
+    query: "", body: "broadcaster_id! sender_id! message! reply_parent_message_id for_source_only pin", scopes: "user:write:chat user:bot channel:bot",
+}
+pub const GET_PINNED_CHAT_MESSAGE: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/pins", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "", scopes: "moderator:manage:chat_messages moderator:read:chat_messages user:bot channel:bot",
+}
+pub const PIN_CHAT_MESSAGE: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/chat/pins", access: Access.Either,
+    query: "broadcaster_id! moderator_id! message_id! duration_seconds", body: "", scopes: "moderator:manage:chat_messages user:bot channel:bot",
+}
+pub const UPDATE_PINNED_CHAT_MESSAGE: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/chat/pins", access: Access.Either,
+    query: "broadcaster_id! moderator_id! message_id! duration_seconds", body: "", scopes: "moderator:manage:chat_messages user:bot channel:bot",
+}
+pub const UNPIN_CHAT_MESSAGE: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/chat/pins", access: Access.Either,
+    query: "broadcaster_id! moderator_id! message_id!", body: "", scopes: "moderator:manage:chat_messages user:bot channel:bot",
+}
+pub const GET_CHAT_SETTINGS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/chat/settings", access: Access.Either,
+    query: "broadcaster_id! moderator_id", body: "", scopes: "",
+}
+pub const UPDATE_CHAT_SETTINGS: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/chat/settings", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "emote_mode follower_mode follower_mode_duration non_moderator_chat_delay non_moderator_chat_delay_duration slow_mode slow_mode_wait_time subscriber_mode unique_chat_mode", scopes: "moderator:manage:chat_settings",
+}
+pub const SEND_A_SHOUTOUT: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/chat/shoutouts", access: Access.Either,
+    query: "from_broadcaster_id! to_broadcaster_id! moderator_id!", body: "", scopes: "moderator:manage:shoutouts user:bot channel:bot",
+}
+pub const GET_SHARED_CHAT_SESSION: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/shared_chat/session", access: Access.User,
+    query: "broadcaster_id!", body: "", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/clips
+pub const GET_CLIPS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/clips", access: Access.Either,
+    query: "broadcaster_id^ game_id^ id^ started_at ended_at first after is_featured", body: "", scopes: "",
+}
+pub const CREATE_CLIP: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/clips", access: Access.User,
+    query: "broadcaster_id! title duration", body: "", scopes: "clips:edit",
+}
+pub const GET_CLIPS_DOWNLOAD: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/clips/downloads", access: Access.Either,
+    query: "editor_id! broadcaster_id! clip_id!", body: "", scopes: "editor:manage:clips channel:manage:clips",
+}
+pub const CREATE_CLIP_FROM_VOD: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/videos/clips", access: Access.Either,
+    query: "editor_id! broadcaster_id! vod_id! vod_offset! duration title!", body: "", scopes: "editor:manage:clips channel:manage:clips",
+}
+
+// https://dev.twitch.tv/docs/api/reference/conduits
+pub const GET_CONDUITS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/eventsub/conduits", access: Access.App,
+    query: "", body: "", scopes: "",
+}
+pub const CREATE_CONDUITS: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/eventsub/conduits", access: Access.App,
+    query: "", body: "shard_count!", scopes: "",
+}
+pub const UPDATE_CONDUITS: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/eventsub/conduits", access: Access.App,
+    query: "", body: "id! shard_count!", scopes: "",
+}
+pub const DELETE_CONDUIT: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/eventsub/conduits", access: Access.App,
+    query: "id!", body: "", scopes: "",
+}
+pub const GET_CONDUIT_SHARDS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/eventsub/conduits/shards", access: Access.App,
+    query: "conduit_id! status after", body: "", scopes: "",
+}
+pub const UPDATE_CONDUIT_SHARDS: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/eventsub/conduits/shards", access: Access.App,
+    query: "", body: "conduit_id! shards!", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/entitlements
+pub const GET_DROPS_ENTITLEMENTS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/entitlements/drops", access: Access.Either,
+    query: "id user_id game_id fulfillment_status after first", body: "", scopes: "",
+}
+pub const UPDATE_DROPS_ENTITLEMENTS: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/entitlements/drops", access: Access.Either,
+    query: "", body: "entitlement_ids! fulfillment_status!", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/eventsub
+pub const GET_EVENTSUB_SUBSCRIPTIONS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/eventsub/subscriptions", access: Access.Either,
+    query: "status type user_id subscription_id conduit_id after", body: "", scopes: "",
+}
+pub const CREATE_EVENTSUB_SUBSCRIPTION: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/eventsub/subscriptions", access: Access.Either,
+    query: "", body: "type! version! condition! transport! is_batching_enabled", scopes: "",
+}
+pub const DELETE_EVENTSUB_SUBSCRIPTION: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/eventsub/subscriptions", access: Access.Either,
+    query: "id!", body: "", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/extensions
+pub const GET_EXTENSION_BITS_PRODUCTS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/bits/extensions", access: Access.App,
+    query: "should_include_all", body: "", scopes: "",
+}
+pub const UPDATE_EXTENSION_BITS_PRODUCT: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/bits/extensions", access: Access.App,
+    query: "", body: "sku! cost! display_name! in_development expiration is_broadcast", scopes: "",
+}
+pub const GET_EXTENSIONS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/extensions", access: Access.Extension,
+    query: "extension_id! extension_version", body: "", scopes: "",
+}
+pub const SEND_EXTENSION_CHAT_MESSAGE: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/extensions/chat", access: Access.Extension,
+    query: "broadcaster_id!", body: "text! extension_id! extension_version!", scopes: "",
+}
+pub const GET_EXTENSION_CONFIGURATION_SEGMENT: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/extensions/configurations", access: Access.Extension,
+    query: "broadcaster_id extension_id! segment", body: "", scopes: "",
+}
+pub const SET_EXTENSION_CONFIGURATION_SEGMENT: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/extensions/configurations", access: Access.Extension,
+    query: "", body: "extension_id! segment! broadcaster_id content version", scopes: "",
+}
+pub const GET_EXTENSION_SECRETS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/extensions/jwt/secrets", access: Access.Extension,
+    query: "extension_id!", body: "", scopes: "",
+}
+pub const CREATE_EXTENSION_SECRET: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/extensions/jwt/secrets", access: Access.Extension,
+    query: "extension_id! delay", body: "", scopes: "",
+}
+pub const GET_EXTENSION_LIVE_CHANNELS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/extensions/live", access: Access.Either,
+    query: "extension_id! first after", body: "", scopes: "",
+}
+pub const SEND_EXTENSION_PUBSUB_MESSAGE: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/extensions/pubsub", access: Access.Extension,
+    query: "", body: "target! broadcaster_id is_global_broadcast message!", scopes: "",
+}
+pub const GET_RELEASED_EXTENSIONS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/extensions/released", access: Access.Either,
+    query: "extension_id! extension_version", body: "", scopes: "",
+}
+pub const SET_EXTENSION_REQUIRED_CONFIGURATION: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/extensions/required_configuration", access: Access.Extension,
+    query: "broadcaster_id!", body: "extension_id! extension_version! required_configuration!", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/games
+pub const GET_GAMES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/games", access: Access.Either,
+    query: "id+ name+ igdb_id+", body: "", scopes: "",
+}
+pub const GET_TOP_GAMES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/games/top", access: Access.Either,
+    query: "first after", body: "", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/goals
+pub const GET_CREATOR_GOALS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/goals", access: Access.User,
+    query: "broadcaster_id!", body: "", scopes: "channel:read:goals",
+}
+
+// https://dev.twitch.tv/docs/api/reference/guest-star
+pub const GET_CHANNEL_GUEST_STAR_SETTINGS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/guest_star/channel_settings", access: Access.User,
+    query: "broadcaster_id! moderator_id!", body: "", scopes: "channel:read:guest_star channel:manage:guest_star moderator:read:guest_star moderator:manage:guest_star",
+}
+pub const UPDATE_CHANNEL_GUEST_STAR_SETTINGS: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/guest_star/channel_settings", access: Access.User,
+    query: "broadcaster_id!", body: "is_moderator_send_live_enabled slot_count is_browser_source_audio_enabled group_layout regenerate_browser_sources", scopes: "channel:manage:guest_star",
+}
+pub const GET_GUEST_STAR_INVITES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/guest_star/invites", access: Access.User,
+    query: "broadcaster_id! moderator_id! session_id!", body: "", scopes: "channel:read:guest_star channel:manage:guest_star moderator:read:guest_star moderator:manage:guest_star",
+}
+pub const SEND_GUEST_STAR_INVITE: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/guest_star/invites", access: Access.User,
+    query: "broadcaster_id! moderator_id! session_id! guest_id!", body: "", scopes: "channel:manage:guest_star moderator:manage:guest_star",
+}
+pub const DELETE_GUEST_STAR_INVITE: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/guest_star/invites", access: Access.User,
+    query: "broadcaster_id! moderator_id! session_id! guest_id!", body: "", scopes: "channel:manage:guest_star moderator:manage:guest_star",
+}
+pub const GET_GUEST_STAR_SESSION: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/guest_star/session", access: Access.User,
+    query: "broadcaster_id! moderator_id!", body: "", scopes: "channel:read:guest_star channel:manage:guest_star moderator:read:guest_star moderator:manage:guest_star",
+}
+pub const CREATE_GUEST_STAR_SESSION: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/guest_star/session", access: Access.User,
+    query: "broadcaster_id!", body: "", scopes: "channel:manage:guest_star",
+}
+pub const END_GUEST_STAR_SESSION: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/guest_star/session", access: Access.User,
+    query: "broadcaster_id! session_id!", body: "", scopes: "channel:manage:guest_star",
+}
+pub const ASSIGN_GUEST_STAR_SLOT: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/guest_star/slot", access: Access.User,
+    query: "broadcaster_id! moderator_id! session_id! guest_id! slot_id!", body: "", scopes: "channel:manage:guest_star moderator:manage:guest_star",
+}
+pub const UPDATE_GUEST_STAR_SLOT: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/guest_star/slot", access: Access.User,
+    query: "broadcaster_id! moderator_id! session_id! source_slot_id! destination_slot_id!", body: "", scopes: "channel:manage:guest_star moderator:manage:guest_star",
+}
+pub const DELETE_GUEST_STAR_SLOT: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/guest_star/slot", access: Access.User,
+    query: "broadcaster_id! moderator_id! session_id! guest_id! slot_id! should_reinvite_guest", body: "", scopes: "channel:manage:guest_star moderator:manage:guest_star",
+}
+pub const UPDATE_GUEST_STAR_SLOT_SETTINGS: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/guest_star/slot_settings", access: Access.User,
+    query: "broadcaster_id! moderator_id! session_id! slot_id! is_audio_enabled is_video_enabled is_live", body: "", scopes: "channel:manage:guest_star moderator:manage:guest_star",
+}
+
+// https://dev.twitch.tv/docs/api/reference/hype-train
+pub const GET_HYPE_TRAIN_STATUS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/hypetrain/status", access: Access.User,
+    query: "broadcaster_id!", body: "", scopes: "channel:read:hype_train",
+}
+
+// https://dev.twitch.tv/docs/api/reference/moderation
+pub const GET_VIPS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/channels/vips", access: Access.User,
+    query: "user_id broadcaster_id! first after", body: "", scopes: "channel:read:vips channel:manage:vips",
+}
+pub const ADD_CHANNEL_VIP: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/channels/vips", access: Access.User,
+    query: "user_id! broadcaster_id!", body: "", scopes: "channel:manage:vips",
+}
+pub const REMOVE_CHANNEL_VIP: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/channels/vips", access: Access.User,
+    query: "user_id! broadcaster_id!", body: "", scopes: "channel:manage:vips",
+}
+pub const MANAGE_HELD_AUTOMOD_MESSAGES: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/moderation/automod/message", access: Access.Either,
+    query: "", body: "user_id! msg_id! action!", scopes: "moderator:manage:automod",
+}
+pub const GET_AUTOMOD_SETTINGS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/moderation/automod/settings", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "", scopes: "moderator:read:automod_settings moderator:manage:automod_settings",
+}
+pub const UPDATE_AUTOMOD_SETTINGS: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/moderation/automod/settings", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "aggression bullying disability misogyny overall_level race_ethnicity_or_religion sex_based_terms sexuality_sex_or_gender swearing", scopes: "moderator:manage:automod_settings",
+}
+pub const GET_BANNED_USERS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/moderation/banned", access: Access.Either,
+    query: "broadcaster_id! user_id first after", body: "", scopes: "moderation:read moderator:manage:banned_users",
+}
+pub const BAN_USER: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/moderation/bans", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "data!", scopes: "moderator:manage:banned_users user:bot",
+}
+pub const UNBAN_USER: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/moderation/bans", access: Access.Either,
+    query: "broadcaster_id! moderator_id! user_id!", body: "", scopes: "moderator:manage:banned_users user:bot",
+}
+pub const GET_BLOCKED_TERMS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/moderation/blocked_terms", access: Access.Either,
+    query: "broadcaster_id! moderator_id! first after", body: "", scopes: "moderator:read:blocked_terms moderator:manage:blocked_terms",
+}
+pub const ADD_BLOCKED_TERM: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/moderation/blocked_terms", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "text!", scopes: "moderator:manage:blocked_terms",
+}
+pub const REMOVE_BLOCKED_TERM: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/moderation/blocked_terms", access: Access.Either,
+    query: "broadcaster_id! moderator_id! id!", body: "", scopes: "moderator:manage:blocked_terms",
+}
+pub const GET_MODERATED_CHANNELS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/moderation/channels", access: Access.Either,
+    query: "user_id! after first", body: "", scopes: "user:read:moderated_channels",
+}
+pub const DELETE_CHAT_MESSAGES: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/moderation/chat", access: Access.Either,
+    query: "broadcaster_id! moderator_id! message_id", body: "", scopes: "moderator:manage:chat_messages",
+}
+pub const CHECK_AUTOMOD_STATUS: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/moderation/enforcements/status", access: Access.Either,
+    query: "broadcaster_id!", body: "data!", scopes: "moderation:read",
+}
+pub const GET_MODERATORS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/moderation/moderators", access: Access.User,
+    query: "broadcaster_id! user_id first after", body: "", scopes: "moderation:read channel:manage:moderators",
+}
+pub const ADD_CHANNEL_MODERATOR: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/moderation/moderators", access: Access.User,
+    query: "broadcaster_id! user_id!", body: "", scopes: "channel:manage:moderators",
+}
+pub const REMOVE_CHANNEL_MODERATOR: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/moderation/moderators", access: Access.User,
+    query: "broadcaster_id! user_id!", body: "", scopes: "channel:manage:moderators",
+}
+pub const GET_SHIELD_MODE_STATUS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/moderation/shield_mode", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "", scopes: "moderator:read:shield_mode moderator:manage:shield_mode",
+}
+pub const UPDATE_SHIELD_MODE_STATUS: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/moderation/shield_mode", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "is_active!", scopes: "moderator:manage:shield_mode",
+}
+pub const ADD_SUSPICIOUS_STATUS_TO_CHAT_USER: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/moderation/suspicious_users", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "user_id! status!", scopes: "moderator:manage:suspicious_users",
+}
+pub const REMOVE_SUSPICIOUS_STATUS_FROM_CHAT_USER: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/moderation/suspicious_users", access: Access.Either,
+    query: "broadcaster_id! moderator_id! user_id!", body: "", scopes: "moderator:manage:suspicious_users",
+}
+pub const GET_UNBAN_REQUESTS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/moderation/unban_requests", access: Access.User,
+    query: "broadcaster_id! moderator_id! status! user_id after first", body: "", scopes: "moderator:read:unban_requests moderator:manage:unban_requests",
+}
+pub const RESOLVE_UNBAN_REQUESTS: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/moderation/unban_requests", access: Access.User,
+    query: "broadcaster_id! moderator_id! unban_request_id! status! resolution_text", body: "", scopes: "moderator:manage:unban_requests",
+}
+pub const WARN_CHAT_USER: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/moderation/warnings", access: Access.Either,
+    query: "broadcaster_id! moderator_id!", body: "data!", scopes: "moderator:manage:warnings",
+}
+
+// https://dev.twitch.tv/docs/api/reference/polls
+pub const GET_POLLS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/polls", access: Access.User,
+    query: "broadcaster_id! id first after", body: "", scopes: "channel:read:polls channel:manage:polls",
+}
+pub const CREATE_POLL: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/polls", access: Access.User,
+    query: "", body: "broadcaster_id! title! choices! duration! channel_points_voting_enabled channel_points_per_vote", scopes: "channel:manage:polls",
+}
+pub const END_POLL: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/polls", access: Access.User,
+    query: "", body: "broadcaster_id! id! status!", scopes: "channel:manage:polls",
+}
+
+// https://dev.twitch.tv/docs/api/reference/predictions
+pub const GET_PREDICTIONS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/predictions", access: Access.User,
+    query: "broadcaster_id! id first after", body: "", scopes: "channel:read:predictions channel:manage:predictions",
+}
+pub const CREATE_PREDICTION: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/predictions", access: Access.User,
+    query: "", body: "broadcaster_id! title! outcomes! prediction_window!", scopes: "channel:manage:predictions",
+}
+pub const END_PREDICTION: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/predictions", access: Access.User,
+    query: "", body: "broadcaster_id! id! status! winning_outcome_id", scopes: "channel:manage:predictions",
+}
+
+// https://dev.twitch.tv/docs/api/reference/raids
+pub const START_A_RAID: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/raids", access: Access.User,
+    query: "from_broadcaster_id! to_broadcaster_id!", body: "", scopes: "channel:manage:raids",
+}
+pub const CANCEL_A_RAID: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/raids", access: Access.User,
+    query: "broadcaster_id!", body: "", scopes: "channel:manage:raids",
+}
+
+// https://dev.twitch.tv/docs/api/reference/schedule
+pub const GET_CHANNEL_STREAM_SCHEDULE: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/schedule", access: Access.Either,
+    query: "broadcaster_id! id start_time utc_offset first after", body: "", scopes: "",
+}
+pub const GET_CHANNEL_ICALENDAR: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/schedule/icalendar", access: Access.Public,
+    query: "broadcaster_id!", body: "", scopes: "",
+}
+pub const CREATE_CHANNEL_STREAM_SCHEDULE_SEGMENT: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/schedule/segment", access: Access.User,
+    query: "broadcaster_id!", body: "start_time! timezone! duration! is_recurring category_id title", scopes: "channel:manage:schedule",
+}
+pub const UPDATE_CHANNEL_STREAM_SCHEDULE_SEGMENT: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/schedule/segment", access: Access.User,
+    query: "broadcaster_id! id!", body: "start_time duration category_id title is_canceled timezone", scopes: "channel:manage:schedule",
+}
+pub const DELETE_CHANNEL_STREAM_SCHEDULE_SEGMENT: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/schedule/segment", access: Access.User,
+    query: "broadcaster_id! id!", body: "", scopes: "channel:manage:schedule",
+}
+pub const UPDATE_CHANNEL_STREAM_SCHEDULE: Endpoint = Endpoint {
+    method: http.Patch, path: "/helix/schedule/settings", access: Access.User,
+    query: "broadcaster_id! is_vacation_enabled vacation_start_time vacation_end_time timezone", body: "", scopes: "channel:manage:schedule",
+}
+
+// https://dev.twitch.tv/docs/api/reference/search
+pub const SEARCH_CATEGORIES: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/search/categories", access: Access.Either,
+    query: "query! first after", body: "", scopes: "",
+}
+pub const SEARCH_CHANNELS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/search/channels", access: Access.Either,
+    query: "query! live_only first after", body: "", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/streams
+pub const GET_STREAMS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/streams", access: Access.Either,
+    query: "user_id user_login game_id type language first before after", body: "", scopes: "",
+}
+pub const GET_FOLLOWED_STREAMS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/streams/followed", access: Access.User,
+    query: "user_id! first after", body: "", scopes: "user:read:follows",
+}
+pub const GET_STREAM_KEY: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/streams/key", access: Access.User,
+    query: "broadcaster_id!", body: "", scopes: "channel:read:stream_key",
+}
+pub const GET_STREAM_MARKERS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/streams/markers", access: Access.User,
+    query: "user_id^ video_id^ first after", body: "", scopes: "user:read:broadcast channel:manage:broadcast",
+}
+pub const CREATE_STREAM_MARKER: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/streams/markers", access: Access.User,
+    query: "", body: "user_id! description", scopes: "channel:manage:broadcast user:edit:broadcast",
+}
+
+// https://dev.twitch.tv/docs/api/reference/subscriptions
+pub const GET_BROADCASTER_SUBSCRIPTIONS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/subscriptions", access: Access.Either,
+    query: "broadcaster_id! user_id first after before", body: "", scopes: "channel:read:subscriptions",
+}
+pub const CHECK_USER_SUBSCRIPTION: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/subscriptions/user", access: Access.Either,
+    query: "broadcaster_id! user_id!", body: "", scopes: "user:read:subscriptions",
+}
+
+// https://dev.twitch.tv/docs/api/reference/teams
+pub const GET_TEAMS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/teams", access: Access.Either,
+    query: "name^ id^", body: "", scopes: "",
+}
+pub const GET_CHANNEL_TEAMS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/teams/channel", access: Access.Either,
+    query: "broadcaster_id!", body: "", scopes: "",
+}
+
+// https://dev.twitch.tv/docs/api/reference/users
+pub const GET_AUTHORIZATION_BY_USER: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/authorization/users", access: Access.App,
+    query: "user_id!", body: "", scopes: "",
+}
+pub const GET_USERS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/users", access: Access.Either,
+    query: "id login", body: "", scopes: "",
+}
+pub const UPDATE_USER: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/users", access: Access.User,
+    query: "description", body: "", scopes: "user:edit",
+}
+pub const GET_USER_BLOCK_LIST: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/users/blocks", access: Access.User,
+    query: "broadcaster_id! user_id first after", body: "", scopes: "user:read:blocked_users user:manage:blocked_users",
+}
+pub const BLOCK_USER: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/users/blocks", access: Access.User,
+    query: "target_user_id! source_context reason", body: "", scopes: "user:manage:blocked_users",
+}
+pub const UNBLOCK_USER: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/users/blocks", access: Access.User,
+    query: "target_user_id!", body: "", scopes: "user:manage:blocked_users",
+}
+pub const GET_USER_ACTIVE_EXTENSIONS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/users/extensions", access: Access.Either,
+    query: "user_id", body: "", scopes: "",
+}
+pub const UPDATE_USER_EXTENSIONS: Endpoint = Endpoint {
+    method: http.Put, path: "/helix/users/extensions", access: Access.User,
+    query: "", body: "data!", scopes: "user:edit:broadcast channel:manage:extensions",
+}
+pub const GET_USER_EXTENSIONS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/users/extensions/list", access: Access.User,
+    query: "", body: "", scopes: "user:read:broadcast user:edit:broadcast channel:manage:extensions",
+}
+
+// https://dev.twitch.tv/docs/api/reference/videos
+pub const GET_VIDEOS: Endpoint = Endpoint {
+    method: http.Get, path: "/helix/videos", access: Access.Either,
+    query: "id^ user_id^ game_id^ language period sort type first after before", body: "", scopes: "",
+}
+pub const DELETE_VIDEOS: Endpoint = Endpoint {
+    method: http.Delete, path: "/helix/videos", access: Access.User,
+    query: "id!", body: "", scopes: "channel:manage:videos",
+}
+
+// https://dev.twitch.tv/docs/api/reference/whispers
+pub const SEND_WHISPER: Endpoint = Endpoint {
+    method: http.Post, path: "/helix/whispers", access: Access.User,
+    query: "from_user_id! to_user_id!", body: "message!", scopes: "user:manage:whispers",
+}
+
+// Referencing this table links the complete catalog. A single named call
+// needs only its own descriptor.
+pub const ENDPOINTS: [Endpoint; 150] = [
+    GET_AD_SCHEDULE, SNOOZE_NEXT_AD, START_COMMERCIAL, GET_EXTENSION_ANALYTICS, GET_GAME_ANALYTICS,
+    GET_CHEERMOTES, GET_CUSTOM_POWER_UP, CREATE_CUSTOM_POWER_UP, UPDATE_CUSTOM_POWER_UP,
+    DELETE_CUSTOM_POWER_UP, GET_BITS_LEADERBOARD, GET_EXTENSION_TRANSACTIONS,
+    GET_CONTENT_CLASSIFICATION_LABELS, GET_CUSTOM_REWARD, CREATE_CUSTOM_REWARDS, UPDATE_CUSTOM_REWARD,
+    DELETE_CUSTOM_REWARD, GET_CUSTOM_REWARD_REDEMPTION, UPDATE_REDEMPTION_STATUS, GET_CHANNEL_INFORMATION,
+    MODIFY_CHANNEL_INFORMATION, GET_CHANNEL_EDITORS, GET_FOLLOWED_CHANNELS, GET_CHANNEL_FOLLOWERS,
+    GET_CHARITY_CAMPAIGN, GET_CHARITY_CAMPAIGN_DONATIONS, SEND_CHAT_ANNOUNCEMENT, GET_CHANNEL_CHAT_BADGES,
+    GET_GLOBAL_CHAT_BADGES, GET_CHATTERS, GET_USER_CHAT_COLOR, UPDATE_USER_CHAT_COLOR, GET_CHANNEL_EMOTES,
+    GET_GLOBAL_EMOTES, GET_EMOTE_SETS, GET_USER_EMOTES, SEND_CHAT_MESSAGE, GET_PINNED_CHAT_MESSAGE,
+    PIN_CHAT_MESSAGE, UPDATE_PINNED_CHAT_MESSAGE, UNPIN_CHAT_MESSAGE, GET_CHAT_SETTINGS, UPDATE_CHAT_SETTINGS,
+    SEND_A_SHOUTOUT, GET_SHARED_CHAT_SESSION, GET_CLIPS, CREATE_CLIP, GET_CLIPS_DOWNLOAD, CREATE_CLIP_FROM_VOD,
+    GET_CONDUITS, CREATE_CONDUITS, UPDATE_CONDUITS, DELETE_CONDUIT, GET_CONDUIT_SHARDS, UPDATE_CONDUIT_SHARDS,
+    GET_DROPS_ENTITLEMENTS, UPDATE_DROPS_ENTITLEMENTS, GET_EVENTSUB_SUBSCRIPTIONS,
+    CREATE_EVENTSUB_SUBSCRIPTION, DELETE_EVENTSUB_SUBSCRIPTION, GET_EXTENSION_BITS_PRODUCTS,
+    UPDATE_EXTENSION_BITS_PRODUCT, GET_EXTENSIONS, SEND_EXTENSION_CHAT_MESSAGE,
+    GET_EXTENSION_CONFIGURATION_SEGMENT, SET_EXTENSION_CONFIGURATION_SEGMENT, GET_EXTENSION_SECRETS,
+    CREATE_EXTENSION_SECRET, GET_EXTENSION_LIVE_CHANNELS, SEND_EXTENSION_PUBSUB_MESSAGE,
+    GET_RELEASED_EXTENSIONS, SET_EXTENSION_REQUIRED_CONFIGURATION, GET_GAMES, GET_TOP_GAMES, GET_CREATOR_GOALS,
+    GET_CHANNEL_GUEST_STAR_SETTINGS, UPDATE_CHANNEL_GUEST_STAR_SETTINGS, GET_GUEST_STAR_INVITES,
+    SEND_GUEST_STAR_INVITE, DELETE_GUEST_STAR_INVITE, GET_GUEST_STAR_SESSION, CREATE_GUEST_STAR_SESSION,
+    END_GUEST_STAR_SESSION, ASSIGN_GUEST_STAR_SLOT, UPDATE_GUEST_STAR_SLOT, DELETE_GUEST_STAR_SLOT,
+    UPDATE_GUEST_STAR_SLOT_SETTINGS, GET_HYPE_TRAIN_STATUS, GET_VIPS, ADD_CHANNEL_VIP, REMOVE_CHANNEL_VIP,
+    MANAGE_HELD_AUTOMOD_MESSAGES, GET_AUTOMOD_SETTINGS, UPDATE_AUTOMOD_SETTINGS, GET_BANNED_USERS, BAN_USER,
+    UNBAN_USER, GET_BLOCKED_TERMS, ADD_BLOCKED_TERM, REMOVE_BLOCKED_TERM, GET_MODERATED_CHANNELS,
+    DELETE_CHAT_MESSAGES, CHECK_AUTOMOD_STATUS, GET_MODERATORS, ADD_CHANNEL_MODERATOR,
+    REMOVE_CHANNEL_MODERATOR, GET_SHIELD_MODE_STATUS, UPDATE_SHIELD_MODE_STATUS,
+    ADD_SUSPICIOUS_STATUS_TO_CHAT_USER, REMOVE_SUSPICIOUS_STATUS_FROM_CHAT_USER, GET_UNBAN_REQUESTS,
+    RESOLVE_UNBAN_REQUESTS, WARN_CHAT_USER, GET_POLLS, CREATE_POLL, END_POLL, GET_PREDICTIONS,
+    CREATE_PREDICTION, END_PREDICTION, START_A_RAID, CANCEL_A_RAID, GET_CHANNEL_STREAM_SCHEDULE,
+    GET_CHANNEL_ICALENDAR, CREATE_CHANNEL_STREAM_SCHEDULE_SEGMENT, UPDATE_CHANNEL_STREAM_SCHEDULE_SEGMENT,
+    DELETE_CHANNEL_STREAM_SCHEDULE_SEGMENT, UPDATE_CHANNEL_STREAM_SCHEDULE, SEARCH_CATEGORIES, SEARCH_CHANNELS,
+    GET_STREAMS, GET_FOLLOWED_STREAMS, GET_STREAM_KEY, GET_STREAM_MARKERS, CREATE_STREAM_MARKER,
+    GET_BROADCASTER_SUBSCRIPTIONS, CHECK_USER_SUBSCRIPTION, GET_TEAMS, GET_CHANNEL_TEAMS,
+    GET_AUTHORIZATION_BY_USER, GET_USERS, UPDATE_USER, GET_USER_BLOCK_LIST, BLOCK_USER, UNBLOCK_USER,
+    GET_USER_ACTIVE_EXTENSIONS, UPDATE_USER_EXTENSIONS, GET_USER_EXTENSIONS, GET_VIDEOS, DELETE_VIDEOS,
+    SEND_WHISPER,
+]

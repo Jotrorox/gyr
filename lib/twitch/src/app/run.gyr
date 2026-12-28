@@ -1,0 +1,138 @@
+use os.file
+use std.ws.reconnect
+use tls
+use twitch.auth
+use twitch.common.Error
+use twitch.gateway
+use twitch.keychain
+use twitch.live
+use twitch.scheduler
+use twitch.transport
+
+pub enum Mode { User, Hosted(&[u8]) }
+
+async fn socket<H: Listener, P: Policy>(b: &mut Bot, listener: &mut H, policy: &mut P,
+    c: &mut transport.Client, stop_file: &[u8]) -> Result<(), Error> {
+    let id = (await auth.validate(c))?
+    // A profile mismatch is not an expired token. Never rotate it.
+    if auth.verify_user(&id, &b.settings.username, auth.READ_CHAT).is_err() { return Err(Error.Forbidden) }
+    let access = if auth.has_scope(&id, auth.WRITE_CHAT) { Delivery.User } else { Delivery.ReadOnly }
+    let p = (await resolve(b, c, &id.user_id))?
+    let subs = subscriptions(b, &p)?
+    let ep = live.endpoint()
+    var writer = transport.fork(c)
+    var q = live.inbox()
+    select {
+        r = live.validated(c, &id.user_id, &subs, &mut q, &ep, reconnect.policy()) => r,
+        r = drive(b, listener, policy, &p, &mut writer, &mut q, access, stop_file = stop_file) => r,
+    }
+}
+
+async fn local<H: Listener, P: Policy>(b: &mut Bot, listener: &mut H, policy: &mut P,
+    roots: &[u8], stop_file: &[u8]) -> Result<(), Error> {
+    let s = &b.settings
+    if s.token.len() > 0 {
+        var c = transport.client(&s.client_id, &s.token, roots)
+        return await socket(b, listener, policy, &mut c, stop_file)
+    }
+    var pair = keychain.load(&s.client_id, &s.username)?
+    var renewed = false
+    loop {
+        var c = transport.client(&s.client_id, &pair.access_token, roots)
+        let start = scheduler.now_ms()
+        match await socket(b, listener, policy, &mut c, stop_file) {
+            Err(Error.Unauthorized) => {
+                if b.stopping || renewed && scheduler.now_ms() - start < 60000 { return Err(Error.Unauthorized) }
+                discard(b)
+                let updated = (await auth.refresh(&mut c, &pair.refresh_token, &s.client_secret))?
+                var check = transport.client(&s.client_id, &updated.access_token, roots)
+                let id = (await auth.validate(&mut check))?
+                auth.verify_user(&id, &s.username, auth.READ_CHAT)?
+                keychain.save(&s.client_id, &updated, &s.username)?
+                pair = updated
+                renewed = true
+                log(b, "refreshed")
+            }
+            r => return r,
+        }
+    }
+}
+
+async fn shard<H: Listener, P: Policy>(b: &mut Bot, listener: &mut H, policy: &mut P,
+    c: &mut transport.Client, path: &[u8], stop_file: &[u8]) -> Result<(), Error> {
+    let p = (await resolve(b, c))?
+    let state = (await gateway.start(c, &p, path))?
+    var writer = transport.fork(c)
+    var q = live.inbox()
+    select {
+        r = live.listen_shard(c, &state.conduit_id, 0, &mut q) => r,
+        r = drive(b, listener, policy, &p, &mut writer, &mut q, Delivery.Hosted, Some(&state), stop_file) => r,
+    }
+}
+
+async fn hosted<H: Listener, P: Policy>(b: &mut Bot, listener: &mut H, policy: &mut P, roots: &[u8],
+    path: &[u8], stop_file: &[u8]) -> Result<(), Error> {
+    var c = transport.client(&b.settings.client_id, "", roots)
+    var renewed = false
+    loop {
+        let pair = (await auth.client_credentials(&mut c, &b.settings.client_secret))?
+        var client = transport.client(&b.settings.client_id, &pair.access_token, roots)
+        let start = scheduler.now_ms()
+        match await shard(b, listener, policy, &mut client, path, stop_file) {
+            Err(Error.Unauthorized) | Err(Error.Revoked) => {
+                if b.stopping || renewed && scheduler.now_ms() - start < 60000 { return Err(Error.Revoked) }
+                discard(b)
+                renewed = true
+                log(b, "restarting")
+            }
+            r => return r,
+        }
+    }
+}
+
+fn roots(out: &mut [u8]) -> Result<usize, Error> {
+    match tls.system_roots(out) { Ok(n) => Ok(n), Err(_) => Err(Error.Tls) }
+}
+
+pub async fn serve_with<H: Listener, P: Policy>(b: &mut Bot, listener: &mut H, policy: &mut P,
+    mode: Mode = Mode.User, stop_file: &[u8] = "") -> Result<(), Error> {
+    if b.settings.client_id.len() == 0 || b.settings.username.len() == 0 || b.channels.len() == 0 ||
+        pending(b) > 0 || b.stopping { return Err(Error.Invalid) }
+    if stop_file.len() > 0 && file.exists(stop_file) { b.stopping = true; return Ok(()) }
+    var buf: [u8; 524288] = [0; 524288]
+    let n = roots(&mut buf)?
+    let result = match mode {
+        Mode.User => await local(b, listener, policy, &buf[0..n], stop_file),
+        Mode.Hosted(path) => {
+            if b.settings.client_secret.len() == 0 { return Err(Error.Invalid) }
+            let lock = gateway.acquire(path)?
+            let r = await hosted(b, listener, policy, &buf[0..n], path, stop_file)
+            if file.close(lock).is_err() { return Err(Error.Io) }
+            r
+        }
+    }
+    discard(b)
+    if result.is_err() { b.stats.errors += 1; log(b, "error") } else { log(b, "stopped") }
+    result
+}
+
+pub async fn serve<H: Listener>(b: &mut Bot, listener: &mut H, mode: Mode = Mode.User,
+    stop_file: &[u8] = "") -> Result<(), Error> {
+    var policy = DefaultPolicy {}
+    await serve_with(b, listener, &mut policy, mode, stop_file)
+}
+
+// Deliberate teardown is separate from a graceful stop or a process restart.
+pub async fn cleanup(b: &Bot, path: &[u8]) -> Result<(), Error> {
+    if b.settings.client_id.len() == 0 || b.settings.client_secret.len() == 0 || b.settings.username.len() == 0 { return Err(Error.Invalid) }
+    var buf: [u8; 524288] = [0; 524288]
+    let n = roots(&mut buf)?
+    var c = transport.client(&b.settings.client_id, "", &buf[0..n])
+    let pair = (await auth.client_credentials(&mut c, &b.settings.client_secret))?
+    c.token = &pair.access_token
+    let p = (await resolve(b, &mut c))?
+    let lock = gateway.acquire(path)?
+    let result = await gateway.stop(&mut c, &p, path)
+    if file.close(lock).is_err() { return Err(Error.Io) }
+    result
+}

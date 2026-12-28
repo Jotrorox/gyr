@@ -1,0 +1,15 @@
+[project]
+name = "twitch_storage_tests"
+
+[target]
+host = "native"
+
+[deps]
+twitch = { path = "../.." }
+sqlite = { path = "../../../sqlite" }
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 260000

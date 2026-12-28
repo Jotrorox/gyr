@@ -1,0 +1,160 @@
+// OAuth credentials are owned values. Installing and persisting a token is
+// the caller's responsibility, so no client borrows temporary form storage.
+use std.encoding.json
+use std.encoding.url
+use std.http
+use std.str
+use twitch.common.Error
+use twitch.transport
+
+pub const READ_CHAT: &[u8] = "user:read:chat"
+pub const WRITE_CHAT: &[u8] = "user:write:chat"
+pub const USER_BOT: &[u8] = "user:bot"
+pub const CHANNEL_BOT: &[u8] = "channel:bot"
+pub const READ_REDEMPTIONS: &[u8] = "channel:read:redemptions"
+pub const READ_SUBSCRIPTIONS: &[u8] = "channel:read:subscriptions"
+
+const FORM_MAX: usize = 8192
+const RESPONSE_MAX: usize = 16384
+const NODES_MAX: usize = 256
+pub const TOKEN_MAX: usize = 1024
+pub const SCOPE_MAX: usize = 128
+
+pub struct Identity {
+    pub client_id: [u8; ..128],
+    pub user_id: [u8; ..64],
+    pub login: [u8; ..128],
+    pub scopes: [[u8; ..64]; ..SCOPE_MAX],
+    pub expires_in: u32,
+}
+
+struct Validation {
+    client_id: [u8; ..128],
+    user_id: Option<[u8; ..64]>,
+    login: Option<[u8; ..128]>,
+    scopes: Option<[[u8; ..64]; ..SCOPE_MAX]>,
+    expires_in: u32,
+}
+
+pub fn has_scope(id: &Identity, scope: &[u8]) -> bool {
+    for i in 0..id.scopes.len() {
+        if str.eq(&id.scopes[i], scope) { return true }
+    }
+    false
+}
+
+#[reflect]
+fn read<T>(body: &[u8]) -> Result<T, Error> {
+    var nodes: [json.Node; NODES_MAX] = [json.NODE; NODES_MAX]
+    match json.from_text<T>(body, &mut nodes) {
+        Ok(v) => Ok(v),
+        Err(e) => match e.fault {
+            json.Fault.Full => Err(Error.Limit),
+            json.Fault.Length => Err(Error.Limit),
+            _ => Err(Error.Json),
+        },
+    }
+}
+
+// Call on session startup and at least once per hour. App access tokens
+// have no user_id. Never bind a user session to an app-only response.
+pub async fn validate(c: &mut transport.Client) -> Result<Identity, Error> {
+    if c.client_id.len() == 0 || c.token.len() == 0 { return Err(Error.Invalid) }
+    var buf: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let n = (await transport.oauth(c, http.Get, "/oauth2/validate", "", &mut buf))?
+    let v = read<Validation>(&buf[0..n])?
+    if !str.eq(&v.client_id, c.client_id) { return Err(Error.Unauthorized) }
+    Ok(Identity {
+        client_id: v.client_id,
+        user_id: v.user_id.unwrap_or([]),
+        login: v.login.unwrap_or([]),
+        scopes: v.scopes.unwrap_or([]),
+        expires_in: v.expires_in,
+    })
+}
+
+pub struct Tokens {
+    pub access_token: [u8; ..TOKEN_MAX],
+    pub refresh_token: [u8; ..TOKEN_MAX],
+    pub expires_in: u32,
+}
+
+struct Grant {
+    access_token: [u8; ..TOKEN_MAX],
+    refresh_token: Option<[u8; ..TOKEN_MAX]>,
+    expires_in: u32,
+    token_type: [u8; ..32],
+}
+
+fn tokens(body: &[u8], user: bool) -> Result<Tokens, Error> {
+    let v = read<Grant>(body)?
+    let refresh_token = v.refresh_token.unwrap_or([])
+    if !str.eq_ignore_case(&v.token_type, "bearer") || v.access_token.len() == 0 ||
+        (user && refresh_token.len() == 0) { return Err(Error.Protocol) }
+    Ok(Tokens { access_token: v.access_token, refresh_token: refresh_token, expires_in: v.expires_in })
+}
+
+fn finish(w: &mut url.QueryWriter) -> Result<usize, Error> {
+    match w.finish() {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+async fn grant(c: &mut transport.Client, form: &[u8], user: bool) -> Result<Tokens, Error> {
+    var buf: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let n = (await transport.oauth(c, http.Post, "/oauth2/token", form, &mut buf))?
+    tokens(&buf[0..n], user)
+}
+
+// For confidential clients only. App tokens have no refresh token.
+pub async fn client_credentials(c: &mut transport.Client, client_secret: &[u8]) -> Result<Tokens, Error> {
+    if c.client_id.len() == 0 || client_secret.len() == 0 { return Err(Error.Invalid) }
+    var form: [u8; FORM_MAX] = [0; FORM_MAX]
+    var w = url.query_writer(&mut form)
+    w.pair("client_id", c.client_id).pair("client_secret", client_secret).pair("grant_type", "client_credentials")
+    let n = finish(&mut w)?
+    await grant(c, &form[0..n], false)
+}
+
+// Pass the original, unencoded refresh token. Persist both replacements
+// before handing them out. Public clients must omit the secret.
+pub async fn refresh(c: &mut transport.Client, refresh_token: &[u8], client_secret: &[u8] = "") -> Result<Tokens, Error> {
+    if c.client_id.len() == 0 || refresh_token.len() == 0 { return Err(Error.Invalid) }
+    var form: [u8; FORM_MAX] = [0; FORM_MAX]
+    var w = url.query_writer(&mut form)
+    w.pair("client_id", c.client_id).pair("grant_type", "refresh_token").pair("refresh_token", refresh_token)
+    if client_secret.len() > 0 { w.pair("client_secret", client_secret) }
+    let n = finish(&mut w)?
+    await grant(c, &form[0..n], true)
+}
+
+// Invalidate the current access token and detach this client's view.
+// The application still owns any stored credentials and other sessions.
+pub async fn revoke(c: &mut transport.Client) -> Result<(), Error> {
+    if c.client_id.len() == 0 || c.token.len() == 0 { return Err(Error.Invalid) }
+    var form: [u8; FORM_MAX] = [0; FORM_MAX]
+    var w = url.query_writer(&mut form)
+    w.pair("client_id", c.client_id).pair("token", c.token)
+    let n = finish(&mut w)?
+    var buf: [u8; 1024] = [0; 1024]
+    let _ = (await transport.oauth(c, http.Post, "/oauth2/revoke", &form[0..n], &mut buf))?
+    c.token = ""
+    Ok(())
+}
+
+// Whole-value logging must not disclose access or refresh tokens.
+pub fn display_tokens(_t: &Tokens) -> &flash [u8] { "Tokens { redacted }" }
+pub fn debug_tokens(t: &Tokens) -> &flash [u8] { display_tokens(t) }
+
+// Validate the account and all requested, space-separated scopes before
+// using or saving a new grant. An app token cannot stand in for a user.
+pub fn verify_user(id: &Identity, username: &[u8] = "", scopes: &[u8] = "") -> Result<(), Error> {
+    if id.user_id.len() == 0 || id.login.len() == 0 { return Err(Error.Unauthorized) }
+    if username.len() > 0 && !str.eq_ignore_case(username, &id.login) { return Err(Error.Unauthorized) }
+    var required = str.fields(scopes)
+    while let Some(scope) = required.next() {
+        if !has_scope(id, scope) { return Err(Error.Forbidden) }
+    }
+    Ok(())
+}

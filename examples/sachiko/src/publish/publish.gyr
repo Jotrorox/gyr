@@ -1,0 +1,31 @@
+use std.fmt
+use std.str
+use twitch.common.Error
+use twitch.helix
+use twitch.transport
+
+// One record per configured channel. Only successfully sent, unsolicited
+// announcements count. A request to reply belongs to a particular parent.
+pub struct History { last: Option<fmt.Text<2048>>, sent: u64 }
+pub const EMPTY: History = History { last: None, sent: 0 }
+
+pub enum Delivery { Sent, Duplicate, SharedChat, Declined }
+
+// User tokens cannot set for_source_only. Check immediately before sending
+// and fail closed when the session status cannot be established.
+pub async fn send(c: &mut transport.Client, h: &mut History, channel: &[u8], sender: &[u8], text: &fmt.Text<2048>, parent: &[u8], now_ms: u64) -> Result<Delivery, Error> {
+    if text.full { return Err(Error.Limit) }
+    if parent.len() == 0 {
+        if let Some(previous) = h.last {
+            if now_ms >= h.sent && now_ms - h.sent < 30000 && str.eq(previous.bytes(), text.bytes()) { return Ok(Delivery.Duplicate) }
+        }
+    }
+    if (await helix.shared_chat(c, channel))? { return Ok(Delivery.SharedChat) }
+    let result = (await helix.send_chat(c, channel, sender, text.bytes(), parent))?
+    if !result.is_sent { return Ok(Delivery.Declined) }
+    if parent.len() == 0 {
+        h.last = Some(text)
+        h.sent = now_ms
+    }
+    Ok(Delivery.Sent)
+}

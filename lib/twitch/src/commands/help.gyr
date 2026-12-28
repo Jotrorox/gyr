@@ -1,0 +1,86 @@
+use std.fmt
+use std.str
+use twitch.bot
+use twitch.chat
+use twitch.common.Error
+
+fn finish(w: &fmt.Writer, capacity: usize) -> Result<usize, Error> {
+    let n = fmt.written(w)
+    if n > capacity { Err(Error.Limit) } else { Ok(n) }
+}
+
+fn describe(w: &mut fmt.Writer, p: &Parameter) {
+    fmt.add_str(w, if p.optional { " [" } else { " <" })
+    fmt.add_str(w, &p.name)
+    match p.kind {
+        Kind.Rest => fmt.add_str(w, "..."),
+        Kind.User => fmt.add_str(w, " @user"),
+        Kind.Bool => fmt.add_str(w, " on/off"),
+        Kind.Integer => fmt.add_str(w, " integer"),
+        Kind.Range { min, max } => {
+            fmt.add_str(w, " ")
+            fmt.add_i64(w, min)
+            fmt.add_str(w, "..")
+            fmt.add_i64(w, max)
+        }
+        Kind.Word => {}
+    }
+    fmt.add_str(w, if p.optional { "]" } else { ">" })
+}
+
+fn usage(r: &Router, index: usize, out: &mut [u8]) -> Result<usize, Error> {
+    var w = fmt.writer(out)
+    let prefix = bot.prefix(&r.bot)
+    let item = &r.routes[index]
+    fmt.add_str(&mut w, prefix)
+    fmt.add_str(&mut w, &item.name)
+    for i in 0..item.params.len() { describe(&mut w, &item.params[i]) }
+    var aliases = false
+    for a in r.aliases {
+        if a.index == index {
+            fmt.add_str(&mut w, if aliases { ", " } else { " (also " })
+            fmt.add_str(&mut w, prefix)
+            fmt.add_str(&mut w, &a.name)
+            aliases = true
+        }
+    }
+    if aliases { fmt.add_str(&mut w, ")") }
+    if item.description.len() > 0 {
+        fmt.add_str(&mut w, " — ")
+        fmt.add_str(&mut w, &item.description)
+    }
+    finish(&w, out.len())
+}
+
+// Unfiltered help for applications that already know the command id.
+pub fn help(r: &Router, id: u32, out: &mut [u8]) -> Result<usize, Error> {
+    match lookup(r, id) {
+        Some(i) => usage(r, i, out),
+        None => Err(Error.NotFound),
+    }
+}
+
+// Show only canonical paths that the sender is allowed to use.
+pub fn list(r: &Router, msg: &chat.Message, out: &mut [u8], guard: fn(u32, &chat.Message) -> bool = deny) -> Result<usize, Error> {
+    var w = fmt.writer(out)
+    for i in 0..r.routes.len() {
+        let item = &r.routes[i]
+        if permitted(item, msg, guard) {
+            if fmt.written(&w) > 0 { fmt.add_str(&mut w, ", ") }
+            fmt.add_str(&mut w, bot.prefix(&r.bot))
+            fmt.add_str(&mut w, &item.name)
+        }
+    }
+    finish(&w, out.len())
+}
+
+// Use the raw args of a help command, e.g. "song add" or "q". A missing
+// command and a hidden command both produce Error.NotFound.
+pub fn help_for(r: &Router, msg: &chat.Message, name: &[u8], out: &mut [u8], guard: fn(u32, &chat.Message) -> bool = deny) -> Result<usize, Error> {
+    let path = str.trim(name)
+    if path.len() == 0 { return list(r, msg, out, guard) }
+    if let Some(hit) = resolve(r, path) {
+        if hit.end == path.len() && permitted(&r.routes[hit.index], msg, guard) { return usage(r, hit.index, out) }
+    }
+    Err(Error.NotFound)
+}

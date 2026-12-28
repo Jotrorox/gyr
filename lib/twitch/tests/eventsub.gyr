@@ -1,0 +1,170 @@
+use std.encoding.json
+use std.http
+use std.str
+use twitch.common.Error
+use twitch.eventsub
+use twitch.transport
+
+const GREETING: &[u8] = "{\"metadata\":{\"message_type\":\"session_welcome\",\"message_id\":\"x\"},\"payload\":{\"session\":{\"id\":\"s\",\"keepalive_timeout_seconds\":10}}}"
+const ALIVE: &[u8] = "{\"metadata\":{\"message_type\":\"session_keepalive\",\"message_id\":\"k\"},\"payload\":{}}"
+const OUTAGE: &[u8] = "{\"metadata\":{\"message_type\":\"session_reconnect\",\"message_id\":\"y\"},\"payload\":{\"session\":{\"id\":\"s\",\"reconnect_url\":\"wss:\\/\\/eventsub.wss.twitch.tv/ws?x=a%2Bb\\u0026y=z\"}}}"
+const INCOMING: &[u8] = "{\"metadata\":{\"message_type\":\"notification\",\"message_id\":\"n\",\"subscription_type\":\"channel.follow\",\"subscription_version\":\"2\"},\"payload\":{\"subscription\":{\"id\":\"sub\",\"type\":\"channel.follow\",\"version\":\"2\",\"transport\":{\"session_id\":\"s\"}},\"event\":{\"user_id\":\"42\"}}}"
+
+#[test]
+fn eventsub_active_deadline_allows_bounded_network_jitter() {
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    var s = eventsub.session(jitter_ms = 2000)
+    let hello = eventsub.parse(GREETING, &mut nodes).unwrap()
+    eventsub.observe(&mut s, &hello, 0).unwrap()
+    assert(s.deadline_ms == 10000)
+    eventsub.subscribed(&mut s)
+    eventsub.subscribed(&mut s)
+    assert(s.deadline_ms == 12000 && s.timeout_ms == 10000)
+    let alive = eventsub.parse(ALIVE, &mut nodes).unwrap()
+    eventsub.observe(&mut s, &alive, 10020).unwrap()
+    assert(s.deadline_ms == 22020 && eventsub.expired(&s, 22020))
+    let swap = eventsub.parse(OUTAGE, &mut nodes).unwrap()
+    eventsub.observe(&mut s, &swap, 20123).unwrap()
+    assert(s.deadline_ms == 50123)
+}
+
+#[test]
+fn eventsub_deadlines_and_handoff() {
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    var s = eventsub.session()
+    let early = eventsub.parse(ALIVE, &mut nodes).unwrap()
+    assert(eventsub.observe(&mut s, &early, 0).is_err())
+    let hello = eventsub.parse(GREETING, &mut nodes).unwrap()
+    assert(hello.kind == eventsub.Kind.Welcome && str.eq(hello.session_id, "s"))
+    eventsub.observe(&mut s, &hello, 1000).unwrap()
+    assert(s.deadline_ms == 11000 && s.phase == eventsub.Phase.Subscribing)
+    assert(eventsub.observe(&mut s, &hello, 1500).is_err())
+
+    let ping = eventsub.parse(ALIVE, &mut nodes).unwrap()
+    eventsub.observe(&mut s, &ping, 2000).unwrap()
+    assert(s.deadline_ms == 11000)
+    eventsub.subscribed(&mut s)
+    eventsub.observe(&mut s, &ping, 3000).unwrap()
+    assert(s.deadline_ms == 13000)
+    let msg = eventsub.parse(INCOMING, &mut nodes).unwrap()
+    assert(str.eq(msg.subscription_type, "channel.follow") && str.eq(msg.subscription_id, "sub"))
+    assert(str.eq(msg.session_id, "s") && msg.event.get("user_id").eq("42"))
+    eventsub.observe(&mut s, &msg, 4000).unwrap()
+    assert(s.deadline_ms == 14000)
+
+    let swap = eventsub.parse(OUTAGE, &mut nodes).unwrap()
+    assert(str.eq(&swap.reconnect_url, "wss://eventsub.wss.twitch.tv/ws?x=a%2Bb&y=z"))
+    eventsub.observe(&mut s, &swap, 5000).unwrap()
+    let trailing = eventsub.parse(INCOMING, &mut nodes).unwrap()
+    eventsub.observe(&mut s, &trailing, 6000).unwrap()
+    assert(s.phase == eventsub.Phase.Handoff && s.deadline_ms == 35000)
+    assert(!eventsub.expired(&s, 34999) && eventsub.expired(&s, 35000))
+    match eventsub.observe(&mut s, &trailing, 35001) {
+        Err(Error.Timeout) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn eventsub_revocation_unknown_and_malformed() {
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    let revoked = eventsub.parse("{\"metadata\":{\"message_type\":\"revocation\",\"message_id\":\"x\"},\"payload\":{\"subscription\":{\"id\":\"sub\",\"type\":\"stream.online\",\"status\":\"authorization_revoked\"}}}", &mut nodes).unwrap()
+    assert(revoked.kind == eventsub.Kind.Revocation && str.eq(revoked.status, "authorization_revoked"))
+    let unknown = eventsub.parse("{\"metadata\":{\"message_type\":\"future\",\"message_id\":\"x\"},\"payload\":{}}", &mut nodes).unwrap()
+    assert(unknown.kind == eventsub.Kind.Unknown && str.eq(unknown.message_type, "future"))
+    assert(eventsub.parse("{}", &mut nodes).is_err())
+    assert(eventsub.parse("{\"metadata\":{\"message_type\":\"notification\",\"message_id\":\"x\"},\"payload\":{}}", &mut nodes).is_err())
+    assert(eventsub.parse("{\"metadata\":{\"message_type\":\"session_reconnect\",\"message_id\":\"x\"},\"payload\":{\"session\":{\"reconnect_url\":\"ws://example.org/ws\"}}}", &mut nodes).is_err())
+    assert(eventsub.parse("{\"metadata\":{\"message_type\":\"notification\",\"message_id\":\"n\",\"subscription_type\":\"a\"},\"payload\":{\"subscription\":{\"id\":\"s\",\"type\":\"b\"},\"event\":{}}}", &mut nodes).is_err())
+    match eventsub.parse(GREETING, &mut nodes[0..1]) {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    match eventsub.parse("{", &mut nodes) {
+        Err(Error.Json) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn eventsub_duplicate_window_owns_ids() {
+    var d = eventsub.dedup()
+    var key: [u8; 2] = [0; 2]
+    for i in 0..eventsub.RECENT_MAX {
+        key[0] = (i >> 8) as u8
+        key[1] = (i & 255) as u8
+        assert(!eventsub.duplicate(&mut d, &key))
+    }
+    assert(eventsub.duplicate(&mut d, &key))
+    key = [0; 2]
+    assert(eventsub.duplicate(&mut d, &key))
+    assert(!eventsub.duplicate(&mut d, "new"))
+    assert(!eventsub.duplicate(&mut d, &key))
+    assert(eventsub.duplicate(&mut d, "new"))
+}
+
+#[test]
+fn eventsub_conditions_and_destinations() {
+    var out: [u8; 1024] = [0; 1024]
+    var nodes: [json.Node; 48] = [json.NODE; 48]
+    let follow = eventsub.follow("123", "456")
+    let hook = eventsub.Destination.Webhook { callback: "https://example.com:443/a", secret: "s3cr3t-\"abc" }
+    let n = eventsub.encode(&follow, hook, &mut out).unwrap()
+    let payload = json.parse(&out[0..n], &mut nodes).unwrap()
+    assert(payload.path("condition.moderator_user_id").eq("456") && payload.get("version").eq("2"))
+    assert(payload.path("transport.secret").eq("s3cr3t-\"abc"))
+    assert(!payload.path("transport.session_id").exists())
+    let bad = eventsub.Destination.Webhook { callback: "https://example.org:8080/", secret: "0123456789" }
+    assert(eventsub.encode(&follow, bad, &mut out).is_err())
+    let short = eventsub.Destination.Webhook { callback: "https://example.org/", secret: "short" }
+    assert(eventsub.encode(&follow, short, &mut out).is_err())
+    assert(eventsub.encode(&follow, eventsub.Destination.WebSocket(""), &mut out).is_err())
+    assert(eventsub.encode(&follow, hook, &mut out[0..1]).is_err())
+
+    let raid = eventsub.raid("42")
+    let conduit = eventsub.Destination.Conduit("shards")
+    let m = eventsub.encode(&raid, conduit, &mut out).unwrap()
+    let body = json.parse(&out[0..m], &mut nodes).unwrap()
+    assert(body.path("transport.conduit_id").eq("shards"))
+    assert(body.path("condition.to_broadcaster_user_id").eq("42"))
+    var custom = eventsub.subscription("channel.custom")
+    eventsub.condition(&mut custom, "a", "1").unwrap()
+    assert(eventsub.condition(&mut custom, "a", "2").is_err())
+    let reward = eventsub.redeem("12", "reward")
+    assert(reward.conditions.len() == 2 && str.eq(reward.conditions[1].value, "reward"))
+    assert(str.eq(eventsub.stream_online("1").kind, "stream.online"))
+    assert(str.eq(eventsub.stream_offline("1").kind, "stream.offline"))
+}
+
+#[test]
+fn eventsub_helix_create_list_delete() {
+    let replies: [transport.Response; 5] = [
+        transport.Response { status: 202, body: "{\"data\":[{\"id\":\"a/b\",\"status\":\"enabled\",\"cost\":0}]}" },
+        transport.Response { status: 200, body: "{\"data\":[{\"id\":\"a/b\"}],\"pagination\":{\"cursor\":\"a+b\"}}" },
+        transport.Response { status: 200, body: "{\"data\":[],\"pagination\":{}}" },
+        transport.Response { status: 204, body: "" },
+        transport.Response { status: 403, body: "{}" },
+    ]
+    var c = transport.client("app", "token", "")
+    transport.script(&mut c, &replies)
+    let sub = eventsub.chat("1", "2")
+    let dest = eventsub.Destination.WebSocket("sid")
+    transport.expect(&mut c, http.Post, "/helix/eventsub/subscriptions", "{\"type\":\"channel.chat.message\",\"version\":\"1\",\"condition\":{\"broadcaster_user_id\":\"1\",\"user_id\":\"2\"},\"transport\":{\"method\":\"websocket\",\"session_id\":\"sid\"}}")
+    let created = eventsub.subscribe(&mut c, &sub, dest).block().unwrap()
+    assert(str.eq(&created.id, "a/b") && str.eq(&created.status, "enabled"))
+    var out: [u8; 1024] = [0; 1024]
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    transport.expect(&mut c, http.Get, "/helix/eventsub/subscriptions", "")
+    let page = eventsub.list(&mut c, &mut out, &mut nodes).block().unwrap()
+    assert(page.path("pagination.cursor").eq("a+b") && page.get("data").len() == 1)
+    transport.expect(&mut c, http.Get, "/helix/eventsub/subscriptions?after=a%2Bb", "")
+    let last = eventsub.list(&mut c, &mut out, &mut nodes, "a+b").block().unwrap()
+    assert(last.get("data").len() == 0)
+    transport.expect(&mut c, http.Delete, "/helix/eventsub/subscriptions?id=a%2Fb", "")
+    eventsub.unsubscribe(&mut c, &created.id).block().unwrap()
+    match eventsub.subscribe(&mut c, &sub, dest).block() {
+        Err(Error.Forbidden) => {}
+        _ => assert(false),
+    }
+    assert(c.consumed == 5)
+}

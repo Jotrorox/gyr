@@ -1,0 +1,125 @@
+// Device authorization helper. Secrets are sent only over verified TLS
+// and persisted as a single native keychain entry for the selected profile.
+use fmt
+use os
+use os.env
+use std.str
+use tls
+use twitch.auth
+use twitch.common.Error
+use twitch.config
+use twitch.keychain
+use twitch.transport
+
+static var ROOTS: [u8; 524288] = [0; 524288]
+
+fn usage() {
+    fmt.println("twitch_login login|validate [--env FILE] [--scopes \"user:read:chat user:write:chat\"]")
+    fmt.println("twitch_login logout [--env FILE] [--local]")
+}
+
+fn arg(i: usize, out: &mut [u8]) -> Result<usize, Error> {
+    if env.arg_len(i).unwrap_or(0) > out.len() { return Err(Error.Limit) }
+    match env.arg(i, out) {
+        Some(n) => Ok(n),
+        None => Err(Error.Invalid),
+    }
+}
+
+fn report(id: &auth.Identity) {
+    fmt.println("Verified @{} with {} scopes. Token expires in {} seconds.", &id.login, id.scopes.len(), id.expires_in)
+}
+
+async fn sign_in(c: &mut transport.Client, username: &[u8], scopes: &[u8]) -> Result<(), Error> {
+    let device = (await auth.start_device(c, scopes))?
+    fmt.println("Open {} and enter {}.", &device.verification_uri, &device.user_code)
+    let pair = (await auth.finish_device(c, &device, scopes))?
+    var verification = transport.fork(c)
+    verification.token = &pair.access_token
+    let id = (await auth.validate(&mut verification))?
+    auth.verify_user(&id, username, scopes)?
+    keychain.save(c.client_id, &pair, username)?
+    report(&id)
+    fmt.println("Saved in the native credential store.")
+    Ok(())
+}
+
+async fn run() -> Result<(), Error> {
+    var cmd: [u8; 16] = [0; 16]
+    if env.count() == 1 { usage(); return Ok(()) }
+    let n = arg(1, &mut cmd)?
+    let mode = &cmd[0..n]
+    if str.eq(mode, "--help") || str.eq(mode, "-h") { usage(); return Ok(()) }
+    let login = str.eq(mode, "login")
+    let logout = str.eq(mode, "logout")
+    if !login && !logout && !str.eq(mode, "validate") { return Err(Error.Invalid) }
+    var file: [u8; 4096] = [0; 4096]
+    var scopes: [u8; config.SCOPES_MAX] = [0; config.SCOPES_MAX]
+    let default_file: &[u8] = ".env"
+    for i in 0..default_file.len() { file[i] = default_file[i] }
+    var path_len = default_file.len()
+    var requested: Option<&[u8]> = None
+    var local = false
+    var i: usize = 2
+    while i < env.count() {
+        var flag: [u8; 32] = [0; 32]
+        let k = arg(i, &mut flag)?
+        i += 1
+        if str.eq(&flag[0..k], "--env") {
+            let len = arg(i, &mut file)?
+            path_len = len
+            i += 1
+        } else if !logout && str.eq(&flag[0..k], "--scopes") {
+            let len = arg(i, &mut scopes)?
+            requested = Some(&scopes[0..len])
+            i += 1
+        } else if logout && str.eq(&flag[0..k], "--local") {
+            local = true
+        } else {
+            return Err(Error.Invalid)
+        }
+    }
+
+    let s = config.load(&file[0..path_len])?
+    if s.client_id.len() == 0 {
+        fmt.println("Set TWITCH_CLIENT_ID in the environment or config file.")
+        return Err(Error.Invalid)
+    }
+    if local {
+        keychain.delete(&s.client_id, &s.username)?
+        fmt.println("Removed the local credentials. The Twitch grant remains active.")
+        return Ok(())
+    }
+    let size = match tls.system_roots(&mut ROOTS) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Tls),
+    }
+    var c = transport.client(&s.client_id, "", &ROOTS[0..size])
+    if login { return await sign_in(&mut c, &s.username, requested.unwrap_or(&s.scopes)) }
+    let pair = keychain.load(&s.client_id, &s.username)?
+    c.token = &pair.access_token
+    if logout {
+        (await auth.revoke(&mut c))?
+        keychain.delete(&s.client_id, &s.username)?
+        fmt.println("Revoked the access token and removed the local credentials.")
+    } else {
+        let id = (await auth.validate(&mut c))?
+        auth.verify_user(&id, &s.username, requested.unwrap_or(&scopes[0..0]))?
+        report(&id)
+    }
+    Ok(())
+}
+
+async fn main() {
+    if let Err(e) = await run() {
+        fmt.println("Twitch sign-in command failed ({:?}).", e)
+        match e {
+            Error.Invalid => usage(),
+            Error.Unauthorized => fmt.println("Check the bot username or sign in again."),
+            Error.NotFound => fmt.println("Check your profile or run twitch_login login."),
+            Error.Forbidden => fmt.println("Check Twitch permissions and access to the native credential store."),
+            _ => {}
+        }
+        os.exit(1)
+    }
+}

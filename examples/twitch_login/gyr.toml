@@ -1,0 +1,14 @@
+[project]
+name = "twitch_login"
+
+[target]
+host = "native"
+
+[deps]
+twitch = { path = "../../lib/twitch" }
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 120000

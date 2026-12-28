@@ -1,0 +1,93 @@
+use hal.timer
+use os.clock
+use std.encoding.url
+use std.http
+use std.str
+use twitch.common.Error
+use twitch.transport
+
+// Display user_code and verification_uri only. The device_code itself
+// must stay private. The expiry is measured from the initial request.
+pub struct Device {
+    pub user_code: [u8; ..128],
+    pub verification_uri: [u8; ..2048],
+    pub expires_in: u32,
+    pub interval: u32,
+    device_code: [u8; ..TOKEN_MAX],
+    start: clock.Instant,
+}
+
+pub fn display_device(_v: &Device) -> &flash [u8] { "Device { redacted }" }
+pub fn debug_device(v: &Device) -> &flash [u8] { display_device(v) }
+
+struct DeviceReply {
+    user_code: [u8; ..128],
+    verification_uri: [u8; ..2048],
+    expires_in: u32,
+    interval: u32,
+    device_code: [u8; ..TOKEN_MAX],
+}
+
+pub async fn start_device(c: &mut transport.Client, scopes: &[u8]) -> Result<Device, Error> {
+    if c.client_id.len() == 0 { return Err(Error.Invalid) }
+    var form: [u8; FORM_MAX] = [0; FORM_MAX]
+    var w = url.query_writer(&mut form)
+    w.pair("client_id", c.client_id).pair("scopes", scopes)
+    let k = finish(&mut w)?
+    var buf: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let start = clock.now()
+    let n = (await transport.oauth(c, http.Post, "/oauth2/device", &form[0..k], &mut buf))?
+    let v = read<DeviceReply>(&buf[0..n])?
+    if v.device_code.len() == 0 || v.user_code.len() == 0 || v.verification_uri.len() == 0 ||
+        v.interval == 0 || v.expires_in == 0 { return Err(Error.Protocol) }
+    Ok(Device {
+        user_code: v.user_code, verification_uri: v.verification_uri, expires_in: v.expires_in,
+        interval: v.interval, device_code: v.device_code, start: start,
+    })
+}
+
+pub enum DeviceStatus {
+    Pending,
+    SlowDown,
+    Granted(Tokens),
+}
+
+struct DeviceError { message: [u8; ..128] }
+
+// One request for applications with their own timers. Wait at least
+// device.interval seconds between polls or use finish_device below.
+pub async fn poll_device(c: &mut transport.Client, d: &Device, scopes: &[u8]) -> Result<DeviceStatus, Error> {
+    if c.client_id.len() == 0 { return Err(Error.Invalid) }
+    if clock.elapsed(&d.start) >= d.expires_in.s() { return Err(Error.Timeout) }
+    var form: [u8; FORM_MAX] = [0; FORM_MAX]
+    var w = url.query_writer(&mut form)
+    w.pair("client_id", c.client_id).pair("scopes", scopes)
+    w.pair("device_code", &d.device_code).pair("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+    let k = finish(&mut w)?
+    var buf: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    match await transport.oauth(c, http.Post, "/oauth2/token", &form[0..k], &mut buf) {
+        Ok(n) => Ok(DeviceStatus.Granted(tokens(&buf[0..n], true)?)),
+        Err(Error.Http(400)) => {
+            let v = read<DeviceError>(&buf[0..c.received])?
+            if str.eq(&v.message, "authorization_pending") { return Ok(DeviceStatus.Pending) }
+            if str.eq(&v.message, "slow_down") { return Ok(DeviceStatus.SlowDown) }
+            if str.eq(&v.message, "access_denied") { return Err(Error.Forbidden) }
+            if str.eq(&v.message, "expired_token") { return Err(Error.Timeout) }
+            Err(Error.Http(400))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn finish_device(c: &mut transport.Client, d: &Device, scopes: &[u8]) -> Result<Tokens, Error> {
+    var delay = d.interval.s()
+    loop {
+        if clock.elapsed(&d.start) + delay >= d.expires_in.s() { return Err(Error.Timeout) }
+        await timer.after(delay)
+        match (await poll_device(c, d, scopes))? {
+            DeviceStatus.Pending => {}
+            DeviceStatus.SlowDown => { delay += 5.s() }
+            DeviceStatus.Granted(t) => return Ok(t),
+        }
+    }
+}

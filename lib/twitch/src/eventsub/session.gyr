@@ -1,0 +1,90 @@
+use std.str
+use twitch.common.Error
+
+pub enum Phase { Waiting, Subscribing, Active, Handoff }
+
+pub struct Session {
+    pub phase: Phase,
+    pub deadline_ms: u64,
+    pub timeout_ms: u64,
+    jitter_ms: u32,
+}
+
+// Only the active socket's idle timer allows for transit and scheduling
+// jitter. Keep the welcome and migration deadlines strict.
+pub fn session(jitter_ms: u32 = 0) -> Session {
+    Session { phase: Phase.Waiting, deadline_ms: 0, timeout_ms: 0, jitter_ms: jitter_ms }
+}
+
+pub fn expired(s: &Session, now_ms: u64) -> bool {
+    s.phase != Phase.Waiting && now_ms >= s.deadline_ms
+}
+
+fn deadline(now_ms: u64, interval_ms: u64) -> u64 {
+    let n = now_ms +% interval_ms
+    if n < now_ms { 0xFFFF_FFFF_FFFF_FFFF } else { n }
+}
+
+// Call on the first successful subscription, or on a replacement socket
+// after its welcome. Subscribing does not itself count as inbound activity.
+pub fn subscribed(s: &mut Session) {
+    if s.phase == Phase.Subscribing {
+        s.phase = Phase.Active
+        s.deadline_ms = deadline(s.deadline_ms, s.jitter_ms as u64)
+    }
+}
+
+// WebSocket Ping/Pong are transport traffic and never enter this function.
+// While a replacement socket connects, continue processing notifications
+// on this one, without allowing them to prolong the handoff window.
+pub fn observe(s: &mut Session, env: &Envelope, now_ms: u64) -> Result<(), Error> {
+    if expired(s, now_ms) { return Err(Error.Timeout) }
+    if s.phase == Phase.Waiting {
+        if env.kind != Kind.Welcome || env.timeout_seconds == 0 { return Err(Error.Protocol) }
+        s.timeout_ms = (env.timeout_seconds as u64) * 1000
+        s.deadline_ms = deadline(now_ms, s.timeout_ms)
+        s.phase = Phase.Subscribing
+        return Ok(())
+    }
+    match env.kind {
+        Kind.Welcome => return Err(Error.Protocol),
+        Kind.Reconnect => {
+            if s.phase != Phase.Handoff {
+                s.phase = Phase.Handoff
+                s.deadline_ms = deadline(now_ms, 30000)
+            }
+        }
+        Kind.Notification | Kind.Keepalive => {
+            if s.phase == Phase.Active { s.deadline_ms = deadline(now_ms, s.timeout_ms + (s.jitter_ms as u64)) }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub const RECENT_MAX: usize = 256
+
+// A bounded FIFO of exact metadata.message_id values. Keep it across
+// handoffs. Never deduplicate using the chat message ID in the payload.
+pub struct Dedup {
+    ids: [[u8; ..ID_MAX]; ..RECENT_MAX],
+    next: usize,
+}
+
+pub fn dedup() -> Dedup { Dedup { ids: [], next: 0 } }
+
+pub fn duplicate(d: &mut Dedup, id: &[u8]) -> bool {
+    if id.len() == 0 || id.len() > ID_MAX { return false }
+    for i in 0..d.ids.len() {
+        if str.eq(&d.ids[i], id) { return true }
+    }
+    var value: [u8; ..ID_MAX] = []
+    for b in id { value.push(b) }
+    if d.ids.len() < RECENT_MAX {
+        d.ids.push(value)
+    } else {
+        d.ids[d.next] = value
+        d.next = (d.next + 1) % RECENT_MAX
+    }
+    false
+}

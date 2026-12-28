@@ -1,0 +1,118 @@
+// Download only emotes seen in chat. The display and loader are select
+// arms on one executor. Only the display arm ever touches a GPU texture.
+use exec.event
+use fmt
+use gfx
+use gfx.font.Font
+use gfx.layout
+use gpu
+use img.png
+use std.encoding.json
+use twitch.emotes
+use twitch.emotes.Provider
+use twitch.overlay
+use twitch.transport
+
+static var CATALOG: emotes.Catalog = emotes.EMPTY
+static var BODY: [u8; 2097152] = [0; 2097152]
+static var NODES: [json.Node; 131072] = [json.NODE; 131072]
+
+const SIDE: u32 = 1024
+struct Slot { key: emotes.Key, width: u32, height: u32 }
+static var SLOTS: [Slot; ..256] = []
+static var CURSOR: usize = 0
+static var STAGED: usize = 0
+static var PNG: [u8; 65536] = [0; 65536]
+
+fn lookup(k: &emotes.Key) -> Option<usize> {
+    for i in 0..SLOTS.len() {
+        if emotes.same(k, &SLOTS[i].key) { return Some(i) }
+    }
+    None
+}
+
+fn request(row: &overlay.Row) {
+    for s in row.matches.spans {
+        // Some 7TV uploads have no static PNG alternative.
+        if s.key.format == emotes.Format.WebP || lookup(&s.key).is_some() { continue }
+        if SLOTS.len() == 256 { break }
+        let _ = SLOTS.push(Slot { key: s.key, width: 0, height: 0 })
+        event.wake_set(event.me())
+    }
+}
+
+async fn load(c: &mut transport.Client, id: &[u8], providers: bool) {
+    if providers {
+        let sources = [Provider.Twitch, Provider.BTTV, Provider.FFZ, Provider.SevenTV]
+        let channels: [&[u8]; 2] = [id, ""]
+        for channel in channels {
+            for source in sources {
+                if let Err(e) = await emotes.fetch(&mut CATALOG, c, source, channel, &mut BODY, &mut NODES) {
+                    fmt.println("Emotes {:?} unavailable ({:?})", source, e)
+                }
+            }
+        }
+    }
+    loop {
+        while STAGED > 0 || CURSOR == SLOTS.len() { await event.pending() }
+        let item = SLOTS[CURSOR].key
+        match await emotes.download(&item, c.anchors, &mut PNG, 5000) {
+            Ok(n) => {
+                if n != 0 {
+                    STAGED = n
+                    event.wake_set(event.me())
+                } else { CURSOR += 1 }
+            }
+            Err(_) => { CURSOR += 1 }
+        }
+    }
+}
+
+async fn ready() {
+    while STAGED == 0 { await event.pending() }
+}
+
+fn decode_png(data: &[u8], out: &mut [u8; >..]) -> bool {
+    let info = match png.info(data) { Ok(i) => i, Err(_) => return false }
+    if info.width > 64 || info.height > 64 { return false }
+    let decoded = match png.decode(data, out) { Ok(i) => i, Err(_) => return false }
+    if out.len() != decoded.width as usize * decoded.height as usize * 4 { return false }
+    SLOTS[CURSOR].width = decoded.width
+    SLOTS[CURSOR].height = decoded.height
+    true
+}
+
+fn upload(atlas: &gpu.Texture, r: &mut gfx.Renderer) {
+    var rgba: [u8; >..] = []
+    if decode_png(&PNG[0..STAGED], &mut rgba) {
+        let s = &SLOTS[CURSOR]
+        gpu.fill_region(atlas, gfx.device(r), (CURSOR % 16) as u32 * 64, (CURSOR / 16) as u32 * 64, s.width, s.height, &rgba)
+    }
+    STAGED = 0
+    CURSOR += 1
+    event.wake_set(event.me())
+}
+
+// Keep the original text's measured width. A completed image download
+// replaces the code in place without moving already visible messages.
+fn draw_line(r: &mut gfx.Renderer, face: &Font, fallback: &Font, atlas: &gpu.Texture, row: &overlay.Row, l: layout.Line, x: f32, baseline: f32, k: f32) {
+    let white = gfx.rgb(0xF5F5FA)
+    var pen = x
+    var i = l.start
+    for hit in row.matches.spans {
+        if hit.start < i || hit.end > l.end { continue }
+        let index = match lookup(&hit.key) { Some(j) => j, None => continue }
+        let s = &SLOTS[index]
+        if s.width == 0 { continue }
+        pen = gfx.text_fb(r, face, fallback, 17.0 * k, pen, baseline, &row.text[i..hit.start], white)
+        let advance = layout.measure_text_fb(face, fallback, 17.0 * k, &row.text[hit.start..hit.end])
+        let sw = s.width as f32
+        let sh = s.height as f32
+        let scale = (21.0 * k / sh).min(advance / sw)
+        gfx.sprite_part(r, atlas, pen + (advance - scale * sw) * 0.5, baseline - 6.0 * k - scale * sh * 0.5, scale * sw, scale * sh,
+            (index % 16) as f32 * 64.0, (index / 16) as f32 * 64.0, sw, sh, gfx.rgb(0xFFFFFF))
+        pen += advance
+        i = hit.end
+    }
+    let _ = gfx.text_fb(r, face, fallback, 17.0 * k, pen, baseline, &row.text[i..l.end], white)
+}

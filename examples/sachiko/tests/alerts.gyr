@@ -1,0 +1,33 @@
+use sachiko.alerts
+use std.encoding.json
+use std.fmt
+use std.str
+use twitch.events
+
+fn check(kind: &[u8], detail: &[u8], expected: &[u8], anonymous: bool = false) {
+    var buf: [u8; 1024] = [0; 1024]
+    var w = json.writer(&mut buf)
+    w.begin_object().key("broadcaster_user_id").str("1").key("message_id").str("abc")
+    w.key("chatter_user_name").str("Ash").key("chatter_is_anonymous").boolean(anonymous)
+    w.key("notice_type").str(kind).key(kind).raw(detail).end()
+    let n = w.finish().unwrap()
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    let m = events.notification(json.parse(&buf[0..n], &mut nodes).unwrap()).unwrap()
+    match alerts.announce(&m) {
+        Some(t) => assert(str.eq(fmt.bytes(&t), expected)),
+        None => assert(expected.len() == 0),
+    }
+}
+
+#[test]
+fn notices_and_community_gifts() {
+    check("raid", "{\"viewer_count\":1,\"user_login\":\"sky\",\"user_name\":\"Sky\"}", "Thanks for the raid with 1 viewer, Sky! Welcome in, everyone! Go check them out at twitch.tv/sky")
+    check("sub", "{\"sub_tier\":\"1000\",\"is_prime\":true}", "Thank you for subscribing with Prime, Ash! Welcome <3")
+    check("resub", "{\"sub_tier\":\"2000\",\"is_prime\":false,\"cumulative_months\":13}", "Thank you for resubscribing at Tier 2, Ash! 13 months <3")
+    check("community_sub_gift", "{\"id\":\"g\",\"total\":2,\"sub_tier\":\"3000\"}", "An anonymous gifter just gifted 2 subs at Tier 3 to the community! Thank you so much <3", true)
+    check("sub_gift", "{\"community_gift_id\":\"g\",\"recipient_user_name\":\"Bob\",\"sub_tier\":\"3000\"}", "")
+    check("sub_gift", "{\"community_gift_id\":null,\"recipient_user_name\":\"Bob\",\"sub_tier\":\"1000\"}", "Ash gifted a sub to Bob! Thank you <3")
+    check("gift_paid_upgrade", "{\"gifter_is_anonymous\":true}", "Ash is continuing the gift sub they got from an anonymous gifter! Thank you <3")
+    check("gift_paid_upgrade", "{\"gifter_is_anonymous\":false,\"gifter_user_name\":\"Kai\"}", "Ash is continuing the gift sub they got from Kai! Thank you <3")
+    check("announcement", "{}", "")
+}

@@ -1,0 +1,168 @@
+// EventSub webhooks over std.http. Verify the exact bytes Twitch signed,
+// then classify the signed body before acting on the unsigned type header.
+use std.bytes
+use std.crypto.hkdf
+use std.encoding.hex
+use std.encoding.json
+use std.http
+use std.str
+use std.stream.Stream
+use std.time
+use twitch.common
+use twitch.common.Error
+
+pub struct Entry {
+    digest: [u8; 32],
+    expires: time.Timestamp,
+}
+
+pub const EMPTY: Entry = Entry { digest: [0; 32], expires: time.UNIX_EPOCH }
+
+// Event and subscription borrow the request body and parser nodes.
+pub struct Notification {
+    pub kind: &[u8],
+    pub event: json.Value,
+    pub subscription: json.Value,
+}
+
+pub struct Revocation {
+    pub kind: &[u8],
+    pub status: &[u8],
+    pub subscription: json.Value,
+}
+
+pub enum Delivery {
+    Challenge([u8; ..1024]),
+    Notification(Notification),
+    Revocation(Revocation),
+    Duplicate,
+}
+
+pub struct Verified {
+    pub id: &[u8],
+    pub expires: time.Timestamp,
+    pub delivery: Delivery,
+}
+
+// Reject ambiguous duplicate values, including differently cased names.
+fn required(headers: &http.Headers, name: &[u8]) -> Result<&[u8], Error> {
+    var value: &[u8] = ""
+    var pos: usize = 0
+    while let Some(field) = headers.at(pos) {
+        if str.eq_ignore_case(field.name, name) {
+            if value.len() != 0 || field.value.len() == 0 { return Err(Error.Unauthorized) }
+            value = field.value
+        }
+        pos = field.next
+    }
+    if value.len() == 0 { return Err(Error.Unauthorized) }
+    Ok(value)
+}
+
+fn authenticate(secret: &[u8], id: &[u8], stamp: &[u8], body: &[u8], signature: &[u8]) -> Result<(), Error> {
+    if secret.len() < 10 || secret.len() > 100 { return Err(Error.Invalid) }
+    for b in secret { if b > 127 { return Err(Error.Invalid) } }
+    if signature.len() != 71 || !str.starts_with(signature, "sha256=") { return Err(Error.Unauthorized) }
+    var received: [u8; 32] = [0; 32]
+    if hex.decode(&signature[7..71], &mut received).is_err() { return Err(Error.Unauthorized) }
+    var mac = hkdf.hmac_new(secret)
+    hkdf.hmac_update(&mut mac, id)
+    hkdf.hmac_update(&mut mac, stamp)
+    hkdf.hmac_update(&mut mac, body)
+    if !hkdf.ct_eq(&hkdf.hmac_finish(&mut mac), &received) { return Err(Error.Unauthorized) }
+    Ok(())
+}
+
+fn classify(kind: &[u8], root: json.Value) -> Result<Delivery, Error> {
+    let sub = root.get("subscription")
+    let challenge = root.get("challenge")
+    let event = root.get("event")
+    if str.eq(kind, "webhook_callback_verification") {
+        if event.exists() || !sub.is_object() && !root.get("conduit_shard").is_object() { return Err(Error.Protocol) }
+        if challenge.text_len() == 0 { return Err(Error.Protocol) }
+        return Ok(Delivery.Challenge(common.read<[u8; ..1024]>(challenge)?))
+    }
+    let name = sub.get("type").as_str().unwrap_or("")
+    if challenge.exists() || name.len() == 0 || sub.get("id").text_len() == 0 { return Err(Error.Protocol) }
+    if str.eq(kind, "notification") && event.is_object() {
+        return Ok(Delivery.Notification(Notification { kind: name, event: event, subscription: sub }))
+    }
+    let status = sub.get("status").as_str().unwrap_or("")
+    if str.eq(kind, "revocation") && !event.exists() && status.len() != 0 && !str.eq(status, "enabled") {
+        return Ok(Delivery.Revocation(Revocation { kind: name, status: status, subscription: sub }))
+    }
+    Err(Error.Protocol)
+}
+
+// Use this lower-level interface only when claiming the returned id in
+// an external replay store. Single-process callers can use receive below.
+pub fn verify(headers: &http.Headers, body: &[u8], secret: &[u8], now: time.Timestamp,
+    nodes: &mut [json.Node]) -> Result<Verified, Error> {
+    let id = required(headers, "twitch-eventsub-message-id")?
+    let stamp = required(headers, "twitch-eventsub-message-timestamp")?
+    let signature = required(headers, "twitch-eventsub-message-signature")?
+    let kind = required(headers, "twitch-eventsub-message-type")?
+    authenticate(secret, id, stamp, body, signature)?
+    let dt = match time.parse_rfc3339(stamp) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Unauthorized),
+    }
+    let sent = match time.to_timestamp(dt) {
+        Some(v) => v,
+        None => return Err(Error.Unauthorized),
+    }
+    // Allow a small clock skew. The replay deadline runs from send time.
+    let expires = time.add_duration(sent, 600.s())
+    if sent.secs <= 0 || time.cmp_timestamp(now, expires) > 0 || time.cmp_timestamp(now, time.sub_duration(sent, 30.s())) < 0 {
+        return Err(Error.Unauthorized)
+    }
+    let root = match json.parse(body, nodes) {
+        Ok(v) => v,
+        Err(e) => return Err(if e.fault == json.Fault.Full { Error.Limit } else { Error.Json }),
+    }
+    Ok(Verified { id: id, expires: expires, delivery: classify(kind, root)? })
+}
+
+// Probe past expired entries in case an earlier collision displaced this
+// message. A full table must never evict a still-replayable id.
+fn duplicate(seen: &mut [Entry], v: &Verified, now: time.Timestamp) -> Result<bool, Error> {
+    if seen.len() == 0 { return Err(Error.Busy) }
+    let digest = hkdf.sha256_of(v.id)
+    var slot = bytes.get_u32le(&digest, 0) as usize % seen.len()
+    var free = seen.len()
+    for _ in 0..seen.len() {
+        if seen[slot].expires.secs == 0 {
+            if free == seen.len() { free = slot }
+            break
+        }
+        if time.cmp_timestamp(now, seen[slot].expires) > 0 {
+            if free == seen.len() { free = slot }
+        } else if str.eq(&seen[slot].digest, &digest) {
+            return Ok(true)
+        }
+        slot = (slot + 1) % seen.len()
+    }
+    if free == seen.len() { return Err(Error.Busy) }
+    seen[free] = Entry { digest: digest, expires: v.expires }
+    Ok(false)
+}
+
+// Call once per POST on a single executor. A repeated challenge is safe to
+// echo and required if the original HTTP response didn't reach Twitch.
+pub fn receive(headers: &http.Headers, body: &[u8], secret: &[u8], now: time.Timestamp,
+    seen: &mut [Entry], nodes: &mut [json.Node]) -> Result<Delivery, Error> {
+    let v = verify(headers, body, secret, now, nodes)?
+    match v.delivery {
+        Delivery.Challenge(raw) => return Ok(Delivery.Challenge(raw)),
+        _ => {}
+    }
+    if duplicate(seen, &v, now)? { return Ok(Delivery.Duplicate) }
+    Ok(v.delivery)
+}
+
+pub async fn acknowledge<S: Stream>(s: &mut S, delivery: &Delivery) {
+    match delivery {
+        Delivery.Challenge(raw) => await http.respond(s, 200, "text/plain", &raw),
+        _ => await http.respond(s, 204, "", ""),
+    }
+}

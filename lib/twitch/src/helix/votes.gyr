@@ -1,0 +1,110 @@
+use std.encoding.json
+use std.http
+use twitch.common.Error
+use twitch.transport
+
+pub struct Choice {
+    pub id: [u8; ..128],
+    pub title: [u8; ..128],
+    pub votes: u64,
+    pub channel_points_votes: u64,
+}
+
+pub struct Poll {
+    pub id: [u8; ..128],
+    pub broadcaster_id: [u8; ..64],
+    pub title: [u8; ..256],
+    pub choices: [Choice; ..5],
+    pub status: [u8; ..64],
+    pub duration: u32,
+}
+
+pub struct Outcome {
+    pub id: [u8; ..128],
+    pub title: [u8; ..128],
+    pub users: u64,
+    pub channel_points: u64,
+}
+
+pub struct Prediction {
+    pub id: [u8; ..128],
+    pub broadcaster_id: [u8; ..64],
+    pub title: [u8; ..256],
+    pub outcomes: [Outcome; ..10],
+    pub status: [u8; ..64],
+    pub prediction_window: u32,
+    pub winning_outcome_id: Option<[u8; ..128]>,
+}
+
+fn vote_body(out: &mut [u8], channel: &[u8], title: &[u8], options: &[&[u8]], seconds: u32, prediction: bool) -> Result<usize, Error> {
+    if !valid_text(channel, 64) || seconds == 0 || seconds > 1800 || options.len() < 2 { return Err(Error.Invalid) }
+    if prediction {
+        if !valid_text(title, 45) || options.len() > 10 { return Err(Error.Invalid) }
+    } else {
+        if !valid_text(title, 60) || options.len() > 5 || seconds < 15 { return Err(Error.Invalid) }
+    }
+    var w = json.writer(out)
+    w.begin_object().key("broadcaster_id").str(channel).key("title").str(title)
+    w.key(if prediction { "outcomes" } else { "choices" }).begin_array()
+    for option in options {
+        if !valid_text(option, 25) { return Err(Error.Invalid) }
+        w.begin_object().key("title").str(option).end()
+    }
+    w.end().key(if prediction { "prediction_window" } else { "duration" }).uint(seconds as u64)
+    finish(w.end())
+}
+
+pub async fn create_poll(c: &mut transport.Client, channel: &[u8], title: &[u8], choices: &[&[u8]], seconds: u32) -> Result<Poll, Error> {
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    let n = vote_body(&mut body, channel, title, choices, seconds, false)?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Post, "/helix/polls", &body[0..n], &mut out))?
+    single<Poll>(&out[0..m])
+}
+
+pub async fn create_prediction(c: &mut transport.Client, channel: &[u8], title: &[u8], outcomes: &[&[u8]], seconds: u32) -> Result<Prediction, Error> {
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    let n = vote_body(&mut body, channel, title, outcomes, seconds, true)?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Post, "/helix/predictions", &body[0..n], &mut out))?
+    single<Prediction>(&out[0..m])
+}
+
+pub enum PollEnd { Terminate, Archive }
+
+pub async fn end_poll(c: &mut transport.Client, channel: &[u8], id: &[u8], status: PollEnd) -> Result<Poll, Error> {
+    if !valid_text(channel, 64) || !valid_text(id, 128) { return Err(Error.Invalid) }
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object().key("broadcaster_id").str(channel).key("id").str(id)
+    w.key("status").str(if status == PollEnd.Terminate { "TERMINATED" } else { "ARCHIVED" })
+    let n = finish(w.end())?
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let m = (await transport.request(c, http.Patch, "/helix/polls", &body[0..n], &mut out))?
+    single<Poll>(&out[0..m])
+}
+
+pub enum PredictionEnd { Lock, Cancel, Resolve(&[u8]) }
+
+pub async fn end_prediction(c: &mut transport.Client, channel: &[u8], id: &[u8], status: PredictionEnd) -> Result<Prediction, Error> {
+    if !valid_text(channel, 64) || !valid_text(id, 128) { return Err(Error.Invalid) }
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object().key("broadcaster_id").str(channel).key("id").str(id).key("status")
+    match status {
+        PredictionEnd.Lock => { w.str("LOCKED") }
+        PredictionEnd.Cancel => { w.str("CANCELED") }
+        PredictionEnd.Resolve(winner) => {
+            if !valid_text(winner, 128) { return Err(Error.Invalid) }
+            w.str("RESOLVED").key("winning_outcome_id").str(winner)
+        }
+    }
+    let n = finish(w.end())?
+    // Final predictions can include ranked lists of predictors per outcome.
+    var out: [u8; 65536] = [0; 65536]
+    let m = (await transport.request(c, http.Patch, "/helix/predictions", &body[0..n], &mut out))?
+    var nodes: [json.Node; 4096] = [json.NODE; 4096]
+    let p = page(&out[0..m], &mut nodes)?
+    if p.data.len() != 1 { return Err(Error.Protocol) }
+    record<Prediction>(&p, 0)
+}

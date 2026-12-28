@@ -1,0 +1,45 @@
+use std.fmt
+use twitch.transport
+use std.encoding.json
+use std.str
+use twitch.ai
+use twitch.common.Error
+
+#[test]
+fn ai_encodes_two_separate_roles_and_fails_closed() {
+    var body: [u8; 512] = [0; 512]
+    let n = ai.encode("chat", "a\n\"quote\"", &mut body, "Keep it short.", 32).unwrap()
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    let request = json.parse(&body[0..n], &mut nodes).unwrap()
+    assert(request.get("messages").at(0).get("role").eq("system"))
+    assert(request.get("messages").at(1).get("content").eq("a\n\"quote\""))
+    assert(request.get("max_tokens").as_u32() == Some(32))
+    assert(ai.encode("", "hi", &mut body) == Err(Error.Invalid))
+    assert(ai.encode("model", "hi", &mut body[0..8]) == Err(Error.Limit))
+    let p = ai.provider("example.org", "model", "")
+    assert(ai.ask(&p, "hi").block().is_err())
+}
+
+#[test]
+fn ai_text_only_bounded_candidate() {
+    let ok = ai.decode("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"  Hi \\u263a  \"}}]}").unwrap()
+    assert(str.eq(&ok, "Hi ☺"))
+    for data in [
+        "{}",
+        "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"role\":\"assistant\",\"content\":\"partial\"}}]}",
+        "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\" /ban x\"}}]}",
+        "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"?help\"}}]}",
+        "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"a\\nb\"}}]}",
+        "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"Hi\",\"tool_calls\":[]}}]}",
+    ] { assert(ai.decode(data, "?").is_err()) }
+}
+
+#[test]
+fn ai_and_client_debug_hide_keys() {
+    let p = ai.provider("example.org", "model", "", "provider-secret")
+    let c = transport.client("app", "twitch-secret", "")
+    var buf: [u8; 256] = [0; 256]
+    let n = fmt.write(&mut buf, "{} {:?} {} {:?}", p, p, c, c).unwrap()
+    assert(!str.contains(&buf[0..n], "secret"))
+    assert(str.contains(&buf[0..n], "credentials hidden"))
+}

@@ -1,0 +1,110 @@
+use std.http
+use std.str
+use twitch.bot.Permission
+use twitch.common.Error
+use twitch.mock
+use twitch.moderation
+use twitch.moderation.{Action, Reason}
+use twitch.transport
+
+#[test]
+fn moderation_filters() {
+    var sim = mock.simulator("bot", "channel")
+    var r = moderation.rules()
+    let terms: [&[u8]; 2] = ["example", "Straße"]
+    r.blocked_terms = &terms
+    r.block_links = true
+    r.max_mentions = 1
+    r.max_run = 3
+    r.max_caps_percent = 75
+    r.min_letters = 8
+    fn inspect(text: &[u8]) -> Option<moderation.Decision> {
+        let msg = mock.receive(&mut sim, "user", text).unwrap()
+        moderation.decide(&r, &msg).unwrap()
+    }
+    match inspect("Die STRASSE!").unwrap().reason {
+        Reason.Term(i) => assert(i == 1),
+        _ => assert(false),
+    }
+    match inspect("see (HTTPS://gyr.test)").unwrap().reason {
+        Reason.Link => {}
+        _ => assert(false),
+    }
+    match inspect("hi @a @b").unwrap().reason {
+        Reason.Mentions => {}
+        _ => assert(false),
+    }
+    match inspect("😊😊😊😊").unwrap().reason {
+        Reason.Repetition => {}
+        _ => assert(false),
+    }
+    match inspect("ABCDEFGh").unwrap().reason {
+        Reason.Capitals => {}
+        _ => assert(false),
+    }
+    assert(inspect("a@b.org @user").is_none())
+    assert(inspect("ABCDEFgh").is_none())
+    assert(inspect("WOW").is_none())
+    assert(inspect("😊😊😊").is_none())
+    r.action = Action.Timeout(0)
+    assert(moderation.validate(&r).is_err())
+    r.action = Action.Timeout(1209601)
+    assert(moderation.validate(&r).is_err())
+}
+
+#[test]
+fn moderation_exemptions() {
+    var sim = mock.simulator("bot", "channel")
+    var r = moderation.rules()
+    let users: [&[u8]; 1] = ["known"]
+    r.exempt_users = &users
+    r.block_links = true
+    fn exempt(user: &[u8], role: Permission) -> bool {
+        let m = mock.receive(&mut sim, user, "www.test.net", role).unwrap()
+        moderation.decide(&r, &m, "bot").unwrap().is_none()
+    }
+    assert(exempt("known", Permission.Everyone))
+    assert(exempt("bot", Permission.Everyone))
+    assert(exempt("host", Permission.Broadcaster))
+    assert(exempt("mod", Permission.Moderator))
+    assert(!exempt("vip", Permission.Vip))
+    r.exempt_vips = true
+    r.exempt_subscribers = true
+    assert(exempt("vip", Permission.Vip))
+    assert(exempt("sub", Permission.Subscriber))
+    var relayed = mock.receive(&mut sim, "alice", "https://test.net").unwrap()
+    relayed.source_channel_id = Some("other")
+    assert(moderation.decide(&r, &relayed, "bot").unwrap().is_none())
+}
+
+#[test]
+fn moderation_requires_explicit_send() {
+    var c = transport.client("app", "token", "")
+    let script: [transport.Response; 3] = [
+        transport.Response { status: 204, body: "" },
+        transport.Response { status: 200, body: "{}" },
+        transport.Response { status: 403, body: "{}" },
+    ]
+    transport.script(&mut c, &script)
+    var sim = mock.simulator("bot", "room")
+    var r = moderation.rules()
+    r.block_links = true
+    let m = mock.receive(&mut sim, "alice", "https://test.net").unwrap()
+    let report = moderation.decide(&r, &m).unwrap().unwrap()
+    assert(!moderation.apply(&mut c, "mod", &report).block().unwrap())
+    r.action = Action.Delete
+    let remove = moderation.decide(&r, &m).unwrap().unwrap()
+    r.action = Action.Timeout(12)
+    let timeout = moderation.decide(&r, &m).unwrap().unwrap()
+    let _ = mock.receive(&mut sim, "bob", "another message").unwrap()
+    assert(str.eq(&remove.author_id, "alice") && c.consumed == 0)
+    transport.expect(&mut c, http.Delete, "/helix/moderation/chat?broadcaster_id=room&moderator_id=mod&message_id=chat-1", "")
+    assert(moderation.apply(&mut c, "mod", &remove).block().unwrap())
+    transport.expect(&mut c, http.Post, "/helix/moderation/bans?broadcaster_id=room&moderator_id=mod", "{\"data\":{\"user_id\":\"alice\",\"duration\":12,\"reason\":\"Link\"}}")
+    assert(moderation.apply(&mut c, "mod", &timeout).block().unwrap())
+    match moderation.apply(&mut c, "mod", &timeout).block() {
+        Err(Error.Forbidden) => {}
+        _ => assert(false),
+    }
+    assert(c.consumed == 3)
+}

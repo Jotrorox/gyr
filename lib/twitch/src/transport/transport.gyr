@@ -1,0 +1,290 @@
+// HTTPS for Twitch's Helix and identity endpoints. A client borrows its
+// credentials and trust anchors. Serialize calls using the same client.
+use exec.full.with_timeout
+use net
+use os.clock
+use std.fmt
+use std.http
+use std.str
+use std.stream.Stream
+use tls
+use twitch.common.Error
+
+pub const HEADER_MAX: usize = 4096
+pub const RESPONSE_HEAD_MAX: usize = 16384
+pub const PATH_MAX: usize = 8192
+
+pub struct RateLimit {
+    pub limit: u32,
+    pub remaining: u32,
+    pub reset: u64,
+}
+
+const UNKNOWN: RateLimit = RateLimit { limit: 0, remaining: 0, reset: 0 }
+
+pub struct Response {
+    pub status: u16,
+    pub body: &[u8],
+}
+
+struct Request {
+    method: http.Method,
+    path: &[u8],
+    body: &[u8],
+}
+
+pub struct Client {
+    pub client_id: &[u8],
+    pub token: &[u8],
+    pub anchors: &[u8],
+    pub timeout_ms: u32,
+    pub limit: RateLimit,
+    pub chat_limit: RateLimit,
+    pub status: u16,
+    pub received: usize,
+    connection: Option<&mut Connection>,
+    responses: Option<&[Response]>,
+    expected: Option<Request>,
+    pub consumed: usize,
+}
+
+pub fn display_client(_c: &Client) -> &flash [u8] { "Twitch client (credentials hidden)" }
+pub fn debug_client(_c: &Client) -> &flash [u8] { "Twitch client (credentials hidden)" }
+
+pub fn client(client_id: &[u8], token: &[u8], anchors: &[u8]) -> Client {
+    Client {
+        client_id: client_id, token: token, anchors: anchors, timeout_ms: 15000,
+        limit: UNKNOWN, chat_limit: UNKNOWN, status: 0, received: 0,
+        connection: None, responses: None, expected: None, consumed: 0,
+    }
+}
+
+// Independent response state for a concurrent task. Credentials, trust
+// anchors and any script are still borrowed. Each copy advances its own
+// script cursor and maintains a snapshot of the server's rate limits.
+pub fn fork(c: &Client) -> Client {
+    Client {
+        client_id: c.client_id, token: c.token, anchors: c.anchors, timeout_ms: c.timeout_ms,
+        limit: c.limit, chat_limit: c.chat_limit, status: 0, received: 0,
+        connection: None, responses: c.responses, expected: c.expected, consumed: c.consumed,
+    }
+}
+
+// Replace all network I/O on this client with a borrowed script. Even
+// after the final response, it cannot fall through to a real request.
+pub fn script(c: &mut Client, responses: &[Response]) {
+    c.responses = Some(responses)
+    c.expected = None
+    c.consumed = 0
+}
+
+pub fn scripted(c: &Client) -> bool { c.responses.is_some() }
+
+// Verify the next scripted request byte for byte before consuming its reply.
+pub fn expect(c: &mut Client, method: http.Method, path: &[u8], body: &[u8]) {
+    c.expected = Some(Request { method: method, path: path, body: body })
+}
+
+fn check_status(c: &Client) -> Result<usize, Error> {
+    if c.status >= 200 && c.status < 300 { return Ok(c.received) }
+    match c.status {
+        401 => Err(Error.Unauthorized),
+        403 => Err(Error.Forbidden),
+        404 => Err(Error.NotFound),
+        429 => Err(Error.RateLimited),
+        _ => Err(Error.Http(c.status)),
+    }
+}
+
+fn simulate(c: &mut Client, r: Request, responses: &[Response], out: &mut [u8]) -> Result<usize, Error> {
+    if c.consumed >= responses.len() { return Err(Error.Closed) }
+    if let Some(e) = c.expected {
+        if e.method != r.method || !str.eq(e.path, r.path) || !str.eq(e.body, r.body) { return Err(Error.Protocol) }
+        c.expected = None
+    }
+    let reply = responses[c.consumed]
+    c.consumed += 1
+    c.status = reply.status
+    if reply.body.len() > out.len() { return Err(Error.Limit) }
+    for i in 0..reply.body.len() { out[i] = reply.body[i] }
+    c.received = reply.body.len()
+    check_status(c)
+}
+
+fn visible(s: &[u8]) -> bool {
+    for ch in s { if ch <= 32 || ch >= 127 { return false } }
+    s.len() > 0
+}
+
+fn is_chat(r: Request) -> bool {
+    r.method == http.Post && (str.eq(r.path, "/helix/chat/messages") || str.starts_with(r.path, "/helix/chat/messages?"))
+}
+
+// A missing reset is unknown, never an indefinite ban. A 429 can be
+// specific to an endpoint even though the general bucket still has points.
+pub fn blocked(bucket: RateLimit, now: u64) -> bool {
+    bucket.remaining == 0 && bucket.reset > now
+}
+
+fn prepare(c: &mut Client, r: Request, identity: bool, lines: &mut [u8], reuse: bool = false) -> Result<usize, Error> {
+    c.status = 0
+    c.received = 0
+    if r.path.len() > PATH_MAX { return Err(Error.Limit) }
+    if !visible(r.path) || str.find(r.path, b'#').is_some() { return Err(Error.Invalid) }
+    match r.method {
+        http.Method.Get => if r.body.len() != 0 { return Err(Error.Invalid) },
+        http.Method.Post | http.Method.Patch | http.Method.Put | http.Method.Delete => {}
+        _ => return Err(Error.Invalid),
+    }
+
+    let written = if identity {
+        if !str.starts_with(r.path, "/oauth2/") { return Err(Error.Invalid) }
+        if str.eq(r.path, "/oauth2/validate") {
+            if r.method != http.Get || !visible(c.token) { return Err(Error.Invalid) }
+            fmt.write(lines, "Authorization: Bearer {}\r\nConnection: close\r\n", c.token)
+        } else {
+            fmt.write(lines, "Connection: close\r\n")
+        }
+    } else if r.method == http.Get && (str.eq(r.path, "/helix/schedule/icalendar") ||
+        str.starts_with(r.path, "/helix/schedule/icalendar?")) {
+        if reuse { fmt.write(lines, "") } else { fmt.write(lines, "Connection: close\r\n") }
+    } else {
+        if !str.starts_with(r.path, "/helix/") || !visible(c.client_id) || !visible(c.token) { return Err(Error.Invalid) }
+        let bucket = if is_chat(r) { c.chat_limit } else { c.limit }
+        if blocked(bucket, clock.realtime_ns() / 1000000000) { return Err(Error.RateLimited) }
+        let end: &[u8] = if reuse { "" } else { "Connection: close\r\n" }
+        fmt.write(lines, "Client-Id: {}\r\nAuthorization: Bearer {}\r\n{}", c.client_id, c.token, end)
+    }
+    match written {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.Limit),
+    }
+}
+
+fn limits(headers: &http.Headers) -> RateLimit {
+    let count = str.parse_u32(headers.get("ratelimit-limit").unwrap_or("")).unwrap_or(0)
+    let reset = str.parse_u64(headers.get("ratelimit-reset").unwrap_or("")).unwrap_or(0)
+    let remaining = match str.parse_u32(headers.get("ratelimit-remaining").unwrap_or("")) {
+        Some(n) => n,
+        None => return UNKNOWN,
+    }
+    RateLimit { limit: count, remaining: remaining, reset: reset }
+}
+
+fn http_error(e: http.Error) -> Error {
+    match e {
+        http.Error.HeadTooLarge | http.Error.BodyTooLarge => Error.Limit,
+        http.Error.Closed => Error.Io,
+        _ => Error.Protocol,
+    }
+}
+
+fn host(identity: bool) -> &[u8] {
+    if identity { "id.twitch.tv" } else { "api.twitch.tv" }
+}
+
+async fn transfer<S: Stream>(c: &mut Client, s: &mut S, r: Request, identity: bool, lines: &[u8], out: &mut [u8], state: &mut Session, authority: &[u8]) -> Result<usize, Error> {
+    if !state.ready { return Err(Error.Closed) }
+    // A cancelled or partially read exchange must retire this connection.
+    state.ready = false
+    let mime: &[u8] = if r.body.len() == 0 { "" } else if identity { "application/x-www-form-urlencoded" } else { "application/json" }
+    if let Err(e) = await http.request_head(s, r.method, authority, r.path, mime, lines, Some(r.body.len())) {
+        return Err(http_error(e))
+    }
+    if r.body.len() != 0 && (await s.write(r.body)).is_err() { return Err(Error.Io) }
+
+    var head: [u8; RESPONSE_HEAD_MAX] = [0; RESPONSE_HEAD_MAX]
+    let response = match await http.read_response_head(s, &mut state.reader, &mut head) {
+        Ok(h) => h,
+        Err(e) => return Err(http_error(e)),
+    }
+    c.status = response.status
+    if !identity {
+        let bucket = limits(&response.headers)
+        if is_chat(r) { c.chat_limit = bucket } else { c.limit = bucket }
+    }
+    if response.content_length.unwrap_or(0) > out.len() { return Err(Error.Limit) }
+    var n: usize = 0
+    loop {
+        // A body exactly filling out may still have the final chunk and
+        // trailers to drain. Do not equate "full" with "too large".
+        var extra: [u8; 1] = [0; 1]
+        let dst = if n < out.len() { &mut out[n..out.len()] } else { &mut extra[0..1] }
+        match await http.read_body(s, &mut state.reader, dst) {
+            Ok(0) => break,
+            Ok(k) => {
+                if n == out.len() { return Err(Error.Limit) }
+                n += k
+            }
+            Err(e) => return Err(http_error(e)),
+        }
+    }
+    c.received = n
+    state.ready = response.keep_alive
+    check_status(c)
+}
+
+// Exchange over an authenticated stream. Keep one Session per connection
+// when reusing the stream. The caller owns its deadline and closes it.
+// Only use a plaintext stream with synthetic credentials in local tests.
+pub async fn exchange<S: Stream>(c: &mut Client, s: &mut S, method: http.Method, path: &[u8], body: &[u8], out: &mut [u8], identity: bool = false, reuse: Option<&mut Session> = None) -> Result<usize, Error> {
+    let r = Request { method: method, path: path, body: body }
+    var lines: [u8; HEADER_MAX] = [0; HEADER_MAX]
+    if identity && reuse.is_some() { return Err(Error.Invalid) }
+    let n = prepare(c, r, identity, &mut lines, reuse.is_some())?
+    var single = session()
+    let state = reuse.unwrap_or(&mut single)
+    await transfer(c, s, r, identity, &lines[0..n], out, state, host(identity))
+}
+
+async fn dial(cfg: &tls.ClientConfig) -> Result<tls.Conn<net.TcpStream>, Error> {
+    let raw = match await net.connect_host(cfg.host, 443) {
+        Ok(s) => s,
+        Err(net.Error.Timeout) => return Err(Error.Timeout),
+        Err(_) => return Err(Error.Io),
+    }
+    match await tls.connect(raw, cfg, "http/1.1") {
+        Ok(s) => Ok(s),
+        Err(tls.Error.Closed) | Err(tls.Error.Io) => Err(Error.Io),
+        Err(tls.Error.Busy) => Err(Error.Busy),
+        Err(_) => Err(Error.Tls),
+    }
+}
+
+async fn secure(c: &mut Client, r: Request, identity: bool, lines: &[u8], out: &mut [u8], authority: &[u8]) -> Result<usize, Error> {
+    let cfg = tls.ClientConfig { host: authority, anchors: c.anchors, verify: true }
+    var conn = (await dial(&cfg))?
+    var single = session()
+    let result = await transfer(c, &mut conn, r, identity, lines, out, &mut single, authority)
+    conn.close()
+    result
+}
+
+async fn send(c: &mut Client, r: Request, identity: bool, out: &mut [u8]) -> Result<usize, Error> {
+    var lines: [u8; HEADER_MAX] = [0; HEADER_MAX]
+    let n = prepare(c, r, identity, &mut lines, !identity && c.connection.is_some())?
+    if let Some(replies) = c.responses { return simulate(c, r, replies, out) }
+    if c.expected.is_some() || c.anchors.len() == 0 || c.timeout_ms == 0 { return Err(Error.Invalid) }
+    if !identity {
+        if let Some(link) = c.connection {
+            match await with_timeout(c.timeout_ms.ms(), transfer(c, &mut link.conn, r, false, &lines[0..n], out, &mut link.state, host(false))) {
+                Ok(result) => return result,
+                Err(_) => return Err(Error.Timeout),
+            }
+        }
+    }
+    match await with_timeout(c.timeout_ms.ms(), secure(c, r, identity, &lines[0..n], out, host(identity))) {
+        Ok(result) => result,
+        Err(_) => Err(Error.Timeout),
+    }
+}
+
+// Do not blindly retry a failed write: Twitch may already have applied it.
+// On a non-2xx response the caller can still read out[0..c.received].
+pub async fn request(c: &mut Client, method: http.Method, path: &[u8], body: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    await send(c, Request { method: method, path: path, body: body }, false, out)
+}
+
+pub async fn oauth(c: &mut Client, method: http.Method, path: &[u8], form: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    await send(c, Request { method: method, path: path, body: form }, true, out)
+}

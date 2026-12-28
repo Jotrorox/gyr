@@ -1,0 +1,84 @@
+// One counter per channel and stream. Store start times in UTC at whole
+// seconds so that text order agrees with time order across time zones.
+use sqlite
+use sqlite.Value
+use std.time
+use twitch.common.Error
+
+const SCHEMA: &[u8] = "CREATE TABLE IF NOT EXISTS stream_deaths (channel TEXT NOT NULL, stream_id TEXT NOT NULL, started_at TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0), PRIMARY KEY (channel, stream_id))"
+
+pub fn open(path: &[u8]) -> Result<sqlite.Database, Error> {
+    var db = match sqlite.open(path, uri = false) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Io),
+    }
+    if sqlite.exec(&mut db, SCHEMA).is_err() {
+        let _ = sqlite.close(db)
+        return Err(Error.Io)
+    }
+    Ok(db)
+}
+
+pub fn close(db: sqlite.Database) -> Result<(), Error> {
+    if sqlite.close(db).is_err() { return Err(Error.Io) }
+    Ok(())
+}
+
+fn read(db: &mut sqlite.Database, sql: &[u8], args: &[Value]) -> Result<Option<u32>, Error> {
+    var count: Option<i64> = None
+    let result = sqlite.each(db, sql, args, fn(row: &sqlite.Statement) -> Result<(), sqlite.Error> {
+        count = Some(sqlite.integer(row, 0)?)
+        Ok(())
+    })
+    if result.is_err() { return Err(Error.Io) }
+    if let Some(n) = count {
+        if n < 0 || n > 4294967295 { return Err(Error.Limit) }
+        return Ok(Some(n as u32))
+    }
+    Ok(None)
+}
+
+pub fn count(db: &mut sqlite.Database, channel: &[u8], stream_id: &[u8]) -> Result<u32, Error> {
+    if channel.len() == 0 || stream_id.len() == 0 { return Err(Error.Invalid) }
+    let args = [Value.Text(channel), Value.Text(stream_id)]
+    Ok(read(db, "SELECT count FROM stream_deaths WHERE channel=? AND stream_id=?", &args)?.unwrap_or(0))
+}
+
+pub fn latest(db: &mut sqlite.Database, channel: &[u8]) -> Result<Option<u32>, Error> {
+    if channel.len() == 0 { return Err(Error.Invalid) }
+    read(db, "SELECT count FROM stream_deaths WHERE channel=? ORDER BY started_at DESC,stream_id DESC LIMIT 1", &[Value.Text(channel)])
+}
+
+fn write(db: &mut sqlite.Database, channel: &[u8], stream_id: &[u8], started_at: &[u8], amount: i64, replace: bool) -> Result<u32, Error> {
+    if channel.len() == 0 || stream_id.len() == 0 { return Err(Error.Invalid) }
+    if amount > 4294967295 { return Err(Error.Limit) }
+    let dt = match time.parse_rfc3339(started_at) {
+        Ok(t) => t,
+        Err(_) => return Err(Error.Invalid),
+    }
+    let utc = match time.to_utc(dt) {
+        Some(t) => t,
+        None => return Err(Error.Invalid),
+    }
+    var buf: [u8; 20] = [0; 20]
+    if time.format_rfc3339_secs(utc, &mut buf).is_err() { return Err(Error.Invalid) }
+    let args = [Value.Text(channel), Value.Text(stream_id), Value.Text(&buf), Value.Integer(amount)]
+    // A guarded UPSERT makes overflow leave the prior count untouched.
+    let sql = if replace {
+        "INSERT INTO stream_deaths (channel,stream_id,started_at,count) VALUES (?,?,?,?) ON CONFLICT(channel,stream_id) DO UPDATE SET count=excluded.count RETURNING count"
+    } else {
+        "INSERT INTO stream_deaths (channel,stream_id,started_at,count) VALUES (?1,?2,?3,max(?4,0)) ON CONFLICT(channel,stream_id) DO UPDATE SET count=max(count+?4,0) WHERE count+?4<=4294967295 RETURNING count"
+    }
+    match read(db, sql, &args)? {
+        Some(n) => Ok(n),
+        None => Err(Error.Limit),
+    }
+}
+
+pub fn adjust(db: &mut sqlite.Database, channel: &[u8], stream_id: &[u8], started_at: &[u8], delta: i64) -> Result<u32, Error> {
+    write(db, channel, stream_id, started_at, delta, false)
+}
+
+pub fn set(db: &mut sqlite.Database, channel: &[u8], stream_id: &[u8], started_at: &[u8], count: u32) -> Result<u32, Error> {
+    write(db, channel, stream_id, started_at, count as i64, true)
+}

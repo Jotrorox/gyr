@@ -1,0 +1,163 @@
+// Typed Channel Chat Message views. IDs and metadata borrow the input and JSON
+// tape. Copy and unescape user text into bounded storage so it can contain any
+// valid Unicode, quotes and backslashes.
+use std.encoding.json
+use std.str.eq
+use twitch.common.Error
+use twitch.common
+
+pub const TEXT_MAX: usize = 2048
+pub const NAME_MAX: usize = 256
+
+pub struct Message {
+    pub id: &[u8],
+    pub channel_id: &[u8],
+    pub author_id: &[u8],
+    pub login: &[u8],
+    pub display_name: [u8; ..NAME_MAX],
+    pub text: [u8; ..TEXT_MAX],
+    pub color: &[u8],
+    pub badges: json.Value,
+    pub fragments: json.Value,
+    pub reply: json.Value,
+    pub bits: u32,
+    pub reward_id: Option<&[u8]>,
+    pub source_channel_id: Option<&[u8]>,
+}
+
+struct Body {
+    text: [u8; ..TEXT_MAX],
+    fragments: json.Value,
+}
+
+struct Cheer { bits: u32 }
+
+struct Wire {
+    message_id: &[u8],
+    broadcaster_user_id: &[u8],
+    chatter_user_id: &[u8],
+    chatter_user_login: &[u8],
+    chatter_user_name: [u8; ..NAME_MAX],
+    message: Body,
+    color: Option<&[u8]>,
+    badges: json.Value,
+    reply: json.Value,
+    cheer: Option<Cheer>,
+    channel_points_custom_reward_id: Option<&[u8]>,
+    source_broadcaster_user_id: Option<&[u8]>,
+}
+
+pub fn decode(data: json.Value) -> Result<Message, Error> {
+    let v = common.read<Wire>(data)?
+    if v.message_id.len() == 0 || v.broadcaster_user_id.len() == 0 || v.chatter_user_id.len() == 0 || v.chatter_user_login.len() == 0 {
+        return Err(Error.Json)
+    }
+    if v.badges.exists() && !v.badges.is_array() { return Err(Error.Json) }
+    if v.message.fragments.exists() && !v.message.fragments.is_array() { return Err(Error.Json) }
+    if v.reply.exists() && !v.reply.is_null() && !v.reply.is_object() { return Err(Error.Json) }
+    let bits = match v.cheer {
+        Some(cheer) => cheer.bits,
+        None => 0,
+    }
+    Ok(Message {
+        id: v.message_id, channel_id: v.broadcaster_user_id, author_id: v.chatter_user_id,
+        login: v.chatter_user_login, display_name: v.chatter_user_name, text: v.message.text,
+        color: v.color.unwrap_or(""), badges: v.badges, fragments: v.message.fragments,
+        reply: v.reply, bits: bits, reward_id: v.channel_points_custom_reward_id,
+        source_channel_id: v.source_broadcaster_user_id,
+    })
+}
+
+pub struct Badge {
+    pub set_id: &[u8],
+    pub id: &[u8],
+    pub info: &[u8],
+}
+
+pub fn badge(data: json.Value) -> Result<Badge, Error> { common.read<Badge>(data) }
+
+// Only the receiving channel's badges apply to permissions. Source badges in
+// a shared chat can describe privileges in another channel.
+pub fn has_badge(msg: &Message, name: &[u8]) -> bool {
+    var it = msg.badges.iter()
+    while let Some(b) = it.next() {
+        if b.get("set_id").eq(name) { return true }
+    }
+    false
+}
+
+pub fn is_broadcaster(msg: &Message) -> bool { eq(msg.author_id, msg.channel_id) }
+pub fn is_moderator(msg: &Message) -> bool { has_badge(msg, "moderator") }
+pub fn is_vip(msg: &Message) -> bool { has_badge(msg, "vip") }
+pub fn is_subscriber(msg: &Message) -> bool { has_badge(msg, "subscriber") || has_badge(msg, "founder") }
+
+pub struct Reply {
+    pub parent_message_id: &[u8],
+    pub parent_message_body: [u8; ..TEXT_MAX],
+    pub parent_user_id: &[u8],
+    pub parent_user_name: [u8; ..NAME_MAX],
+    pub parent_user_login: &[u8],
+    pub thread_message_id: &[u8],
+    pub thread_user_id: &[u8],
+    pub thread_user_name: [u8; ..NAME_MAX],
+    pub thread_user_login: &[u8],
+}
+
+pub fn reply(msg: &Message) -> Result<Option<Reply>, Error> { common.read<Option<Reply>>(msg.reply) }
+
+pub struct Emote {
+    pub id: &[u8],
+    pub emote_set_id: &[u8],
+    pub owner_id: &[u8],
+    pub format: json.Value,
+}
+
+pub struct Mention {
+    pub user_id: &[u8],
+    pub user_login: &[u8],
+    pub user_name: [u8; ..NAME_MAX],
+}
+
+pub struct Cheermote {
+    pub prefix: &[u8],
+    pub bits: u32,
+    pub tier: u32,
+}
+
+pub struct Gif { pub id: &[u8], pub url: [u8; ..2048] }
+
+pub enum Kind {
+    Text,
+    Emote(Emote),
+    Mention(Mention),
+    Cheermote(Cheermote),
+    Gif(Gif),
+    Unknown(json.Value),
+}
+
+pub struct Fragment {
+    pub text: [u8; ..TEXT_MAX],
+    pub kind: Kind,
+}
+
+// Walk msg.fragments.iter() in order. Decoding only the current fragment
+// keeps storage independent of the number of emotes and mentions.
+pub fn fragment(data: json.Value) -> Result<Fragment, Error> {
+    let text = common.read<[u8; ..TEXT_MAX]>(data.get("text"))?
+    let tag = data.get("type")
+    if !tag.is_string() { return Err(Error.Json) }
+    let kind = if tag.eq("text") {
+        Kind.Text
+    } else if tag.eq("emote") {
+        Kind.Emote(common.read<Emote>(data.get("emote"))?)
+    } else if tag.eq("mention") {
+        Kind.Mention(common.read<Mention>(data.get("mention"))?)
+    } else if tag.eq("cheermote") {
+        Kind.Cheermote(common.read<Cheermote>(data.get("cheermote"))?)
+    } else if tag.eq("gif") {
+        Kind.Gif(common.read<Gif>(data.get("gif"))?)
+    } else {
+        Kind.Unknown(data)
+    }
+    Ok(Fragment { text: text, kind: kind })
+}

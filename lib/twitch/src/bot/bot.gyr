@@ -1,0 +1,205 @@
+// A synchronous command router. Applications supply a monotonic clock and
+// drain the output queue independently. No network or executor is required.
+use std.collections.ring.Ring
+use std.str
+use std.str.utf8
+use twitch.chat
+use twitch.common.Error
+
+pub const COMMANDS_MAX: usize = 64
+pub const NAME_MAX: usize = 64
+pub const COOLDOWNS_MAX: usize = 256
+pub const ACTIONS_MAX: usize = 8
+
+pub enum Permission { Everyone, Subscriber, Vip, Moderator, Broadcaster }
+
+// args borrows the message text. A command id belongs to the application.
+pub struct Command {
+    pub id: u32,
+    pub args: &[u8],
+}
+
+struct Route {
+    name: [u8; ..NAME_MAX],
+    id: u32,
+    permission: Permission,
+    cooldown_ms: u64,
+}
+
+struct Cooldown {
+    key: u64,
+    duration_ms: u64,
+    channel: [u8; ..64],
+    author: [u8; ..64],
+    started: u64,
+}
+
+// All bytes are owned, so reusing the input frame cannot change a queued send.
+pub struct Action {
+    pub channel_id: [u8; ..64],
+    pub text: [u8; ..chat.TEXT_MAX],
+    pub reply_id: [u8; ..128],
+}
+
+pub struct Bot {
+    pub self_id: &[u8],
+    prefix: &[u8],
+    trim: bool,
+    routes: [Route; ..COMMANDS_MAX],
+    cooldowns: [Cooldown; ..COOLDOWNS_MAX],
+    actions: Ring<Action, ACTIONS_MAX>,
+}
+
+// Keep the identity and prefix alive while the bot uses them.
+pub fn new(self_id: &[u8], prefix: &[u8] = "!") -> Bot {
+    Bot {
+        self_id: self_id,
+        prefix: prefix,
+        trim: false,
+        routes: [],
+        cooldowns: [],
+        actions: Ring.new(),
+    }
+}
+
+pub fn set_self(b: &mut Bot, self_id: &[u8]) { b.self_id = self_id }
+
+fn copy<n: usize>(dst: &mut [u8; ..n], bytes: &[u8]) -> Result<(), Error> {
+    if bytes.len() > n - dst.len() { return Err(Error.Limit) }
+    for c in bytes { let _ = dst.push(c) }
+    Ok(())
+}
+
+// Names have no prefix. ASCII case is insignificant. Registering the same
+// name twice could shadow an authorization rule, so reject it.
+pub fn command(b: &mut Bot, name: &[u8], id: u32, permission: Permission = Permission.Everyone, cooldown_ms: u64 = 0) -> Result<(), Error> {
+    if name.len() == 0 || !utf8.valid(name) { return Err(Error.Invalid) }
+    for c in name {
+        if c <= 32 || c == 127 { return Err(Error.Invalid) }
+    }
+    for r in b.routes {
+        if str.eq_ignore_case(&r.name, name) { return Err(Error.Invalid) }
+    }
+    if b.routes.len() == COMMANDS_MAX { return Err(Error.Limit) }
+    var r = Route { name: [], id: id, permission: permission, cooldown_ms: cooldown_ms }
+    copy(&mut r.name, name)?
+    let _ = b.routes.push(r)
+    Ok(())
+}
+
+pub fn allowed(m: &chat.Message, permission: Permission) -> bool {
+    if permission == Permission.Everyone || chat.is_broadcaster(m) { return true }
+    match permission {
+        Permission.Moderator => chat.is_moderator(m),
+        Permission.Subscriber => chat.is_subscriber(m),
+        Permission.Vip => chat.is_vip(m),
+        _ => false,
+    }
+}
+
+// Expired slots can be reused. Never evict a live entry to make space,
+// which would let new users bypass other users' cooldowns. Compare elapsed
+// time to avoid overflow for large cooldowns or a clock near u64::MAX.
+fn reserve(b: &mut Bot, key: u64, m: &chat.Message, now: u64, duration_ms: u64) -> Result<u64, Error> {
+    if duration_ms == 0 { return Ok(0) }
+    var slot = b.cooldowns.len()
+    for i, c in b.cooldowns {
+        let elapsed = if now >= c.started { now - c.started } else { 0 }
+        if elapsed >= c.duration_ms {
+            slot = i
+        } else if c.key == key && str.eq(&c.author, m.author_id) && str.eq(&c.channel, m.channel_id) {
+            return Ok(c.duration_ms - elapsed)
+        }
+    }
+    if slot == COOLDOWNS_MAX { return Err(Error.Limit) }
+    var entry = Cooldown { key: key, duration_ms: duration_ms, channel: [], author: [], started: now }
+    copy(&mut entry.channel, m.channel_id)?
+    copy(&mut entry.author, m.author_id)?
+    if slot == b.cooldowns.len() {
+        let _ = b.cooldowns.push(entry)
+    } else {
+        b.cooldowns[slot] = entry
+    }
+    Ok(0)
+}
+
+// Reserve a custom command's cooldown, or return the remaining delay in ms.
+// Registered simple commands occupy the first COMMANDS_MAX keys.
+pub fn cooldown(b: &mut Bot, id: u32, m: &chat.Message, now_ms: u64, duration_ms: u64) -> Result<u64, Error> {
+    reserve(b, COMMANDS_MAX as u64 + id as u64, m, now_ms, duration_ms)
+}
+
+pub fn prefix(b: &Bot) -> &[u8] { b.prefix }
+
+pub fn set_prefix(b: &mut Bot, prefix: &[u8]) { b.prefix = prefix }
+
+pub fn set_trim(b: &mut Bot, enabled: bool) { b.trim = enabled }
+
+pub fn command_text(b: &Bot, msg: &chat.Message) -> Option<&[u8]> {
+    if msg.author_id.len() == 0 || msg.channel_id.len() == 0 || str.eq(b.self_id, msg.author_id) { return None }
+    let text: &[u8] = if b.trim { str.trim_start(&msg.text) } else { &msg.text }
+    if !str.starts_with(text, b.prefix) { return None }
+    let body = &text[b.prefix.len()..text.len()]
+    if b.trim { Some(str.trim_start(body)) } else { Some(body) }
+}
+
+// By default commands start in column zero. Consume a cooldown for an authorized
+// command. Ordinary chat, unknown names, self echoes and denials are ignored.
+pub fn dispatch(b: &mut Bot, msg: &chat.Message, now_ms: u64) -> Result<Option<Command>, Error> {
+    let text = match command_text(b, msg) {
+        Some(text) => text,
+        None => return Ok(None),
+    }
+    var end: usize = 0
+    while end < text.len() && !str.is_blank(text[end]) { end += 1 }
+    let name = &text[0..end]
+    for i, r in b.routes {
+        if str.eq_ignore_case(&r.name, name) {
+            if !allowed(msg, r.permission) { return Ok(None) }
+            if reserve(b, i as u64, msg, now_ms, r.cooldown_ms)? > 0 { return Ok(None) }
+            return Ok(Some(Command { id: r.id, args: str.trim(&text[end..text.len()]) }))
+        }
+    }
+    Ok(None)
+}
+
+// A local function can close over application state. It runs synchronously
+// and is never retained by the router.
+pub fn handle(b: &mut Bot, msg: &chat.Message, now_ms: u64, run: fn(&mut Bot, &chat.Message, Command) -> Result<(), Error>) -> Result<bool, Error> {
+    if let Some(cmd) = dispatch(b, msg, now_ms)? {
+        run(b, msg, cmd)?
+        return Ok(true)
+    }
+    Ok(false)
+}
+
+pub fn action(channel_id: &[u8], text: &[u8], reply_id: &[u8] = "") -> Result<Action, Error> {
+    if channel_id.len() == 0 || !utf8.valid(channel_id) || !utf8.valid(reply_id) || str.trim(text).len() == 0 { return Err(Error.Invalid) }
+    match utf8.count(text) {
+        Some(count) => if count > 500 { return Err(Error.Limit) },
+        None => return Err(Error.Invalid),
+    }
+    var out = Action { channel_id: [], text: [], reply_id: [] }
+    copy(&mut out.channel_id, channel_id)?
+    copy(&mut out.text, text)?
+    copy(&mut out.reply_id, reply_id)?
+    Ok(out)
+}
+
+fn enqueue(b: &mut Bot, channel_id: &[u8], text: &[u8], reply_id: &[u8]) -> Result<(), Error> {
+    let out = action(channel_id, text, reply_id)?
+    if b.actions.push_back(out) { Ok(()) } else { Err(Error.QueueFull) }
+}
+
+pub fn say(b: &mut Bot, channel_id: &[u8], text: &[u8]) -> Result<(), Error> {
+    enqueue(b, channel_id, text, "")
+}
+
+pub fn reply(b: &mut Bot, msg: &chat.Message, text: &[u8]) -> Result<(), Error> {
+    if msg.id.len() == 0 { return Err(Error.Invalid) }
+    enqueue(b, msg.channel_id, text, msg.id)
+}
+
+pub fn pending(b: &Bot) -> usize { b.actions.len() }
+
+pub fn pop(b: &mut Bot) -> Option<Action> { b.actions.pop_front() }

@@ -1,0 +1,95 @@
+use std.str
+use twitch.bot
+use twitch.chat
+use twitch.commands
+use twitch.common.Error
+use twitch.events
+use twitch.gateway
+
+pub trait Policy {
+    fn guard(&mut self, id: u32, message: &chat.Message) -> bool
+    fn before(&mut self, message: &chat.Message, cmd: &commands.Command) -> bool
+}
+
+pub struct DefaultPolicy {}
+pub fn guard(_p: &mut DefaultPolicy, _id: u32, _message: &chat.Message) -> bool { false }
+pub fn before(_p: &mut DefaultPolicy, _message: &chat.Message, _cmd: &commands.Command) -> bool { true }
+
+fn requested(b: &Bot, p: &gateway.Plan, ev: &events.Event) -> bool {
+    let topic: Topic = match ev {
+        events.Event.Chat(m) => return gateway.accept(p, &m, b.allow_self),
+        events.Event.ChatNotification(n) => {
+            if let Some(source) = n.source_broadcaster_user_id {
+                if !str.eq(source, n.broadcaster_user_id) { return false }
+            }
+            Topic.ChatNotification
+        }
+        events.Event.Follow(_) => Topic.Follow,
+        events.Event.Raid(_) => Topic.Raid,
+        events.Event.Subscription(_) => Topic.Subscribe,
+        events.Event.Redeem(_) => Topic.Redemption,
+        events.Event.StreamOnline(_) => Topic.StreamOnline,
+        events.Event.StreamOffline(_) => Topic.StreamOffline,
+        events.Event.Cheer(_) => Topic.Cheer,
+        events.Event.Resubscription(_) => Topic.Resubscribe,
+        events.Event.GiftSubscription(_) => Topic.Gift,
+        _ => return false,
+    }
+    for t in b.topics { if t == topic { return true } }
+    false
+}
+
+fn notify<H: Listener>(b: &mut Bot, listener: &mut H, ev: events.Event, channel: &[u8], now_ms: u64,
+    cmd: Option<commands.Command>, issue: Option<commands.Issue>) -> Result<(), Error> {
+    var ctx = Context {
+        event: ev, channel_id: channel, command: cmd, issue: issue, now_ms: now_ms,
+        queue: &mut b.router.bot, timers: &mut b.timers, stop_requested: false,
+    }
+    let result = listener.on_event(&mut ctx)
+    if ctx.stop_requested { b.stopping = true }
+    result
+}
+
+fn route<H: Listener, P: Policy>(b: &mut Bot, listener: &mut H, policy: &mut P, ev: events.Event, m: &chat.Message,
+    now_ms: u64) -> Result<(), Error> {
+    fn allowed(id: u32, msg: &chat.Message) -> bool { policy.guard(id, msg) }
+    fn check(msg: &chat.Message, cmd: &commands.Command) -> bool { policy.before(msg, cmd) }
+    let command = commands.dispatch(&mut b.router, m, now_ms, allowed, check)?
+    if let Some(cmd) = command {
+        b.stats.commands += 1
+        if b.help && cmd.id == HELP {
+            var out: [u8; 500] = [0; 500]
+            match commands.help_for(&b.router, m, cmd.args, &mut out, allowed) {
+                Ok(n) => return bot.reply(&mut b.router.bot, m, &out[0..n]),
+                Err(Error.NotFound) => return Ok(()),
+                Err(Error.Limit) => return bot.reply(&mut b.router.bot, m, "Please ask for help with a specific command."),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    let issue = commands.issue(&b.router)
+    if issue.is_some() { b.stats.rejected += 1 }
+    notify(b, listener, ev, m.channel_id, now_ms, command, issue)
+}
+
+pub fn dispatch_with<H: Listener, P: Policy>(b: &mut Bot, p: &gateway.Plan, ev: events.Event, now_ms: u64,
+    listener: &mut H, policy: &mut P) -> Result<(), Error> {
+    if b.stopping { return Err(Error.Closed) }
+    b.stats.received += 1
+    let channel = events.channel_id(&ev).unwrap_or("")
+    if !gateway.allowed(p, channel) || !requested(b, p, &ev) { b.stats.ignored += 1; return Ok(()) }
+    match ev {
+        events.Event.Chat(m) => {
+            commands.set_prefix(&mut b.router, &b.settings.prefix)
+            let result = route(b, listener, policy, ev, &m, now_ms)
+            commands.set_prefix(&mut b.router, "!")
+            result
+        }
+        _ => notify(b, listener, ev, channel, now_ms, None, None),
+    }
+}
+
+pub fn dispatch<H: Listener>(b: &mut Bot, p: &gateway.Plan, ev: events.Event, now_ms: u64, listener: &mut H) -> Result<(), Error> {
+    var policy = DefaultPolicy {}
+    dispatch_with(b, p, ev, now_ms, listener, &mut policy)
+}

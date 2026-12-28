@@ -1,0 +1,217 @@
+use std.encoding.json
+use std.fmt
+use std.http
+use std.str
+use std.test.pipe
+use std.time
+use twitch.common.Error
+use twitch.conduits
+use twitch.events
+use twitch.eventsub
+use twitch.transport
+use twitch.webhook
+
+// SHA-256 HMAC fixtures calculated independently over id + timestamp + body.
+const SECRET: &[u8] = "example secret"
+const NOW: time.Timestamp = time.Timestamp { secs: 1767225600, nanos: 123456789 }
+const CHALLENGE: &[u8] = "{\"challenge\":\"a\\u0020b\",\"subscription\":{\"id\":\"s1\"}}"
+const CHECK: &[u8] = "9f4a627b5f746fe6a8975ffa4acd4a6e79be1f031a1255d8706581a486ec7ba1"
+const STAMP: &[u8] = "2026-01-01T00:00:00.123456789Z"
+
+fn fields(buf: &mut [u8], id: &[u8], kind: &[u8], signature: &[u8], stamp: &[u8] = STAMP, extra: &[u8] = "") -> http.Headers {
+    let n = fmt.write(buf, "twitch-eventsub-message-id: {}\r\nTwitch-Eventsub-Message-Timestamp: {}\r\nTwitch-Eventsub-Message-Type: {}\r\nTwitch-Eventsub-Message-Signature: sha256={}\r\n{}", id, stamp, kind, signature, extra).unwrap()
+    http.parse_fields(&buf[0..n]).unwrap()
+}
+
+#[test]
+fn webhook_challenges() {
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    var seen: [webhook.Entry; 1] = [webhook.EMPTY; 1]
+    var buf: [u8; 512] = [0; 512]
+    let h = fields(&mut buf, "abc", "webhook_callback_verification", CHECK)
+    let v = webhook.receive(&h, CHALLENGE, SECRET, NOW, &mut seen, &mut nodes).unwrap()
+    var s: pipe.Pipe<256> = pipe.new("")
+    webhook.acknowledge(&mut s, &v).block()
+    assert(str.eq(s.output(), "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\na b"))
+    var shard_buf: [u8; 512] = [0; 512]
+    let shard = fields(&mut shard_buf, "abc", "webhook_callback_verification", "fba63bd09a7cd47085e6ba328281aeb8ca7d648efef45ffcb649a1637857ed99")
+    let body = "{\"challenge\":\"hello\",\"conduit_shard\":{\"conduit_id\":\"c\",\"shard\":\"2\"}}"
+    match webhook.receive(&shard, body, SECRET, NOW, &mut seen, &mut nodes).unwrap() {
+        webhook.Delivery.Challenge(value) => assert(str.eq(&value, "hello")),
+        _ => assert(false),
+    }
+}
+
+const NOTIFY: &[u8] = "{\"subscription\":{\"id\":\"s1\",\"type\":\"channel.follow\",\"status\":\"enabled\"},\"event\":{\"user_id\":\"2\",\"user_login\":\"alice\",\"user_name\":\"Alice\",\"broadcaster_user_id\":\"3\",\"followed_at\":\"2026-01-01T00:00:00Z\"}}"
+const REVOKE: &[u8] = "{\"subscription\":{\"id\":\"s1\",\"type\":\"channel.follow\",\"status\":\"authorization_revoked\"}}"
+
+#[test]
+fn webhook_replay_and_revocation() {
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    var seen: [webhook.Entry; 1] = [webhook.EMPTY; 1]
+    var h_buf: [u8; 512] = [0; 512]
+    let h = fields(&mut h_buf, "n1", "notification", "a73b29abb9cb9b8be6157168e9a40b6de36abf2d8f1aac043dd77a96064bcc74")
+    var rev_buf: [u8; 512] = [0; 512]
+    let rev = fields(&mut rev_buf, "n2", "revocation", "571f839e6dac930d6d63481b56d3d222711f35f0234102943b0ad1895509a9a5")
+    var later_buf: [u8; 512] = [0; 512]
+    let later = fields(&mut later_buf, "n3", "revocation", "d31b41d704a02c2b28b5381f941a0a016ace9e3a36c7bec4b0dff181855e73e2", "2026-01-01T00:10:01Z")
+    match webhook.receive(&h, NOTIFY, SECRET, NOW, &mut seen, &mut nodes).unwrap() {
+        webhook.Delivery.Notification(n) => {
+            assert(str.eq(n.kind, "channel.follow"))
+            match events.decode(n.kind, n.event).unwrap() {
+                events.Event.Follow(f) => assert(str.eq(f.user_login, "alice")),
+                _ => assert(false),
+            }
+        }
+        _ => assert(false),
+    }
+    match webhook.receive(&rev, REVOKE, SECRET, NOW, &mut seen, &mut nodes) {
+        Err(Error.Busy) => {}
+        _ => assert(false),
+    }
+    let retry = webhook.receive(&h, NOTIFY, SECRET, time.add_duration(NOW, 600.s()), &mut seen, &mut nodes).unwrap()
+    match retry {
+        webhook.Delivery.Duplicate => {}
+        _ => assert(false),
+    }
+    var s: pipe.Pipe<256> = pipe.new("")
+    webhook.acknowledge(&mut s, &retry).block()
+    assert(str.starts_with(s.output(), "HTTP/1.1 204 "))
+    let now = time.add_duration(NOW, 601.s())
+    match webhook.receive(&later, REVOKE, SECRET, now, &mut seen, &mut nodes).unwrap() {
+        webhook.Delivery.Revocation(r) => {
+            assert(str.eq(r.status, "authorization_revoked"))
+            assert(r.subscription.get("id").eq("s1"))
+        }
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn webhook_rejects_tampering_and_stale_messages() {
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    var buf: [u8; 512] = [0; 512]
+    let h = fields(&mut buf, "abc", "webhook_callback_verification", CHECK)
+    assert(webhook.verify(&h, CHALLENGE, "another secret", NOW, &mut nodes).is_err())
+    assert(webhook.verify(&h, CHALLENGE, SECRET, time.add_duration(NOW, 600.s() + 1.ns()), &mut nodes).is_err())
+    assert(webhook.verify(&h, CHALLENGE, SECRET, time.sub_duration(NOW, 31.s()), &mut nodes).is_err())
+    // The same JSON value serialized with different bytes must not pass.
+    let other = "{\"challenge\":\"a b\",\"subscription\":{\"id\":\"s1\"}}"
+    assert(webhook.verify(&h, other, SECRET, NOW, &mut nodes).is_err())
+    var tiny: [json.Node; 2] = [json.NODE; 2]
+    match webhook.verify(&h, CHALLENGE, SECRET, NOW, &mut tiny) {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    var wrong_buf: [u8; 512] = [0; 512]
+    let wrong = fields(&mut wrong_buf, "abc", "notification", CHECK)
+    match webhook.verify(&wrong, CHALLENGE, SECRET, NOW, &mut nodes) {
+        Err(Error.Protocol) => {}
+        _ => assert(false),
+    }
+    var repeated_buf: [u8; 512] = [0; 512]
+    let repeated = fields(&mut repeated_buf, "abc", "webhook_callback_verification", CHECK, extra = "Twitch-Eventsub-Message-ID: other\r\n")
+    assert(webhook.verify(&repeated, CHALLENGE, SECRET, NOW, &mut nodes).is_err())
+    let short = fields(&mut buf, "abc", "notification", "123")
+    assert(webhook.verify(&short, NOTIFY, SECRET, NOW, &mut nodes).is_err())
+    let bad_time = fields(&mut buf, "abc", "notification", "52f050e5159605cbd80ff56b5360628cf2319ed06d57bca03efb11609eab14ae", "invalid")
+    match webhook.verify(&bad_time, "{}", SECRET, NOW, &mut nodes) {
+        Err(Error.Unauthorized) => {}
+        _ => assert(false),
+    }
+    let malformed = fields(&mut buf, "abc", "notification", "54d4090a32c6f959899c32783c1ab94b79d79a5e41852502f68e658d2bdaa3dd")
+    match webhook.verify(&malformed, "{", SECRET, NOW, &mut nodes) {
+        Err(Error.Json) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn conduit_lifecycle() {
+    var c = transport.client("app", "token", "")
+    let script: [transport.Response; 5] = [
+        transport.Response { status: 200, body: "{\"data\":[{\"id\":\"abc\",\"shard_count\":2}]}" },
+        transport.Response { status: 200, body: "{\"data\":[{\"id\":\"abc\",\"shard_count\":2}]}" },
+        transport.Response { status: 200, body: "{\"data\":[{\"id\":\"abc\",\"shard_count\":3}]}" },
+        transport.Response { status: 204, body: "" },
+        transport.Response { status: 401, body: "" },
+    ]
+    transport.script(&mut c, &script)
+    let path = "/helix/eventsub/conduits"
+    assert(conduits.create(&mut c, 0).block().is_err())
+    assert(conduits.create(&mut c, 20001).block().is_err())
+    assert(conduits.resize(&mut c, "", 3).block().is_err())
+    assert(c.consumed == 0)
+    transport.expect(&mut c, http.Post, path, "{\"shard_count\":2}")
+    let conduit = conduits.create(&mut c, 2).block().unwrap()
+    assert(str.eq(&conduit.id, "abc") && conduit.shard_count == 2)
+    transport.expect(&mut c, http.Get, path, "")
+    let all = conduits.list(&mut c).block().unwrap()
+    assert(all.data.len() == 1 && str.eq(&all.data[0].id, "abc"))
+    transport.expect(&mut c, http.Patch, path, "{\"id\":\"abc\",\"shard_count\":3}")
+    let bigger = conduits.resize(&mut c, &conduit.id, 3).block().unwrap()
+    assert(bigger.shard_count == 3)
+    transport.expect(&mut c, http.Delete, "/helix/eventsub/conduits?id=abc%26a%3D1", "")
+    conduits.delete(&mut c, "abc&a=1").block().unwrap()
+    match conduits.list(&mut c).block() {
+        Err(Error.Unauthorized) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn conduit_shard_pages_and_partial_success() {
+    var c = transport.client("app", "token", "")
+    let script: [transport.Response; 3] = [
+        transport.Response { status: 200, body: "{\"data\":[{\"id\":\"0\",\"status\":\"enabled\",\"transport\":{\"method\":\"webhook\",\"callback\":\"https://example.com/\"}}],\"pagination\":{\"cursor\":\"A+/=\"}}" },
+        transport.Response { status: 200, body: "{\"data\":[],\"pagination\":{}}" },
+        transport.Response { status: 202, body: "{\"data\":[{\"id\":\"0\",\"status\":\"enabled\",\"transport\":{\"method\":\"websocket\",\"session_id\":\"s\"}}],\"errors\":[{\"id\":\"1\",\"code\":\"internal_error\",\"message\":\"Try again\"}]}" },
+    ]
+    transport.script(&mut c, &script)
+    var out: [u8; 1024] = [0; 1024]
+    var nodes: [json.Node; 128] = [json.NODE; 128]
+    transport.expect(&mut c, http.Get, "/helix/eventsub/conduits/shards?conduit_id=c&status=enabled", "")
+    let first = conduits.shards(&mut c, "c", &mut out, &mut nodes, status = "enabled").block().unwrap()
+    let found = conduits.shard(&first, 0).unwrap()
+    assert(str.eq(&found.transport.callback.unwrap(), "https://example.com/"))
+    assert(first.errors.len() == 0 && str.eq(&first.cursor, "A+/="))
+    transport.expect(&mut c, http.Get, "/helix/eventsub/conduits/shards?conduit_id=c&status=enabled&after=A%2B%2F%3D", "")
+    let last = conduits.shards(&mut c, "c", &mut out, &mut nodes, status = "enabled", after = &first.cursor).block().unwrap()
+    assert(last.cursor.len() == 0 && last.data.len() == 0)
+    var body: [u8; 1024] = [0; 1024]
+    let changes: [conduits.Assignment; 2] = [
+        conduits.Assignment { id: 0, destination: eventsub.Destination.WebSocket("s") },
+        conduits.Assignment { id: 1, destination: eventsub.Destination.Webhook { callback: "https://example.com/", secret: "example secret" } },
+    ]
+    transport.expect(&mut c, http.Patch, "/helix/eventsub/conduits/shards", "{\"conduit_id\":\"c\",\"shards\":[{\"id\":\"0\",\"transport\":{\"method\":\"websocket\",\"session_id\":\"s\"}},{\"id\":\"1\",\"transport\":{\"method\":\"webhook\",\"callback\":\"https://example.com/\",\"secret\":\"example secret\"}}]}")
+    let changed = conduits.update_shards(&mut c, "c", &changes, &mut body, &mut out, &mut nodes).block().unwrap()
+    assert(changed.errors.len() == 1 && changed.data.len() == 1)
+    let shard = conduits.shard(&changed, 0).unwrap()
+    assert(str.eq(shard.transport.session_id.unwrap(), "s"))
+    let failure = conduits.failure(&changed, 0).unwrap()
+    assert(str.eq(failure.id, "1") && str.eq(failure.code, "internal_error"))
+    assert(str.eq(&failure.message, "Try again"))
+}
+
+#[test]
+fn conduit_bad_assignments() {
+    var c = transport.client("app", "token", "")
+    let script: [transport.Response; 1] = [transport.Response { status: 202, body: "{\"data\":[]}" }]
+    transport.script(&mut c, &script)
+    var body: [u8; 256] = [0; 256]
+    var out: [u8; 128] = [0; 128]
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    let one = conduits.Assignment { id: 0, destination: eventsub.Destination.WebSocket("s") }
+    var updates = [one, one]
+    assert(conduits.update_shards(&mut c, "c", &updates, &mut body, &mut out, &mut nodes).block().is_err())
+    updates[1] = conduits.Assignment { id: 1, destination: eventsub.Destination.Conduit("c") }
+    assert(conduits.update_shards(&mut c, "c", &updates, &mut body, &mut out, &mut nodes).block().is_err())
+    updates[1] = conduits.Assignment { id: 1, destination: eventsub.Destination.Webhook { callback: "http://example.com", secret: "example secret" } }
+    assert(conduits.update_shards(&mut c, "c", &updates, &mut body, &mut out, &mut nodes).block().is_err())
+    assert(c.consumed == 0)
+    match conduits.update_shards(&mut c, "c", &updates[0..1], &mut body, &mut out, &mut nodes).block() {
+        Err(Error.Protocol) => {}
+        _ => assert(false),
+    }
+    assert(c.consumed == 1)
+}

@@ -1,0 +1,232 @@
+use os.file
+use os.path
+use os.temp
+use std.http
+use std.str
+use twitch.bot
+use twitch.common.Error
+use twitch.eventsub
+use twitch.gateway
+use twitch.mock
+use twitch.transport
+
+const CREATED_CONDUIT: transport.Response = transport.Response { status: 200, body: "{\"data\":[{\"id\":\"mine\",\"shard_count\":1}]}" }
+const EMPTY_SUBS: transport.Response = transport.Response { status: 200, body: "{\"data\":[],\"pagination\":{}}" }
+const CREATED_SUB: transport.Response = transport.Response { status: 202, body: "{\"data\":[{\"id\":\"s1\",\"status\":\"enabled\"}]}" }
+const REMOVED: transport.Response = transport.Response { status: 204, body: "" }
+const CHANNEL_CHAT: transport.Response = transport.Response { status: 200, body: "{\"data\":[{\"id\":\"s1\",\"type\":\"channel.chat.message\",\"version\":\"1\",\"condition\":{\"user_id\":\"42\",\"broadcaster_user_id\":\"12\"},\"status\":\"enabled\",\"transport\":{\"method\":\"conduit\",\"conduit_id\":\"mine\"}}]}" }
+
+// Keep each large TLS future in its own call frame. Inlining a dozen
+// independent .block() sites into the recovery scenario exceeds the
+// default native stack on some host builds.
+#[noinline]
+fn gateway_start(c: &mut transport.Client, p: &gateway.Plan, name: &[u8]) -> Result<gateway.State, Error> {
+    gateway.start(c, p, name).block()
+}
+
+#[noinline]
+fn gateway_bind(c: &mut transport.Client, p: &gateway.Plan, state: &gateway.State) -> Result<(), Error> {
+    gateway.bind(c, p, state).block()
+}
+
+#[noinline]
+fn gateway_stop(c: &mut transport.Client, p: &gateway.Plan, name: &[u8]) -> Result<(), Error> {
+    gateway.stop(c, p, name).block()
+}
+
+fn gateway_local_topics() -> Result<gateway.Plan, Error> {
+    let channels: [&[u8]; 2] = ["12", "13"]
+    var p = gateway.plan("42", &channels)?
+    var channel: [u8; 2] = "12"
+    let raid = eventsub.raid(&channel)
+    gateway.topic(&mut p, &raid)?
+    channel[1] = b'9'
+    Ok(p)
+}
+
+#[test]
+fn gateway_owned_topics() {
+    var p = gateway_local_topics().unwrap()
+    let duplicate = eventsub.raid("12")
+    assert(gateway.topic(&mut p, &duplicate).is_err())
+    let too_large: [u8; gateway.TOPIC_BYTES_MAX] = [b'x'; gateway.TOPIC_BYTES_MAX]
+    let oversized = eventsub.redeem("12", &too_large)
+    match gateway.topic(&mut p, &oversized) {
+        Err(Error.Limit) => {}
+        _ => assert(false),
+    }
+    let next = eventsub.raid("13")
+    gateway.topic(&mut p, &next).unwrap()
+}
+
+#[test]
+fn gateway_authority() {
+    var first: [u8; 2] = "12"
+    var sender: [u8; 2] = "42"
+    let channels: [&[u8]; 2] = [&first, "13"]
+    var p = gateway.plan(&sender, &channels).unwrap()
+    first[0] = b'9'
+    sender[0] = b'2'
+    assert(gateway.allowed(&p, "12") && !gateway.allowed(&p, "92"))
+    assert(str.eq(&p.sender, "42"))
+    let duplicate: [&[u8]; 2] = ["1", "1"]
+    assert(gateway.plan("42", &duplicate).is_err())
+    assert(gateway.plan("bot", &channels).is_err())
+    let empty: [&[u8]; 0] = []
+    assert(gateway.plan("42", &empty).is_err())
+    let extra = eventsub.chat("12", "42", "channel.chat.notification")
+    gateway.topic(&mut p, &extra).unwrap()
+    assert(gateway.topic(&mut p, &extra).is_err())
+    let wrong = eventsub.chat("12", "14", "channel.chat.notification")
+    assert(gateway.topic(&mut p, &wrong).is_err())
+    let raid = eventsub.raid("10")
+    assert(gateway.topic(&mut p, &raid).is_err())
+    let follow = eventsub.follow("13", "42")
+    gateway.topic(&mut p, &follow).unwrap()
+
+    var sim = mock.simulator("42", "12")
+    var msg = mock.receive(&mut sim, "99", "!hello").unwrap()
+    assert(gateway.accept(&p, &msg))
+    msg.source_channel_id = Some("13")
+    assert(!gateway.accept(&p, &msg))
+    msg.source_channel_id = Some("12")
+    assert(gateway.accept(&p, &msg))
+    msg.author_id = "42"
+    assert(!gateway.accept(&p, &msg) && gateway.accept(&p, &msg, allow_self = true))
+    msg.channel_id = "14"
+    msg.source_channel_id = None
+    assert(!gateway.accept(&p, &msg, allow_self = true))
+
+    var c = transport.client("app", "fake", "")
+    let script = [transport.Response { status: 200, body: "{\"data\":[{\"message_id\":\"mid\",\"is_sent\":true,\"drop_reason\":null}]}" }]
+    transport.script(&mut c, &script)
+    bot.say(&mut sim.bot, "14", "no").unwrap()
+    let blocked = bot.pop(&mut sim.bot).unwrap()
+    assert(gateway.send(&mut c, &p, &blocked).block().is_err() && c.consumed == 0)
+    bot.say(&mut sim.bot, "13", "hello").unwrap()
+    let allowed = bot.pop(&mut sim.bot).unwrap()
+    transport.expect(&mut c, http.Post, "/helix/chat/messages", "{\"broadcaster_id\":\"13\",\"sender_id\":\"42\",\"message\":\"hello\",\"for_source_only\":true}")
+    let sent = gateway.send(&mut c, &p, &allowed).block().unwrap()
+    assert(sent.is_sent)
+}
+
+#[test]
+fn gateway_lifecycle() {
+    var state: [u8; >..] = []
+    var name: [u8; >..] = []
+    temp.with_dir("twitch-gateway-", fn(root: &[u8]) {
+        path.join(&mut name, root, "gateway.json")
+        let guard = gateway.acquire(&name).unwrap()
+        let channels: [&[u8]; 1] = ["12"]
+        let p = gateway.plan("42", &channels).unwrap()
+        var c = transport.client("app", "private-credential", "")
+        let script = [CREATED_CONDUIT, EMPTY_SUBS, CREATED_SUB, CREATED_CONDUIT, CHANNEL_CHAT, CREATED_CONDUIT, CHANNEL_CHAT, REMOVED, REMOVED]
+        transport.script(&mut c, &script)
+        transport.expect(&mut c, http.Post, "/helix/eventsub/conduits", "{\"shard_count\":1}")
+        let initial = gateway_start(&mut c, &p, &name).unwrap()
+        assert(str.eq(&initial.conduit_id, "mine"))
+        let _ = file.read_to(&name, &mut state).unwrap()
+        assert(str.eq(&state, "{\"version\":1,\"client_id\":\"app\",\"sender\":\"42\",\"conduit_id\":\"mine\"}"))
+        transport.expect(&mut c, http.Get, "/helix/eventsub/subscriptions?conduit_id=mine", "")
+        gateway_bind(&mut c, &p, &initial).unwrap()
+        assert(c.consumed == 3)
+        transport.expect(&mut c, http.Get, "/helix/eventsub/conduits", "")
+        let resumed = gateway_start(&mut c, &p, &name).unwrap()
+        assert(str.eq(&initial.conduit_id, &resumed.conduit_id))
+        gateway_bind(&mut c, &p, &resumed).unwrap()
+        assert(c.consumed == 5)
+        gateway_stop(&mut c, &p, &name).unwrap()
+        assert(!file.exists(&name) && c.consumed == script.len())
+        gateway_stop(&mut c, &p, &name).unwrap()
+        file.close(guard).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn gateway_recovery_and_ownership() {
+    var name: [u8; >..] = []
+    temp.with_dir("twitch-gateway-", fn(root: &[u8]) {
+        path.join(&mut name, root, "gateway.json")
+        let channels: [&[u8]; 1] = ["12"]
+        let p = gateway.plan("42", &channels).unwrap()
+        let other = gateway.plan("43", &channels).unwrap()
+        var c = transport.client("app", "fake", "")
+        let script = [
+            CREATED_CONDUIT,
+            transport.Response { status: 200, body: "{\"data\":[{\"id\":\"mine\",\"shard_count\":2}]}" },
+            transport.Response { status: 200, body: "{\"data\":[{\"id\":\"other\",\"shard_count\":1}]}" },
+            transport.Response { status: 200, body: "{\"data\":[{\"id\":\"replacement\",\"shard_count\":1}]}" },
+            transport.Response { status: 200, body: "{\"data\":[{\"id\":\"replacement\",\"shard_count\":1}]}" },
+            EMPTY_SUBS,
+            transport.Response { status: 503, body: "{}" },
+            transport.Response { status: 200, body: "{\"data\":[{\"id\":\"other\",\"shard_count\":1}]}" },
+        ]
+        transport.script(&mut c, &script)
+        let state = gateway_start(&mut c, &p, &name).unwrap()
+        assert(gateway_start(&mut c, &other, &name).is_err())
+        assert(gateway_stop(&mut c, &other, &name).is_err())
+        assert(gateway_bind(&mut c, &other, &state).is_err())
+        c.client_id = "another-app"
+        assert(gateway_start(&mut c, &p, &name).is_err())
+        c.client_id = "app"
+        assert(c.consumed == 1)
+        assert(gateway_start(&mut c, &p, &name).is_err())
+        let replaced = gateway_start(&mut c, &p, &name).unwrap()
+        assert(str.eq(&replaced.conduit_id, "replacement") && c.consumed == 4)
+        assert(gateway_stop(&mut c, &p, &name).is_err())
+        assert(file.exists(&name))
+        gateway_stop(&mut c, &p, &name).unwrap()
+        assert(!file.exists(&name) && c.consumed == script.len())
+        file.write_all(&name, "bad state").unwrap()
+        assert(gateway_start(&mut c, &p, &name).is_err())
+        assert(gateway_stop(&mut c, &p, &name).is_err() && file.exists(&name))
+    }).unwrap()
+}
+
+#[test]
+fn gateway_full_snapshot_before_writes() {
+    var name: [u8; >..] = []
+    temp.with_dir("twitch-gateway-", fn(root: &[u8]) {
+        path.join(&mut name, root, "gateway.json")
+        let channels: [&[u8]; 1] = ["12"]
+        var p = gateway.plan("42", &channels).unwrap()
+        let raid = eventsub.raid("12")
+        gateway.topic(&mut p, &raid).unwrap()
+        var c = transport.client("app", "fake", "")
+        let first = transport.Response { status: 200, body: "{\"data\":[{\"id\":\"stale\",\"type\":\"stream.online\",\"version\":\"1\",\"condition\":{\"broadcaster_user_id\":\"13\"},\"status\":\"enabled\",\"transport\":{\"method\":\"conduit\",\"conduit_id\":\"mine\"}},{\"transport\":{\"method\":\"conduit\",\"conduit_id\":\"other\"}},{\"transport\":{\"method\":\"webhook\"}}],\"pagination\":{\"cursor\":\"page+/=\"}}" }
+        let script = [CREATED_CONDUIT, first, first, first, CHANNEL_CHAT, REMOVED, CREATED_SUB]
+        transport.script(&mut c, &script)
+        let state = gateway_start(&mut c, &p, &name).unwrap()
+        // A stuck cursor must fail before removing anything.
+        match gateway_bind(&mut c, &p, &state) {
+            Err(Error.Protocol) => {}
+            _ => assert(false),
+        }
+        assert(c.consumed == 3)
+        gateway_bind(&mut c, &p, &state).unwrap()
+        assert(c.consumed == script.len())
+    }).unwrap()
+}
+
+#[test]
+fn gateway_conflict_requires_matching_delivery() {
+    var name: [u8; >..] = []
+    temp.with_dir("twitch-gateway-", fn(root: &[u8]) {
+        path.join(&mut name, root, "gateway.json")
+        let channels: [&[u8]; 1] = ["12"]
+        let p = gateway.plan("42", &channels).unwrap()
+        var c = transport.client("app", "fake", "")
+        let conflict = transport.Response { status: 409, body: "{}" }
+        let other = transport.Response { status: 200, body: "{\"data\":[{\"id\":\"s1\",\"type\":\"channel.chat.message\",\"version\":\"1\",\"condition\":{\"user_id\":\"42\",\"broadcaster_user_id\":\"12\"},\"status\":\"enabled\",\"transport\":{\"method\":\"conduit\",\"conduit_id\":\"other\"}}]}" }
+        let script = [CREATED_CONDUIT, EMPTY_SUBS, conflict, CHANNEL_CHAT, EMPTY_SUBS, conflict, other]
+        transport.script(&mut c, &script)
+        let state = gateway_start(&mut c, &p, &name).unwrap()
+        gateway_bind(&mut c, &p, &state).unwrap()
+        assert(c.consumed == 4)
+        match gateway_bind(&mut c, &p, &state) {
+            Err(Error.Http(409)) => {}
+            _ => assert(false),
+        }
+        assert(c.consumed == script.len())
+    }).unwrap()
+}

@@ -1,0 +1,229 @@
+// Named paths and aliases resolve to one command, permission check, argument
+// schema and pair of cooldowns. Only self_id and prefix borrow caller storage.
+use std.str
+use std.str.utf8
+use twitch.bot
+use twitch.chat
+use twitch.common.Error
+
+pub const ALIASES_MAX: usize = 64
+pub const ARGS_MAX: usize = 8
+pub const ARG_NAME_MAX: usize = 32
+pub const DESCRIPTION_MAX: usize = 192
+
+struct Route {
+    name: [u8; ..bot.NAME_MAX],
+    id: u32,
+    permission: bot.Permission,
+    guard: u32,
+    cooldown_ms: u64,
+    global_ms: u64,
+    last: Option<u64>,
+    description: [u8; ..DESCRIPTION_MAX],
+    params: [Parameter; ..ARGS_MAX],
+    strict: bool,
+}
+
+struct Alias {
+    name: [u8; ..bot.NAME_MAX],
+    index: usize,
+}
+
+pub struct Router {
+    pub bot: bot.Bot,
+    routes: [Route; ..bot.COMMANDS_MAX],
+    aliases: [Alias; ..ALIASES_MAX],
+    last_issue: Option<Issue>,
+}
+
+pub fn new(self_id: &[u8], prefix: &[u8] = "!") -> Router {
+    Router { bot: bot.new(self_id, prefix), routes: [], aliases: [], last_issue: None }
+}
+
+pub fn set_prefix(r: &mut Router, prefix: &[u8]) { bot.set_prefix(&mut r.bot, prefix) }
+
+pub fn set_trim(r: &mut Router, enabled: bool) { bot.set_trim(&mut r.bot, enabled) }
+
+fn lookup(r: &Router, id: u32) -> Option<usize> {
+    for i in 0..r.routes.len() {
+        if r.routes[i].id == id { return Some(i) }
+    }
+    None
+}
+
+// Compare whole words and allow variable spacing between subcommands.
+// Return the byte offset just after the last matched word.
+fn path_end(name: &[u8], input: &[u8]) -> usize {
+    var pos: usize = 0
+    for ch in name {
+        if pos == input.len() { return 0 }
+        if ch == b' ' {
+            if !str.is_blank(input[pos]) { return 0 }
+            while pos < input.len() && str.is_blank(input[pos]) { pos += 1 }
+        } else {
+            if str.lower(ch) != str.lower(input[pos]) { return 0 }
+            pos += 1
+        }
+    }
+    if pos < input.len() && !str.is_blank(input[pos]) { return 0 }
+    pos
+}
+
+struct Match { index: usize, end: usize }
+
+// Select the longest path before testing permissions. A denied subcommand
+// must never fall back to a public parent with the same leading words.
+fn resolve(r: &Router, input: &[u8]) -> Option<Match> {
+    var best = Match { index: 0, end: 0 }
+    for i in 0..r.routes.len() {
+        let n = path_end(&r.routes[i].name, input)
+        if n > best.end { best = Match { index: i, end: n } }
+    }
+    for a in r.aliases {
+        let n = path_end(&a.name, input)
+        if n > best.end { best = Match { index: a.index, end: n } }
+    }
+    if best.end == 0 { None } else { Some(best) }
+}
+
+pub fn find(r: &Router, name: &[u8]) -> Option<u32> {
+    let path = str.trim(name)
+    if let Some(hit) = resolve(r, path) {
+        if hit.end == path.len() { return Some(r.routes[hit.index].id) }
+    }
+    None
+}
+
+fn valid_name(name: &[u8], path: bool) -> bool {
+    if name.len() == 0 || !utf8.valid(name) { return false }
+    var space = true
+    for ch in name {
+        if ch < 32 || ch == 127 { return false }
+        if ch == b' ' && (!path || space) { return false }
+        space = ch == b' '
+    }
+    !space
+}
+
+fn available(r: &Router, name: &[u8]) -> Result<(), Error> {
+    if name.len() > bot.NAME_MAX { return Err(Error.Limit) }
+    if !valid_name(name, true) || find(r, name).is_some() { return Err(Error.Invalid) }
+    Ok(())
+}
+
+// Names omit the prefix. Register "song" and "song add" independently.
+// An untyped command gets the complete argument string unless strict is set.
+pub fn command(r: &mut Router, name: &[u8], id: u32, permission: bot.Permission = bot.Permission.Everyone,
+    cooldown_ms: u64 = 0, global_ms: u64 = 0, description: &[u8] = "", guard: u32 = 0, strict: bool = false) -> Result<(), Error> {
+    available(r, name)?
+    if lookup(r, id).is_some() || !utf8.valid(description) { return Err(Error.Invalid) }
+    if r.routes.len() == bot.COMMANDS_MAX || description.len() > DESCRIPTION_MAX { return Err(Error.Limit) }
+    var item = Route {
+        name: [], id: id, permission: permission, guard: guard, cooldown_ms: cooldown_ms,
+        global_ms: global_ms, last: None, description: [], params: [], strict: strict,
+    }
+    for c in name { let _ = item.name.push(c) }
+    for c in description { let _ = item.description.push(c) }
+    let _ = r.routes.push(item)
+    Ok(())
+}
+
+pub fn alias(r: &mut Router, id: u32, name: &[u8]) -> Result<(), Error> {
+    available(r, name)?
+    let index = match lookup(r, id) {
+        Some(i) => i,
+        None => return Err(Error.NotFound),
+    }
+    if r.aliases.len() == ALIASES_MAX { return Err(Error.Limit) }
+    var a = Alias { name: [], index: index }
+    for c in name { let _ = a.name.push(c) }
+    let _ = r.aliases.push(a)
+    Ok(())
+}
+
+pub enum Reason { Denied, Missing, Invalid, Extra, Cooldown, GlobalCooldown, Filtered, Failed }
+
+pub struct Issue {
+    pub id: u32,
+    pub reason: Reason,
+    pub argument: Option<usize>,
+    pub retry_ms: u64,
+    pub error: Option<Error>,
+}
+
+pub fn issue(r: &Router) -> Option<Issue> { r.last_issue }
+
+fn reject(r: &mut Router, id: u32, reason: Reason, argument: Option<usize> = None, retry_ms: u64 = 0) -> Result<Option<Command>, Error> {
+    r.last_issue = Some(Issue { id: id, reason: reason, argument: argument, retry_ms: retry_ms, error: None })
+    Ok(None)
+}
+
+// A command with a guard always requires the application hook, even for
+// the broadcaster. A missing hook denies access to all nonzero guards.
+fn deny(_guard: u32, _msg: &chat.Message) -> bool { false }
+
+fn permitted(item: &Route, msg: &chat.Message, guard: fn(u32, &chat.Message) -> bool) -> bool {
+    bot.allowed(msg, item.permission) && (item.guard == 0 || guard(item.guard, msg))
+}
+
+fn proceed(_msg: &chat.Message, _cmd: &Command) -> bool { true }
+
+pub fn dispatch(r: &mut Router, msg: &chat.Message, now_ms: u64, guard: fn(u32, &chat.Message) -> bool = deny,
+    before: fn(&chat.Message, &Command) -> bool = proceed) -> Result<Option<Command>, Error> {
+    r.last_issue = None
+    let input = match bot.command_text(&r.bot, msg) {
+        Some(input) => input,
+        None => return Ok(None),
+    }
+    let hit = match resolve(r, input) {
+        Some(hit) => hit,
+        None => return Ok(None),
+    }
+    let item = &r.routes[hit.index]
+    let id = item.id
+    if !permitted(item, msg, guard) { return reject(r, id, Reason.Denied) }
+    let args = str.trim(&input[hit.end..input.len()])
+    let cmd = match parse(item, args) {
+        Ok(cmd) => cmd,
+        Err(e) => return reject(r, id, e.reason, Some(e.index)),
+    }
+    if let Some(last) = item.last {
+        let elapsed = if now_ms >= last { now_ms - last } else { 0 }
+        if elapsed < item.global_ms { return reject(r, id, Reason.GlobalCooldown, retry_ms = item.global_ms - elapsed) }
+    }
+    if !before(msg, &cmd) { return reject(r, id, Reason.Filtered) }
+    let delay = bot.cooldown(&mut r.bot, id, msg, now_ms, item.cooldown_ms)?
+    if delay != 0 { return reject(r, id, Reason.Cooldown, retry_ms = delay) }
+    if item.global_ms != 0 { r.routes[hit.index].last = Some(now_ms) }
+    Ok(Some(cmd))
+}
+
+fn done(_b: &mut bot.Bot, _msg: &chat.Message, _cmd: Command) -> Result<(), Error> { Ok(()) }
+
+fn propagate(_b: &mut bot.Bot, _msg: &chat.Message, problem: Issue) -> Result<(), Error> {
+    if let Some(e) = problem.error { return Err(e) }
+    Ok(())
+}
+
+// Hooks are compile-time functions. A local callback may capture and
+// update application state. Validation failures don't consume a cooldown.
+// Once run starts, a handler error never replays an action or rolls it back.
+pub fn handle(r: &mut Router, msg: &chat.Message, now_ms: u64, run: fn(&mut bot.Bot, &chat.Message, Command) -> Result<(), Error>,
+    guard: fn(u32, &chat.Message) -> bool = deny, before: fn(&chat.Message, &Command) -> bool = proceed,
+    after: fn(&mut bot.Bot, &chat.Message, Command) -> Result<(), Error> = done,
+    on_error: fn(&mut bot.Bot, &chat.Message, Issue) -> Result<(), Error> = propagate) -> Result<bool, Error> {
+    if let Some(cmd) = dispatch(r, msg, now_ms, guard, before)? {
+        let result = match run(&mut r.bot, msg, cmd) {
+            Ok(_) => after(&mut r.bot, msg, cmd),
+            Err(e) => Err(e),
+        }
+        match result {
+            Ok(_) => return Ok(true),
+            Err(e) => {
+                r.last_issue = Some(Issue { id: cmd.id, reason: Reason.Failed, argument: None, retry_ms: 0, error: Some(e) })
+            }
+        }
+    }
+    if let Some(problem) = r.last_issue { on_error(&mut r.bot, msg, problem)? }
+    Ok(false)
+}

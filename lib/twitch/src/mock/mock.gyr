@@ -1,0 +1,137 @@
+// Feed synthetic Twitch data through the same decoders and command router
+// used by a connected application. Time advances only on explicit calls.
+use std.encoding.json
+use std.encoding.json.write
+use std.fmt
+use twitch.bot
+use twitch.bot.Permission
+use twitch.chat
+use twitch.common.Error
+use twitch.events
+
+pub struct Simulator {
+    pub bot: bot.Bot,
+    pub channel_id: &[u8],
+    pub now_ms: u64,
+    seq: u64,
+    buf: [u8; 32768],
+    nodes: [json.Node; 512],
+    args: [u8; ..chat.TEXT_MAX],
+}
+
+pub fn simulator(self_id: &[u8], channel_id: &[u8] = "channel", prefix: &[u8] = "!") -> Simulator {
+    Simulator {
+        bot: bot.new(self_id, prefix),
+        channel_id: channel_id,
+        now_ms: 0,
+        seq: 0,
+        buf: [0; 32768],
+        nodes: [json.NODE; 512],
+        args: [],
+    }
+}
+
+pub fn advance(sim: &mut Simulator, ms: u64) {
+    sim.now_ms = (sim.now_ms +? ms).unwrap_or(0xFFFF_FFFF_FFFF_FFFF)
+}
+
+fn parse(sim: &mut Simulator, text: &[u8]) -> Result<json.Value, Error> {
+    match json.parse(text, &mut sim.nodes) {
+        Ok(v) => Ok(v),
+        Err(e) => if e.fault == json.Fault.Full { Err(Error.Limit) } else { Err(Error.Json) },
+    }
+}
+
+fn finish(sim: &mut Simulator, w: &mut write.Writer) -> Result<json.Value, Error> {
+    let n = match w.finish() {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Limit),
+    }
+    parse(sim, &sim.buf[0..n])
+}
+
+fn badge(role: Permission) -> &[u8] {
+    match role {
+        Permission.Everyone => "",
+        Permission.Subscriber => "subscriber",
+        Permission.Vip => "vip",
+        Permission.Moderator => "moderator",
+        Permission.Broadcaster => "broadcaster",
+    }
+}
+
+// Message metadata borrows the simulator's JSON buffers until the next
+// injection. The author's id doubles as their login and display name.
+pub fn receive(sim: &mut Simulator, author: &[u8], text: &[u8], role: Permission = Permission.Everyone, color: &[u8] = "") -> Result<chat.Message, Error> {
+    let channel = if role == Permission.Broadcaster { author } else { sim.channel_id }
+    sim.seq +%= 1
+    var id: [u8; 32] = [0; 32]
+    let n = fmt.write(&mut id, "chat-{}", sim.seq).unwrap()
+    var w = json.writer(&mut sim.buf)
+    w.begin_object()
+    w.key("color").str(color)
+    w.key("message_id").str(&id[0..n])
+    w.key("broadcaster_user_id").str(channel)
+    w.key("chatter_user_id").str(author)
+    w.key("chatter_user_login").str(author)
+    w.key("chatter_user_name").str(author)
+    w.key("message").begin_object().key("text").str(text)
+    w.key("fragments").begin_array().begin_object()
+    w.key("type").str("text").key("text").str(text).end().end().end()
+    w.key("badges").begin_array()
+    if role != Permission.Everyone {
+        w.begin_object().key("set_id").str(badge(role)).key("id").str("1").key("info").str("").end()
+    }
+    w.end().key("reply").null()
+    chat.decode(finish(sim, &mut w)?)
+}
+
+// A shorthand for tests that only need the dispatch result. Keep the
+// argument bytes alive after dropping the temporary decoded message.
+pub fn message(sim: &mut Simulator, author: &[u8], text: &[u8], role: Permission = Permission.Everyone) -> Result<Option<bot.Command>, Error> {
+    let msg = receive(sim, author, text, role)?
+    if let Some(cmd) = bot.dispatch(&mut sim.bot, &msg, sim.now_ms)? {
+        sim.args.clear()
+        for c in cmd.args { let _ = sim.args.push(c) }
+        return Ok(Some(bot.Command { id: cmd.id, args: &sim.args }))
+    }
+    Ok(None)
+}
+
+// Replay the event object of a notification, without its delivery envelope.
+// The returned view borrows the fixture and the simulator's JSON nodes.
+pub fn event(sim: &mut Simulator, kind: &[u8], body: &[u8]) -> Result<events.Event, Error> {
+    events.decode(kind, parse(sim, body)?)
+}
+
+pub fn raid(sim: &mut Simulator, source: &[u8], viewers: u32) -> Result<events.Event, Error> {
+    var w = json.writer(&mut sim.buf)
+    w.begin_object().key("from_broadcaster_user_id").str(source)
+    w.key("from_broadcaster_user_login").str(source).key("from_broadcaster_user_name").str(source)
+    w.key("to_broadcaster_user_id").str(sim.channel_id).key("viewers").uint(viewers as u64)
+    events.decode("channel.raid", finish(sim, &mut w)?)
+}
+
+fn user(w: &mut write.Writer, channel: &[u8], author: &[u8]) {
+    w.begin_object().key("broadcaster_user_id").str(channel)
+    w.key("user_id").str(author).key("user_login").str(author).key("user_name").str(author)
+}
+
+pub fn follow(sim: &mut Simulator, author: &[u8]) -> Result<events.Event, Error> {
+    var w = json.writer(&mut sim.buf)
+    user(&mut w, sim.channel_id, author)
+    w.key("followed_at").str("2025-01-01T00:00:00Z")
+    events.decode("channel.follow", finish(sim, &mut w)?)
+}
+
+pub fn redeem(sim: &mut Simulator, author: &[u8], title: &[u8], cost: u32 = 100, input: &[u8] = "") -> Result<events.Event, Error> {
+    sim.seq +%= 1
+    var id: [u8; 32] = [0; 32]
+    let n = fmt.write(&mut id, "redemption-{}", sim.seq).unwrap()
+    var w = json.writer(&mut sim.buf)
+    user(&mut w, sim.channel_id, author)
+    w.key("id").str(&id[0..n]).key("user_input").str(input)
+    w.key("status").str("unfulfilled").key("redeemed_at").str("2025-01-01T00:00:00Z")
+    w.key("reward").begin_object().key("id").str("reward").key("title").str(title).key("cost").uint(cost as u64)
+    events.decode("channel.channel_points_custom_reward_redemption.add", finish(sim, &mut w)?)
+}

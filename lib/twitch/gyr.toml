@@ -1,0 +1,9 @@
+[package]
+description = "Twitch API, EventSub and chat bots"
+features = ["net.tls"]
+name = "twitch"
+version = "0.1.0"
+tier = 3
+
+[deps]
+sqlite = { path = "../sqlite" }

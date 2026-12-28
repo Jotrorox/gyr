@@ -1,0 +1,54 @@
+use exec.full.with_timeout
+use net
+use std.http
+use tls
+use twitch.common.Error
+
+// A reusable HTTP reader. After a partial transfer or connection-close
+// response, create a fresh session on a new transport.
+pub struct Session {
+    reader: http.Reader,
+    ready: bool,
+}
+
+pub fn session() -> Session { Session { reader: http.reader(), ready: true } }
+pub fn ready(s: &Session) -> bool { s.ready }
+
+pub affine struct Connection {
+    conn: tls.Conn<net.TcpStream>,
+    state: Session,
+}
+
+pub fn close(link: Connection) {
+    let Connection { conn, state: _ } = link
+    conn.close()
+}
+
+pub fn reusable(link: &Connection) -> bool { link.state.ready }
+
+pub struct Config {
+    server: tls.ClientConfig,
+    timeout_ms: u32,
+}
+
+pub fn config(c: &Client) -> Config {
+    let cfg = tls.ClientConfig { host: host(false), anchors: c.anchors, verify: true }
+    Config { server: cfg, timeout_ms: if c.responses.is_some() { 0 } else { c.timeout_ms } }
+}
+
+// Keep a verified Helix connection open across a group of typed API calls.
+// OAuth always uses its own transport to the identity endpoint.
+pub async fn open(c: &Config) -> Result<Connection, Error> {
+    if c.server.anchors.len() == 0 || c.timeout_ms == 0 { return Err(Error.Invalid) }
+    let conn = match await with_timeout(c.timeout_ms.ms(), dial(&c.server)) {
+        Ok(r) => r?,
+        Err(_) => return Err(Error.Timeout),
+    }
+    Ok(Connection { conn: conn, state: session() })
+}
+
+pub fn connected(c: &Client, link: &mut Connection) -> Client {
+    var copy = fork(c)
+    copy.connection = Some(link)
+    copy
+}

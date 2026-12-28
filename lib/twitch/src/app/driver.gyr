@@ -1,0 +1,152 @@
+use exec.event
+use hal.timer
+use os.file
+use twitch.bot
+use twitch.common.Error
+use twitch.gateway
+use twitch.helix
+use twitch.live
+use twitch.scheduler
+use twitch.transport
+
+pub enum Delivery { ReadOnly, User, Hosted }
+
+// A losing connection may already have handed a write to Twitch. Pop each
+// action exactly once, including on an ambiguous transport failure.
+pub async fn flush_one(b: &mut Bot, c: &mut transport.Client, p: &gateway.Plan, mode: Delivery) -> Result<bool, Error> {
+    let a = match pop(b) { Some(a) => a, None => return Ok(false) }
+    if !gateway.allowed(p, &a.channel_id) || mode == Delivery.ReadOnly {
+        b.stats.dropped += 1
+        return Err(Error.Forbidden)
+    }
+    let result = if mode == Delivery.Hosted {
+        await gateway.send(c, p, &a)
+    } else {
+        // User tokens cannot set for_source_only. Fail closed if Shared
+        // Chat is active or its state cannot be determined.
+        match await helix.shared_chat(c, &a.channel_id) {
+            Ok(false) => await helix.send_chat(c, &a.channel_id, &p.sender, &a.text, &a.reply_id),
+            Ok(true) => Err(Error.Forbidden),
+            Err(e) => Err(e),
+        }
+    }
+    match result {
+        Ok(r) => {
+            if !r.is_sent { b.stats.dropped += 1; return Err(Error.Dropped) }
+            b.stats.sent += 1
+            log(b, "sent")
+            Ok(true)
+        }
+        Err(e) => { b.stats.dropped += 1; Err(e) }
+    }
+}
+
+fn discard(b: &mut Bot) {
+    b.stats.dropped += pending(b) as u64
+    while pop(b).is_some() {}
+}
+
+// These two tasks run on one executor. Only the writer removes actions
+// for delivery. HTTP latency cannot prevent the listener draining its inbox.
+async fn writer(b: &mut Bot, c: &mut transport.Client, p: &gateway.Plan, mode: Delivery) -> Result<(), Error> {
+    var next_send: u64 = 0
+    loop {
+        if pending(b) == 0 {
+            if b.stopping { return Ok(()) }
+            await event.pending()
+            continue
+        }
+        let now = scheduler.now_ms()
+        if now < next_send {
+            await timer.after((next_send - now).ms())
+            continue
+        }
+        match await flush_one(b, c, p, mode) {
+            Ok(_) => {}
+            Err(Error.Dropped) => log(b, "dropped"),
+            Err(e) => return Err(e),
+        }
+        next_send = scheduler.now_ms() + 1500
+    }
+}
+
+// Use an event wake on every delivery. The optional timer is only needed
+// for a future job or the shutdown marker. Do not spin on an overdue timer
+// while the outgoing queue is full.
+async fn consume<H: Listener, P: Policy>(b: &mut Bot, listener: &mut H, policy: &mut P, p: &gateway.Plan,
+    control: &mut transport.Client, q: &mut live.Inbox, state: Option<&gateway.State>, stop_file: &[u8]) -> Result<(), Error> {
+    var buf = live.buffer()
+    var next_check: u64 = 0
+    var ready = state.is_none()
+    loop {
+        let now = scheduler.now_ms()
+        if stop_file.len() > 0 && now >= next_check {
+            if file.exists(stop_file) { b.stopping = true }
+            next_check = now + 250
+        }
+        if b.stopping {
+            event.wake_set(event.me())
+            loop { await event.pending() }
+        }
+        var delay: u64 = if stop_file.len() > 0 { next_check - now } else { 0 }
+        if ready {
+            if pending(b) < bot.ACTIONS_MAX {
+                let _ = scheduler.enqueue_due(&mut b.timers, &mut b.router.bot, now)?
+            }
+            if let Some(at) = scheduler.next_deadline(&b.timers) {
+                let wait = if at > now { at - now } else { 50 }
+                if delay == 0 || wait < delay { delay = wait }
+            }
+        }
+        if pending(b) > 0 { event.wake_set(event.me()) }
+        let update = if delay == 0 {
+            (await live.next(q, &mut buf))?
+        } else {
+            select {
+                u = live.next(q, &mut buf) => u?,
+                _ = timer.after(delay.ms()) => continue,
+            }
+        }
+        match update {
+            live.Update.Notification(ev) => {
+                if !ready { b.stats.ignored += 1; continue }
+                match dispatch_with(b, p, ev, scheduler.now_ms(), listener, policy) {
+                    Ok(_) => {}
+                    Err(Error.QueueFull) => { b.stats.dropped += 1; log(b, "queue_full") }
+                    Err(e) => return Err(e),
+                }
+            }
+            live.Update.Connected => {
+                if let Some(s) = state { (await gateway.bind(control, p, s))? }
+                ready = true
+                b.stats.connections += 1
+                log(b, "connected")
+            }
+            live.Update.Gap => {
+                ready = false
+                discard(b)
+                b.stats.gaps += 1
+                log(b, "gap")
+            }
+            live.Update.Migrated => { b.stats.migrations += 1; log(b, "migrated") }
+            live.Update.Overflow(n) => {
+                b.stats.lost += n
+                log(b, "overflow")
+                return Err(Error.QueueFull)
+            }
+            live.Update.Revoked { id: _, kind: _, status: _ } => return Err(Error.Revoked),
+        }
+    }
+}
+
+// Test and custom transports can feed this same loop with live.replay.
+// Shutdown drains accepted replies and admits no further notifications.
+pub async fn drive<H: Listener, P: Policy>(b: &mut Bot, listener: &mut H, policy: &mut P, p: &gateway.Plan,
+    c: &mut transport.Client, q: &mut live.Inbox, mode: Delivery, state: Option<&gateway.State> = None,
+    stop_file: &[u8] = "") -> Result<(), Error> {
+    var control = transport.fork(c)
+    select {
+        r = consume(b, listener, policy, p, &mut control, q, state, stop_file) => r,
+        r = writer(b, c, p, mode) => r,
+    }
+}

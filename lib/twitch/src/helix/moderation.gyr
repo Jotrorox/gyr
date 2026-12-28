@@ -1,0 +1,114 @@
+use std.encoding.json
+use std.http
+use std.str.utf8
+use twitch.common.Error
+use twitch.transport
+
+// These commands return success or a transport / API error. In particular,
+// a failed write isn't replayed, since the server may have acted on it.
+async fn command(c: &mut transport.Client, method: http.Method, path: &[u8], body: &[u8]) -> Result<(), Error> {
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let _ = (await transport.request(c, method, path, body, &mut out))?
+    Ok(())
+}
+
+fn moderated(out: &mut [u8], base: &[u8], channel: &[u8], moderator: &[u8]) -> Result<usize, Error> {
+    let args: [Param; 2] = [("broadcaster_id", channel), ("moderator_id", moderator)]
+    query(out, base, &args)
+}
+
+pub async fn announce(c: &mut transport.Client, channel: &[u8], moderator: &[u8], text: &[u8]) -> Result<(), Error> {
+    if !valid_text(text, 500) { return Err(Error.Invalid) }
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = moderated(&mut path, "/helix/chat/announcements", channel, moderator)?
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    let m = finish(w.begin_object().key("message").str(text).end())?
+    await command(c, http.Post, &path[0..n], &body[0..m])
+}
+
+pub async fn delete_message(c: &mut transport.Client, channel: &[u8], moderator: &[u8], message_id: &[u8]) -> Result<(), Error> {
+    let args: [Param; 3] = [("broadcaster_id", channel), ("moderator_id", moderator), ("message_id", message_id)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/moderation/chat", &args)?
+    await command(c, http.Delete, &path[0..n], "")
+}
+
+pub async fn unban(c: &mut transport.Client, channel: &[u8], moderator: &[u8], user_id: &[u8]) -> Result<(), Error> {
+    let args: [Param; 3] = [("broadcaster_id", channel), ("moderator_id", moderator), ("user_id", user_id)]
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = query(&mut path, "/helix/moderation/bans", &args)?
+    await command(c, http.Delete, &path[0..n], "")
+}
+
+async fn restrict(c: &mut transport.Client, channel: &[u8], moderator: &[u8], user_id: &[u8], seconds: u32, reason: &[u8]) -> Result<(), Error> {
+    if !valid_text(user_id, 64) || utf8.count(reason).unwrap_or(501) > 500 { return Err(Error.Invalid) }
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = moderated(&mut path, "/helix/moderation/bans", channel, moderator)?
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object().key("data").begin_object().key("user_id").str(user_id)
+    if seconds != 0 { w.key("duration").uint(seconds as u64) }
+    if reason.len() > 0 { w.key("reason").str(reason) }
+    let m = finish(w.end().end())?
+    await command(c, http.Post, &path[0..n], &body[0..m])
+}
+
+pub async fn ban(c: &mut transport.Client, channel: &[u8], moderator: &[u8], user_id: &[u8], reason: &[u8] = "") -> Result<(), Error> {
+    await restrict(c, channel, moderator, user_id, 0, reason)
+}
+
+pub async fn timeout(c: &mut transport.Client, channel: &[u8], moderator: &[u8], user_id: &[u8], seconds: u32, reason: &[u8] = "") -> Result<(), Error> {
+    // Twitch treats zero as a permanent ban.
+    if seconds == 0 || seconds > 1209600 { return Err(Error.Invalid) }
+    await restrict(c, channel, moderator, user_id, seconds, reason)
+}
+
+pub enum AutoMod { Allow, Deny }
+
+pub async fn automod(c: &mut transport.Client, moderator: &[u8], message_id: &[u8], decision: AutoMod) -> Result<(), Error> {
+    if !valid_text(moderator, 64) || !valid_text(message_id, 128) { return Err(Error.Invalid) }
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object().key("user_id").str(moderator).key("msg_id").str(message_id)
+    w.key("action").str(if decision == AutoMod.Allow { "ALLOW" } else { "DENY" })
+    let n = finish(w.end())?
+    await command(c, http.Post, "/helix/moderation/automod/message", &body[0..n])
+}
+
+pub enum ChatSetting {
+    Emotes(bool),
+    Subscribers(bool),
+    Unique(bool),
+    Slow(Option<u32>),       // seconds or None to disable
+    Followers(Option<u32>),  // minutes or None to disable
+}
+
+pub async fn chat_setting(c: &mut transport.Client, channel: &[u8], moderator: &[u8], setting: ChatSetting) -> Result<(), Error> {
+    var path: [u8; PATH_MAX] = [0; PATH_MAX]
+    let n = moderated(&mut path, "/helix/chat/settings", channel, moderator)?
+    var body: [u8; BODY_MAX] = [0; BODY_MAX]
+    var w = json.writer(&mut body)
+    w.begin_object()
+    match setting {
+        ChatSetting.Emotes(on) => { w.key("emote_mode").boolean(on) }
+        ChatSetting.Subscribers(on) => { w.key("subscriber_mode").boolean(on) }
+        ChatSetting.Unique(on) => { w.key("unique_chat_mode").boolean(on) }
+        ChatSetting.Slow(delay) => {
+            w.key("slow_mode").boolean(delay.is_some())
+            if let Some(s) = delay {
+                if s < 3 || s > 120 { return Err(Error.Invalid) }
+                w.key("slow_mode_wait_time").uint(s as u64)
+            }
+        }
+        ChatSetting.Followers(delay) => {
+            w.key("follower_mode").boolean(delay.is_some())
+            if let Some(m) = delay {
+                if m > 129600 { return Err(Error.Invalid) }
+                w.key("follower_mode_duration").uint(m as u64)
+            }
+        }
+    }
+    let m = finish(w.end())?
+    await command(c, http.Patch, &path[0..n], &body[0..m])
+}

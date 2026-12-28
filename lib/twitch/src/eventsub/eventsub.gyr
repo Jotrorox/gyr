@@ -1,0 +1,109 @@
+// EventSub over WebSockets. The frame and JSON tape belong to the caller.
+use std.encoding.json
+use std.encoding.url
+use twitch.common.Error
+
+pub enum Kind { Welcome, Keepalive, Notification, Reconnect, Revocation, Unknown }
+
+pub const URL_MAX: usize = 4096
+pub const ID_MAX: usize = 128
+
+pub struct Envelope {
+    pub kind: Kind,
+    pub id: &[u8],
+    pub message_type: &[u8],
+    pub timestamp: &[u8],
+    pub session_id: &[u8],
+    pub timeout_seconds: u32,
+    pub reconnect_url: [u8; ..URL_MAX],
+    pub subscription_type: &[u8],
+    pub subscription_version: &[u8],
+    pub subscription_id: &[u8],
+    pub status: &[u8],
+    pub event: json.Value,
+}
+
+fn message_kind(t: json.Value) -> Kind {
+    if t.eq("notification") { return Kind.Notification }
+    if t.eq("session_keepalive") { return Kind.Keepalive }
+    if t.eq("session_welcome") { return Kind.Welcome }
+    if t.eq("session_reconnect") { return Kind.Reconnect }
+    if t.eq("revocation") { return Kind.Revocation }
+    Kind.Unknown
+}
+
+// Preserve the exact request target, including any query string. Do not send
+// authorization headers or rewrite the supplied URL when connecting.
+fn reconnect_url(v: json.Value) -> Result<[u8; ..URL_MAX], Error> {
+    if !v.is_string() { return Err(Error.Protocol) }
+    var buf: [u8; URL_MAX] = [0; URL_MAX]
+    let text = match v.text(&mut buf) {
+        Some(s) => s,
+        None => return Err(Error.Limit),
+    }
+    if text.len() > URL_MAX { return Err(Error.Limit) }
+    let u = match url.parse(text) {
+        Ok(uri) => uri,
+        Err(_) => return Err(Error.Protocol),
+    }
+    if !u.scheme_is("wss") || u.host.len() == 0 || u.userinfo.len() != 0 || u.has_fragment {
+        return Err(Error.Protocol)
+    }
+    var out: [u8; ..URL_MAX] = []
+    for c in text { out.push(c) }
+    Ok(out)
+}
+
+fn document(raw: &[u8], nodes: &mut [json.Node]) -> Result<json.Value, Error> {
+    match json.parse(raw, nodes) {
+        Ok(v) => Ok(v),
+        Err(e) => Err(if e.fault == json.Fault.Full { Error.Limit } else { Error.Json }),
+    }
+}
+
+pub fn parse(raw: &[u8], nodes: &mut [json.Node]) -> Result<Envelope, Error> {
+    let root = document(raw, nodes)?
+    let meta = root.get("metadata")
+    let payload = root.get("payload")
+    let msg = meta.get("message_type")
+    let id = meta.get("message_id").as_str().unwrap_or("")
+    let name = msg.as_str().unwrap_or("")
+    if id.len() == 0 || name.len() == 0 || !payload.is_object() { return Err(Error.Protocol) }
+    if id.len() > ID_MAX { return Err(Error.Limit) }
+    let info = payload.get("session")
+    let sub = payload.get("subscription")
+    var env = Envelope {
+        kind: message_kind(msg), id: id, message_type: name,
+        timestamp: meta.get("message_timestamp").as_str().unwrap_or(""),
+        session_id: info.get("id").as_str().unwrap_or(""),
+        timeout_seconds: info.get("keepalive_timeout_seconds").as_u32().unwrap_or(0),
+        reconnect_url: [],
+        subscription_type: sub.get("type").as_str().unwrap_or(""),
+        subscription_version: sub.get("version").as_str().unwrap_or(""),
+        subscription_id: sub.get("id").as_str().unwrap_or(""),
+        status: sub.get("status").as_str().unwrap_or(""),
+        event: payload.get("event"),
+    }
+    match env.kind {
+        Kind.Welcome => {
+            if env.session_id.len() == 0 || env.timeout_seconds == 0 { return Err(Error.Protocol) }
+            env.status = info.get("status").as_str().unwrap_or("")
+        }
+        Kind.Reconnect => {
+            env.reconnect_url = reconnect_url(info.get("reconnect_url"))?
+            env.status = info.get("status").as_str().unwrap_or("")
+        }
+        Kind.Notification | Kind.Revocation => {
+            let topic = meta.get("subscription_type")
+            let version = meta.get("subscription_version")
+            if env.subscription_type.len() == 0 || env.subscription_id.len() == 0 { return Err(Error.Protocol) }
+            if topic.exists() && !topic.eq(env.subscription_type) { return Err(Error.Protocol) }
+            if version.exists() && !version.eq(env.subscription_version) { return Err(Error.Protocol) }
+            if env.kind == Kind.Notification && !env.event.is_object() { return Err(Error.Protocol) }
+            if env.kind == Kind.Revocation && env.status.len() == 0 { return Err(Error.Protocol) }
+            env.session_id = sub.path("transport.session_id").as_str().unwrap_or("")
+        }
+        _ => {}
+    }
+    Ok(env)
+}

@@ -79,7 +79,8 @@ my-sensor = { path = "../my-sensor" }
 | Section | Purpose | Common keys |
 |---|---|---|
 | `[project]` | Application metadata (`requires`: what a test project's suite needs of the part, in `[package]`'s grammar; `gyr test` skips the suite on a part without it) | `name`, `gyr`, `requires` |
-| `[app]` | [Desktop application packaging](#desktop-applications) and Windows GUI resources | `name`, `identifier`, `version`, `icon`, `extensions`, `schemes` |
+| `[app]` | [Desktop](#desktop-applications) and [iPhone](ios.md) bundles and Windows GUI resources | `name`, `identifier`, `version`, `icon`, `extensions`, `schemes` |
+| `[ios]` | [iOS deployment target and interface orientations](ios.md#configure-the-app) | `minimum_version`, `orientations` |
 | `[package]` | Library or driver metadata | `name`, `version`, `tier`, `requires`, `features` |
 | `[target]` | Default device or host target (`host = "native"`: the machine gyr runs on; a `[project]` without `device` or `host` is native too; `device = "none"`, like a `[package]`, names no part, the ATtiny85 where a simulator needs one) | `device`, `host`, `clock`, `opt` (`size`, `speed`, `debug`), `link` (`static`, `dynamic`), `wake` (`io_uring`, `epoll`, `kqueue`), `arch` |
 | `[target.<name>]` | Per-target overrides | `clock`, `opt` |
@@ -96,7 +97,8 @@ my-sensor = { path = "../my-sensor" }
 | `[flash]` | Default programmer settings | `programmer`, `port`, `baud`, `bootloader` |
 | `[debug]` | Debugger connection defaults | `target` |
 | `[run]` | Container runner for cross-host runs | `container` |
-| `[c]` | C interop inputs and limits | `libs`, `shared`, `headers`, `symbols`, `blobs`, `heap`, `stack_bound` |
+| `[c]` | C interop inputs and limits | `objects`, `archives`, `libs`, `shared`, `headers`, `symbols`, `blobs`, `heap`, `stack_bound` |
+| `[c.ios]` | [SDK frameworks and system libraries](ios.md#link-native-code-into-a-gyr-app) for both iOS targets | `shared` |
 | `[comptime]` | Compile-time I/O permissions and limits | `allow`, `budget` |
 | `[bench]` | Benchmark configuration | `runs`, `tolerance` |
 | `[deps]` | Bundled, path and git dependencies | `{ lib = "..." }`, `{ path = "..." }`, `{ git = "...", tag = "..." }`, `{ git = "...", rev = "..." }` |
@@ -178,10 +180,15 @@ for multi-file modules are included in their module totals. See the
 | `gyr new NAME [--host HOST \| --target PART]` | Creates the directory `NAME` (or fills an existing one, such as `.`) with `gyr.toml` and `src/main.gyr`, and prints the files it created. Without a target, the project is a hello world for the machine gyr runs on: its `[target]` is `host = "native"`, so `gyr build`, `gyr run` and `gyr test` all pick the native host, and the same `gyr.toml` works on another machine. `--host` or `--target` writes a `[target]` section, validated against the installed manifests; a device project gets `fn main() -> never { loop {} }`. The project name is the directory name: letters, digits, `-` and `_`, starting with a letter. It refuses, changing nothing, if `gyr.toml` or `src/main.gyr` already exists. |
 | `gyr build [FILE] [--target PART \| --host HOST] [-o OUT]` | Compiles to an Intel HEX, UF2, ESP32 `.bin`, raw `.bin`, ELF64, Mach-O 64, PE32+ executable, or WebAssembly core module. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host (as for `gyr run`), so `gyr build hello.gyr` on Windows writes `hello.exe`; a file that uses a part's HAL (`use hal.gpio`, anything under `hal.` but `hal.host`) and names no part is an error instead. Prints a one-line flash, RAM, and stack bar. Native debug builds support DWARF. Wasm builds with `--debug` or `-O0` include a name section. Use `--strip` to omit debug information. |
 | `gyr new NAME --template desktop` | Creates a [GUI application](#desktop-applications) with a window, an event-driven counter and packaging metadata. Accepts an optional host. |
+| `gyr new NAME --template mobile` | Creates a [UIKit and Metal application](ios.md) targeting `ios-sim-aarch64`. |
+| `gyr run PROJECT --target ios-sim-aarch64 [-- ARGS...]` | Builds, installs and launches the app on a compatible iPhone simulator. |
+| `gyr run PROJECT --target ios-aarch64 [-- ARGS...]` | Builds, signs, installs and launches the app on a [configured iPhone](ios.md#run-on-an-iphone). |
+| `gyr build PROJECT --target ios-aarch64 --release --bundle [-o NAME.app]` | Builds an iPhone app with Xcode. Device signing requires a team in the project's local settings or `GYR_IOS_TEAM`. |
+| `gyr package [PROJECT] [--target ios-aarch64] [-o NAME.ipa]` | Builds a device IPA with the release profile by default. See [signing](ios.md#build-and-sign). |
 | `gyr new NAME --template game2d` | Creates a desktop [2D game](game.md) with a window, a fixed timestep and keyboard movement. Accepts an optional host. |
 | `gyr build --release --bundle [PROJECT] [-o DIR]` | Selects speed optimizations and packages a [desktop application](#desktop-applications) or game and its assets in a new directory. Both options can be used independently. If a function exceeds the range analysis budget, Gyr keeps its runtime checks. Use `-v` to see which functions exceeded the budget. See [desktop releases](game.md#desktop-releases). |
 | `gyr build --asm FILE` | Prints the generated listing. For Wasm, it emits WAT and can also write the binary with `-o FILE.wasm`. |
-| `gyr build --lib FILE -o LIB` | Builds a C-ABI static library (`.a`), shared library (`.so`, `.dylib`, `.dll`), and generated C header for `pub extern "C"` functions. On Wasm, builds a module exporting those functions. |
+| `gyr build --lib FILE -o LIB` | Builds a C-ABI library and generated C header for `pub extern "C"` functions. The target determines supported outputs. Both iOS targets support [Mach-O objects and static archives](ios.md#use-gyr-from-an-existing-xcode-project). On Wasm, builds a module exporting those functions. |
 | `gyr check [FILE] [--target PART \| --host HOST]` | [Checks the program](#what-gyr-check-covers) without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--pins`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
 | `gyr run [--host HOST] [FILE] [-- ARGS...]` | Builds and executes a host program, by default for the native host unless `gyr.toml` names a target. Supports `--watch` to rebuild on file save, `--until TIME` for a timeout, `--statics` to print static byte contents on exit, and `--check-roots` for runtime root verification on AArch64 hosts. A trap names its source location (`gyr: trap: overflow at x.gyr:4:23`), see [Trap locations](#trap-locations). |
 | `gyr test [PATH] [--filter NAME] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or as isolated processes for hosts, including through a WASI runner. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
@@ -403,7 +410,7 @@ bound is the minimum. More runs give the test more power.
 | Command | Action |
 |---|---|
 | `gyr bindgen HEADER.h` | Parses a C header with Gyr's bundled preprocessor and declaration parser and emits `extern "C"` declarations. |
-| `gyr cparse HEADER.h` | Inspects C header declarations, constants, and struct layouts under a chosen ABI (`--abi aarch64\|lp64\|sysv64\|win64`, `-I DIR`, `-D NAME=VAL`, `-E`). |
+| `gyr cparse HEADER.h` | Inspects C header declarations, constants, and struct layouts under a chosen ABI (`--abi aarch64\|darwin-aarch64\|lp64\|sysv64\|win64`, `-I DIR`, `-D NAME=VAL`, `-E`). |
 | `gyr link FILE` | Inspects `.a` archives and `.o` ELF objects (`--dump`), or links C object files at fixed addresses for Thumb or RV32. |
 | `gyr ir [--after STAGE] [--verify] [-v] FILE` | Prints the intermediate representation after a named pass (`lower`, `reach`, `mono`, `mconst`, `checks`, `checkfree`, `flatten`, `async`, `inline`, `vectorize`, `speed`) and runs the IR verifier. |
 | `gyr lex FILE`, `gyr parse [--ast] FILE` | Prints the token stream or parsed syntax tree. |

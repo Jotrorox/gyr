@@ -1,0 +1,99 @@
+// gyr: check --target ios-sim-aarch64
+// The simulator test inspects this file in the app's sandbox after using
+// XCUITest to dispatch real UIKit events.
+use hal.timer
+use os.clock
+use os.env
+use os.file
+use os.path
+use os.socket
+use os.socket.udp
+use str
+use win
+use win.Event
+
+// A standalone Gyr library linked into the app by the Apple linker.
+extern "C" fn add_points(score: u32, points: u32) -> u32
+
+// Start the receiver first, then wake it through kqueue on a later tick.
+async fn send(port: u16) {
+    await timer.after(50.ms())
+    var u = udp.bind(socket.localhost(0)).unwrap()
+    (await udp.send_to(&mut u, "awake", socket.localhost(port))).unwrap()
+    udp.close(u)
+}
+
+async fn main() {
+    assert(add_points(40, 2) == 42)
+    var w = win.open("Events", 390, 844).unwrap()
+    assert(win.size(&w).width > 0 && win.scale(&w) > 0.0)
+    var resource: [u8; >..<] = []
+    assert(path.asset("message.txt", &mut resource))
+    var contents: [u8; >..] = []
+    file.read_to(&resource, &mut contents).unwrap()
+    assert(str.eq(&contents, "hello"))
+    var home: [u8; >..] = []
+    var marker: [u8; >..] = []
+    path.home_dir(&mut home).unwrap()
+    path.join(&mut marker, &home, "Documents/events")
+    // The first launch is from gyr run with a quoted argument. The
+    // second comes from a URL and has UIKit's own process arguments.
+    let first = !file.exists(&marker)
+    if first {
+        var arg: [u8; 64] = [0; 64]
+        let n = env.arg(1, &mut arg).unwrap()
+        assert(str.eq(&arg[0..n], "two words"))
+    }
+    var u = udp.bind(socket.localhost(0)).unwrap()
+    var data: [u8; 16] = [0; 16]
+    let started = clock.monotonic_us()
+    spawn send(udp.local_addr(&u).unwrap().port)
+    let packet = (await udp.recv_from(&mut u, &mut data)).unwrap()
+    udp.close(u)
+    assert(str.eq(&data[0..packet.len], "awake"))
+    assert(clock.monotonic_us() >= started + 49_000)
+    if first {
+        file.write_all(&marker, "ready\n").unwrap()
+    } else {
+        file.append_all(&marker, "reopened\n").unwrap()
+    }
+
+    var moved = false
+    var lost_focus = false
+    loop {
+        match await win.next(&mut w) {
+            Event.Launch => {
+                var name: [u8; 64] = [0; 64]
+                let (length, url) = win.next_launch(&mut name).unwrap()
+                assert(url && str.eq(&name[0..length], "gyr-smoke://example/hello"))
+                file.append_all(&marker, "url\n").unwrap()
+            }
+            Event.MouseDown { .. } => file.append_all(&marker, "down\n").unwrap(),
+            Event.MouseMove { .. } => {
+                if !moved { file.append_all(&marker, "move\n").unwrap() }
+                moved = true
+            }
+            Event.MouseUp { .. } => {
+                file.append_all(&marker, "up\n").unwrap()
+                if moved { win.set_keyboard(&w, true) }
+            }
+            Event.Text(s) => {
+                file.append_all(&marker, &s).unwrap()
+                file.append_all(&marker, "\n").unwrap()
+            }
+            Event.Focus(false) => {
+                if !moved { continue }
+                file.append_all(&marker, "inactive\n").unwrap()
+                lost_focus = true
+            }
+            Event.Focus(true) => {
+                if lost_focus {
+                    file.append_all(&marker, "resumed\n").unwrap()
+                    w.close()
+                    return
+                }
+            }
+            _ => {}
+        }
+    }
+}

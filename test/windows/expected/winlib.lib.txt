@@ -360,9 +360,9 @@ uint32_t gyr_crc32(const uint8_t *data, size_t data_len);
 /* winlib.gyr:48: stack 8 bytes */
 uint32_t gyr_calls(void);
 /* winlib.gyr:52: stack 24 bytes */
-float gyr_mix(uint8_t a, int16_t b, uint32_t c, uint64_t d, float e, float f, int32_t g, uint64_t h);
+double gyr_mix(uint8_t a, int16_t b, uint32_t c, uint64_t d, double e, float f, int32_t g, uint64_t h);
 /* winlib.gyr:58: stack 8 bytes */
-float gyr_scale(float x, uint32_t n, float y);
+float gyr_scale(double x, uint32_t n, float y);
 /* winlib.gyr:60: stack 48 bytes */
 Pair gyr_split(uint32_t v);
 /* winlib.gyr:62: stack 48 bytes */

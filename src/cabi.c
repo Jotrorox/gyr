@@ -226,10 +226,16 @@ static int parse_shared_str_list(struct toml *t, span ksp, struct shared_ctx *sc
 	}
 }
 
-/* Parses [c] / [c.linux] / [c.macos] / [c.windows] section header.
+/* Parses [c] / [c.linux] / [c.macos] / [c.ios] / [c.windows] section header.
  * Returns 1 if matching, with *os_only set (0 for [c], 1+HOST_OS_* for OS-specific). */
 static int match_c_section(const char *s, uint32_t n, uint8_t *os_only)
 {
+	while (n && (*s == ' ' || *s == '\t')) {
+		s++;
+		n--;
+	}
+	while (n && (s[n - 1] == ' ' || s[n - 1] == '\t'))
+		n--;
 	if (n == 1 && s[0] == 'c') {
 		*os_only = 0;
 		return 1;
@@ -240,6 +246,10 @@ static int match_c_section(const char *s, uint32_t n, uint8_t *os_only)
 	}
 	if (n == 7 && !memcmp(s, "c.macos", 7)) {
 		*os_only = (uint8_t)(HOST_OS_MACOS + 1);
+		return 1;
+	}
+	if (n == 5 && !memcmp(s, "c.ios", 5)) {
+		*os_only = (uint8_t)(HOST_OS_IOS + 1);
 		return 1;
 	}
 	if (n == 9 && !memcmp(s, "c.windows", 9)) {
@@ -585,7 +595,11 @@ int cabi_names(struct program *p)
 			error_at(x->nsp, "more than EXPORT_MAX = %d exported functions", EXPORT_MAX);
 			errors++;
 		}
-		if (!strcmp(x->name, "gyr_trap")) {
+		if (host_is_ios(p->host_mf) && !p->lib && !strcmp(x->name, "gyr_frame") &&
+		    symtab_get(&p->mods[0]->items, intern_cstr(&p->names, "main"))) {
+			error_at(x->nsp, "iOS: choose one entry point: async fn main() or pub extern \"C\" fn gyr_frame()");
+			errors++;
+		} else if (!strcmp(x->name, "gyr_trap")) {
 			error_at(x->nsp, "the name gyr_trap is the library's trap hook (docs/toolchain.md)");
 			errors++;
 		} else if (c_keyword(x->name)) {

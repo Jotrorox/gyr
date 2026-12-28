@@ -8,6 +8,7 @@
 #define APP_ID_MAX 128
 #define APP_ICON_PATH_MAX 512
 #define APP_ICON_BYTES_MAX (1024u * 1024u)
+#define IOS_ICON_BYTES_MAX (8u * 1024u * 1024u)
 #define APP_ASSOC_MAX 16
 #define APP_TOKEN_MAX 32
 #define BUNDLE_PATH_MAX 4096
@@ -24,16 +25,32 @@ struct desktop_app {
 	uint32_t png_len, pixels;
 };
 
+/* [ios] applies to both the device and Simulator, including --lib.
+ * Orientations keep the author's order (the first is the preferred one). */
+enum ios_orientation {
+	IOS_PORTRAIT, IOS_PORTRAIT_UPSIDE_DOWN, IOS_LANDSCAPE_LEFT, IOS_LANDSCAPE_RIGHT, IOS_ORIENTATION_COUNT,
+};
+struct ios_config {
+	span table;
+	uint32_t minimum;  /* packed Mach-O version, 0 for the platform default */
+	uint32_t count;
+	enum ios_orientation orientations[IOS_ORIENTATION_COUNT];
+};
+
 struct host_manifest;
 struct pe_extra_sect;
 
 int desktop_validate(struct desktop_app *app);
-int desktop_icon(struct desktop_app *app, const uint8_t *png, size_t n);
+uint32_t ios_minimum(const char *text);
+int app_icon(struct desktop_app *app, const uint8_t *png, size_t n, int ios);
 void desktop_win_resources(arena *a, const struct desktop_app *app, uint32_t rva, struct pe_extra_sect *out);
 int desktop_bundle_paths(const struct desktop_app *app, const struct host_manifest *host, const char *output,
 			 char *bundle, char *path, size_t cap);
 int desktop_bundle(const struct desktop_app *app, const struct host_manifest *host, const char *project,
 		   const char *dir);
 int desktop_sign(const char *dir);
+/* Stage a flat iOS bundle's metadata and assets for Xcode. */
+int ios_resources(const struct desktop_app *app, const struct ios_config *ios, const char *project,
+		  const char *dir);
 
 #endif

@@ -4,7 +4,7 @@ usage: gyr build [options] [args...]
            or a host image (Mach-O, ELF, PE or WebAssembly, --lib for a library) (docs/targets.md)
 
 options:
-  --target NAME   target device (e.g. attiny85) or wasm32, wasm32-wasi
+  --target NAME   device (e.g. attiny85), ios-aarch64, ios-sim-aarch64, wasm32 or wasm32-wasi
   --host NAME     target host (linux-aarch64, wasm32, wasm32-wasi, native, ...)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
@@ -29,7 +29,7 @@ options:
   --import-memory build, size: import env.memory from a Wasm embedder
   --initial-pages N  build, size, run, test, bench: initial Wasm memory (64 KiB pages)
   --max-pages N   build, size, run, test, bench: limit Wasm memory growth to N pages
-  --bundle        build: package a desktop app or game and its assets (-o DIR)
+  --bundle        build: package a desktop or iOS app and its assets (-o DIR)
   --gpu-debug     run, build: diagnose invalid GPU operations
   --strict-timing an ISR over its cycle budget is an error, not a warning
   --strict-events a wait the two-waiters check cannot follow is an error

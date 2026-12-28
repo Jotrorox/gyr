@@ -20,6 +20,7 @@ static const char usage_text[] =
 	"           writes its [target]; never overwrites)\n"
 	"  build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),\n"
 	"           or a host image (Mach-O, ELF, PE or WebAssembly, --lib for a library) (docs/targets.md)\n"
+	"  package  build an iOS device app and write its .ipa archive (docs/ios.md)\n"
 	"  check    type-check without generating code\n"
 	"  run      build and run the host target\n"
 	"  test     run #[test] functions in the simulator or on a host (including WASI)\n"
@@ -77,7 +78,7 @@ static const char usage_text[] =
 /* The options, apart: one literal of it all is longer than C11 promises. */
 static const char usage_opts[] =
 	"options:\n"
-	"  --target NAME   target device (e.g. attiny85) or wasm32, wasm32-wasi\n"
+	"  --target NAME   device (e.g. attiny85), ios-aarch64, ios-sim-aarch64, wasm32 or wasm32-wasi\n"
 	"  --host NAME     target host (linux-aarch64, wasm32, wasm32-wasi, native, ...)\n"
 	"                  (test: --until is each test's wall-clock limit, default 10s;\n"
 	"                  bench: each run's, default 60s)\n"
@@ -210,8 +211,8 @@ static const char usage_opts3[] =
 	"  --max-pages N   build, size, run, test, bench: limit Wasm memory growth to N pages\n"
 	"  --wasi-dir MAP  run, test, bench, lib matrix: preopen PATH or PATH::GUEST (repeatable)\n"
 	"  --wasi-env VAR  run, test, bench, lib matrix: pass NAME=VALUE to WASI (repeatable)\n"
-	"  --bundle        build: package a desktop app or game and its assets (-o DIR)\n"
-	"  --template NAME new: desktop (GUI app) or game2d (fixed timestep)\n"
+	"  --bundle        build: package a desktop or iOS app and its assets (-o DIR)\n"
+	"  --template NAME new: desktop (GUI app), game2d (fixed timestep) or mobile (iOS)\n"
 	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
 	"  --mpu           size: the guards' region table and the MPU's registers\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
@@ -752,12 +753,14 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 			} else if (o->cmd == CMD_NEW && strcmp(a, "--template") == 0) {
 				if (++i == argc)
 					return bad_usage("missing argument for option", a);
-				if (o->desktop_template || o->game_template)
+				if (o->desktop_template || o->game_template || o->mobile_template)
 					return bad_usage("multiple project templates", argv[i]);
 				if (!strcmp(argv[i], "desktop"))
 					o->desktop_template = 1;
 				else if (!strcmp(argv[i], "game2d"))
 					o->game_template = 1;
+				else if (!strcmp(argv[i], "mobile"))
+					o->mobile_template = 1;
 				else
 					return bad_usage("unknown project template", argv[i]);
 			} else if (strcmp(a, "--watch") == 0) {

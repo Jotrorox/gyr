@@ -46,11 +46,13 @@ static void say(struct dbuf *b, const char *fmt, ...)
 
 static const char *base_name(const char *path)
 {
-	const char *b = path;
-	for (const char *c = path; *c; c++)
-		if (*c == '/')
-			b = c + 1;
-	return b;
+	const char *b = strrchr(path, '/');
+#ifdef _WIN32
+	const char *back = strrchr(path, '\\');
+	if (back && (!b || back > b))
+		b = back;
+#endif
+	return b ? b + 1 : path;
 }
 
 /* ---- C types (docs/export.md §4) ----------------------------------------------------- */
@@ -74,7 +76,7 @@ static void ctype(struct dbuf *b, const struct type *t)
 		say(b, "bool");
 		return;
 	case TY_FLOAT:
-		say(b, "float");
+		say(b, "%s", t->bits == 64 ? "double" : "float");
 		return;
 	case TY_UNIT: case TY_NEVER:
 		say(b, "void");
@@ -327,19 +329,26 @@ static void header(struct dbuf *b, const char *hname, const char *oname, const c
 
 /* ---- the files ------------------------------------------------------------------- */
 
-static int write_file(const char *path, const uint8_t *bytes, uint32_t n)
+static int write_parts(const char *path, const struct dbuf *prefix, const uint8_t *bytes, size_t n)
 {
 	FILE *f = fopen(path, "wb");
 	if (!f) {
 		error_plain("cannot write '%s'", path);
 		return -1;
 	}
-	size_t w = fwrite(bytes, 1, n, f);
-	if (fclose(f) != 0 || w != n) {
+	int bad = prefix && fwrite(prefix->b, 1, prefix->n, f) != prefix->n;
+	if (!bad)
+		bad = fwrite(bytes, 1, n, f) != n;
+	if (fclose(f) != 0 || bad) {
 		error_plain("cannot write '%s'", path);
 		return -1;
 	}
 	return 0;
+}
+
+static int write_file(const char *path, const uint8_t *bytes, uint32_t n)
+{
+	return write_parts(path, NULL, bytes, n);
 }
 
 int export_write(struct thumb_image *img, const char *out, FILE *report)
@@ -441,6 +450,45 @@ done:
 	return rc;
 }
 
+/* Apple's linker expects a BSD archive with a __.SYMDEF index. A BSD
+ * extended name follows its 60-byte header, padded to put the member's
+ * contents on an 8-byte boundary. Dates and owners are deterministic. */
+static void bsd_member(struct dbuf *b, const char *name, uint32_t size)
+{
+	uint32_t n = (((uint32_t)strlen(name) + 60u + 7u) & ~7u) - 60u;
+	say(b, "#1/%-13u%-12s%-6s%-6s%-8s%-10u`\n%s", n, "0", "0", "0", "100644", n + size, name);
+	while (b->n & 7u)
+		dbuf_byte(b, 0);
+}
+
+/* All ranlib entries point to the one object's member header. Keep the
+ * object bytes in the image arena and write them after this prefix. */
+static void bsd_archive(struct dbuf *b, const char *oname, uint32_t size, const struct export_desc *e)
+{
+	struct dbuf names = {b->a, NULL, 0, 0};
+	uint32_t *offset = arena_alloc(b->a, e->n * sizeof *offset);
+	for (uint32_t i = 0; i < e->n; i++) {
+		offset[i] = names.n;
+		dbuf_byte(&names, '_');
+		dbuf_str(&names, ir_csym(e->fns[i]));
+	}
+	while (names.n & 7u)
+		dbuf_byte(&names, 0);
+	uint32_t index_size = 8u + 8u * e->n + names.n;
+	say(b, "!<arch>\n");
+	bsd_member(b, "__.SYMDEF", index_size);
+	uint32_t member = b->n + index_size;
+	dbuf_u32(b, 8u * e->n);
+	for (uint32_t i = 0; i < e->n; i++) {
+		dbuf_u32(b, offset[i]);
+		dbuf_u32(b, member);
+	}
+	dbuf_u32(b, names.n);
+	for (uint32_t i = 0; i < names.n; i++)
+		dbuf_byte(b, names.b[i]);
+	bsd_member(b, oname, size);
+}
+
 /* gyr build --lib for an AArch64 host (docs/export.md §10): the object
  * the backend wrote (a Mach-O MH_OBJECT or an ELF64 ET_REL), NAME.h beside
  * it, and the summary. */
@@ -448,21 +496,28 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 {
 	arena a = {0};
 	int rc = -1;
-	size_t ol = strlen(out);
+	const char *bn = base_name(out);
+	size_t ol = strlen(bn);
 	int macho = img->host->image == HOST_IMAGE_MACHO64, pe = img->host->image == HOST_IMAGE_PE64;
+	int archive = host_is_ios(img->host) && ol > 2 && !strcmp(bn + ol - 2, ".a");
 	const char *ext = img->is_shared ? (macho ? ".dylib" : pe ? ".dll" : ".so") : ".o";
 	size_t el = strlen(ext);
-	if (ol <= el || strcmp(out + ol - el, ext)) {
+	if (!archive && (ol <= el || strcmp(bn + ol - el, ext))) {
+		if (host_is_ios(img->host)) {
+			error_plain("build --lib: for %s, -o names an object (NAME.o) or a static archive "
+				    "(libNAME.a), got '%s'", img->host->name, out);
+			return -1;
+		}
 		error_plain("build --lib: for a host, -o names an object (NAME.o), which the host's C "
 			    "toolchain links, or a shared library (lib%s%s); '%s' is not one "
 			    "(docs/toolchain.md)", "NAME", macho ? ".dylib" : pe ? ".dll" : ".so", out);
 		return -1;
 	}
-	const char *bn = base_name(out);
-	char name[256], hpath[4400], hname[300];
-	/* the header of libcrc.so is crc.h (docs/export.md §11.1) */
-	const char *stem = img->is_shared && !strncmp(bn, "lib", 3) && strlen(bn) > 3 + el ? bn + 3 : bn;
+	char name[256], hpath[4400], hname[300], oname[300];
+	/* libcrc.so and libcrc.a both declare their exports in crc.h. */
+	const char *stem = (img->is_shared || archive) && !strncmp(bn, "lib", 3) && ol > 3 + el ? bn + 3 : bn;
 	snprintf(name, sizeof name, "%.*s", (int)(strlen(stem) - el), stem);
+	snprintf(oname, sizeof oname, "%s.o", name);
 	snprintf(hname, sizeof hname, "%s.h", name);
 	snprintf(hpath, sizeof hpath, "%.*s%s", (int)(bn - out), out, hname);
 	const struct ir_func *efns[EXPORT_MAX + 1];
@@ -482,13 +537,18 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 	struct export_desc e = {img->host->name, n, efns, edepth, NULL};
 	struct dbuf hb = {&a, NULL, 0, 0};
 	int full = 0;
-	header(&hb, hname, bn, NULL, root, &e, &full);
+	header(&hb, hname, archive ? oname : bn, archive ? bn : NULL, root, &e, &full);
 	if (full) {
 		error_plain("build --lib: the exports' signatures name more than EXPORT_MAX_STRUCTS = %d c "
 			    "structs", EXPORT_MAX_STRUCTS);
 		goto done;
 	}
-	if (img->is_shared && macho) {
+	if (archive) {
+		struct dbuf prefix = {&a, NULL, 0, 0};
+		bsd_archive(&prefix, oname, (uint32_t)img->size, &e);
+		if (write_parts(out, &prefix, img->bytes, img->size) != 0)
+			goto done;
+	} else if (img->is_shared && macho) {
 		/* a fresh inode, so the kernel never sees a stale signature (docs/host.md §10) */
 		char err[300];
 		if (macho_write_file(out, img->bytes, img->size, 1, err, sizeof err) != 0) {
@@ -513,7 +573,7 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 		fprintf(report, "  text %zu rodata %zu data %zu bss %zu, %zu bytes\n", img->text_size,
 			img->rodata_size, img->data_size, img->bss_size, img->size);
 	} else {
-		fprintf(report, "%s: %s for the %s (AAPCS64%s)\n", bn,
+		fprintf(report, "%s: %s%s for the %s (AAPCS64%s)\n", bn, archive ? "a static archive of " : "",
 			macho ? "a Mach-O MH_OBJECT" : "an ELF64 ET_REL object", img->host->name,
 			macho ? ", Apple's variant" : "");
 		fprintf(report, "  text %zu rodata %zu data %zu bss %zu, %u relocations\n", img->text_size,

@@ -121,10 +121,16 @@ static const struct cabi abis[] = {
 	{"lp64", SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), 8, 8, 1, 0, 0,
 	 CT_SHORT, CT_INT, CT_LONG, CT_ULONG, CT_LONG, CT_LONG, CT_INT,
 	 "#define __LP64__ 1\n"},
-	/* AAPCS64 (Linux and Darwin AArch64): char unsigned, LP64. */
+	/* AAPCS64 (Linux): char unsigned, LP64. */
 	{"aarch64", SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), 8, 8, 0, 0, 0,
 	 CT_SHORT, CT_INT, CT_LONG, CT_ULONG, CT_LONG, CT_LONG, CT_INT,
 	 "#define __aarch64__ 1\n#define __AARCH64EL__ 1\n#define __LP64__ 1\n"},
+	/* Apple arm64: char is signed, long double is double and int64_t
+	 * is long long, including in the iOS Simulator. */
+	{"darwin-aarch64", SZ(1, 2, 4, 8, 8, 4, 8, 8, 8), SZ(1, 2, 4, 8, 8, 4, 8, 8, 8), 8, 8, 1, 0, 0,
+	 CT_SHORT, CT_INT, CT_LLONG, CT_ULONG, CT_LONG, CT_LONG, CT_INT,
+	 "#define __aarch64__ 1\n#define __arm64__ 1\n#define __AARCH64EL__ 1\n#define __LP64__ 1\n"
+	 "#define __APPLE__ 1\n#define __MACH__ 1\n#define __arm64 1\n#define __ARM_ARCH 8\n#define __ARM_NEON 1\n"},
 	/* System V AMD64 ABI (Linux/BSD/macOS x86_64): char signed, LP64. */
 	{"sysv64", SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), SZ(1, 2, 4, 8, 8, 4, 8, 16, 8), 8, 8, 1, 0, 0,
 	 CT_SHORT, CT_INT, CT_LONG, CT_ULONG, CT_LONG, CT_LONG, CT_INT,

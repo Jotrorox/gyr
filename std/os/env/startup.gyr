@@ -1,0 +1,7 @@
+// On Linux _start finds these on the initial stack. On macOS dyld
+// passes them to it. WASI reads them from the runner.
+use hal.host
+
+fn process_argc() -> usize { host.ARGS[0] }
+fn process_argv() -> usize { host.ARGS[1] }
+fn process_envp() -> usize { host.ARGS[2] }

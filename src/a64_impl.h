@@ -331,8 +331,8 @@ struct a64_ctx {
 	struct ir_program *ir;
 	const struct host_manifest *hm;
 	unsigned flags;
-	int darwin;               /* 1 when hm->abi == HOST_ABI_AAPCS64_DARWIN */
-	int is_macos;             /* 1 when hm->os == HOST_OS_MACOS */
+	int darwin_abi;           /* AAPCS64 Darwin: reserved x18 and stack argument layout */
+	int is_darwin;            /* Mach-O, libSystem and the Darwin runtime */
 	int is_dynamic;
 	int is_lib;
 	int is_shared;            /* with is_lib: a .so or .dylib, not an object */
@@ -634,6 +634,9 @@ int a64_link_and_emit(struct a64_ctx *C);
  * static's address from the sections', the code into img->text. */
 void a64_assign_vaddrs(struct a64_ctx *C);
 void a64_put_text(struct a64_ctx *C);
+/* Each reference in .data: its offset, and, for an object, the section
+ * whose address the linker must add to it (enum host_section). */
+int a64_patch_refs(struct a64_ctx *C, uint64_t **offs, uint32_t *np, uint8_t **sections, const char *refuse);
 /* Library mode (a64_lib.c, docs/export.md §10): the image as a relocatable
  * object, a Mach-O MH_OBJECT or an ELF64 ET_REL; file: the name of its
  * STT_FILE symbol. */

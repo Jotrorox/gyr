@@ -64,9 +64,12 @@
 
 /* Build version defaults. */
 #define MACHO_PLATFORM_MACOS        1u
+#define MACHO_PLATFORM_IOS          2u
+#define MACHO_PLATFORM_IOSSIMULATOR 7u
 #define MACHO_VERSION(maj, min, pat) \
 	((((uint32_t)(maj)) << 16) | (((uint32_t)(min)) << 8) | ((uint32_t)(pat)))
 #define MACHO_DEFAULT_MINOS         MACHO_VERSION(14, 0, 0)
+#define MACHO_IOS_DEFAULT_MINOS     MACHO_VERSION(17, 0, 0)
 #define MACHO_DEFAULT_SDK           MACHO_VERSION(14, 0, 0)
 
 /* Default system libraries / dynamic linker. */

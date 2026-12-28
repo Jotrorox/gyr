@@ -1,0 +1,16 @@
+host ios-aarch64 (AArch64, IOS, abi Aapcs64Darwin, image MachO64)
+  link: dynamic
+  boundary: Import (/usr/lib/libSystem.B.dylib)
+  loader: /usr/lib/dyld
+  libs (16): c=/usr/lib/libSystem.B.dylib, m=/usr/lib/libSystem.B.dylib, dl=/usr/lib/libSystem.B.dylib, pthread=/usr/lib/libSystem.B.dylib, z=/usr/lib/libz.1.dylib, objc=/usr/lib/libobjc.A.dylib, Metal=/System/Library/Frameworks/Metal.framework/Metal, QuartzCore=/System/Library/Frameworks/QuartzCore.framework/QuartzCore, Foundation=/System/Library/Frameworks/Foundation.framework/Foundation, CoreFoundation=/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation, CoreText=/System/Library/Frameworks/CoreText.framework/CoreText, UIKit=/System/Library/Frameworks/UIKit.framework/UIKit, CoreGraphics=/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics, AudioToolbox=/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox, Security=/System/Library/Frameworks/Security.framework/Security, GameController=/System/Library/Frameworks/GameController.framework/GameController
+  gpu (1): msl (gpu.metal: objc Metal QuartzCore Foundation)
+  module libs (2): os.keychain (Security CoreFoundation), win (objc Foundation CoreFoundation QuartzCore UIKit CoreGraphics GameController)
+  memory: page 16384 B, va_bits 36, data_stack 16 MiB
+  regs: tls tpidrro_el0, reserved x18
+  wake: kqueue
+  threads: Pthread
+  cpu: [neon, crc32, aes, sha2, atomics]
+  caps: tier 2 (ram = 16 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, net, fs, gpu)
+  signals (7): SIGINT=2, SIGSEGV=11, SIGPIPE=13, SIGALRM=14, SIGTERM=15, SIGCHLD=20, SIGPROF=27
+  imports: 68
+--- exit 0

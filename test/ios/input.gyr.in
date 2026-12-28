@@ -1,0 +1,78 @@
+// Compiled together with the iOS implementation by input.sh.
+use str
+
+extern "C" {
+    fn send_events(step: u32)
+}
+
+pub extern "C" fn check_input() {
+    var w = open("Test", 1, 1).unwrap()
+    assert(metal_layer(&w) == 42 && scale(&w) == 3.0)
+    assert(safe_area(&w).top == 141.0 && safe_area(&w).bottom == 102.0)
+    match poll(&mut w).unwrap() {
+        Event.Resize { width, height, scale } => assert(width == 1170 && height == 2532 && scale == 3.0),
+        _ => assert(false),
+    }
+    match poll(&mut w).unwrap() { Event.Focus(true) => {}, _ => assert(false) }
+    match poll(&mut w).unwrap() { Event.Launch => {}, _ => assert(false) }
+    var name: [u8; 64] = [0; 64]
+    let (n, url) = next_launch(&mut name).unwrap()
+    assert(url && str.eq(&name[0..n], "demo://open"))
+
+    send_events(0)
+    var fingers: [Touch; 2] = [NO_TOUCH; 2]
+    assert(touches(&w, &mut fingers) == 2)
+    assert(fingers[0].id != fingers[1].id && fingers[0].x == 150.0)
+    let (x, y) = pointer_in(&w).unwrap()
+    assert(x == 150.0 && y == 100.0)
+    match poll(&mut w).unwrap() {
+        Event.MouseDown { button: Button.Left, x, clicks, mods, .. } => assert(x == 120.5 && clicks == 2 && mods.shift),
+        _ => assert(false),
+    }
+    match poll(&mut w).unwrap() {
+        Event.MouseMove { x, y } => assert(x == 150.0 && y == 100.0),
+        _ => assert(false),
+    }
+
+    send_events(1)
+    assert(touches(&w, &mut fingers) == 0 && pointer_in(&w).is_none())
+    match poll(&mut w).unwrap() {
+        Event.MouseUp { x, clicks, .. } => assert(x < 0.0 && clicks == 0),
+        _ => assert(false),
+    }
+    for i in 0..2 {
+        match poll(&mut w).unwrap() {
+            Event.KeyDown { key: Key.A, mods, repeat } => assert(mods.cmd && repeat == (i == 1)),
+            _ => assert(false),
+        }
+    }
+    match poll(&mut w).unwrap() {
+        Event.Text(bytes) => assert(str.eq(&bytes, "aé")),
+        _ => assert(false),
+    }
+
+    send_events(2)
+    assert(pointer_in(&w).is_none())
+    match poll(&mut w).unwrap() { Event.MouseDown { .. } => {}, _ => assert(false) }
+    match poll(&mut w).unwrap() { Event.MouseUp { .. } => {}, _ => assert(false) }
+    match poll(&mut w).unwrap() { Event.KeyUp { key: Key.A, .. } => {}, _ => assert(false) }
+    match poll(&mut w).unwrap() { Event.Focus(false) => {}, _ => assert(false) }
+    send_events(3)
+    assert(reduce_motion() && safe_area(&w).top == 0.0)
+    match poll(&mut w).unwrap() { Event.Resize { .. } => {}, _ => assert(false) }
+    match poll(&mut w).unwrap() { Event.AppearanceChanged => {}, _ => assert(false) }
+    match poll(&mut w).unwrap() { Event.Focus(true) => {}, _ => assert(false) }
+    send_events(4)
+    match poll(&mut w).unwrap() { Event.MouseDown { .. } => {}, _ => assert(false) }
+    match poll(&mut w).unwrap() {
+        Event.MouseUp { button: Button.Left, x, y, clicks, .. } => assert(x == 50.0 && y == 60.0 && clicks == 1),
+        _ => assert(false),
+    }
+    assert(poll(&mut w).is_none())
+    send_events(0)
+    close(w)
+    var reopened = open("Test", 1, 1).unwrap()
+    assert(touches(&reopened, &mut fingers) == 0 && pointer_in(&reopened).is_none())
+    match poll(&mut reopened).unwrap() { Event.Resize { .. } => {}, _ => assert(false) }
+    close(reopened)
+}

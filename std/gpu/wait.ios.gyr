@@ -1,0 +1,33 @@
+// UIKit polls the executor once per display link callback. A present
+// always yields to it, even on the first frame (no previous fence) or
+// when Metal has already finished. This bounds a draw loop to one frame
+// per callback without blocking the main thread or starting a wait thread.
+
+use exec.event
+use gpu.backend
+use gpu.metal
+
+pub struct Waiter {
+    n: u8,
+}
+
+fn waiter() -> Waiter { Waiter { n: 0 } }
+
+async fn wait(w: &mut Waiter, device: u64, fence: u64) {
+    if event.executor() {
+        loop {
+            event.ready(event.current())
+            await event.pending()
+            if fence == 0 || metal.fence_ready(fence) { return }
+        }
+    }
+    wait_here(w, device, fence)
+}
+
+// Synchronous finish and .block() have no display callback to resume on.
+fn wait_here(w: &mut Waiter, device: u64, fence: u64) {
+    let _ = w
+    if fence != 0 { let _ = backend.wait_fence(device, fence) }
+}
+
+fn stop(w: Waiter) { let _ = w }

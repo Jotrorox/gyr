@@ -1,0 +1,6 @@
+// The iOS app sandbox does not allow starting child processes.
+use hal.host.Errno
+
+pub fn start_supervised(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool, options: &SpawnOptions) -> Result<i32, Errno> {
+    Err(Errno { code: ENOSYS })
+}

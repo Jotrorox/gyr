@@ -5,7 +5,9 @@
  *
  * Consumes Gyr IR after the middle-end passes and emits native AArch64
  * machine code packaged into either:
- *   - Linux AArch64 ELF64 (static, dynamic, or shared library via elf64.h), or
+ *   - Linux AArch64 ELF64 (static, dynamic, or shared library via elf64.h),
+ *   - relocatable Mach-O (macOS, iOS device or iOS Simulator) or ELF64
+ *     (Linux) objects for an external linker, or
  *   - macOS Apple Silicon Mach-O 64 (PIE executable or dylib via macho.h,
  *     automatically ad-hoc code signed via sign.h).
  *

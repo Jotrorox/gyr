@@ -1,0 +1,29 @@
+// gyr: check --std ../../std --target ios-aarch64 --manifest
+// Build this as a library too (run.sh). UIKit owns the entry point, so
+// os.env must read the process's sandbox paths from libSystem.
+use os.file
+use os.path
+use os.socket
+use os.sys
+use os.wake
+use std.net
+
+pub extern "C" fn os_probe() -> i32 {
+    wake.wait(0)
+    var home: [u8; >..] = []
+    if path.home_dir(&mut home).is_none() || !path.is_native_abs(&home) { return 1 }
+    var exe: [u8; >..] = []
+    if path.exe_path(&mut exe).is_err() { return 2 }
+    match file.open(&exe) {
+        Ok(f) => { if file.close(f).is_err() { return 3 } }
+        Err(e) => return e.code,
+    }
+    var sa: [u8; 28] = [0; 28]
+    if socket.encode(socket.localhost6(8080), &mut sa) != 28 || sa[0] != 28 || sa[1] != 30 { return 4 }
+    if net.addr() != net.ip(127, 0, 0, 1) { return 5 }
+    match sys.udp_socket() {
+        Ok(fd) => { if sys.close(fd).is_err() { return 6 } }
+        Err(e) => return e.code,
+    }
+    0
+}

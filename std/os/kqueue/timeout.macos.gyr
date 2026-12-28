@@ -1,0 +1,12 @@
+use hal.host
+use os.runloop
+
+fn wait_time(kq: i32, timeout_us: i64) -> i64 {
+    if host.app_loop() {
+        if runloop.attached() && !runloop.dispatching() {
+            runloop.wait(kq, timeout_us)
+            return 0
+        }
+    }
+    timeout_us
+}

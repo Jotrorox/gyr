@@ -495,7 +495,10 @@ static void requirements(struct jw *w, const struct package *p, int human)
 		int count = i == 0 ? pk->nrequires : i == 1 ? pk->nfeatures : (int)p->native.nshared;
 		for (int j = 0; j < count; j++) {
 			if (i == 2) {
-				static const char *os[] = {"all", "linux", "macos", "windows"};
+				static const char *const os[] = {
+					[0] = "all", [HOST_OS_LINUX + 1] = "linux", [HOST_OS_MACOS + 1] = "macos",
+					[HOST_OS_WINDOWS + 1] = "windows", [HOST_OS_IOS + 1] = "ios"
+				};
 				const char *platform = os[p->native.shared[j].os_only];
 				jw_obj(w);
 				lib_string(w, "os", platform);

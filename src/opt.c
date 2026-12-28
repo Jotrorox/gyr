@@ -813,20 +813,29 @@ int pass_reach(struct ir_program *ir)
 			}
 		}
 	}
-	/* async fn main runs on the micro executor: exec.micro.run is what
-	 * the reset starts (docs/exec.md §1). */
+	/* An iOS app gives UIKit a callable step of the full executor. Other
+	 * executors run their own loop to completion. */
 	if (ir->nentries && (ir->entries[0]->flags & IRF_ASYNC)) {
+		int frame = host_is_ios(p->host_mf) && !ir->thread;
 		struct ir_func *run = NULL;
 		for (uint32_t i = 0; i < p->nmods && !run; i++) {
 			if (strcmp(p->mods[i]->name, p->exec_full ? "exec.full" : "exec.micro") != 0)
 				continue;
-			struct decl *d = symtab_get(&p->mods[i]->items, intern_cstr(&p->names, "run"));
+			const char *name = frame ? "gyr_frame" : "run";
+			struct decl *d = symtab_get(&p->mods[i]->items, intern_cstr(&p->names, name));
 			if (d && d->kind == DK_FN && d->node && d->node->kind == N_FN &&
-			    (run = entry_of(ir, d->node, &errors)))
+			    (run = entry_of(ir, d->node, &errors))) {
 				run->flags |= ir->core ? IRF_START | IRF_CORE : IRF_START;
+				if (frame)
+					run->flags |= IRF_EXPORT | IRF_CCALLBACK;
+			}
 		}
 		if (run)
 			add_entry(ir, run, &cap);
+		else if (frame && !errors) {
+			error_plain("iOS requires exec.full.gyr_frame in the standard library");
+			errors++;
+		}
 		/* The priority executors (docs/exec.md §15): exec.full's run_high
 		 * and run_mid, each bound to the vector the manifest's EXECUTORS
 		 * names for it, as an interrupt handler is. */
@@ -850,9 +859,8 @@ int pass_reach(struct ir_program *ir)
 			}
 		}
 	}
-	/* Libraries and WebAssembly modules keep all public C exports.
-	 * An exported function may also be called after a Wasm main. */
-	int exports = p->lib || (p->host_mf && p->host_mf->arch == HOST_ARCH_WASM32);
+	/* External callers can enter a program through its public C exports. */
+	int exports = p->lib || host_keeps_exports(p->host_mf);
 	for (uint32_t i = 0; i < p->nmods && !ir->core && exports; i++)
 		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
 			struct node *root = p->mods[i]->files[fi].root;

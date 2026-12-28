@@ -8,6 +8,7 @@ project and build:
            writes its [target]; never overwrites)
   build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),
            or a host image (Mach-O, ELF, PE or WebAssembly, --lib for a library) (docs/targets.md)
+  package  build an iOS device app and write its .ipa archive (docs/ios.md)
   check    type-check without generating code
   run      build and run the host target
   test     run #[test] functions in the simulator or on a host (including WASI)
@@ -62,7 +63,7 @@ compiler internals:
            SYM=ADDR, --map, -o OUT.hex; docs/toolchain.md)
 
 options:
-  --target NAME   target device (e.g. attiny85) or wasm32, wasm32-wasi
+  --target NAME   device (e.g. attiny85), ios-aarch64, ios-sim-aarch64, wasm32 or wasm32-wasi
   --host NAME     target host (linux-aarch64, wasm32, wasm32-wasi, native, ...)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
@@ -129,8 +130,8 @@ options:
   --max-pages N   build, size, run, test, bench: limit Wasm memory growth to N pages
   --wasi-dir MAP  run, test, bench, lib matrix: preopen PATH or PATH::GUEST (repeatable)
   --wasi-env VAR  run, test, bench, lib matrix: pass NAME=VALUE to WASI (repeatable)
-  --bundle        build: package a desktop app or game and its assets (-o DIR)
-  --template NAME new: desktop (GUI app) or game2d (fixed timestep)
+  --bundle        build: package a desktop or iOS app and its assets (-o DIR)
+  --template NAME new: desktop (GUI app), game2d (fixed timestep) or mobile (iOS)
   --accel         size: what each accelerated trait resolved to, and its bytes
   --mpu           size: the guards' region table and the MPU's registers
   --driver NAME   size: build a driver's examples for each part of its [size]

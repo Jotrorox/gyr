@@ -128,12 +128,15 @@ ir_reason() {
 	fi
 }
 
-# A host program of the suite (--host on its first line, or [target] host
-# in its project's gyr.toml): its host, else nothing.
+# A host program of the suite (--host, a host with a --target spelling,
+# or [target] host in its project's gyr.toml): its host, else nothing.
 host_of() {
 	h=$(printf '%s\n' "$1" | awk '{
-		for (i = 3; i < NF; i++)
-			if ($i == "--host" || ($i == "--target" && $(i + 1) ~ /^wasm32(-wasi)?$/)) print $(i + 1)
+		for (i = 3; i < NF; i++) {
+			name = $(i + 1)
+			if ($i == "--host" || ($i == "--target" && name ~ /^(wasm32(-wasi)?|ios([-_]sim)?[-_]aarch64)$/))
+				print name
+		}
 	}')
 	if [ -z "$h" ]; then
 		t=$2/gyr.toml

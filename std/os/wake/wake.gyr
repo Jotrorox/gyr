@@ -3,7 +3,7 @@
 // operation a task started completes or the timer queue's next deadline
 // comes, so an idle program uses no CPU. Each operating system gives
 // implementations of WakeSource, its type named Source in its file of
-// this module: macOS's kqueue (os.kqueue, source.macos.gyr), Linux's
+// this module: Darwin's kqueue (os.kqueue, source.darwin.gyr), Linux's
 // io_uring (os.uring) and its fallback epoll (os.epoll), one of the two
 // chosen when the program is built (source.linux.gyr, hal.host.wake_ring:
 // the host manifest's first wake kind, or [target] wake / --wake).

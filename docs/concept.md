@@ -86,6 +86,8 @@ Host targets implemented today:
 | `linux-aarch64` | AArch64 | AAPCS64 | ELF64 (static or dynamic) | Raw Linux syscalls | `io_uring`, `epoll` | Vulkan SPIR-V, CPU lanes |
 | `linux-x86_64` | x86-64 | SysV64 | ELF64 (static or dynamic) | Raw Linux syscalls | `io_uring`, `epoll` | Vulkan SPIR-V, CPU lanes |
 | `macos-aarch64` | AArch64 | AAPCS64 Darwin | Mach-O 64 (signed ad hoc) | `libSystem` | `kqueue` | Metal MSL, Vulkan SPIR-V, CPU lanes |
+| `ios-aarch64` | AArch64 | AAPCS64 Darwin | Mach-O 64 object, static archive or device app | `libSystem` | UIKit display link and `kqueue` | Metal MSL, CPU lanes |
+| `ios-sim-aarch64` | AArch64 | AAPCS64 Darwin | Mach-O 64 object, static archive or simulator app | `libSystem` | UIKit display link and `kqueue` | Metal MSL, CPU lanes |
 | `windows-x86_64` | x86-64 | Win64 | PE32+ with `.pdata` | `kernel32`, `ntdll`, `ws2_32` | IOCP | CPU lanes |
 | `wasm32` | Wasm32 | Wasm32 | Core module | Explicit imports | WASI `poll_oneoff` when used | CPU lanes |
 | `wasm32-wasi` | Wasm32 | Wasm32 | Core module with command entry | WASI Preview 1 | `poll_oneoff` | CPU lanes |
@@ -133,7 +135,7 @@ std/
 ├── exec/          micro executor, full executor, events, timers, Watch
 ├── fmt/           deferred logger, buffer formatter, Ryu float formatting, Gyr log decoder
 ├── gpu/           device, queue, buffers, textures, Metal and Vulkan backends, CPU lanes runtime
-├── hal/           traits, accel/, arch/, devices/, engines/, hosts/, linux/, gpio, i2c, uart, dma, power, timer
+├── hal/           traits, accel/, arch/, devices/, engines/, hosts/, ios/, linux/, gpio, i2c, uart, dma, power, timer
 ├── http/          HTTP/1.1 request parser, response writer, keep-alive server support
 ├── hw/            compile-time hardware query helpers
 ├── math/          fixed-point helpers, CRC-32
@@ -149,7 +151,7 @@ std/
 ├── thread/        worker spawning, typed queues, spawn_contained, thread.blocking
 ├── time/          civil dates, calendar arithmetic, timestamps, POSIX and TZif transitions
 ├── tls/           TLS 1.3 and 1.2, mutual authentication, X.509 issuance
-├── win/           native windows: Window as a gpu.Surface, polled or awaited input events, Key codes (AppKit on macOS)
+├── win/           native windows: Window as a gpu.Surface, polled or awaited input events, key codes and touch input (AppKit on macOS, UIKit on iOS)
 └── wpa/           WPA2-PSK handshake for Wi-Fi
 ```
 
@@ -345,7 +347,7 @@ Multi-core parts declare each core in their manifest with its own ISA, clock, me
 
 ### Host manifests and `hal.linux`
 
-A host manifest describes the ABI, page size, executable format, system boundary (raw syscalls on Linux, `libSystem` imports on macOS, DLL imports on Windows, typed module imports on WebAssembly), signals, wake source, thread creation model, and CPU instruction sets. On top of the Linux manifest, `hal.linux` implements `hal.traits` over `/dev/gpiochip`, `/dev/i2c-*`, `/dev/spidev`, and TTY devices so bare-metal bus drivers such as `aht20` run unchanged on Linux boards.
+A host manifest describes the ABI, page size, executable format, system boundary (raw syscalls on Linux, `libSystem` imports on macOS and iOS, DLL imports on Windows, typed module imports on WebAssembly), signals, wake source, thread creation model, and CPU instruction sets. On top of the Linux manifest, `hal.linux` implements `hal.traits` over `/dev/gpiochip`, `/dev/i2c-*`, `/dev/spidev`, and TTY devices so bare-metal bus drivers such as `aht20` run unchanged on Linux boards.
 
 ## Programmable state machines
 
@@ -433,7 +435,7 @@ Three shader lowering engines ship in `std/hal/engines/` today:
 
 | Engine | Hosts | Output | Status |
 |---|---|---|---|
-| `msl` | `macos-aarch64` (default) | Metal Shading Language source compiled by macOS at `load` | Implemented for compute, vertex, and fragment stages |
+| `msl` | Default on `macos-aarch64`, `ios-aarch64` and `ios-sim-aarch64` | Metal Shading Language source compiled by Metal at `load` | Implemented for compute, vertex, and fragment stages |
 | `spirv` | `linux-aarch64`, `linux-x86_64`, `macos-aarch64` (MoltenVK) | Binary SPIR-V emitted directly in `comptime` without `glslang` or `dxc` | Implemented for compute, vertex, and fragment stages |
 | `cpu_lanes` | All Tier 1, 2, and 3 targets | Lowered `std.simd` or fixed-point loop | Implemented for compute stages; runs under `gyr test` with no GPU |
 
@@ -460,7 +462,7 @@ Spawning a task with `spawn f(args)` reserves a static slot for a single spawn s
 
 On Tier 0 parts, `std.hal.traits` keeps the same `async` signatures as higher tiers. Code without an executor calls `.block()` on a future, which `gyr size --traps` and `gyr size --unsafe` report.
 
-The executor sleeps in hardware wait-for-interrupt (`wfi`) on microcontrollers or blocks in `io_uring`, `epoll`, `kqueue`, IOCP, or WASI `poll_oneoff` on hosts whenever no task is ready. The instances of a dynamic pool share one waker, but on a host an operation that completes polls only the instance waiting for it, so idle connections cost no time. In the 10000-connection TCP echo benchmark (`test/uring/echo` and `test/windows/echo`), an idle server uses 0% CPU across Linux `io_uring`, Linux `epoll`, macOS `kqueue`, and Windows IOCP.
+The executor sleeps in hardware wait-for-interrupt (`wfi`) on microcontrollers or blocks in `io_uring`, `epoll`, `kqueue`, IOCP, or WASI `poll_oneoff` on desktop and WASI hosts whenever no task is ready. On [iOS](ios.md#write-a-uikit-driven-app), UIKit calls the executor once per active display tick. The executor checks `kqueue` with a zero timeout and returns control to UIKit after one round of ready tasks. The instances of a dynamic pool share one waker, but on a host an operation that completes polls only the instance waiting for it, so idle connections cost no time. In the 10000-connection TCP echo benchmark (`test/uring/echo` and `test/windows/echo`), an idle server uses 0% CPU across Linux `io_uring`, Linux `epoll`, macOS `kqueue`, and Windows IOCP.
 
 ### Cores and threads
 
@@ -496,7 +498,9 @@ Because Goose compiles through clang while Gyr uses its own native backends, Gyr
 
 Gyr compiles a program in one pipeline that runs lexing, parsing, name resolution, type checking, root inference, `comptime` evaluation, manifest checking, IR lowering, whole-program optimization passes (reachability, monomorphization, constant propagation, bounds-check elimination, flattening, async lowering, inlining, vectorization, and host speed passes), and native code generation directly to the final image format.
 
-There is no separate system linker step for Gyr code. The compiler emits Intel HEX, raw binaries, RP2 UF2 files with boot blocks, ESP32 application images, static or dynamic ELF64, ad hoc signed Mach-O 64, and PE32+ executables directly. When a project links prebuilt C `.a` archives (such as ESP-IDF radio blobs), Gyr's built-in archive reader and relocation linker folds the needed object files into the final image.
+The compiler emits Intel HEX, raw binaries, RP2 UF2 files with boot blocks, ESP32 application images, static or dynamic ELF64, ad hoc signed Mach-O 64, and PE32+ executables directly. When an embedded project links prebuilt C `.a` archives (such as ESP-IDF radio blobs), Gyr's built-in archive reader and relocation linker fold the needed object files into the final image.
+
+For [iOS and iOS Simulator](ios.md), the AArch64 backend emits a Mach-O object or a static archive. Xcode links the native code with the UIKit bridge and the selected SDK when building an iPhone app.
 
 ### How Gyr keeps binaries small
 

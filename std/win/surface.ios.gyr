@@ -1,0 +1,9 @@
+// UIKit sizes and owns the layer. The iOS window passes its current
+// pixel dimensions to Metal through the same Surface API as macOS.
+use gpu
+
+pub fn pixels(w: &Window) -> gpu.Size { let _ = w; gpu.Size { width: SCREEN.width, height: SCREEN.height } }
+pub fn size(w: &Window) -> gpu.Size { pixels(w) }
+fn placement_density(w: &Window) -> f32 { scale(w) }
+pub fn vk_extensions(w: &Window) -> gpu.Names { let _ = w; gpu.Names { addr: 0, count: 0 } }
+pub fn vk_surface(w: &Window, instance: u64) -> u64 { let _ = (w, instance); 0 }

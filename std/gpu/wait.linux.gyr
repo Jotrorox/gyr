@@ -17,6 +17,7 @@ pub struct Waiter {
 fn waiter() -> Waiter { Waiter { n: 0 } }
 
 async fn wait(w: &mut Waiter, device: u64, fence: u64) {
+    if fence == 0 { return }
     let _ = w
     let _ = backend.wait_fence(device, fence)
 }

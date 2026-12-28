@@ -57,7 +57,7 @@ static void emit(struct a64_ctx *C, struct a64_fn *fn, uint32_t w)
 
 static void os_call(struct a64_ctx *C, struct a64_fn *fn, uint32_t linux_nr, const char *darwin_name)
 {
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		a64_emit_call_import(C, fn, darwin_name, NULL);
 	} else {
 		a64_emit_mov_imm(C, fn, 1, A64_X8, linux_nr);
@@ -83,7 +83,7 @@ static uint32_t cb_sym(struct a64_ctx *C)
 
 static int perf(const struct a64_ctx *C)
 {
-	return !C->is_macos && C->ir->p && C->ir->p->prof_source == PROF_SRC_PERF;
+	return !C->is_darwin && C->ir->p && C->ir->p->prof_source == PROF_SRC_PERF;
 }
 
 static uint32_t rate(const struct a64_ctx *C)
@@ -112,7 +112,7 @@ static void emit_sigaction(struct a64_ctx *C, struct a64_fn *fn, uint32_t sig, u
 {
 	a64_emit_adrp_add(C, fn, A64_X9, handler, 0);
 	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, off));
-	if (C->is_macos) {   /* handler, u32 sa_mask, i32 sa_flags */
+	if (C->is_darwin) {   /* handler, u32 sa_mask, i32 sa_flags */
 		a64_emit_mov_imm(C, fn, 1, A64_X10,
 				 (uint64_t)(DW_SA_ONSTACK | DW_SA_RESTART | DW_SA_SIGINFO) << 32);
 		emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, off + 8u));
@@ -273,7 +273,7 @@ static void emit_start(struct a64_ctx *C)
 	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
 	a64_emit_mov_imm(C, fn, 1, A64_X1, (uint64_t)PROF_SAMPLES * PROF_RECORD);
 	a64_emit_mov_imm(C, fn, 0, A64_X2, 3);   /* PROT_READ | PROT_WRITE */
-	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_macos ? 0x1002u | 0x40u : 0x22u | 0x4000u);
+	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_darwin ? 0x1002u | 0x40u : 0x22u | 0x4000u);
 	emit(C, fn, a64_movn(1, A64_X4, 0, 0));
 	emit(C, fn, a64_movz(1, A64_X5, 0, 0));
 	os_call(C, fn, A64_LINUX_SYS_MMAP, "mmap");
@@ -287,7 +287,7 @@ static void emit_start(struct a64_ctx *C)
 	a64_emit_mov_imm(C, fn, 1, A64_X9, PROF_SAMPLES);
 	emit(C, fn, a64_str_uimm(1, A64_X9, A64_X19, PROF_CB_CAP));
 	/* main's thread: Linux's pid (its tid), Darwin's TSD base */
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		emit(C, fn, a64_mrs(A64_X9, A64_SYS_TPIDRRO_EL0));
 	} else {
 		a64_emit_mov_imm(C, fn, 1, A64_X8, LX_SYS_GETPID);
@@ -330,7 +330,7 @@ static void emit_thread(struct a64_ctx *C)
 	enter128(C, fn);
 	a64_emit_mov_imm(C, fn, 1, A64_X9, 1u << (SIG_PROF - 1));
 	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 32));
-	a64_emit_mov_imm(C, fn, 0, A64_X0, C->is_macos ? DW_SIG_UNBLOCK : LX_SIG_UNBLOCK);
+	a64_emit_mov_imm(C, fn, 0, A64_X0, C->is_darwin ? DW_SIG_UNBLOCK : LX_SIG_UNBLOCK);
 	emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 32, 0));
 	emit(C, fn, a64_movz(1, A64_X2, 0, 0));
 	emit(C, fn, a64_movz(1, A64_X3, 8, 0));
@@ -369,7 +369,7 @@ static void emit_sig(struct a64_ctx *C)
 	emit(C, fn, a64_ldr_uimm(1, A64_X10, A64_X9, PROF_CB_BUF));
 	emit(C, fn, a64_add_reg(1, A64_X10, A64_X10, A64_X12, A64_LSL, 8));   /* × PROF_RECORD */
 
-	if (C->is_macos) {   /* the mcontext's pointer, then fp, lr, pc */
+	if (C->is_darwin) {   /* the mcontext's pointer, then fp, lr, pc */
 		emit(C, fn, a64_ldr_uimm(1, A64_X11, A64_X2, 48));
 		emit(C, fn, a64_ldr_uimm(1, A64_X3, A64_X11, 272));
 		emit(C, fn, a64_ldr_uimm(1, A64_X4, A64_X11, 256));
@@ -380,7 +380,7 @@ static void emit_sig(struct a64_ctx *C)
 		emit(C, fn, a64_ldr_uimm(1, A64_X5, A64_X2, 416));
 	}
 	emit(C, fn, a64_stp(1, A64_X3, A64_X4, A64_X10, PROF_R_PC));
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		emit(C, fn, a64_mrs(A64_X6, A64_SYS_TPIDRRO_EL0));
 	} else {
 		a64_emit_mov_imm(C, fn, 1, A64_X8, LX_SYS_GETTID);

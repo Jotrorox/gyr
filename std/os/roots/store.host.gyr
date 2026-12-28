@@ -1,5 +1,5 @@
-// A Preview 1 instance has no ambient certificate store. A runner can
-// provide a bundle by setting SSL_CERT_FILE to a preopened guest path.
+// WASI Preview 1 and iOS cannot enumerate a system certificate store.
+// Set SSL_CERT_FILE to a PEM bundle in a preopened or sandboxed directory.
 use os.env
 use os.sys
 

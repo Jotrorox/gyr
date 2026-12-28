@@ -1,5 +1,5 @@
-// os.sys on macOS (docs/os.md §2): the boundary std.os is written against,
-// over the macOS manifest's libSystem imports (hal.hosts.macos_aarch64).
+// The Darwin boundary shared by macOS and iOS. The host manifests
+// re-export these typed calls from hal.host.darwin.
 // The Linux file (sys.linux.gyr) gives the same names over raw system
 // calls.
 
@@ -681,76 +681,6 @@ pub fn recv_from(fd: &Fd, buf: &mut [u8], peer: &mut [u8]) -> Result<usize, Errn
     sys_recvfrom(fd, buf, 0, host.addr(peer), host.addr_of(&len))
 }
 
-// ---- processes ----------------------------------------------------------------
-
-// Starts the program at path (NUL-terminated) with argv and envp, the
-// addresses of NULL-terminated arrays of string addresses; stdin and
-// stdout and stderr are descriptors the child gets as its 0, 1 and 2 (-1:
-// the parent's); with has_cwd, in the directory cwd (NUL-terminated).
-// Gives the child's process id.
-pub fn start_supervised(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool, options: &SpawnOptions) -> Result<i32, Errno> {
-    if linux_only(options) { return Err(Errno { code: ENOSYS }) }
-    var fa: usize = 0
-    let made = sys_posix_spawn_file_actions_init(&mut fa)
-    if made != 0 {
-        return Err(Errno { code: made })
-    }
-    if stdin >= 0 { let _ = sys_posix_spawn_file_actions_adddup2(&mut fa, stdin, 0) }
-    if stdout >= 0 { let _ = sys_posix_spawn_file_actions_adddup2(&mut fa, stdout, 1) }
-    if stderr >= 0 { let _ = sys_posix_spawn_file_actions_adddup2(&mut fa, stderr, 2) }
-    if has_cwd {
-        let c = sys_posix_spawn_file_actions_addchdir_np(&mut fa, cwd)
-        if c != 0 {
-            let _ = sys_posix_spawn_file_actions_destroy(&mut fa)
-            return Err(Errno { code: c })
-        }
-    }
-    var pid: i32 = 0
-    var attr: usize = 0
-    var r: i32 = 0
-    if options.group == 0 {
-        r = sys_posix_spawn(&mut pid, path, &fa, 0, argv, envp)
-    } else {
-        r = sys_posix_spawnattr_init(&mut attr)
-        if r == 0 {
-            // POSIX_SPAWN_SETSID or POSIX_SPAWN_SETPGROUP with pgid 0.
-            r = sys_posix_spawnattr_setflags(&mut attr, if options.group == 2 { 0x400 } else { 2 })
-            if r == 0 && options.group == 1 { r = sys_posix_spawnattr_setpgroup(&mut attr, 0) }
-            if r == 0 { r = sys_posix_spawn(&mut pid, path, &fa, host.addr_of(&attr), argv, envp) }
-            let _ = sys_posix_spawnattr_destroy(&mut attr)
-        }
-    }
-    let _ = sys_posix_spawn_file_actions_destroy(&mut fa)
-    if r != 0 { Err(Errno { code: r }) } else { Ok(pid) }
-}
-
-// Waits for the child pid to end: its wait status.
-pub fn waitpid(pid: i32) -> Result<i32, Errno> {
-    var status: i32 = 0
-    loop {
-        match sys_waitpid(pid, &mut status, 0) {
-            Ok(_) => return Ok(status),
-            Err(e) => if e.code == EINTR { continue } else { return Err(e) },
-        }
-    }
-}
-
-// The child pid's wait status when it has ended, None while it runs
-// (WNOHANG).
-pub fn try_waitpid(pid: i32) -> Result<Option<i32>, Errno> {
-    var status: i32 = 0
-    loop {
-        match sys_waitpid(pid, &mut status, 1) {
-            Ok(r) => return if r == 0 { Ok(None) } else { Ok(Some(status)) },
-            Err(e) => if e.code == EINTR { continue } else { return Err(e) },
-        }
-    }
-}
-
-// A descriptor that becomes readable when the child pid ends (Linux's
-// pidfd): ENOSYS here, where os.process polls instead.
-pub fn child_fd(pid: i32) -> Result<Fd, Errno> { Err(Errno { code: ENOSYS }) }
-
 // ---- signals --------------------------------------------------------------------
 
 pub fn getpid() -> i32 { sys_getpid() }
@@ -822,8 +752,3 @@ pub fn resolver_init() -> Result<(), Errno> { Ok(()) }
 pub fn fdatasync(fd: &Fd) -> Result<(), Errno> { fsync(fd) }
 
 pub fn landlock_abi() -> Result<i32, Errno> { Err(Errno { code: ENOSYS }) }
-
-pub fn signal_group(pid: i32, sig: u8) -> Result<(), Errno> {
-    if pid <= 1 { return Err(Errno { code: EINVAL }) }
-    kill(-pid, sig)
-}

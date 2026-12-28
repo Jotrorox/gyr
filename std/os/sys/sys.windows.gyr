@@ -1,4 +1,4 @@
-// os.sys on Windows (docs/windows.md §5): the names of sys.macos.gyr and
+// os.sys on Windows (docs/windows.md §5): the names of sys.darwin.gyr and
 // sys.linux.gyr over the Windows manifest's kernel32, ws2_32 and bcrypt
 // imports (hal.hosts.windows_x86_64). A path crosses as UTF-16, converted
 // from the caller's UTF-8 (MultiByteToWideChar); a handle or a socket is a

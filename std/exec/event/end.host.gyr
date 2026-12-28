@@ -1,0 +1,5 @@
+use hal.host
+
+// Async lowering calls this when main's task finishes. End the host
+// process (or thread) with status zero, as a plain fn main does.
+pub fn main_end() { host.end(0) }

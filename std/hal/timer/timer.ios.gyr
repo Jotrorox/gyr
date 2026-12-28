@@ -1,0 +1,23 @@
+// UIKit can pause the executor for longer than the timer queue's u32
+// clock can measure. Keep the actual deadline in monotonic microseconds
+// and arm the queue in steps that fit its signed relative times.
+use exec.event
+use hal.timer.tick
+use os.clock
+
+pub fn delay(d: Duration) { clock.sleep(d) }
+
+pub async fn after(d: Duration) {
+    if event.exec_full() {
+        tick.wanted()
+        let deadline = clock.monotonic_us() + event.ticks_of(d)
+        loop {
+            let t = clock.monotonic_us()
+            if t >= deadline { return }
+            let step = (deadline - t).min(0x4000_0000)
+            event.schedule((t + step) as u32)
+            await event.pending()
+        }
+    }
+    clock.sleep(d)
+}

@@ -1,0 +1,21 @@
+// gyr: check --target ios-sim-aarch64
+// timers.c supplies the clock. Each call to gyr_frame advances one tick.
+use exec.event
+use hal.timer
+
+extern "C" fn mark(step: u32)
+
+async fn child() { mark(99) }
+
+async fn main() {
+    mark(1)
+    await timer.after(1.s())
+    mark(2)
+    await timer.after(3000.s())
+    mark(3)
+    // Both slot zero and the child's slot will be in the next snapshot.
+    event.wake()
+    await event.pending()
+    spawn child()
+    mark(4)
+}

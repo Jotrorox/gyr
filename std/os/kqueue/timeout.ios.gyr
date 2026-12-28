@@ -1,0 +1,3 @@
+// UIKit drives the executor from a callback, where it polls with zero
+// timeout. No nested AppKit run loop is needed to service the kqueue.
+fn wait_time(kq: i32, timeout_us: i64) -> i64 { timeout_us }

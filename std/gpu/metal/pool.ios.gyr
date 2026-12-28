@@ -1,0 +1,3 @@
+// UIKit drains its pool after each callback. A frame can span callbacks,
+// so never leave a nested pool on the stack when Gyr yields to UIKit.
+fn frame_pool() -> usize { 0 }

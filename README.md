@@ -1,6 +1,6 @@
 # Gyr
 
-Gyr is a systems programming language for bare-metal microcontrollers, desktop hosts, and WebAssembly. Source files use the `.gyr` extension and project manifests use `gyr.toml`. The compiler is written in C11 with no dependencies beyond libc. One compiler binary generates AVR, Thumb-2, RV32, AArch64, x86-64, and WebAssembly code.
+Gyr is a systems programming language for bare-metal microcontrollers, desktop hosts, iOS, and WebAssembly. Source files use the `.gyr` extension and project manifests use `gyr.toml`. The compiler is written in C11 with no dependencies beyond libc. One compiler binary generates AVR, Thumb-2, RV32, AArch64, x86-64, and WebAssembly code.
 
 Gyr has no heap allocator, no garbage collector, no exceptions, and no runtime. The compiler places growing arrays on data stacks. Hosted programs can also own [memory regions and resizable buffers](docs/stdlib.md#stdmem-and-stdmemregion) backed by OS mappings or WebAssembly linear memory. The compiler sees the whole program and the target manifest at once. It eliminates dead code, infers reference roots, checks pin and peripheral ownership, and reports exact static RAM and call-stack depth.
 
@@ -70,6 +70,24 @@ build/gyr build --release --bundle myapp
 See [desktop setup and testing](docs/desktop.md) for runtime requirements and
 [application packaging](docs/toolchain.md#desktop-applications) for icons,
 file associations, signing and distribution.
+
+## iPhone applications
+
+On an Apple silicon Mac with Xcode and an iOS Simulator runtime, try the
+interactive Metal starter. Drag the sun to change the lighting.
+
+```sh
+build/gyr new myapp --template mobile
+build/gyr run myapp --target ios-sim-aarch64
+build/gyr build myapp --target ios-aarch64 --release --bundle
+build/gyr package myapp --target ios-aarch64
+```
+
+To [run on an iPhone](docs/ios.md#run-on-an-iphone), set the team and device
+for that project outside the repository and run `build/gyr run myapp --target ios-aarch64`.
+Device bundles and IPAs are unsigned until you select a signing team.
+The [iOS guide](docs/ios.md) covers signing, UIKit events, sandbox paths and
+building native ARM64 objects and archives without Xcode.
 
 ## Documentation
 

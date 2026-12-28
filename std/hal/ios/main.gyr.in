@@ -1,0 +1,131 @@
+// Tap or drag to move the sun and light up the planet.
+use gpu
+use os.clock
+use win
+use win.Event
+
+struct Frame gpu {
+    center: simd<f32, 2>,
+    sun: simd<f32, 2>,
+    radius: f32,
+    time: f32,
+}
+
+shader orbit {
+    uniform frame: Frame
+
+    // One triangle covers the entire screen.
+    vertex sky(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, 0.0, 1.0) }
+    }
+
+    fragment paint(pixel: simd<f32, 4>) -> simd<f32, 4> {
+        // Work in planet radii, with the origin at the center.
+        let p = (pixel.xy - frame.center) / frame.radius
+        let r = length(p)
+        let light = normalize(simd(frame.sun, 0.65))
+        let tilt = dot(p, simd(0.36, 0.933))
+        let t = frame.time
+
+        // Sprinkle a star at a different point in each patch of sky.
+        let grid = p * 4.2
+        let cell = floor(grid)
+        let seed = 103.73 * sin(dot(cell, simd(41.73, 73.41)))
+        let dust = grid - cell - 0.5 - simd(sin(seed), cos(seed * 1.7)) * 0.4
+        let spark = clamp(1.0 - length(dust) * (28.0 + 15.0 * sin(seed)), 0.0, 1.0)
+        var rgb = simd(0.024, 0.024, 0.075) + simd(0.13, 0.21, 0.43) / (1.0 + r * r)
+        rgb += simd(0.085, 0.025, 0.090) / (1.0 + tilt * tilt * 0.6)
+        rgb += simd(0.9, 0.93, 1.0) * spark * (0.6 + 0.4 * cos(seed + t))
+
+        // Light a striped sphere. The rings tilt along the same axis.
+        if r < 1.0 {
+            let z = sqrt(1.0 - r * r)
+            let lat = tilt * 0.95 - z * 0.31
+            let wisp = lat + 0.02 * sin(3.0 * p.x + 10.0 * lat + t * 0.2)
+            let band = 0.5 + 0.25 * sin(18.0 * wisp) + 0.15 * sin(41.0 * lat) + 0.065 * sin(117.0 * wisp)
+            let clouds = mix(simd(0.96, 0.19, 0.12), simd(1.0, 0.97, 0.65), band)
+            let day = clamp(0.3 + dot(simd(p, z), light), 0.0, 1.0)
+            let rim = simd(0.47, 0.33, 0.47) * (1.0 - z) * (1.0 - z)
+            let body = mix(simd(0.12, 0.084, 0.25), clouds, day) + rim
+            rgb = mix(rgb, body, clamp((1.0 - r) * frame.radius, 0.0, 1.0))
+        }
+        // Intersect the view ray with the rings' plane. The planet casts
+        // a shadow where a ray toward the sun passes inside its radius.
+        let point = simd(p, tilt * 3.06)
+        let ring = length(point)
+        if (tilt > 0.0 || r >= 1.0) && ring > 1.26 && ring < 1.96 {
+            let strands = 0.8 + 0.14 * sin(ring * 110.0) + 0.06 * cos(ring * 41.0)
+            let gap = clamp(abs(ring - 1.74) * 96.0 - 2.3, 0.0, 1.0)
+            let ray = point - light * min(dot(point, light), 0.0)
+            let sunlit = clamp(0.5 + (length(ray) - 1.0) * 6.0, 0.0, 1.0)
+            let gold = mix(simd(0.29, 0.20, 0.38), simd(1.0, 0.80, 0.56), sunlit)
+            let edge = clamp((0.35 - abs(ring - 1.61)) * frame.radius * 0.4, 0.0, 1.0)
+            rgb = mix(rgb, gold, strands * gap * edge)
+        }
+
+        // A little moon in the foreground.
+        let moon = (p - simd(1.06, 1.69)) * 4.2
+        let m = length(moon)
+        if m < 1.0 {
+            let shade = clamp(0.27 + dot(simd(moon, sqrt(1.0 - m * m)), light), 0.0, 1.0)
+            let ice = mix(simd(0.16, 0.14, 0.32), simd(0.47, 0.88, 1.0), shade)
+            rgb = mix(rgb, ice, clamp((1.0 - m) * frame.radius / 4.2, 0.0, 1.0))
+        }
+
+        let d = length(p - frame.sun)
+        rgb += simd(1.0, 0.47, 0.18) / (1.0 + d * d * 13.0)
+        rgb += simd(1.0, 0.82, 0.56) * clamp((0.153 - d) * frame.radius, 0.0, 1.0)
+        simd(rgb, 1.0)
+    }
+}
+
+async fn main() {
+    var w = win.open("Orbit", 390, 844).unwrap()
+    win.set_status_bar(&w, true)
+    var dev = (await gpu.open(&w)).unwrap()
+    var frame: Frame = undefined
+    var scene = orbit.load(&mut dev)
+    let start = clock.monotonic_us()
+    var x: f32 = 0.22
+    var y: f32 = 0.24
+    var animate = true
+    loop {
+        // With Reduce Motion on, draw only when the scene changes.
+        var next = if animate { win.poll(&mut w) } else { Some(await win.next(&mut w)) }
+        animate = !win.reduce_motion()
+        let size = win.size(&w)
+        let edge = win.safe_area(&w)
+        let width = (size.width as f32 - edge.left - edge.right).max(1.0)
+        let height = (size.height as f32 - edge.top - edge.bottom).max(1.0)
+        // Both pointer events and the safe area use drawable pixels.
+        while let Some(e) = next {
+            match e {
+                Event.MouseDown { x: px, y: py, .. } | Event.MouseMove { x: px, y: py } => {
+                    x = ((px - edge.left) / width).max(0.04).min(0.96)
+                    y = ((py - edge.top) / height).max(0.04).min(0.96)
+                }
+                Event.Close | Event.Quit => {
+                    dev.close()
+                    w.close()
+                    return
+                }
+                _ => {}
+            }
+            next = win.poll(&mut w)
+        }
+        let radius = width.min(height) * 0.24
+        frame = Frame {
+            center: simd<f32, 2>.from([edge.left + width * 0.5, edge.top + height * 0.5]),
+            sun: simd<f32, 2>.from([(x - 0.5) * width / radius, (y - 0.5) * height / radius]),
+            radius: radius,
+            time: if animate { (clock.monotonic_us() - start) as f32 / 1_000_000.0 } else { 0.0 },
+        }
+        scene.bind(frame = &frame)
+        scene.draw(sky, paint, vertices = 3)
+        await dev.present()
+    }
+}

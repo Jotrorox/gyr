@@ -1,0 +1,55 @@
+// Discover a real iPhone font, render a glyph into a small Metal texture,
+// then present the same glyph on the UIKit surface.
+use gfx
+use gfx.font
+use gfx.sysfont
+use gpu
+use hal.timer
+use os.file
+use os.path
+
+async fn main() {
+    var home: [u8; >..] = []
+    var marker: [u8; >..] = []
+    path.home_dir(&mut home).unwrap()
+    path.join(&mut marker, &home, "Documents/glyph")
+    file.write_all(&marker, "finding system font\n").unwrap()
+    let found = sysfont.discover(sysfont.Request.Text).unwrap()
+    var bytes: [u8; >..] = []
+    let face = sysfont.load(&found, &mut bytes).unwrap()
+    assert(font.glyph(&face, 65) != 0)
+
+    file.write_all(&marker, "rendering glyph\n").unwrap()
+    var (w, dev) = (await gfx.open_window("Glyph", 390, 844)).unwrap()
+    let target = gpu.texture(&dev, 64, 48, gpu.Format.U8x4).unwrap()
+    var r = gfx.with_capacity(&mut dev, 8).unwrap()
+    assert(gpu.target(gfx.device(&mut r), &target))
+    gfx.begin(&mut r)
+    gfx.target_size(&mut r, 64.0, 48.0)
+    let _ = gfx.text(&mut r, &face, 32.0, 8.0, 36.0, "A", gfx.rgb(0xFFFFFF))
+    gfx.end(&mut r)
+    // Let UIKit drain its autorelease pool while an encoder is open.
+    await timer.after(50.ms())
+    await gpu.submit(gfx.device(&mut r))
+    var pixels: [u8; 12288] = undefined
+    gpu.read_texture(&target, gfx.device(&mut r), &mut pixels)
+    gpu.target_window(gfx.device(&mut r))
+    gpu.release_texture(target)
+    var ink: usize = 0
+    for i in 0..3072 {
+        if pixels[4 * i] > 128 { ink += 1 }
+    }
+    assert(ink > 10 && ink < 2048)
+
+    file.write_all(&marker, "presenting glyph\n").unwrap()
+    gfx.begin(&mut r)
+    let _ = gfx.text(&mut r, &face, 96.0, 100.0, 300.0, "A", gfx.rgb(0xFFFFFF))
+    gfx.end(&mut r)
+    assert(r.dropped == 0 && r.draws > 0)
+    gfx.close(r)
+    // The window drawable must survive the end of the display callback.
+    await timer.after(50.ms())
+    await dev.present()
+    gfx.close_window(dev, w)
+    file.write_all(&marker, "ok\n").unwrap()
+}

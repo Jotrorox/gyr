@@ -9,7 +9,7 @@
 pub enum HostArch { AArch64, X86_64, Wasm32 }
 
 // The host operating system family.
-pub enum HostOs { Linux, MacOS, Windows, Wasm, Wasi }
+pub enum HostOs { Linux, MacOS, Windows, Wasm, Wasi, IOS, IOSSimulator }
 
 // The C and platform calling convention ABI.
 pub enum AbiKind { Aapcs64, Aapcs64Darwin, SysV64, Win64, Wasm32 }
@@ -22,7 +22,7 @@ pub enum LinkMode { Static, Dynamic }
 
 // How Gyr programs cross the OS kernel boundary: directly via trap
 // instructions (Linux syscalls) or via imported system library stubs
-// (macOS libSystem, Windows kernel32/ntdll).
+// (Darwin libSystem, Windows kernel32/ntdll).
 pub enum BoundaryKind { Syscall, Import }
 
 // Native asynchronous I/O and readiness wakeup mechanisms.

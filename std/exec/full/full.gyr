@@ -89,7 +89,15 @@ pub fn round() -> bool {
     if m == 0 {
         return false
     }
-    if slots() > 0 { if m & 0x1 != 0 { event.set_current(0); poll(0) } }
+    // Slot zero is main. On UIKit a completed main returns to the
+    // caller, so leave the rest of this ready mask unpolled.
+    if slots() > 0 {
+        if m & 0x1 != 0 {
+            event.set_current(0)
+            poll(0)
+            if main_finished() { return true }
+        }
+    }
     if slots() > 1 { if m & 0x2 != 0 { event.set_current(1); poll(1) } }
     if slots() > 2 { if m & 0x4 != 0 { event.set_current(2); poll(2) } }
     if slots() > 3 { if m & 0x8 != 0 { event.set_current(3); poll(3) } }

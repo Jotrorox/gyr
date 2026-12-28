@@ -1,0 +1,18 @@
+use encoding.flate
+use img.png
+use os.file
+
+static var Z: flate.Deflater<1024> = flate.Deflater.new()
+static var RGBA: [u8; 4194304] = [0; 4194304]
+
+fn main() {
+    for i in 0..1048576 {
+        RGBA[i * 4] = (i % 256) as u8
+        RGBA[i * 4 + 1] = (i / 1024 % 256) as u8
+        RGBA[i * 4 + 2] = 192
+        RGBA[i * 4 + 3] = 255
+    }
+    var buf: [u8; >..] = []
+    png.encode(&mut Z, 1024, 1024, &RGBA, &mut buf, 6).unwrap()
+    file.write_all("icon.png", &buf).unwrap()
+}

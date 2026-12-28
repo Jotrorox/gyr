@@ -7,6 +7,7 @@
 #include "cparse.h"
 #include "driver.h"
 #include "host.h"
+#include "macho.h"
 #include "manifest.h"
 #include "path.h"
 #include "resolve.h"
@@ -68,8 +69,8 @@ static int toml_str(struct toml *t, char *buf, size_t cap)
 
 /* [c] headers = ["dir", ...], [c] defines = ["NAME=V", ...] (docs/
  * bindgen.md §5; into defs when not NULL) and, for the command, [target]
- * device or WebAssembly host of the gyr.toml at path. The other keys of [c] are other tasks'. */
-static int toml_read(const char *path, arena *a, const char **dirs, int max, char *device, size_t dcap,
+ * device, WebAssembly or Darwin host of the gyr.toml at path. */
+static int toml_read(const char *path, arena *a, const char **dirs, int max, struct cparse_target *target,
 		     const char **defs, int maxdefs, int *ndefs)
 {
 	int file = diag_load_file(path);
@@ -86,10 +87,15 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 		if (t.i >= t.len)
 			break;
 		if (t.s[t.i] == '[') {
-			uint32_t s = ++t.i;
+			t.i++;
+			toml_ws(&t, 0);
+			uint32_t s = t.i;
 			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
 				t.i++;
-			snprintf(table, sizeof table, "%.*s", (int)(t.i - s), t.s + s);
+			uint32_t end = t.i;
+			while (end > s && (t.s[end - 1] == ' ' || t.s[end - 1] == '\t'))
+				end--;
+			snprintf(table, sizeof table, "%.*s", (int)(end - s), t.s + s);
 			toml_line(&t);
 			continue;
 		}
@@ -100,10 +106,11 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 		uint32_t kb = t.i;
 		toml_ws(&t, 0);
 		int is_headers = !strcmp(table, "c") && kb - ka == 7 && !strncmp(t.s + ka, "headers", 7);
-		int is_device = device && !strcmp(table, "target") && kb - ka == 6 && !strncmp(t.s + ka, "device", 6);
-		int is_host = device && !strcmp(table, "target") && kb - ka == 4 && !strncmp(t.s + ka, "host", 4);
+		int is_device = target && !strcmp(table, "target") && kb - ka == 6 && !strncmp(t.s + ka, "device", 6);
+		int is_host = target && !strcmp(table, "target") && kb - ka == 4 && !strncmp(t.s + ka, "host", 4);
+		int is_min = target && !strcmp(table, "ios") && kb - ka == 15 && !strncmp(t.s + ka, "minimum_version", 15);
 		int is_defines = defs && !strcmp(table, "c") && kb - ka == 7 && !strncmp(t.s + ka, "defines", 7);
-		if (t.i >= t.len || t.s[t.i] != '=' || (!is_headers && !is_device && !is_host && !is_defines)) {
+		if (t.i >= t.len || t.s[t.i] != '=' || (!is_headers && !is_device && !is_host && !is_min && !is_defines)) {
 			/* another table's line, which may be an array over several lines */
 			int depth = 0;
 			while (t.i < t.len && (t.s[t.i] != '\n' || depth > 0)) {
@@ -128,9 +135,13 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 		toml_ws(&t, 0);
 		span key = {t.file, ka, kb};
 		char v[1024];
-		if (is_device || is_host) {
-			if (toml_str(&t, v, sizeof v) == 0 && (is_device || host_wasm_name(v)))
-				snprintf(device, dcap, "%s", v);
+		if (is_device || is_host || is_min) {
+			if (toml_str(&t, v, sizeof v) == 0) {
+				if (is_min)
+					target->ios_minimum = ios_minimum(v);
+				else if (is_device || host_wasm_name(v) || host_darwin_name(v))
+					snprintf(target->name, sizeof target->name, "%.63s", v);
+			}
 			toml_line(&t);   /* what is wrong with [target] is gyr check's to say */
 			continue;
 		}
@@ -209,13 +220,29 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 
 int cparse_toml_headers(const char *path, arena *a, const char **dirs, int max)
 {
-	return toml_read(path, a, dirs, max, NULL, 0, NULL, 0, NULL);
+	return toml_read(path, a, dirs, max, NULL, NULL, 0, NULL);
 }
 
 int cparse_toml_c(const char *path, arena *a, const char **dirs, int max, const char **defs, int maxdefs,
-		  int *ndefs, char *device, size_t dcap)
+		  int *ndefs, struct cparse_target *target)
 {
-	return toml_read(path, a, dirs, max, device, dcap, defs, maxdefs, ndefs);
+	return toml_read(path, a, dirs, max, target, defs, maxdefs, ndefs);
+}
+
+/* Apple headers test decimal deployment versions, e.g. iOS 17.4.1
+ * is 170401. --abi alone identifies no particular Apple platform. */
+void cabi_darwin_defines(const char *host, uint32_t minimum, char *buf, size_t cap)
+{
+	const char *ios = host_ios_name(host);
+	buf[0] = 0;
+	if (!host_darwin_name(host))
+		return;
+	uint32_t v = ios ? (minimum ? minimum : MACHO_IOS_DEFAULT_MINOS) : MACHO_DEFAULT_MINOS;
+	uint32_t decimal = (v >> 16) * 10000 + ((v >> 8) & 255) * 100 + (v & 255);
+	snprintf(buf, cap, "#define __ENVIRONMENT_%s_VERSION_MIN_REQUIRED__ %u\n"
+		 "#define __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__ %u\n%s",
+		 ios ? "IPHONE_OS" : "MAC_OS_X", decimal, decimal,
+		 ios && !strcmp(ios, "ios-sim-aarch64") ? "#define __APPLE_EMBEDDED_SIMULATOR__ 1\n" : "");
 }
 
 /* The gyr.toml of the project the header is in: in its directory or one
@@ -276,31 +303,38 @@ int cparse_setup(const struct opts *o, arena *a, struct cparse_opts *co, char *a
 	const char **dirs = arena_alloc(a, CPP_MAX_DIRS * sizeof *dirs);
 	const char **defs = arena_alloc(a, 2 * OPTS_MAX_C * sizeof *defs);
 	int ndirs = 0, ndefs = 0;
-	char toml[1600], device[64] = "";
+	char toml[1600];
+	struct cparse_target config = {0};
 	for (int i = 0; i < o->nc_dirs; i++)
 		dirs[ndirs++] = o->c_dirs[i];
 	for (int i = 0; i < o->nc_defs; i++)
 		defs[ndefs++] = o->c_defs[i];
 	if (find_toml(o->inputs[0], toml, sizeof toml)) {
-		int n = toml_read(toml, a, dirs + ndirs, CPP_MAX_DIRS - ndirs, device, sizeof device, defs,
+		int n = toml_read(toml, a, dirs + ndirs, CPP_MAX_DIRS - ndirs, &config, defs,
 				  2 * OPTS_MAX_C, &ndefs);
 		if (n > 0)
 			ndirs += n;
 	}
 	const struct cabi *abi = cabi_default();
-	const char *wasm = host_wasm_name(o->host ? o->host : o->target ? o->target : device);
+	const char *target = o->host ? o->host : o->target ? o->target : config.name;
+	const char *wasm = host_wasm_name(target);
 	arch_defines[0] = 0;
 	if (o->abi) {
 		abi = cabi_find(o->abi);
 		if (!abi)
-			error_plain("%s: no C ABI named '%s' (ilp32, avr, arm, rv32, wasm32, lp64, aarch64, sysv64, win64)", cmd_name(o->cmd), o->abi);
+			error_plain("%s: no C ABI named '%s' (ilp32, avr, arm, rv32, wasm32, lp64, aarch64, "
+				    "darwin-aarch64, sysv64, win64)", cmd_name(o->cmd), o->abi);
 	} else if (wasm) {
 		abi = cabi_find("wasm32");
-	} else if (o->target || device[0]) {
-		abi = abi_of_target(o, o->target ? o->target : device, arch_defines, cap);
+	} else if (host_darwin_name(target)) {
+		abi = cabi_find("darwin-aarch64");
+	} else if (o->target || (!o->host && config.name[0])) {
+		abi = abi_of_target(o, target, arch_defines, cap);
 	}
 	if (wasm && abi == cabi_find("wasm32"))
 		cabi_wasm_defines(wasm, o->wasm_scalar, arch_defines, cap);
+	if (abi == cabi_find("darwin-aarch64"))
+		cabi_darwin_defines(target, config.ios_minimum, arch_defines, cap);
 	memset(co, 0, sizeof *co);
 	co->abi = abi;
 	co->dirs = dirs;

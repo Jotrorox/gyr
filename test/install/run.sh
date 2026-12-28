@@ -67,6 +67,12 @@ printf 'use gui\nuse os.process\n\nfn main() {\n    process.exit(0)\n}\n' >"$app
 grep -q '^gui      lib gui$' "$tmp/app.out" || bad "no lib dependency: $(cat "$tmp/app.out")"
 grep -q '^gfx      path \.\./gfx (from gui)$' "$tmp/app.out" || bad "gui's own deps: $(cat "$tmp/app.out")"
 ! grep -q "$root" "$tmp/app.out" || bad "the installed gyr read the source tree: $(cat "$tmp/app.out")"
+for file in main.m bridge.h project.pbxproj; do
+	[ -s "$pre/share/gyr/std/hal/ios/$file" ] || bad "the installed iOS bridge lacks $file"
+done
+(unset GYR_STD GYR_LIB; cd "$tmp" && "$pre/bin/gyr" new Phone --template mobile &&
+	GYR_CACHE=off "$pre/bin/gyr" check --verify Phone) >"$tmp/mobile.out" 2>&1 ||
+	bad "the installed gyr cannot create and check the mobile starter: $(cat "$tmp/mobile.out")"
 
 # ---- 3. installed again ---------------------------------------------------------------
 

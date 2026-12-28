@@ -104,7 +104,7 @@ features = { net = ["tls"] }
 
 Pass a nonempty DNS name as `ClientConfig.host` for SNI and DNS subject alternative name matching. An empty name skips both. Set `verify: true` and pass concatenated DER certificates as `anchors`. Both fields borrow runtime slices through the handshake. Host programs can fill a buffer with `tls.system_roots(&mut buf)` or `tls.load_pem(path, &mut buf)`. Use only the returned byte count. On error, discard the buffer contents.
 
-The host loader reads standard Linux PEM paths, macOS Security framework anchors or the Windows ROOT store. Gyr verifies the supplied chain itself. It checks signatures, validity dates, CA constraints, path lengths and key usage. It rejects unsupported critical extensions. It does not evaluate revocation or reproduce the platform's trust policies.
+The host loader reads standard Linux PEM paths, macOS Security framework anchors or the Windows ROOT store. On [iOS](ios.md) and WASI, `tls.system_roots` reads the PEM file named by `SSL_CERT_FILE`. An iOS app can also bundle a PEM file under `assets/` and pass its path to `tls.load_pem`. Gyr verifies the supplied chain itself. It checks signatures, validity dates, CA constraints, path lengths and key usage. It rejects unsupported critical extensions. It does not evaluate revocation or reproduce the platform's trust policies.
 
 `tls.connect` reads the host wall clock. On devices, use `tls.connect_at(stream, &cfg, unix_seconds, "http/1.1")` with trusted UTC time. Verification fails without a clock. Supply secure entropy for the device's random generator.
 

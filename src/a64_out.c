@@ -21,6 +21,7 @@
 #include "a64_impl.h"
 
 #include "diag.h"
+#include "elf.h"
 #include "elf64.h"
 #include "host_dbg.h"
 #include "macho.h"
@@ -407,18 +408,26 @@ static char *prefixed(struct a64_ctx *C, const char *name)
 /* The addresses the references in the statics' initial bytes refer to
  * (ir_ref), written into .data once every static has its address: the
  * offsets within .data of the words written in *offs (*n of them), for
- * the loader's rebases or relocations where the image moves. refuse: the
- * kind of image that cannot carry them (an object, an ELF library), or
- * NULL. 0, or -1 after reporting. */
-static int patch_refs(struct a64_ctx *C, uint64_t **offs, uint32_t *np, const char *refuse)
+ * the loader's rebases or relocations where the image moves. For a
+ * relocatable Mach-O, write section-relative addends and give the linker
+ * the corresponding sections. refuse: the kind of image that cannot
+ * carry them (an ELF object or library), or NULL. */
+int a64_patch_refs(struct a64_ctx *C, uint64_t **offs, uint32_t *np, uint8_t **sections, const char *refuse)
 {
 	uint32_t n = 0, k = 0;
 	for (uint32_t i = 0; i < C->nstatics; i++)
 		n += C->statics[i].nrelocs;
 	*offs = NULL;
 	*np = 0;
+	if (sections)
+		*sections = NULL;
 	if (!n)
 		return 0;
+	if (sections) {
+		if (n > OBJ_MAX_RELS)
+			return link_error(C, "AArch64: more than OBJ_MAX_RELS = %u data relocations", OBJ_MAX_RELS);
+		*sections = arena_alloc(C->a, n * sizeof **sections);
+	}
 	*offs = arena_alloc(C->a, n * sizeof **offs);
 	for (uint32_t i = 0; i < C->nstatics; i++) {
 		const struct a64_static *st = &C->statics[i];
@@ -436,6 +445,10 @@ static int patch_refs(struct a64_ctx *C, uint64_t **offs, uint32_t *np, const ch
 				return -1;
 			}
 			uint64_t at = (uint64_t)st->off + x->off, v = C->statics[j].vaddr;
+			if (sections) {
+				(*sections)[k] = C->statics[j].sect;
+				v = C->statics[j].off;
+			}
 			for (uint32_t b = 0; b < 8; b++)
 				C->img->data[at + b] = (uint8_t)(v >> (8 * b));
 			(*offs)[k++] = at;
@@ -541,7 +554,7 @@ static int emit_elf(struct a64_ctx *C)
 	/* an executable is at its addresses (ET_EXEC): no relocations */
 	uint64_t *refs;
 	uint32_t nrefs;
-	if (patch_refs(C, &refs, &nrefs, mode == MODE_SHARED ? "an ELF library" : NULL) != 0)
+	if (a64_patch_refs(C, &refs, &nrefs, NULL, mode == MODE_SHARED ? "an ELF library" : NULL) != 0)
 		return -1;
 
 	k = 0;
@@ -669,7 +682,7 @@ static int emit_macho(struct a64_ctx *C)
 	 * offsets within the __DATA segment (the GOT before .data) */
 	uint64_t *refs;
 	uint32_t nrefs;
-	if (patch_refs(C, &refs, &nrefs, NULL) != 0)
+	if (a64_patch_refs(C, &refs, &nrefs, NULL, NULL) != 0)
 		return -1;
 	for (uint32_t i = 0; i < nrefs; i++)
 		refs[i] += lay.data_vmaddr - lay.data_seg_vmaddr;
@@ -739,14 +752,14 @@ int a64_link_and_emit(struct a64_ctx *C)
 	pack_sections(C);
 
 	/* 2. the writer's layout, the addresses, the image. */
-	if (C->is_lib && !C->is_shared) {   /* an object's data carries no relocations yet */
+	if (C->is_lib && !C->is_shared && !C->is_darwin) {   /* ELF objects lack data relocations */
 		uint64_t *refs;
 		uint32_t nrefs;
-		if (patch_refs(C, &refs, &nrefs, "an object file") != 0)
+		if (a64_patch_refs(C, &refs, &nrefs, NULL, "an object file") != 0)
 			return -1;
 	}
 	int rc = C->is_lib && !C->is_shared ? a64_emit_object(C, C->ident ? C->ident : "a.o")
-		 : C->is_macos ? emit_macho(C) : emit_elf(C);
+		 : C->is_darwin ? emit_macho(C) : emit_elf(C);
 	if (rc != 0)
 		return -1;
 	fill_tables(C);

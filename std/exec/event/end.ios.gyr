@@ -1,0 +1,25 @@
+use os.clock
+
+// UIKit owns the process. Returning from async main finishes the Gyr
+// tasks and leaves the last frame on screen.
+static var FINISHED: bool = false
+
+pub fn main_end() { FINISHED = true }
+pub fn finished() -> bool { FINISHED }
+
+// A scene can be suspended for longer than half a turn of the u32
+// microsecond clock. The queue's signed differences are then ambiguous.
+// Wake just its waiters to recheck their full-width deadlines.
+static var LAST_FRAME: u64 = 0
+
+pub fn resume_timers() {
+    let t = clock.monotonic_us()
+    if t -% LAST_FRAME > 0x7FFF_FFFF {
+        ARMED = false
+        while QUEUED > 0 {
+            QUEUED -= 1
+            ready(tq_who(QUEUED))
+        }
+    }
+    LAST_FRAME = t
+}

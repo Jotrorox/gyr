@@ -1,4 +1,4 @@
-// os.wake's source on macOS: kqueue (os.kqueue, docs/os.md §3).
+// os.wake's source on Darwin: kqueue (os.kqueue, docs/os.md §3).
 
 use hal.host.{Errno, Fd}
 use os.kqueue

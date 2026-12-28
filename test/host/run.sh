@@ -18,11 +18,13 @@ trap 'rm -rf "$tmp"' EXIT
 grep -q '^linux-aarch64[[:space:]]*AArch64[[:space:]]*Aapcs64[[:space:]]*Elf64[[:space:]]*tier 3' "$tmp/list.out"
 grep -q '^linux-x86_64[[:space:]]*X86_64[[:space:]]*SysV64[[:space:]]*Elf64[[:space:]]*tier 3' "$tmp/list.out"
 grep -q '^macos-aarch64[[:space:]]*AArch64[[:space:]]*Aapcs64Darwin[[:space:]]*MachO64[[:space:]]*tier 3' "$tmp/list.out"
+grep -q '^ios-aarch64[[:space:]]*AArch64[[:space:]]*Aapcs64Darwin[[:space:]]*MachO64[[:space:]]*tier 2' "$tmp/list.out"
+grep -q '^ios-sim-aarch64[[:space:]]*AArch64[[:space:]]*Aapcs64Darwin[[:space:]]*MachO64[[:space:]]*tier 2' "$tmp/list.out"
 grep -q '^windows-x86_64[[:space:]]*X86_64[[:space:]]*Win64[[:space:]]*Pe64[[:space:]]*tier 3' "$tmp/list.out"
 nhosts=$(wc -l < "$tmp/list.out")
 grep -q '^wasm32 .*Wasm32 .*Wasm' "$tmp/list.out"
 grep -q '^wasm32-wasi .*Wasm32 .*Wasm' "$tmp/list.out"
-test "$nhosts" -eq 6
+test "$nhosts" -eq 8
 
 # 2. gyr host list FILE checks a portable program against every host.
 "$gyr" host list --std "$root/std" "$root/test/host/linux_aarch64.gyr" > "$tmp/list_file.out"
@@ -36,6 +38,25 @@ diff -u "$tmp/h1" "$tmp/h2"
 "$gyr" check --std "$root/std" --host macos-aarch64 --manifest "$root/test/host/macos_aarch64.gyr" > "$tmp/m1"
 "$gyr" check --std "$root/std" --host macos_aarch64 --manifest "$root/test/host/macos_aarch64.gyr" > "$tmp/m2"
 diff -u "$tmp/m1" "$tmp/m2"
+
+# Both Apple mobile platforms share the Darwin wrappers. Linkable Gyr
+# objects leave their libSystem imports for the application linker.
+for h in ios-aarch64 ios-sim-aarch64; do
+	f="$root/test/host/ios_aarch64.gyr"
+	"$gyr" check --std "$root/std" --target "$h" --manifest "$f" > "$tmp/i1"
+	"$gyr" check --std "$root/std" --host "$(printf '%s' "$h" | tr - _)" --manifest "$f" > "$tmp/i2"
+	diff -u "$tmp/i1" "$tmp/i2"
+	grep -q "^host $h " "$tmp/i1"
+	grep -q 'UIKit.framework/UIKit' "$tmp/i1"
+	if grep -Eq 'AppKit|/opt/homebrew|vulkan' "$tmp/i1"; then
+		echo "host: desktop libraries leaked into $h" >&2
+		exit 1
+	fi
+	"$gyr" build --std "$root/std" --target "$h" --lib -o "$tmp/$h.o" "$f" > "$tmp/imports"
+	for sym in __NSGetEnviron __NSGetExecutablePath _open _socket _kevent; do
+		grep -q "needs $sym " "$tmp/imports"
+	done
+done
 
 # 4. 64-bit C ABIs in gyr cparse.
 cat > "$tmp/abi.h" <<'EOF'

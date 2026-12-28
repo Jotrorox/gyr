@@ -3,6 +3,7 @@
 #define _XOPEN_SOURCE 700
 #include "desktop.h"
 #include "host.h"
+#include "macho.h"
 #include "pe.h"
 
 #include <dirent.h>
@@ -60,11 +61,8 @@ static int identifier(const char *id)
 	return dot;
 }
 
-static int version(struct desktop_app *app)
+static int version_parts(const char *p, uint16_t parts[3])
 {
-	if (!app->version[0])
-		strcpy(app->version, "1.0.0");
-	const char *p = app->version;
 	for (unsigned i = 0; i < 3; i++) {
 		if (!digit(*p))
 			return 0;
@@ -74,13 +72,21 @@ static int version(struct desktop_app *app)
 			if (x > UINT16_MAX)
 				return 0;
 		}
-		app->parts[i] = (uint16_t)x;
+		parts[i] = (uint16_t)x;
 		if (!*p)
 			return 1;
 		if (*p++ != '.')
 			return 0;
 	}
 	return 0;
+}
+
+uint32_t ios_minimum(const char *text)
+{
+	uint16_t parts[3] = {0};
+	if (!version_parts(text, parts) || parts[0] < 14 || parts[1] > 255 || parts[2] > 255)
+		return 0;
+	return MACHO_VERSION(parts[0], parts[1], parts[2]);
 }
 
 static int association(const char *s, int scheme)
@@ -107,7 +113,9 @@ int desktop_validate(struct desktop_app *app)
 		error_at(app->table, "[app] name must be a display name without path separators or control characters");
 	if (!identifier(app->id))
 		error_at(app->table, "[app] identifier must be a dotted identifier such as com.example.MyApp");
-	if (!version(app))
+	if (!app->version[0])
+		strcpy(app->version, "1.0.0");
+	if (!version_parts(app->version, app->parts))
 		error_at(app->table, "[app] version must have one to three decimal components in 0..65535");
 	for (int scheme = 0; scheme <= 1; scheme++) {
 		uint32_t count = scheme ? app->nschemes : app->nextensions;
@@ -128,15 +136,18 @@ static uint32_t be32(const uint8_t *p)
 	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
-/* Both ICNS and modern PE icon resources can carry PNG directly. Check
- * dimensions and framing without decoding or recompressing the picture. */
-int desktop_icon(struct desktop_app *app, const uint8_t *png, size_t n)
+/* ICNS and modern PE resources can carry PNG directly. Xcode's asset
+ * compiler makes the smaller iPhone sizes from one 1024px PNG. */
+int app_icon(struct desktop_app *app, const uint8_t *png, size_t n, int ios)
 {
-	if (n < 45 || n > APP_ICON_BYTES_MAX || memcmp(png, "\211PNG\r\n\032\n\0\0\0\rIHDR", 16))
+	if (n < 45 || n > (ios ? IOS_ICON_BYTES_MAX : APP_ICON_BYTES_MAX) ||
+	    memcmp(png, "\211PNG\r\n\032\n\0\0\0\rIHDR", 16))
 		goto invalid;
 	uint32_t w = be32(png + 16);
-	if (w != be32(png + 20) || w < 16 || w > 256 || (w & (w - 1u)) || png[24] != 8 || png[25] != 6 ||
-	    png[26] || png[27] || png[28] > 1)
+	if (w != be32(png + 20) || png[24] != 8 || png[26] || png[27] || png[28] > 1)
+		goto invalid;
+	if (ios ? w != 1024 || (png[25] != 2 && png[25] != 6)
+		: w < 16 || w > 256 || (w & (w - 1u)) || png[25] != 6)
 		goto invalid;
 	int data = 0;
 	for (size_t off = 8; n - off >= 12;) {
@@ -155,7 +166,10 @@ int desktop_icon(struct desktop_app *app, const uint8_t *png, size_t n)
 		}
 	}
 invalid:
-	error_at(app->table, "[app] icon needs a square 8-bit RGBA PNG of 16, 32, 64, 128 or 256 pixels");
+	if (ios)
+		error_at(app->table, "[app] iOS icon needs a 1024 by 1024 8-bit RGB or RGBA PNG");
+	else
+		error_at(app->table, "[app] icon needs a square 8-bit RGBA PNG of 16, 32, 64, 128 or 256 pixels");
 	return -1;
 }
 
@@ -453,30 +467,60 @@ static void big32(FILE *f, uint32_t n)
 		fputc((int)((n >> i) & 255), f);
 }
 
-static int mac_bundle(const struct desktop_app *app, const char *dir)
+/* Xcode expands build settings inside the plist. Preserve literal dollar
+ * signs in user text, even when a name contains the spelling of a setting. */
+static void apple_plist(FILE *f, const struct desktop_app *app, int ios)
 {
-	FILE *f = create(dir, "Contents/Info.plist", "");
-	if (!f)
-		return -1;
+	char escaped[APP_NAME_MAX * (sizeof "$(GYR_DOLLAR)" - 1) + 1], *out = escaped;
+	for (const char *p = app->name; *p; p++) {
+		if (ios && *p == '$') {
+			memcpy(out, "$(GYR_DOLLAR)", sizeof "$(GYR_DOLLAR)" - 1);
+			out += sizeof "$(GYR_DOLLAR)" - 1;
+		} else {
+			*out++ = *p;
+		}
+	}
+	*out = 0;
 	fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n", f);
 	plist(f, "CFBundlePackageType", "APPL");
 	plist(f, "CFBundleInfoDictionaryVersion", "6.0");
-	plist(f, "CFBundleExecutable", app->name);
+	plist(f, "CFBundleExecutable", ios ? "Gyr" : app->name);
 	plist(f, "CFBundleIdentifier", app->id);
-	plist(f, "CFBundleName", app->name);
-	plist(f, "CFBundleDisplayName", app->name);
+	plist(f, "CFBundleName", escaped);
+	plist(f, "CFBundleDisplayName", escaped);
 	plist(f, "CFBundleShortVersionString", app->version);
 	plist(f, "CFBundleVersion", app->version);
-	plist(f, "LSMinimumSystemVersion", "11.0");
-	fputs("<key>NSHighResolutionCapable</key><true/>\n", f);
+	if (!ios) {
+		plist(f, "LSMinimumSystemVersion", "11.0");
+		fputs("<key>NSHighResolutionCapable</key><true/>\n", f);
+	}
 	if (app->nextensions) {
 		fputs("<key>CFBundleDocumentTypes</key><array><dict>\n", f);
-		plist(f, "CFBundleTypeName", app->name);
+		plist(f, "CFBundleTypeName", escaped);
 		plist(f, "CFBundleTypeRole", "Editor");
-		fputs("<key>CFBundleTypeExtensions</key><array>\n", f);
-		for (uint32_t i = 0; i < app->nextensions; i++)
-			fprintf(f, "<string>%s</string>\n", app->extensions[i]);
+		if (ios) {
+			fputs("<key>LSItemContentTypes</key><array>\n", f);
+			for (uint32_t i = 0; i < app->nextensions; i++)
+				fprintf(f, "<string>%s.%s</string>\n", app->id, app->extensions[i]);
+		} else {
+			fputs("<key>CFBundleTypeExtensions</key><array>\n", f);
+			for (uint32_t i = 0; i < app->nextensions; i++)
+				fprintf(f, "<string>%s</string>\n", app->extensions[i]);
+		}
 		fputs("</array></dict></array>\n", f);
+		if (ios) {
+			/* The bridge passes a copy in the sandbox to the app. It
+			 * doesn't keep a security-scoped URL open after the callback. */
+			fputs("<key>LSSupportsOpeningDocumentsInPlace</key><false/>\n", f);
+			fputs("<key>UTImportedTypeDeclarations</key><array>\n", f);
+			for (uint32_t i = 0; i < app->nextensions; i++)
+				fprintf(f, "<dict><key>UTTypeIdentifier</key><string>%s.%s</string>"
+					   "<key>UTTypeConformsTo</key><array><string>public.data</string></array>"
+					   "<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key>"
+					   "<array><string>%s</string></array></dict></dict>\n",
+					app->id, app->extensions[i], app->extensions[i]);
+			fputs("</array>\n", f);
+		}
 	}
 	if (app->nschemes) {
 		fputs("<key>CFBundleURLTypes</key><array><dict>\n", f);
@@ -486,6 +530,53 @@ static int mac_bundle(const struct desktop_app *app, const char *dir)
 			fprintf(f, "<string>%s</string>\n", app->schemes[i]);
 		fputs("</array></dict></array>\n", f);
 	}
+}
+
+int ios_resources(const struct desktop_app *app, const struct ios_config *ios, const char *project,
+		  const char *dir)
+{
+	char src[BUNDLE_PATH_MAX], dst[BUNDLE_PATH_MAX];
+	if (snprintf(src, sizeof src, "%s/assets", project) >= BUNDLE_PATH_MAX ||
+	    snprintf(dst, sizeof dst, "%s/assets", dir) >= BUNDLE_PATH_MAX) {
+		error_plain("iOS: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
+		return -1;
+	}
+	if (bundle_copy(src, dst, dir, 0))
+		return -1;
+	/* Xcode's folder reference must exist even in an app without assets. */
+	if (mkdir(dst, 0755) && errno != EEXIST) {
+		error_plain("iOS: cannot create '%s': %s", dst, strerror(errno));
+		return -1;
+	}
+	FILE *f = create(dir, "Info.plist", "");
+	if (!f)
+		return -1;
+	apple_plist(f, app, 1);
+	fputs("<key>LSRequiresIPhoneOS</key><true/>\n"
+	      "<key>UILaunchScreen</key><dict/>\n"
+	      "<key>UIApplicationSceneManifest</key><dict>\n"
+	      "<key>UIApplicationSupportsMultipleScenes</key><false/>\n"
+	      "<key>UISceneConfigurations</key><dict>\n"
+	      "<key>UIWindowSceneSessionRoleApplication</key><array><dict>\n", f);
+	plist(f, "UISceneConfigurationName", "Gyr");
+	plist(f, "UISceneDelegateClassName", "GyrSceneDelegate");
+	fputs("</dict></array></dict></dict>\n<key>UISupportedInterfaceOrientations</key><array>\n", f);
+	static const char *const names[IOS_ORIENTATION_COUNT] = {
+		"Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight",
+	};
+	for (uint32_t i = 0; i < (ios->count ? ios->count : 1); i++)
+		fprintf(f, "<string>UIInterfaceOrientation%s</string>\n",
+			names[ios->count ? ios->orientations[i] : IOS_PORTRAIT]);
+	fputs("</array></dict></plist>\n", f);
+	return finish(f, dir, NULL);
+}
+
+static int mac_bundle(const struct desktop_app *app, const char *dir)
+{
+	FILE *f = create(dir, "Contents/Info.plist", "");
+	if (!f)
+		return -1;
+	apple_plist(f, app, 0);
 	if (app->png)
 		plist(f, "CFBundleIconFile", "AppIcon.icns");
 	fputs("</dict></plist>\n", f);

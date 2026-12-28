@@ -1,0 +1,6 @@
+--- stderr
+err_ios_process.gyr:3:8: error: os.process cannot be used on ios_sim_aarch64 yet: the iOS app sandbox does not allow starting child processes
+   3 | use os.process
+     |        ^~~~~~~
+1 error generated.
+--- exit 1

@@ -30,13 +30,13 @@
 //                    unset, vars)
 //   os.stdio         stdout and stderr
 //   os.signal        raise and send signals; #[isr(SIG)] fns handle them
-//   os.wake          the executor's wake source (kqueue on macOS, epoll on
+//   os.wake          the executor's wake source (kqueue on Darwin, epoll on
 //                    Linux), and the waits a descriptor's readiness makes
 //
 // Every descriptor is an affine hal.host.Fd inside its handle, so a handle
 // is closed at most once, and closing one twice is a compile-time error;
 // every error is hal.host.Errno. The OS-specific half is os.sys, one file
-// per operating system behind the same names (docs/os.md §2): macOS's over
+// per operating system behind the same names (docs/os.md §2): Darwin's over
 // libSystem, Linux's over raw system calls.
 
 use hal.host

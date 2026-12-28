@@ -22,8 +22,8 @@
 //     w.close()
 //
 // The host's windowing is its file of this module: app.macos.gyr talks to
-// AppKit through the Objective-C runtime (gpu.objc), app.windows.gyr to
-// Win32 through user32, app.host.gyr to SDL3 on Linux. A part gets
+// AppKit through the Objective-C runtime (gpu.objc), app.ios.gyr to
+// UIKit, app.windows.gyr to Win32, app.host.gyr to SDL3 on Linux. A part gets
 // app.gyr, whose `open` returns Unsupported.
 // This file and keys.gyr are the parts every target shares, and what
 // `gyr test std` checks (std/win/tests): the events, the key codes and

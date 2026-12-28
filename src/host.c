@@ -27,6 +27,25 @@ const char *host_wasm_name(const char *name)
 	return NULL;
 }
 
+const char *host_ios_name(const char *name)
+{
+	char mod[32];
+	if (host_normalize_name(name, mod, sizeof mod))
+		return NULL;
+	if (!strcmp(mod, "ios_aarch64"))
+		return "ios-aarch64";
+	if (!strcmp(mod, "ios_sim_aarch64"))
+		return "ios-sim-aarch64";
+	return NULL;
+}
+
+const char *host_darwin_name(const char *name)
+{
+	if (name && (!strcmp(name, "macos-aarch64") || !strcmp(name, "macos_aarch64")))
+		return "macos-aarch64";
+	return host_ios_name(name);
+}
+
 int host_normalize_name(const char *cli_name, char *mod_buf, size_t cap)
 {
 	if (!cli_name || !*cli_name || !mod_buf || cap < 2)
@@ -123,6 +142,8 @@ static const char *henum_name(const struct cval *v, struct type *t)
 static struct decl *hitem(struct module *m, struct program *p, const char *name)
 {
 	struct decl *d = symtab_get(&m->items, intern_cstr(&p->names, name));
+	if (d && d->kind == DK_IMPORT)
+		d = d->target;   /* e.g. Darwin's shared libSystem import table */
 	return d && d->kind == DK_CONST && d->val ? d : NULL;
 }
 
@@ -440,7 +461,7 @@ static void resolve_shared(struct program *p, struct host_manifest *h)
 		add_needed(h, h->boundary_lib);
 	const struct c_cfg *c = p->c;
 	for (uint32_t i = 0; c && i < c->nshared; i++) {
-		if (c->shared[i].os_only && c->shared[i].os_only != (uint8_t)(h->os + 1))
+		if (c->shared[i].os_only && c->shared[i].os_only != (uint8_t)(host_c_os(h) + 1))
 			continue;
 		const char *nm = c->shared[i].name;
 		if (strchr(nm, '.') || strchr(nm, '/')) {
@@ -457,7 +478,8 @@ static void resolve_shared(struct program *p, struct host_manifest *h)
 			error_at(c->shared[i].sp, "[c] shared names '%s', which LIBS of hal.hosts.%s does not "
 				 "list (%s); name the file the loader finds instead, as \"%s%s%s\"", nm,
 				 h->mod_name, names[0] ? names : "none",
-				 h->image == HOST_IMAGE_MACHO64 ? "/usr/local/lib/lib"
+				 host_is_ios(h) ? "/usr/lib/lib"
+				 : h->image == HOST_IMAGE_MACHO64 ? "/usr/local/lib/lib"
 				 : h->image == HOST_IMAGE_PE64 ? "" : "lib", nm,
 				 h->image == HOST_IMAGE_MACHO64 ? ".dylib"
 				 : h->image == HOST_IMAGE_PE64 ? ".dll" : ".so.1");
@@ -666,6 +688,8 @@ int host_check(struct program *p, const struct host_opts *o)
 	h->mod = hmod;
 	h->mod_name = intern_cstr(&p->names, hmod->name + 10);
 	read_host(p, h, hd);
+	if (host_is_ios(h))
+		h->macho_minos = p->cfg.ios.minimum;
 
 	struct decl *cd = hitem(hmod, p, "CAPS");
 	if (cd)
@@ -864,8 +888,9 @@ const char *host_cabi_name(const struct host_manifest *h)
 		return "lp64";
 	switch (h->abi) {
 	case HOST_ABI_AAPCS64:
-	case HOST_ABI_AAPCS64_DARWIN:
 		return "aarch64";
+	case HOST_ABI_AAPCS64_DARWIN:
+		return "darwin-aarch64";
 	case HOST_ABI_SYSV64:
 		return "sysv64";
 	case HOST_ABI_WIN64:

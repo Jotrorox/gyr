@@ -240,7 +240,9 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 /* The families a module directory's NAME.FAMILY.gyr files name (docs/
  * manifest.md §19): the parts' and, for a host (docs/host.md §1), the
  * host's operating system under "host", the files every host shares. */
-static const char *const families[] = {"avr", "arm", "esp", "nrf", "host", "macos", "linux", "windows", "wasm"};
+static const char *const families[] = {
+	"avr", "arm", "esp", "nrf", "host", "darwin", "macos", "ios", "linux", "windows", "wasm",
+};
 
 /* NAME.FAMILY.gyr: the family's index and, in *stem, NAME's length; -1
  * for any other file (*stem: the length before ".gyr"). */
@@ -273,8 +275,8 @@ static int same_stem(const char *a, size_t na, const char *b, size_t nb)
  * its own (docs/manifest.md §19): an ESP part's registers sit on a 32-bit
  * bus as a Cortex-M part's do, so the Arm files that rest on the
  * manifest's hooks alone (exec.event, exec.micro, the full executor's
- * clock) serve it too; a host's operating system (macos, linux, windows)
- * falls back on NAME.host.gyr, what every host shares (docs/host.md §14).
+ * clock) serve it too. Both Apple systems share NAME.darwin.gyr before
+ * falling back on NAME.host.gyr, what every host shares.
  * -1: none. */
 static int family_index(const char *name)
 {
@@ -288,21 +290,21 @@ static int family_parent(int k)
 {
 	if (!strcmp(families[k], "esp") || !strcmp(families[k], "nrf"))
 		return family_index("arm");   /* an ESP part's, a Nordic nRF part's: the Arm files */
-	if (!strcmp(families[k], "macos") || !strcmp(families[k], "linux") || !strcmp(families[k], "windows") ||
+	if (!strcmp(families[k], "macos") || !strcmp(families[k], "ios"))
+		return family_index("darwin");
+	if (!strcmp(families[k], "darwin") || !strcmp(families[k], "linux") || !strcmp(families[k], "windows") ||
 	    !strcmp(families[k], "wasm"))
 		return family_index("host");   /* an OS's files fall back on every host's */
 	return -1;
 }
 
-/* The family's rank for a file of family v: 0 its own, 1 its parent's,
- * -1 neither. */
+/* Distance to an ancestor in the family tree, or -1 for no match. */
 static int family_rank(const char *family, int v)
 {
-	if (!strcmp(families[v], family))
-		return 0;
-	for (int k = 0; k < (int)(sizeof families / sizeof *families); k++)
-		if (!strcmp(families[k], family))
-			return family_parent(k) == v ? 1 : -1;
+	int rank = 0;
+	for (int k = family_index(family); k >= 0; k = family_parent(k), rank++)
+		if (k == v)
+			return rank;
 	return -1;
 }
 
@@ -313,7 +315,7 @@ static int file_wanted(const char *family, const char *const *files, size_t n, s
 {
 	size_t stem;
 	int v = variant_of(files[i], &stem);
-	int rank = v >= 0 ? family_rank(family, v) : 2;
+	int rank = v >= 0 ? family_rank(family, v) : (int)(sizeof families / sizeof *families);
 	if (rank < 0)
 		return 0;
 	for (size_t j = 0; j < n; j++) {

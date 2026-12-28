@@ -5842,9 +5842,11 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 	if (!strcmp(fd->name, "start") && ft->n == 1 && slot[0] && mode == M_CALL && fd->mod &&
 	    !strcmp(fd->mod->name, "hal.device"))   /* core.NAME.start() (docs/cores.md §11) */
 		return core_start_call(L, slot[0], sp);
-	/* a host manifest's system call or import (docs/host.md §9) */
-	if (L->p->host_mf && fd->mod && !strncmp(fd->mod->name, "hal.hosts.", 10) &&
-	    !strncmp(fd->name, "sys_", 4))
+	/* A host manifest's system call or import (docs/host.md §9). A shared
+	 * boundary, e.g. Darwin libSystem, re-exports its wrappers through the
+	 * manifest. Only intrinsics of this host can cross the boundary. */
+	if (L->p->host_mf && L->p->host_mf->mod && !strncmp(fd->name, "sys_", 4) &&
+	    real(symtab_get(&L->p->host_mf->mod->items, fd->name)) == fd)
 		return host_call(L, x, fd, slot, d, mode);
 	/* Linear memory indices count 64 KiB pages. memory.grow has a
 	 * side effect even when the caller ignores the old size. */

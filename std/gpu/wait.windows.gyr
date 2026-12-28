@@ -102,6 +102,7 @@ fn start(w: &mut Waiter) -> bool {
 }
 
 async fn wait(w: &mut Waiter, device: u64, fence: u64) {
+    if fence == 0 { return }
     if !event.executor() || !start(w) {
         let _ = backend.wait_fence(device, fence)
         return

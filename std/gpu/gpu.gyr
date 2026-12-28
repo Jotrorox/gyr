@@ -21,7 +21,8 @@
 // give (docs/gpu.md §5.1). The device and the buffers are affine: a buffer never released
 // is a compile error. A frame's fence is a future: on macOS a wait thread
 // (wait.macos.gyr) waits on it and wakes the executor through a pipe, so a
-// task that waits on the GPU costs nothing while it waits.
+// task that waits on the GPU costs nothing while it waits. On iOS the
+// display link gives the executor one round to poll a fence each frame.
 
 use hal.host
 use fmt.sink
@@ -679,9 +680,8 @@ pub fn finish(g: &mut Gpu) {
 
 async fn settle(g: &mut Gpu) {
     let f = backend.frame_fence(&g.d)
-    if f != 0 {
-        await wait(&mut g.w, backend.device_handle(&g.d), f)
-    }
+    // The iOS waiter also paces the first present, when f is zero.
+    await wait(&mut g.w, backend.device_handle(&g.d), f)
     backend.frame_done(&mut g.d)
     report(&g.d)
     inspected(g)

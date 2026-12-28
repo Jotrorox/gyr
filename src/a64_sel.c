@@ -3,7 +3,7 @@
  * Covers the full Gyr IR opcode set, AAPCS64 / AAPCS64 Darwin calling
  * convention, scalar integer (8/16/32/64-bit) & IEEE-754 floating-point
  * (f32/f64), fat slices & Str (16-byte register pairs), bitfields, atomics
- * (ldaxr/stlxr + dmb ish), Linux svc #0 syscalls, macOS libSystem imports,
+ * (ldaxr/stlxr + dmb ish), Linux svc #0 syscalls, Darwin libSystem imports,
  * cntvct_el0 cycle counter, and --check-roots store instrumentation. */
 
 #include "a64_impl.h"
@@ -425,8 +425,26 @@ struct pm {
 	uint32_t off;
 	uint64_t imm;
 	int is_fp; /* 0=GPR, 1=F32, 2=F64, 3=V128 */
+	uint8_t bytes; /* PM_SP packed GPR load, 0 for a full word */
 	int done;
 };
+
+/* Incoming Darwin arguments can be packed right up to the end of the
+ * caller's stack. Read only their own bytes before norm_from_c. */
+static void load_sp_bytes(struct a64_cg *g, int rt, uint32_t off, uint32_t n, int tmp)
+{
+	if (!n || n >= 4u) {
+		a64_emit_sp_load_gpr(g->C, g->fn, n != 4u, rt, off, tmp);
+		return;
+	}
+	int rn = A64_SP;
+	if (off % n || off / n >= 4096u) {
+		a64_emit_add_imm(g->C, g->fn, tmp, A64_SP, (int64_t)off, tmp);
+		rn = tmp;
+		off = 0;
+	}
+	EMIT(g, n == 1u ? a64_ldrb_uimm(rt, rn, off) : a64_ldrh_uimm(rt, rn, off));
+}
 
 static int pm_sz(int is_fp)
 {
@@ -502,7 +520,7 @@ static void run_pmove_class(struct a64_cg *g, struct pm *m, int n, int fp_class)
 			}
 		} else {
 			if (m[i].kind == PM_SP)
-				a64_emit_sp_load_gpr(g->C, g->fn, 1, m[i].dst, m[i].off, A64_SCR0);
+				load_sp_bytes(g, m[i].dst, m[i].off, m[i].bytes, A64_SCR0);
 			else if (m[i].kind == PM_IMM)
 				a64_emit_mov_imm(g->C, g->fn, 1, m[i].dst, m[i].imm);
 			else if (m[i].kind == PM_SPADDR)
@@ -683,6 +701,12 @@ static void emit_copy_inline(struct a64_cg *g, int dst_reg, uint32_t dst_off,
 
 /* ---- Function entry parameter setup -------------------------------------- */
 
+/* Only a C slice may straddle the register/stack boundary. */
+static int split_slice(const struct a64_abi *a, uint32_t j)
+{
+	return a->cls[j] == A64C_PAIR && a->reg[j] == 7;
+}
+
 void a64_gen_entry(struct a64_cg *g)
 {
 	const struct ir_func *f = g->f;
@@ -789,7 +813,7 @@ void a64_gen_entry(struct a64_cg *g)
 		}
 
 		for (uint32_t w = 0; w < fa->nwords[j]; w++) {
-			if (fa->reg[j] >= 0) {
+			if (fa->reg[j] >= 0 && !(w && split_slice(fa, j))) {
 				int src = fa->reg[j] + (int)w;
 				if (dst.kind == V_REG) {
 					struct pm *x = &m[nm++];
@@ -801,15 +825,16 @@ void a64_gen_entry(struct a64_cg *g)
 					a64_emit_sp_store_gpr(g->C, g->fn, 1, src, dst.off + 8u * w, A64_SCR0);
 				}
 			} else {
-				uint32_t from = in_base + fa->stk_off[j] + 8u * w;
+				uint32_t from = in_base + fa->stk_off[j] + (split_slice(fa, j) ? 0u : 8u * w);
 				if (dst.kind == V_REG) {
 					struct pm *x = &m[nm++];
 					memset(x, 0, sizeof *x);
 					x->dst = dst.r[w];
 					x->kind = PM_SP;
 					x->off = from;
+					x->bytes = fa->stk_sz[j];
 				} else {
-					a64_emit_sp_load_gpr(g->C, g->fn, 1, A64_SCR0, from, A64_SCR1);
+					load_sp_bytes(g, A64_SCR0, from, fa->stk_sz[j], A64_SCR1);
 					a64_emit_sp_store_gpr(g->C, g->fn, 1, A64_SCR0, dst.off + 8u * w, A64_SCR1);
 				}
 			}
@@ -3430,6 +3455,7 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 	}
 
 	const struct a64_abi *ca = &C->abi[cf->mark];
+	assert(ca->stack_args <= g->outgoing);
 	uint32_t po = cf->sret ? 1u : 0u;
 	/* call_ptr (docs/simd.md §8): a[0] is the pointer, the arguments follow */
 	uint32_t base = in->op == IR_INTRINSIC ? 1u : 0u;
@@ -3470,23 +3496,23 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 	/* 2. Store outgoing stack arguments. */
 	for (uint32_t k = 0; k + base < in->n && k + po < ca->np; k++) {
 		uint32_t j = k + po;
-		if (!ca->nwords[j] || ca->reg[j] >= 0)
+		if (!ca->nwords[j] || (ca->reg[j] >= 0 && !split_slice(ca, j)))
 			continue;
 		if (ctoff[j] != UINT32_MAX) {
 			if (ca->byref[j]) {
 				a64_emit_add_imm(C, g->fn, A64_SCR0, A64_SP, (int64_t)ctoff[j], A64_SCR1);
 				a64_emit_sp_store_gpr(C, g->fn, 1, A64_SCR0, ca->stk_off[j], A64_SCR1);
 			} else {
-				for (uint32_t w = 0; w < ca->nwords[j]; w++) {
-					a64_emit_sp_load_gpr(C, g->fn, 1, A64_SCR0, ctoff[j] + 8u * w, A64_SCR1);
-					a64_emit_sp_store_gpr(C, g->fn, 1, A64_SCR0, ca->stk_off[j] + 8u * w, A64_SCR1);
-				}
+				emit_copy_inline(g, A64_SP, ca->stk_off[j], A64_SP, ctoff[j], ca->size[j]);
 			}
 			continue;
 		}
 		struct type *at = otype(g, &in->a[k + base], j < cf->nregs ? cf->regs[j].ty : t_uint_bits(64));
 		struct val v = val_of(g, &in->a[k + base], at);
-		if (is_vfp(ca->cls[j])) {
+		if (split_slice(ca, j)) {
+			int rv = load_gpr(g, &v, 1, A64_SCR0);
+			a64_emit_sp_store_gpr(C, g->fn, 1, rv, ca->stk_off[j], A64_SCR1);
+		} else if (is_vfp(ca->cls[j])) {
 			int rf = load_fp(g, &v, A64_FSCR0);
 			a64_emit_sp_store_fp(C, g->fn, fsz_of(ca->cls[j]), rf, ca->stk_off[j], A64_SCR0);
 		} else if (ca->nwords[j] == 1 && ca->stk_sz[j] && ca->stk_sz[j] < 8u) {
@@ -3544,6 +3570,8 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 		}
 		struct type *at = otype(g, &in->a[k + base], j < cf->nregs ? cf->regs[j].ty : t_uint_bits(64));
 		struct val v = val_of(g, &in->a[k + base], at);
+		if (split_slice(ca, j))
+			v.cls = A64C_GPR;   /* the length is already on the stack */
 		nm = pm_add_val(m, nm, &v, ca->reg[j]);
 	}
 	if (base) {   /* the body's address, moved with the arguments */
@@ -3824,8 +3852,8 @@ static void gen_host_call(struct a64_cg *g, const struct ir_insn *in)
 {
 	struct pm m[9];
 	int nm = 0, sys = in->aux == IRI_SYSCALL;
-	if (sys && g->C->is_macos) {
-		unsupported(g, "a raw system call on macOS (its boundary is libSystem)");
+	if (sys && g->C->is_darwin) {
+		unsupported(g, "a raw system call on Darwin (its boundary is libSystem)");
 		return;
 	}
 	/* a variadic C function's arguments after its fixed ones: on Darwin

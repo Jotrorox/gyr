@@ -1,0 +1,45 @@
+// gyr: check --target ios-sim-aarch64
+// A C caller can check Metal in a simulator process without a UI. Compile
+// a Gyr shader, submit it without an executor and read the texture back.
+use gpu
+
+shader stripes {
+    vertex triangle(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, 0.0, 1.0) }
+    }
+
+    fragment paint(pixel: simd<f32, 4>) -> simd<f32, 4> {
+        if pixel.x < 32.0 { return simd(1.0, 0.0, 0.0, 1.0) }
+        simd(0.0, 0.0, 1.0, 1.0)
+    }
+}
+
+// 64 * 48 = 3072 matching RGBA pixels on success.
+pub extern "C" fn gyr_metal_pixels() -> u32 {
+    assert(gpu.engine() == gpu.ENGINE_MSL)
+    var dev = gpu.open_compute().unwrap()
+    assert(gpu.capabilities(&dev).max_color_targets >= 1)
+    let target = gpu.texture(&dev, 64, 48, gpu.Format.U8x4).unwrap()
+    assert(gpu.target(&mut dev, &target))
+    var sh = stripes.load(&mut dev)
+    sh.draw(triangle, paint, vertices = 3)
+    dev.submit().block()
+    var rgba: [u8; 12288] = undefined
+    gpu.read_texture(&target, &mut dev, &mut rgba)
+    gpu.release_texture(target)
+    gpu.close(dev)
+
+    var count: u32 = 0
+    for i in 0..3072 {
+        let k = 4 * i
+        let red: u8 = if i % 64 < 32 { 255 } else { 0 }
+        if rgba[k] == red && rgba[k + 1] == 0 && rgba[k + 2] == 255 - red && rgba[k + 3] == 255 {
+            count += 1
+        }
+    }
+    count
+}

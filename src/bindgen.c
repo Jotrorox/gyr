@@ -1492,17 +1492,17 @@ int bindgen_module(struct program *p, const char *const *segs, uint32_t nsegs, c
 static int bindgen_module_in(struct program *p, arena *a, const char *use, const char *rel, const char *target,
 			     int locked, const char **name, const char **text, size_t *len)
 {
-	char toml[1200], device[64] = "", arch[64] = "", family[16] = "";
+	char toml[1200], arch[64] = "", family[16] = "";
+	struct cparse_target config = {0};
 	const char *dirs[CPP_MAX_DIRS], *defs[OPTS_MAX_C_DEFS];
 	int ndefs = 0;
 	snprintf(toml, sizeof toml, "%sgyr.toml", p->proj);
-	int ndirs = cparse_toml_c(toml, a, dirs, CPP_MAX_DIRS, defs, OPTS_MAX_C_DEFS, &ndefs, device,
-				  sizeof device);
+	int ndirs = cparse_toml_c(toml, a, dirs, CPP_MAX_DIRS, defs, OPTS_MAX_C_DEFS, &ndefs, &config);
 	if (ndirs < 0)
 		return -1;
 	/* the part's ABI: its manifest's arch (docs/cparse.md §4.1) */
 	if (!target || !*target)
-		target = device[0] ? device : NULL;
+		target = config.name[0] ? config.name : NULL;
 	const struct cabi *abi = cabi_default();
 	char arch_defines[200] = "";
 	if (p->c_host) {   /* a host's C ABI (docs/host.md §19.2) */
@@ -1510,6 +1510,9 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 		if (wasm) {
 			abi = cabi_find("wasm32");
 			cabi_wasm_defines(wasm, p->wasm_scalar, arch_defines, sizeof arch_defines);
+		} else if (host_darwin_name(p->c_host)) {
+			abi = cabi_find("darwin-aarch64");
+			cabi_darwin_defines(p->c_host, config.ios_minimum, arch_defines, sizeof arch_defines);
 		} else {
 			abi = cabi_find(!strncmp(p->c_host, "windows", 7) ? "win64"
 					: strstr(p->c_host, "x86") ? "sysv64" : "aarch64");

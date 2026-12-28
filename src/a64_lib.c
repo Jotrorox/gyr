@@ -1,6 +1,6 @@
 /* The AArch64 backend's library mode (docs/export.md §10, Phase 4 task
  * 78): the image laid out from address 0 and written as a relocatable
- * object for the host's own C toolchain, a Mach-O MH_OBJECT on macOS
+ * object for the host's own C toolchain, a Mach-O MH_OBJECT on Darwin
  * and an ELF64 ET_REL on Linux.
  *
  * Every reference inside .text is PC-relative: a b/bl between two
@@ -8,9 +8,10 @@
  * section. What the C program's linker places is the address of a
  * section (an adrp + add pair to a static, the runtime's rodata or bss,
  * or a function's address) and the GOT slot of an imported function
- * (the trap's write and _exit on macOS, an extern "C" function): each
+ * (the trap's write and _exit on Darwin, an extern "C" function): each
  * gets a relocation pair, against the section's local symbol with the
- * offset as addend, or against the undefined global. */
+ * offset as addend, or against the undefined global. A Mach-O also
+ * carries the pointers in .data as ARM64_RELOC_UNSIGNED relocations. */
 
 #include "a64_impl.h"
 
@@ -58,6 +59,11 @@ static int lib_error(struct a64_ctx *C, const char *fmt, ...)
 	return -1;
 }
 
+static uint8_t static_section(uint8_t kind)
+{
+	return kind == HOST_SECT_RODATA ? SEC_RODATA : kind == HOST_SECT_DATA ? SEC_DATA : SEC_BSS;
+}
+
 /* The section and offset of symbol sym. */
 static int sym_place(struct a64_ctx *C, uint32_t sym, uint8_t *sect, uint64_t *off)
 {
@@ -69,8 +75,7 @@ static int sym_place(struct a64_ctx *C, uint32_t sym, uint8_t *sect, uint64_t *o
 		return 0;
 	case A64SYM_STATIC: {
 		const struct a64_static *st = &C->statics[s->idx];
-		*sect = st->sect == HOST_SECT_RODATA ? SEC_RODATA : st->sect == HOST_SECT_DATA ? SEC_DATA
-											 : SEC_BSS;
+		*sect = static_section(st->sect);
 		*off = st->off;
 		return 0;
 	}
@@ -161,7 +166,7 @@ static int relocate(struct a64_ctx *C, struct rel **rels, uint32_t *nrels)
 								 "place", fn->name);
 			assert(sect < SEC__COUNT);
 			int64_t addend = (int64_t)off + fx->addend;
-			if (C->is_macos && (addend < -ADDEND_MAX || addend >= ADDEND_MAX))
+			if (C->is_darwin && addend < -ADDEND_MAX)
 				return lib_error(C, "an address in %s lies %lld bytes into its section, past "
 						 "ARM64_RELOC_ADDEND's 24 bits", fn->name, (long long)addend);
 			*hi = (struct rel){at, RK_PAGE21, sect, UINT32_MAX, addend};
@@ -207,6 +212,7 @@ static int cmp_name(const void *a, const void *b)
 
 /* ---- Mach-O MH_OBJECT --------------------------------------------------------------- */
 
+#define ARM64_RELOC_UNSIGNED            0u
 #define ARM64_RELOC_PAGE21              3u
 #define ARM64_RELOC_PAGEOFF12           4u
 #define ARM64_RELOC_GOT_LOAD_PAGE21     5u
@@ -219,7 +225,8 @@ static int cmp_name(const void *a, const void *b)
 static void macho_rel(struct dbuf *b, uint32_t addr, uint32_t symnum, int pcrel, int ext, uint32_t type)
 {
 	dbuf_u32(b, addr);
-	dbuf_u32(b, (symnum & 0xFFFFFFu) | (uint32_t)pcrel << 24 | 2u << 25 | (uint32_t)ext << 27 |
+	uint32_t len = type == ARM64_RELOC_UNSIGNED ? 3u : 2u;  /* pointer or instruction */
+	dbuf_u32(b, (symnum & 0xFFFFFFu) | (uint32_t)pcrel << 24 | len << 25 | (uint32_t)ext << 27 |
 		    type << 28);
 }
 
@@ -238,18 +245,36 @@ static void nlist(struct dbuf *b, uint32_t strx, const struct msym *s)
 	u64le(b, s->value);
 }
 
+/* ARM64_RELOC_ADDEND is signed and only 24 bits wide. In a large
+ * section use a local symbol every 8 MiB and encode the remainder. */
+static int64_t macho_addend(const struct rel *r)
+{
+	return r->addend < 0 ? r->addend : r->addend % ADDEND_MAX;
+}
+
 static int write_macho(struct a64_ctx *C, const struct sects *S, const struct rel *rels, uint32_t nrels)
 {
 	static const char *const secname[SEC__COUNT] = {"__text", "__const", "__data", "__bss"};
 	static const char *const segname[SEC__COUNT] = {"__TEXT", "__TEXT", "__DATA", "__DATA"};
 	static const uint32_t secflags[SEC__COUNT] = {0x80000400u, 0, 0, 1u /* S_ZEROFILL */};
 	arena *a = C->a;
+	uint64_t *refs;
+	uint8_t *sections;
+	uint32_t nrefs;
+	if (a64_patch_refs(C, &refs, &nrefs, &sections, NULL) != 0)
+		return -1;
+	C->img->nrelocs += nrefs;
 
 	/* symbols: a local at each section's start (ltmpN, as clang names
 	 * them), each function that is not exported; then the exports and
 	 * the imports, each group sorted by name */
 	uint32_t nloc = 0, next = 0, nund = 0;
-	struct msym *loc = arena_alloc(a, (SEC__COUNT + C->nfns) * sizeof *loc);
+	uint32_t first[SEC__COUNT], anchors = 0;
+	for (int k = 0; k < SEC__COUNT; k++) {
+		first[k] = anchors;
+		anchors += 1u + (uint32_t)(S->size[k] / ADDEND_MAX);
+	}
+	struct msym *loc = arena_alloc(a, (anchors + C->nfns) * sizeof *loc);
 	const char **ext = arena_alloc(a, (C->nfns + 1u) * sizeof *ext);
 	const char **und = arena_alloc(a, (C->nimports + 1u) * sizeof *und);
 	uint64_t addr[SEC__COUNT];
@@ -258,10 +283,13 @@ static int write_macho(struct a64_ctx *C, const struct sects *S, const struct re
 	addr[SEC_DATA] = C->img->data_vaddr;
 	addr[SEC_BSS] = C->img->bss_vaddr;
 	for (int k = 0; k < SEC__COUNT; k++) {
-		char *nm = arena_alloc(a, 8);
-		snprintf(nm, 8, "ltmp%d", k);
-		loc[nloc++] = (struct msym){nm, N_SECT, (uint8_t)(k + 1), addr[k]};
+		for (uint64_t off = 0; off <= S->size[k]; off += ADDEND_MAX) {
+			char *nm = arena_alloc(a, 16);
+			snprintf(nm, 16, "ltmp%u", nloc);
+			loc[nloc++] = (struct msym){nm, N_SECT, (uint8_t)(k + 1), addr[k] + off};
+		}
 	}
+	assert(nloc == anchors);
 	for (uint32_t i = 0; i < C->nfns; i++) {
 		size_t n = strlen(C->fns[i].name);
 		char *nm = arena_alloc(a, n + 2);
@@ -301,8 +329,10 @@ static int write_macho(struct a64_ctx *C, const struct sects *S, const struct re
 	pos = (pos + 7u) & ~7u;
 	uint32_t reloff = pos, nrel_entries = 0;
 	for (uint32_t i = 0; i < nrels; i++)
-		nrel_entries += 1u + (rels[i].imp == UINT32_MAX && rels[i].addend != 0);
+		nrel_entries += 1u + (rels[i].imp == UINT32_MAX && macho_addend(&rels[i]) != 0);
 	pos += nrel_entries * 8u;
+	uint32_t data_reloff = pos;
+	pos += nrefs * 8u;
 	uint32_t symoff = pos;
 	pos += nsyms * 16u;
 	uint32_t stroff = pos;
@@ -359,18 +389,24 @@ static int write_macho(struct a64_ctx *C, const struct sects *S, const struct re
 		u64le(&f, S->size[k]);
 		dbuf_u32(&f, k == SEC_BSS ? 0 : foff[k]);
 		dbuf_u32(&f, 4);   /* 2^4 */
-		dbuf_u32(&f, k == SEC_TEXT && nrel_entries ? reloff : 0);
-		dbuf_u32(&f, k == SEC_TEXT ? nrel_entries : 0);
+		dbuf_u32(&f, k == SEC_TEXT && nrel_entries ? reloff : k == SEC_DATA && nrefs ? data_reloff : 0);
+		dbuf_u32(&f, k == SEC_TEXT ? nrel_entries : k == SEC_DATA ? nrefs : 0);
 		dbuf_u32(&f, secflags[k]);
 		dbuf_u32(&f, 0);
 		dbuf_u32(&f, 0);
 		dbuf_u32(&f, 0);
 	}
-	/* LC_BUILD_VERSION: macOS, the backend's minimum */
+	/* LC_BUILD_VERSION distinguishes all three arm64 platforms. The
+	 * application linker supplies the SDK version at the final link. */
+	uint32_t platform = C->hm->os == HOST_OS_IOS ? MACHO_PLATFORM_IOS
+		: C->hm->os == HOST_OS_IOS_SIM ? MACHO_PLATFORM_IOSSIMULATOR : MACHO_PLATFORM_MACOS;
+	uint32_t minos = C->hm->macho_minos;
+	if (!minos)
+		minos = host_is_ios(C->hm) ? MACHO_IOS_DEFAULT_MINOS : MACHO_DEFAULT_MINOS;
 	dbuf_u32(&f, MACHO_LC_BUILD_VERSION);
 	dbuf_u32(&f, 24);
-	dbuf_u32(&f, MACHO_PLATFORM_MACOS);
-	dbuf_u32(&f, MACHO_DEFAULT_MINOS);
+	dbuf_u32(&f, platform);
+	dbuf_u32(&f, minos);
 	dbuf_u32(&f, 0);
 	dbuf_u32(&f, 0);
 	/* LC_SYMTAB */
@@ -411,10 +447,20 @@ static int write_macho(struct a64_ctx *C, const struct sects *S, const struct re
 			macho_rel(&f, r->off, imp_sym[r->imp], pcrel, 1, type);
 			continue;
 		}
-		if (r->addend)
-			macho_rel(&f, r->off, (uint32_t)(int32_t)r->addend, 0, 0, ARM64_RELOC_ADDEND);
-		macho_rel(&f, r->off, r->sect, pcrel, 1, type);   /* ltmpN is symbol N */
+		uint32_t sym = first[r->sect];
+		if (r->addend >= ADDEND_MAX) {
+			if ((uint64_t)r->addend > S->size[r->sect])
+				return lib_error(C, "a relocation lies outside %s", secname[r->sect]);
+			sym += (uint32_t)(r->addend / ADDEND_MAX);
+		}
+		int64_t addend = macho_addend(r);
+		if (addend)
+			macho_rel(&f, r->off, (uint32_t)(int32_t)addend, 0, 0, ARM64_RELOC_ADDEND);
+		macho_rel(&f, r->off, sym, pcrel, 1, type);
 	}
+	assert(f.n == data_reloff);
+	for (uint32_t i = 0; i < nrefs; i++)
+		macho_rel(&f, (uint32_t)refs[i], first[static_section(sections[i])], 0, 1, ARM64_RELOC_UNSIGNED);
 	assert(f.n == symoff);
 	for (uint32_t i = 0; i < syms.n; i++)
 		dbuf_byte(&f, syms.b[i]);
@@ -610,5 +656,5 @@ int a64_emit_object(struct a64_ctx *C, const char *file)
 	struct sects S = {{img->text, img->rodata, img->data, NULL},
 			  {img->text_size, img->rodata_size, img->data_size, img->bss_size}};
 	img->nrelocs = nrels;
-	return C->is_macos ? write_macho(C, &S, rels, nrels) : write_elf(C, &S, rels, nrels, file);
+	return C->is_darwin ? write_macho(C, &S, rels, nrels) : write_elf(C, &S, rels, nrels, file);
 }

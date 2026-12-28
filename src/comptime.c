@@ -3260,14 +3260,15 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	if (p->cfg.app.icon[0]) {
 		size_t n;
 		char err[512];
-		const uint8_t *png = ct_read_file(pr, &p->a, p->cfg.app.icon, APP_ICON_BYTES_MAX,
-						  &n, err, sizeof err);
+		int ios = p->family && !strcmp(p->family, "ios");
+		unsigned limit = ios ? IOS_ICON_BYTES_MAX : APP_ICON_BYTES_MAX;
+		const uint8_t *png = ct_read_file(pr, &p->a, p->cfg.app.icon, limit, &n, err, sizeof err);
 		if (!png) {
-			error_at(p->cfg.app.table, "[app] icon (APP_ICON_BYTES_MAX = %u): %s",
-				 APP_ICON_BYTES_MAX, err);
+			error_at(p->cfg.app.table, "[app] icon (%s_ICON_BYTES_MAX = %u): %s",
+				 ios ? "IOS" : "APP", limit, err);
 			goto done;
 		}
-		if (desktop_icon(&p->cfg.app, png, n) != 0)
+		if (app_icon(&p->cfg.app, png, n, ios) != 0)
 			goto done;
 	}
 

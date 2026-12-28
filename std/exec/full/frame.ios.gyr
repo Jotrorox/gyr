@@ -1,0 +1,21 @@
+// UIKit calls this entry on the main thread. Take one snapshot of the
+// ready mask per frame: a task can wake itself to resume on the next
+// display tick without starving UIKit. Never block on the kqueue here.
+use exec.event
+use os.wake
+
+static var STARTED: bool = false
+
+fn main_finished() -> bool { event.finished() }
+
+fn gyr_frame() {
+    if main_finished() { return }
+    if !STARTED {
+        STARTED = true
+        clock_start()
+        event.wake_bits(0xFFFF_FFFF)
+    }
+    if wake.armed() { wake.wait(0) }
+    event.resume_timers()
+    let _ = round()
+}

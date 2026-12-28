@@ -1,0 +1,49 @@
+// iOS Simulator on Apple Silicon.
+// Gyr emits Mach-O objects. The final application links against libSystem.
+use hal.host.{AbiKind, BoundaryKind, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, GpuEngine, ThreadModel, WakeKind}
+use hal.host.darwin
+pub use hal.host.darwin.ios.{LIBS, MODULE_LIBS}
+pub use hal.host.darwin.{
+    SIGINT, SIGSEGV, SIGPIPE, SIGALRM, SIGTERM, SIGCHLD, SIGPROF, SIGNALS, MAP_SHARED, MAP_PRIVATE,
+    MAP_FIXED, MAP_ANON, EPERM, ENOENT, ESRCH, EINTR, EIO, EBADF, ECHILD, ENOMEM, EACCES, EFAULT, EBUSY,
+    EEXIST, ENOTDIR, EISDIR, EINVAL, EMFILE, ENOSPC, ESPIPE, EPIPE, ERANGE, EAGAIN, EADDRINUSE,
+    ECONNRESET, ETIMEDOUT, ECONNREFUSED, ENOSYS, LIBSYSTEM, IMPORTS, VARIADIC, Kevent, Rusage, sys_read,
+    sys_write, sys_open, sys_close, sys_lseek, sys_pread, sys_pwrite, sys_mmap, sys_munmap, sys_mprotect,
+    sys_socket, sys_listen, sys_shutdown, sys_kqueue, sys_getpid, sys_kill, sys_arc4random_buf, sys_exit,
+    sys_fsync, sys_unlink, sys_fcntl, sys_pipe, sys_bind, sys_connect, sys_accept, sys_getsockname,
+    sys_getpeername, sys_getsockopt, sys_setsockopt, sys_clock_gettime, sys_nanosleep, sys_pthread_join,
+    sys_sysctlbyname, sys_kevent, sys_getrusage, sys_fstat, sys_mkdir, sys_rmdir, sys_fdopendir,
+    sys_readdir, sys_closedir, sys_sendto, sys_recvfrom, sys_sigprocmask, sys_ioctl, sys_rename,
+    sys_getcwd, sys_chdir, sys_stat, sys_lstat, sys_symlink, sys_readlink, sys_chmod, sys_flock,
+    sys_ftruncate, sys_poll, sys__NSGetExecutablePath,
+}
+
+pub const HOST: Host = Host {
+    name: "ios-sim-aarch64",
+    arch: HostArch.AArch64,
+    os: HostOs.IOSSimulator,
+    abi: AbiKind.Aapcs64Darwin,
+    image: ImageKind.MachO64,
+    link_modes: [LinkMode.Dynamic],
+    boundary: BoundaryKind.Import,
+    boundary_lib: "/usr/lib/libSystem.B.dylib",
+    loader: "/usr/lib/dyld",
+    page_size: 16384,
+    va_bits: 47,
+    data_stack: 16 * 1024 * 1024,
+    reserved_reg: "x18",
+    tls_reg: "tpidrro_el0",
+    wake: [WakeKind.Kqueue],
+    thread_model: ThreadModel.Pthread,
+    cpu: darwin.CPU,
+}
+
+pub const GPU: [GpuEngine; 1] = [
+    GpuEngine { name: "msl", backend: "gpu.metal", libs: "objc Metal QuartzCore Foundation" },
+]
+
+pub const CAPS: HostCaps = HostCaps {
+    fpu32: true, fpu64: true, simd: true, mmu: true, os: true,
+    // A linked Gyr library has no _start to bootstrap #[thread] programs.
+    threads: false, datastacks: true, net: true, fs: true, gpu: true,
+}

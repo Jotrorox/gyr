@@ -1,0 +1,4 @@
+// The standalone macOS executor owns its run loop and drains at submission.
+use gpu.objc
+
+fn frame_pool() -> usize { objc.pool() }

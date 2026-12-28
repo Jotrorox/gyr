@@ -191,6 +191,7 @@ core_src = files(
   'src/host_dbg.c',
   'src/inline.c',
   'src/intern.c',
+  'src/ios.c',
   'src/ir.c',
   'src/ir_lower.c',
   'src/json.c',

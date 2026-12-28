@@ -1,0 +1,5 @@
+// gyr: check --target wasm32
+// error@+1: win cannot be used on wasm32 yet: WebAssembly has no native window system
+use win
+
+fn main() { _ = win.open("window", 320, 240) }

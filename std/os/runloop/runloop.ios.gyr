@@ -1,0 +1,1 @@
+pub const PENDING: Str = "UIKit owns the main run loop on iOS"

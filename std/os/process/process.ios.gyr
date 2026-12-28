@@ -1,0 +1,1 @@
+pub const PENDING: Str = "the iOS app sandbox does not allow starting child processes"

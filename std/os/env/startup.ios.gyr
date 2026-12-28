@@ -1,0 +1,13 @@
+// The application links Gyr as a library. Read the process arguments
+// and sandbox environment (including HOME and TMPDIR) from libSystem.
+use hal.host
+
+extern "C" {
+    fn _NSGetArgc() -> usize
+    fn _NSGetArgv() -> usize
+    fn _NSGetEnviron() -> usize
+}
+
+fn process_argc() -> usize { host.mem_u32(_NSGetArgc()) as usize }
+fn process_argv() -> usize { host.mem_word(_NSGetArgv()) }
+fn process_envp() -> usize { host.mem_word(_NSGetEnviron()) }

@@ -1,0 +1,21 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ objectVersion = 56;
+ objects = {
+  P = { isa = PBXProject; buildConfigurationList = PC; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = G; productRefGroup = PRODUCTS; targets = (TESTS); };
+  G = { isa = PBXGroup; children = (CASES,PRODUCTS); sourceTree = "<group>"; };
+  PRODUCTS = { isa = PBXGroup; children = (TESTPROD); name = Products; sourceTree = "<group>"; };
+  CASES = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = Cases.m; sourceTree = "<group>"; };
+  TESTPROD = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+  TESTS = { isa = PBXNativeTarget; buildConfigurationList = TC; buildPhases = (SOURCES,LINK); name = UITests; productName = UITests; productReference = TESTPROD; productType = "com.apple.product-type.bundle.ui-testing"; };
+  SOURCES = { isa = PBXSourcesBuildPhase; files = (MAIN); };
+  LINK = { isa = PBXFrameworksBuildPhase; files = (); };
+  MAIN = { isa = PBXBuildFile; fileRef = CASES; };
+  PC = { isa = XCConfigurationList; buildConfigurations = (DEBUG); defaultConfigurationName = Debug; };
+  DEBUG = { isa = XCBuildConfiguration; name = Debug; buildSettings = { CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; }; };
+  TC = { isa = XCConfigurationList; buildConfigurations = (TDEBUG); defaultConfigurationName = Debug; };
+  TDEBUG = { isa = XCBuildConfiguration; name = Debug; buildSettings = { GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = org.gyr.UITests; PRODUCT_NAME = UITests; TARGETED_DEVICE_FAMILY = 1; }; };
+ };
+ rootObject = P;
+}

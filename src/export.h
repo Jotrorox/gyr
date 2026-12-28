@@ -16,7 +16,8 @@ struct a64_image;
 int export_write(struct thumb_image *img, const char *out, FILE *report);
 
 /* The same for an AArch64 host's library (docs/export.md §10): img is the
- * backend's relocatable object; out names NAME.o. */
+ * backend's relocatable object or shared library. An iOS target also
+ * accepts libNAME.a, a BSD archive for Apple's linker. */
 int export_write_host(const struct a64_image *img, const char *out, FILE *report);
 
 #endif

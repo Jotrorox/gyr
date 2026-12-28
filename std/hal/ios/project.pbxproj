@@ -1,0 +1,113 @@
+// !$*UTF8*$!
+// Staged as Gyr.xcodeproj beside Gyr.o, main.m, bridge.h, Info.plist and
+// assets/. Gyr supplies the SDK, deployment target, bundle ID and signing
+// settings to xcodebuild. GYR_DOLLAR quotes literal dollars in plist names.
+// Reserve an 8 MiB main stack for UIKit and Gyr's bounded renderer frames.
+{
+	archiveVersion = 1;
+	objectVersion = 56;
+	objects = {
+		PROJECT = {
+			isa = PBXProject;
+			buildConfigurationList = PROJECT_CONFIGS;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = ROOT_GROUP;
+			productRefGroup = PRODUCTS;
+			targets = (GYR);
+		};
+		ROOT_GROUP = {
+			isa = PBXGroup;
+			children = (MAIN, BRIDGE, OBJECT, PLIST, ASSETS, ICONS, PRODUCTS);
+			sourceTree = "<group>";
+		};
+		PRODUCTS = { isa = PBXGroup; children = (APP); name = Products; sourceTree = "<group>"; };
+		APP = { isa = PBXFileReference; explicitFileType = wrapper.application; path = Gyr.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		MAIN = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		BRIDGE = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bridge.h; sourceTree = "<group>"; };
+		OBJECT = { isa = PBXFileReference; lastKnownFileType = compiled.mach-o.objfile; path = Gyr.o; sourceTree = "<group>"; };
+		PLIST = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		ASSETS = { isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = "<group>"; };
+		ICONS = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App.xcassets; sourceTree = "<group>"; };
+
+		GYR = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = TARGET_CONFIGS;
+			buildPhases = (SOURCES, LINK, RESOURCES);
+			name = Gyr;
+			productName = Gyr;
+			productReference = APP;
+			productType = "com.apple.product-type.application";
+		};
+		SOURCES = { isa = PBXSourcesBuildPhase; files = (COMPILE_MAIN); };
+		LINK = { isa = PBXFrameworksBuildPhase; files = (LINK_OBJECT); };
+		RESOURCES = { isa = PBXResourcesBuildPhase; files = (COPY_ASSETS, COPY_ICONS); };
+		COMPILE_MAIN = { isa = PBXBuildFile; fileRef = MAIN; };
+		LINK_OBJECT = { isa = PBXBuildFile; fileRef = OBJECT; };
+		COPY_ASSETS = { isa = PBXBuildFile; fileRef = ASSETS; };
+		COPY_ICONS = { isa = PBXBuildFile; fileRef = ICONS; };
+
+		PROJECT_CONFIGS = {
+			isa = XCConfigurationList;
+			buildConfigurations = (DEBUG, RELEASE);
+			defaultConfigurationName = Release;
+		};
+		DEBUG = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				SDKROOT = iphoneos;
+			};
+		};
+		RELEASE = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				GCC_OPTIMIZATION_LEVEL = 2;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				SDKROOT = iphoneos;
+			};
+		};
+		TARGET_CONFIGS = {
+			isa = XCConfigurationList;
+			buildConfigurations = (GYR_DEBUG, GYR_RELEASE);
+			defaultConfigurationName = Release;
+		};
+		GYR_DEBUG = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				GYR_DOLLAR = "$";
+				INFOPLIST_FILE = Info.plist;
+				OTHER_LDFLAGS = (
+					"-framework", UIKit, "-framework", QuartzCore, "-framework", CoreGraphics,
+					"-framework", Foundation, "-Wl,-stack_size,0x800000", "$(GYR_LDFLAGS)",
+				);
+				PRODUCT_NAME = Gyr;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+		};
+		GYR_RELEASE = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				GYR_DOLLAR = "$";
+				INFOPLIST_FILE = Info.plist;
+				OTHER_LDFLAGS = (
+					"-framework", UIKit, "-framework", QuartzCore, "-framework", CoreGraphics,
+					"-framework", Foundation, "-Wl,-stack_size,0x800000", "$(GYR_LDFLAGS)",
+				);
+				PRODUCT_NAME = Gyr;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+		};
+	};
+	rootObject = PROJECT;
+}

@@ -53,6 +53,7 @@ fn waiter() -> Waiter {
 }
 
 async fn wait(w: &mut Waiter, device: u64, fence: u64) {
+    if fence == 0 { return }
     if w.t.is_none() {
         match thread.spawn(fence_waiter) {
             Ok(t) => {

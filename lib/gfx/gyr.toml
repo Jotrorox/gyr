@@ -42,5 +42,8 @@ img = { path = "../img" }
 [c.macos]
 shared = ["/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText", "CoreFoundation"]
 
+[c.ios]
+shared = ["CoreText", "CoreFoundation"]
+
 [c.windows]
 shared = ["advapi32", "kernel32"]

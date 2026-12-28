@@ -1,4 +1,4 @@
-// os.sys on Linux (docs/os.md §2): the names of sys.macos.gyr over raw
+// os.sys on Linux (docs/os.md §2): the names of sys.darwin.gyr over raw
 // system calls (hal.hosts.linux_aarch64's SYSCALLS and wrappers). Every
 // descriptor is made close-on-exec; every socket non-blocking; a socket's
 // write is a send with MSG_NOSIGNAL, so a write to a closed peer is EPIPE

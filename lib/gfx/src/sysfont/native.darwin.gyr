@@ -1,4 +1,4 @@
-// Core Text supplies the user's UI and fixed-pitch fonts, and its
+// On macOS and iOS, Core Text supplies the user's UI and fixed-pitch fonts, and its
 // language-aware substitution for an actual Unicode scalar. Only the
 // URL crosses into the renderer. Gyr reads and shapes the font bytes.
 use hal.host

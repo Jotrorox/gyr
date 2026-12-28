@@ -1,4 +1,4 @@
-// os.watch on macOS: a kqueue of its own whose events are EVFILT_VNODE,
+// os.watch on Darwin: a kqueue of its own whose events are EVFILT_VNODE,
 // one descriptor opened O_EVTONLY (which keeps no volume from being
 // unmounted) for each watched path, its udata the watch's slot plus one.
 // EV_CLEAR makes each event say what changed since the last was taken.

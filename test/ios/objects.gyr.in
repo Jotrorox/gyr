@@ -1,0 +1,61 @@
+// Pointer initializers in __data need relocations to __const.
+static NAMES: [&[u8]; 3] = ["alpha", "beta", "charlie"]
+static var counter: u32 = 77
+
+pub extern "C" fn code(i: u32, j: usize) -> u32 {
+    counter = counter +% 1
+    let s = NAMES[i as usize % 3]
+    s[j % s.len()] as u32 +% counter
+}
+
+pub extern "C" fn scale(x: f64, factor: f32) -> f64 {
+    x * ((factor as f64) + 1.0)
+}
+
+// The counter follows an image larger than ARM64_RELOC_ADDEND can span.
+static var IMAGE: [u8; 8_388_617] = [0; 8_388_617]
+static var replaced: u32 = 0
+
+pub extern "C" fn change_pixel(i: u32, x: u8) -> u32 {
+    let at = i as usize % IMAGE.len()
+    replaced +%= IMAGE[at] as u32
+    IMAGE[at] = x
+    replaced
+}
+
+// Exercise both directions of the Apple C ABI. A slice spans x7 and
+// the stack. The three-float struct occupies bytes 4..16 of the stack.
+struct Triple c {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+extern "C" fn host_slices(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, bytes: &[u8], extra: u8) -> usize
+extern "C" fn host_triples(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32, i: f32, m: Triple, j: f32) -> f32
+
+pub extern "C" fn slices(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, bytes: &[u8], extra: u8) -> usize {
+    bytes.len() +% (extra as usize)
+}
+
+pub extern "C" fn triples(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32, i: f32, m: Triple, j: f32) -> f32 {
+    i + m.y + j
+}
+
+pub extern "C" fn call_slices() -> usize {
+    host_slices(1, 2, 3, 4, 5, 6, 7, "hello", 3)
+}
+
+pub extern "C" fn call_triples() -> f32 {
+    host_triples(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, Triple { x: 10.0, y: 11.0, z: 12.0 }, 13.0)
+}
+
+// The indirect call needs four stack arguments below the saved x29 and x30.
+#[dispatch(dotprod, neon)]
+fn pick(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64, k: i64, l: i64) -> i64 {
+    a +% b +% c +% d +% e +% f +% g +% h +% i +% j +% k +% l
+}
+
+pub extern "C" fn dispatch_sum(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64, k: i64, l: i64) -> i64 {
+    pick(a, b, c, d, e, f, g, h, i, j, k, l)
+}

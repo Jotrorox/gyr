@@ -2037,6 +2037,68 @@ static void toml_app_key(struct toml *t, struct desktop_app *app, unsigned *seen
 	skip_line(t);
 }
 
+static void toml_ios_key(struct toml *t, struct ios_config *ios, unsigned *seen)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "ios") != 0)
+		return;
+	unsigned bit = !strcmp(key, "minimum_version") ? 1u : !strcmp(key, "orientations") ? 2u : 0;
+	if (!bit || (*seen & bit)) {
+		error_at(tspan(t, ka, kb), bit ? "duplicate [ios] key '%s'" : "unknown key '%s' in [ios]", key);
+		t->errors++;
+		skip_line(t);
+		return;
+	}
+	*seen |= bit;
+	uint32_t start = t->i;
+	if (bit == 1) {
+		char v[24];
+		if (toml_str_value(t, v, sizeof v, "ios", key, "a string such as \"17.0\"") != 0)
+			return;
+		ios->minimum = ios_minimum(v);
+		if (!ios->minimum || strlen(v) == sizeof v - 1 || memchr(t->s + start, 0, t->i - start)) {
+			error_at(tspan(t, start, t->i), "[ios] minimum_version needs iOS 14.0 or later as "
+				 "major[.minor[.patch]] (16, 8 and 8 bits)");
+			t->errors++;
+		}
+		toml_eol(t, "ios");
+		return;
+	}
+
+	static const char *const names[IOS_ORIENTATION_COUNT] = {
+		"portrait", "portrait-upside-down", "landscape-left", "landscape-right",
+	};
+	char values[IOS_ORIENTATION_COUNT][32];
+	uint32_t count = 0;
+	int before = t->errors;
+	toml_cfg_str_list(t, "ios", key, values[0], sizeof values[0], IOS_ORIENTATION_COUNT, &count);
+	if (t->errors != before)
+		return;
+	span sp = tspan(t, start, t->i);
+	if (!count) {
+		error_at(sp, "[ios] orientations needs at least one orientation");
+		t->errors++;
+	}
+	unsigned used = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		unsigned k = 0;
+		while (k < IOS_ORIENTATION_COUNT && strcmp(values[i], names[k]))
+			k++;
+		if (k == IOS_ORIENTATION_COUNT) {
+			error_at(sp, "[ios] unknown orientation '%s' (portrait, portrait-upside-down, "
+				 "landscape-left or landscape-right)", values[i]);
+			t->errors++;
+		} else if (used & (1u << k)) {
+			error_at(sp, "[ios] duplicate orientation '%s'", values[i]);
+			t->errors++;
+		} else {
+			used |= 1u << k;
+			ios->orientations[ios->count++] = (enum ios_orientation)k;
+		}
+	}
+}
+
 static int toml_load(struct ct_project *pr, const char *path)
 {
 	int file = diag_load_file(path);
@@ -2044,8 +2106,8 @@ static int toml_load(struct ct_project *pr, const char *path)
 		return -1;
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
-	int in_app = 0;
-	unsigned app_seen = 0;
+	int in_app = 0, in_ios = 0;
+	unsigned app_seen = 0, ios_seen = 0;
 	int in_comptime = 0, in_build = 0, in_target = 0, in_flash = 0, in_memory = 0, in_std = 0;
 	int in_security = 0, in_run = 0, in_threads = 0, in_cpu = 0, in_bench = 0, in_shader = 0;
 	uint32_t in_core = 0;
@@ -2064,15 +2126,18 @@ static int toml_load(struct ct_project *pr, const char *path)
 			while (a < b && (t.s[a] == ' ' || t.s[a] == '\t'))
 				a++;
 			in_app = b - a == 3 && !strncmp(t.s + a, "app", 3);
-			if (in_app) {
-				if (pr->cfg.app.table.end || t.i == t.len || t.s[t.i] != ']') {
-					error_at(tspan(&t, a, b), "duplicate or incomplete [app] table");
+			in_ios = b - a == 3 && !strncmp(t.s + a, "ios", 3);
+			if (in_app || in_ios) {
+				span *where = in_app ? &pr->cfg.app.table : &pr->cfg.ios.table;
+				const char *name = in_app ? "app" : "ios";
+				if (where->end || t.i == t.len || t.s[t.i] != ']') {
+					error_at(tspan(&t, a, b), "duplicate or incomplete [%s] table", name);
 					t.errors++;
 				} else {
 					t.i++;
-					toml_eol(&t, "app");
+					toml_eol(&t, name);
 				}
-				pr->cfg.app.table = tspan(&t, a, b);
+				*where = tspan(&t, a, b);
 			}
 			in_comptime = b - a == 8 && !strncmp(t.s + a, "comptime", 8);
 			in_build = b - a == 5 && !strncmp(t.s + a, "build", 5);
@@ -2116,6 +2181,10 @@ static int toml_load(struct ct_project *pr, const char *path)
 		}
 		if (in_app) {
 			toml_app_key(&t, &pr->cfg.app, &app_seen);
+			continue;
+		}
+		if (in_ios) {
+			toml_ios_key(&t, &pr->cfg.ios, &ios_seen);
 			continue;
 		}
 		if (in_build) {

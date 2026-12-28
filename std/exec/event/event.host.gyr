@@ -10,8 +10,6 @@
 //   woken, ticks, changes   what happened since the round started
 //   round       what they held when this round started
 
-use hal.host
-
 static var ready_not: u8 = 0
 static woken: Atomic<bool> = Atomic.new(false)
 static ticks: Atomic<bool> = Atomic.new(false)
@@ -73,9 +71,3 @@ pub fn set_not_ready(v: u8) { ready_not = v }
 pub fn spin() {
     let _ = latch()
 }
-
-// async fn main returned: the program ends with status 0, as a plain fn
-// main's return does (docs/exec.md §16): the process in main's program,
-// the thread in a thread program's (docs/threads.md §2). Async lowering
-// calls it where main's task finishes; the other tasks end with it.
-pub fn main_end() { host.end(0) }

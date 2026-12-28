@@ -1,0 +1,6 @@
+--- stderr
+err_window.gyr:3:5: error: win cannot be used on wasm32 yet: WebAssembly has no native window system
+   3 | use win
+     |     ^~~
+1 error generated.
+--- exit 1

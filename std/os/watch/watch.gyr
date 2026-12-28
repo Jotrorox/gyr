@@ -22,7 +22,7 @@
 //
 // Each operating system has its own way, behind the same names:
 //
-// - macOS (source.macos.gyr): a kqueue of EVFILT_VNODE events, one
+// - Darwin (source.darwin.gyr): a kqueue of EVFILT_VNODE events, one
 //   descriptor (O_EVTONLY) for each path. A watched directory says that
 //   something in it changed (Modified, len 0), not what.
 // - Linux (source.linux.gyr): inotify. A watched directory's events name

@@ -1,12 +1,12 @@
 /* AArch64 startup (_start) and the runtime helpers emitted on demand
  * (Phase 4, tasks 70, 72, 79, 81).
  *
- * The same code serves both AArch64 hosts; only the boundary differs:
+ * The AArch64 hosts share runtime helpers. Their OS boundaries differ:
  *  - linux-aarch64: raw `svc #0` system calls (asm-generic numbers), and
  *    `_start` is the ELF entry point: it never returns, it ends in
  *    exit_group with main's status.
- *  - macos-aarch64: libSystem functions through bound GOT slots (no raw
- *    system calls: Darwin's are not a stable interface), and `_start` is the
+ *  - Darwin: libSystem functions through GOT slots. iOS links the object
+ *    into UIKit's program. On macOS, `_start` is the
  *    LC_MAIN entry, which dyld calls like main(argc, argv, envp, apple): it
  *    returns the status and dyld calls exit().
  *
@@ -75,11 +75,11 @@ static void emit(struct a64_ctx *C, struct a64_fn *fn, uint32_t w)
 	a64_emit(C, fn, w);
 }
 
-/* A system call on Linux, a libSystem call on macOS; arguments in x0-x5. */
+/* A system call on Linux, a libSystem call on Darwin; arguments in x0-x5. */
 static void emit_os_call(struct a64_ctx *C, struct a64_fn *fn, uint32_t linux_nr,
 			 const char *darwin_name)
 {
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		a64_emit_call_import(C, fn, darwin_name, NULL);
 	} else {
 		a64_emit_mov_imm(C, fn, 1, A64_X8, linux_nr);
@@ -241,7 +241,7 @@ static void emit_trap_helper(struct a64_ctx *C)
 	fn->stack_frame = (C->flags & HOST_OPT_TEST) ? 64u : 32u;
 
 	/* It never returns, so callee-saved registers are free to hold the
-	 * reason across the libSystem call on macOS. */
+	 * reason across the libSystem call on Darwin. */
 	emit(C, fn, a64_mov_reg(0, A64_X19, A64_X0));
 	emit(C, fn, a64_mov_reg(1, A64_X24, A64_LR));   /* the first call clobbers lr */
 	if (C->nthreads)   /* a contained thread's trap ends the thread (docs/threads.md §7) */
@@ -299,14 +299,14 @@ static void emit_sigmask_helper(struct a64_ctx *C)
 	a64_emit_mov_imm(C, fn, 1, A64_X10, C->sigmask);
 	emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 16));
 	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 24));
-	if (C->is_macos)   /* SIG_BLOCK 1, SIG_UNBLOCK 2; a sigset_t of 32 bits */
+	if (C->is_darwin)   /* SIG_BLOCK 1, SIG_UNBLOCK 2; a sigset_t of 32 bits */
 		emit(C, fn, a64_add_imm(0, A64_X0, A64_X0, 1, 0));
 	emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 16, 0));
 	emit(C, fn, a64_add_imm(1, A64_X2, A64_SP, 24, 0));
 	emit(C, fn, a64_movz(1, A64_X3, 8, 0));   /* Linux: sizeof(sigset_t) */
 	emit_os_call(C, fn, A64_LINUX_SYS_RT_SIGPROCMASK, "sigprocmask");
 	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_SP, 24));
-	if (C->is_macos)
+	if (C->is_darwin)
 		emit(C, fn, a64_mov_reg(0, A64_X9, A64_X9));   /* the 32 bits Darwin wrote */
 	a64_emit_mov_imm(C, fn, 1, A64_X10, C->sigmask);
 	emit(C, fn, a64_and_reg(1, A64_X9, A64_X9, A64_X10, A64_LSL, 0));
@@ -346,12 +346,12 @@ static const struct {
 static void emit_cpu_helper(struct a64_ctx *C)
 {
 	uint32_t names[sizeof cpu_features / sizeof *cpu_features];
-	if (C->is_macos)
+	if (C->is_darwin)
 		for (size_t i = 0; i < sizeof cpu_features / sizeof *cpu_features; i++)
 			names[i] = a64_add_rodata(C, cpu_features[i].sysctl,
 						  (uint32_t)strlen(cpu_features[i].sysctl) + 1u, 1u);
 	struct a64_fn *fn = helper_fn(C, A64H_CPU, "__gyr_cpu");
-	if (!C->is_macos) {
+	if (!C->is_darwin) {
 		if (C->bss_cpu_sym == UINT32_MAX)
 			C->bss_cpu_sym = a64_add_bss(C, 8u, 8u);
 		a64_emit_adrp_add(C, fn, A64_X9, C->bss_cpu_sym, 0);
@@ -622,7 +622,7 @@ static uint32_t ro_text(struct a64_ctx *C, const char *t, uint32_t *len)
 	return a64_add_rodata(C, t, *len ? *len : 1u, 1u);
 }
 
-/* write(2, text) for a text known now (x0-x18 clobbered on macOS). */
+/* write(2, text) for a text known now (x0-x17 clobbered on Darwin). */
 static void emit_write_text(struct a64_ctx *C, struct a64_fn *fn, const char *t)
 {
 	uint32_t len, sym = ro_text(C, t, &len);
@@ -938,10 +938,10 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 	struct a64_fn *fn = helper_fn(C, A64H_SIGSEGV, "__gyr_sigsegv");
 	char t[160];
 
-	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X1, C->is_macos ? 24 : 16));   /* si_addr */
+	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X1, C->is_darwin ? 24 : 16));   /* si_addr */
 	/* x15 = the faulting pc: Darwin's uc_mcontext->__ss.__pc, Linux's
 	 * uc_mcontext.pc */
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		emit(C, fn, a64_ldr_uimm(1, A64_X15, A64_X2, 48));
 		emit(C, fn, a64_ldr_uimm(1, A64_X15, A64_X15, 272));
 	} else {
@@ -1047,7 +1047,7 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 	emit(C, fn, a64_mov_reg(1, A64_X24, A64_X15));
 	emit_write_stderr(C, fn);
 	uint32_t end = a64_label_new(C, fn);
-	if (C->is_macos || C->is_dynamic) {
+	if (C->is_darwin || C->is_dynamic) {
 		uint32_t in = a64_label_new(C, fn), out = a64_label_new(C, fn);
 		a64_emit_adrp_add(C, fn, A64_X9, a64_add_sym(C, A64SYM_MARK, A64M_TEXT), 0);
 		a64_emit_adrp_add(C, fn, A64_X10, a64_add_sym(C, A64SYM_MARK, A64M_RW_START), 0);
@@ -1246,7 +1246,7 @@ static void emit_statics_helper(struct a64_ctx *C)
 
 void a64_emit_tls_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp)
 {
-	if (!C->is_macos) {
+	if (!C->is_darwin) {
 		emit(C, fn, a64_mrs(rd, A64_SYS_TPIDR_EL0));
 		if (C->linux_pthreads)
 			emit(C, fn, a64_ldr_uimm(1, rd, rd, LINUX_TLS_BLOCK));
@@ -1265,7 +1265,7 @@ void a64_emit_tls_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp)
  * key (macOS): what the trap, the guard handler and the root check ask. */
 static void emit_worker_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp)
 {
-	if (!C->is_macos) {
+	if (!C->is_darwin) {
 		a64_emit_tls_base(C, fn, rd, tmp);
 		return;
 	}
@@ -1323,8 +1323,8 @@ void a64_thread_descs(struct a64_ctx *C)
 static void emit_mmap_or(struct a64_ctx *C, struct a64_fn *fn, int noreserve, uint32_t fail)
 {
 	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
-	a64_emit_mov_imm(C, fn, 0, A64_X2, C->is_macos ? DARWIN_PROT_RW : LINUX_PROT_RW);
-	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_macos
+	a64_emit_mov_imm(C, fn, 0, A64_X2, C->is_darwin ? DARWIN_PROT_RW : LINUX_PROT_RW);
+	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_darwin
 			 ? DARWIN_MAP_PRIV_ANON | (noreserve ? DARWIN_MAP_NORESERVE : 0u)
 			 : LINUX_MAP_PRIV_ANON | (noreserve ? LINUX_MAP_NORESERVE : 0u));
 	emit(C, fn, a64_movn(1, A64_X4, 0, 0));
@@ -1337,7 +1337,7 @@ static void emit_mmap_or(struct a64_ctx *C, struct a64_fn *fn, int noreserve, ui
 /* sigprocmask(SIG_SETMASK, [sp + set], [sp + old]) in this thread. */
 static void emit_setmask(struct a64_ctx *C, struct a64_fn *fn, uint32_t set, uint32_t old)
 {
-	a64_emit_mov_imm(C, fn, 0, A64_X0, C->is_macos ? DARWIN_SIG_SETMASK : LINUX_SIG_SETMASK);
+	a64_emit_mov_imm(C, fn, 0, A64_X0, C->is_darwin ? DARWIN_SIG_SETMASK : LINUX_SIG_SETMASK);
 	emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, set, 0));
 	if (old == UINT32_MAX)
 		emit(C, fn, a64_movz(1, A64_X2, 0, 0));
@@ -1446,11 +1446,11 @@ static void emit_thread_spawn_helper(struct a64_ctx *C)
 	a64_label_place(fn, no_ds);
 	/* every signal but the synchronous ones blocked while the thread is
 	 * made: it starts, and stays, with them blocked (docs/threads.md §7) */
-	a64_emit_mov_imm(C, fn, 1, A64_X9, C->is_macos ? DARWIN_THREAD_MASK : LINUX_THREAD_MASK);
+	a64_emit_mov_imm(C, fn, 1, A64_X9, C->is_darwin ? DARWIN_THREAD_MASK : LINUX_THREAD_MASK);
 	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 80));
 	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 88));
 	emit_setmask(C, fn, 80, 88);
-	if (!C->is_macos && !C->linux_pthreads) {
+	if (!C->is_darwin && !C->linux_pthreads) {
 		/* clone3: struct clone_args at [sp, #96], 88 bytes */
 		for (uint32_t o = 96; o < 96 + 88; o += 8)
 			emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, o));
@@ -1500,7 +1500,7 @@ static void emit_thread_spawn_helper(struct a64_ctx *C)
 		a64_emit_call_import(C, fn, "pthread_create", NULL);
 		emit(C, fn, a64_neg_reg(0, A64_X26, A64_X0, A64_LSL, 0));
 		emit(C, fn, a64_sxtw(A64_X26, A64_X26));             /* -errno, or 0 */
-		if (C->is_macos) {
+		if (C->is_darwin) {
 			uint32_t failed = a64_label_new(C, fn);
 			a64_emit_cbnz_lbl(C, fn, 1, A64_X26, failed);
 			emit(C, fn, a64_movz(0, A64_X9, 1, 0));
@@ -1599,7 +1599,7 @@ static void emit_thread_entry_helper(struct a64_ctx *C)
 	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
 	emit(C, fn, a64_str_uimm(1, A64_X19, A64_SP, 16));
 	emit(C, fn, a64_mov_reg(1, A64_X19, A64_X0));
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		if (C->bss_tkey_sym == UINT32_MAX)
 			C->bss_tkey_sym = a64_add_bss(C, 8u, 8u);
 		a64_emit_adrp_add(C, fn, A64_X9, C->bss_tkey_sym, 0);
@@ -1612,7 +1612,7 @@ static void emit_thread_entry_helper(struct a64_ctx *C)
 	a64_emit_add_imm(C, fn, A64_X9, A64_X9, -(int64_t)alt, A64_X11);
 	a64_emit_mov_imm(C, fn, 1, A64_X10, alt);
 	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 24));
-	if (C->is_macos) {   /* ss_sp, ss_size, ss_flags */
+	if (C->is_darwin) {   /* ss_sp, ss_size, ss_flags */
 		emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 32));
 		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 40));
 	} else {             /* ss_sp, ss_flags, ss_size */
@@ -1659,7 +1659,7 @@ static void emit_thread_exit_helper(struct a64_ctx *C)
 		emit_pthread_return(C, fn);
 	} else {
 		emit(C, fn, a64_movz(1, A64_X0, 0, 0));
-		if (C->is_macos)
+		if (C->is_darwin)
 			a64_emit_call_import(C, fn, "pthread_exit", NULL);
 		else
 			emit_os_call(C, fn, A64_LINUX_SYS_EXIT, NULL);
@@ -1865,7 +1865,7 @@ static void emit_parse_test_case(struct a64_ctx *C, struct a64_fn *fn)
 
 static uint64_t page_of(const struct a64_ctx *C)
 {
-	return C->hm->page_size ? C->hm->page_size : (C->is_macos ? 16384u : 4096u);
+	return C->hm->page_size ? C->hm->page_size : (C->is_darwin ? 16384u : 4096u);
 }
 
 /* x0 = mmap(NULL, x1, read and write, private and anonymous, -1, 0), and
@@ -1874,8 +1874,8 @@ static void emit_mmap_x1(struct a64_ctx *C, struct a64_fn *fn, int noreserve)
 {
 	uint32_t ok = a64_label_new(C, fn);
 	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
-	a64_emit_mov_imm(C, fn, 0, A64_X2, C->is_macos ? DARWIN_PROT_RW : LINUX_PROT_RW);
-	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_macos
+	a64_emit_mov_imm(C, fn, 0, A64_X2, C->is_darwin ? DARWIN_PROT_RW : LINUX_PROT_RW);
+	a64_emit_mov_imm(C, fn, 0, A64_X3, C->is_darwin
 			 ? DARWIN_MAP_PRIV_ANON | (noreserve ? DARWIN_MAP_NORESERVE : 0u)
 			 : LINUX_MAP_PRIV_ANON | (noreserve ? LINUX_MAP_NORESERVE : 0u));
 	emit(C, fn, a64_movn(1, A64_X4, 0, 0)); /* fd -1 */
@@ -2135,7 +2135,7 @@ static void emit_guard_handler(struct a64_ctx *C, struct a64_fn *fn)
 	a64_emit_adrp_add(C, fn, A64_X9, C->bss_altstack_sym, 0);
 	a64_emit_mov_imm(C, fn, 1, A64_X10, A64_ALTSTACK_SIZE);
 	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 0));
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		/* Darwin stack_t: ss_sp, ss_size, ss_flags */
 		emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 8));
 		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 16));
@@ -2150,7 +2150,7 @@ static void emit_guard_handler(struct a64_ctx *C, struct a64_fn *fn)
 
 	a64_emit_adrp_add(C, fn, A64_X9, handler, 0);
 	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 32));
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		/* Darwin struct sigaction: handler, u32 sa_mask, i32 sa_flags */
 		a64_emit_mov_imm(C, fn, 1, A64_X10,
 				 (uint64_t)(DARWIN_SA_ONSTACK | DARWIN_SA_SIGINFO) << 32);
@@ -2162,8 +2162,8 @@ static void emit_guard_handler(struct a64_ctx *C, struct a64_fn *fn)
 		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 48));
 		emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 56));
 	}
-	uint32_t sigs[2] = {C->is_macos ? DARWIN_SIGSEGV : LINUX_SIGSEGV,
-			    C->is_macos ? DARWIN_SIGBUS : LINUX_SIGBUS};
+	uint32_t sigs[2] = {C->is_darwin ? DARWIN_SIGSEGV : LINUX_SIGSEGV,
+			    C->is_darwin ? DARWIN_SIGBUS : LINUX_SIGBUS};
 	for (int k = 0; k < 2; k++) {
 		a64_emit_mov_imm(C, fn, 0, A64_X0, sigs[k]);
 		emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 32, 0));
@@ -2194,7 +2194,7 @@ static void emit_signal_handlers(struct a64_ctx *C, struct a64_fn *fn)
 			continue;
 		a64_emit_adrp_add(C, fn, A64_X9, C->fn_sym[v->fn->mark], 0);
 		emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 0));
-		if (C->is_macos) {
+		if (C->is_darwin) {
 			/* Darwin struct sigaction: handler, u32 sa_mask, i32 sa_flags */
 			a64_emit_mov_imm(C, fn, 1, A64_X10, C->sigmask & 0xFFFFFFFFu);
 			emit(C, fn, a64_str_uimm(1, A64_X10, A64_SP, 8));
@@ -2255,7 +2255,7 @@ void a64_emit_start(struct a64_ctx *C)
 
 	struct a64_fn *fn = &C->fns[C->start_fn_idx];
 
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		/* Called by dyld: a frame of its own (x19, which holds dyld's
 		 * stack while main runs on its own, saved), x0 = argc, x1 = argv. */
 		emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, C->check_roots ? -32 : -16));
@@ -2307,14 +2307,14 @@ void a64_emit_start(struct a64_ctx *C)
 	/* the CPU's features (docs/simd.md §9): Linux's AT_HWCAP first, then
 	 * the check of cpu.require's */
 	uint32_t req = simd_baseline(C->ir->p) & ~1u;
-	if (!C->is_macos && (req || C->helper_sym[A64H_CPU] != UINT32_MAX))
+	if (!C->is_darwin && (req || C->helper_sym[A64H_CPU] != UINT32_MAX))
 		emit_find_hwcap(C, fn);
 	if (req)
 		emit_cpu_require(C, fn, req);
 
 	if (ds)
 		emit_ds_map(C, fn);
-	if (C->is_macos && C->nthreads) {   /* the threads' key (docs/threads.md §4) */
+	if (C->is_darwin && C->nthreads) {   /* the threads' key (docs/threads.md §4) */
 		if (C->bss_tkey_sym == UINT32_MAX)
 			C->bss_tkey_sym = a64_add_bss(C, 8u, 8u);
 		a64_emit_adrp_add(C, fn, A64_X0, C->bss_tkey_sym, 0);
@@ -2368,7 +2368,7 @@ void a64_emit_start(struct a64_ctx *C)
 		emit(C, fn, a64_movz(0, A64_X0, 0, 0));
 	}
 
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		if (C->check_roots) {
 			emit(C, fn, a64_add_imm(1, A64_SP, A64_X19, 0, 0));   /* dyld's stack */
 			emit(C, fn, a64_ldp(1, A64_X19, A64_X20, A64_SP, 16));

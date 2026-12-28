@@ -82,6 +82,7 @@ const struct cabi *cabi_of_arch(const char *arch);
 void cabi_arch_defines(const char *arch, char *buf, size_t cap);
 /* Additional macros for a canonical WebAssembly host and its feature set. */
 void cabi_wasm_defines(const char *host, int scalar, char *buf, size_t cap);
+void cabi_darwin_defines(const char *host, uint32_t minimum, char *buf, size_t cap);
 /* The model used when no target is named: "ilp32". */
 const struct cabi *cabi_default(void);
 
@@ -267,10 +268,16 @@ const char *cparse_builtin_header(const char *name);
  * or -1 after reporting what is wrong with the table. A file without [c]
  * gives 0. */
 int cparse_toml_headers(const char *path, arena *a, const char **dirs, int max);
+/* C imports are resolved before the full manifest is loaded. */
+struct cparse_target {
+	char name[64];
+	uint32_t ios_minimum;
+};
+
 /* The same, and [c] defines into defs (*ndefs counts them, at most
- * maxdefs) and [target] device into device (docs/bindgen.md §5). */
+ * maxdefs) and the project target into target (docs/bindgen.md §5). */
 int cparse_toml_c(const char *path, arena *a, const char **dirs, int max, const char **defs, int maxdefs,
-		  int *ndefs, char *device, size_t dcap);
+		  int *ndefs, struct cparse_target *target);
 
 /* ---- between cpp.c and cparse.c -------------------------------------------- */
 

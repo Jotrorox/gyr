@@ -300,8 +300,8 @@ static void ra_pools(const struct a64_ctx *C, int fp_pass, struct ra_pools *p)
 		p->callee = fpr_callee;
 		p->ncallee = (uint32_t)(sizeof fpr_callee);
 	} else {
-		const uint8_t *cp = C->darwin ? gpr_caller_darwin : gpr_caller_linux;
-		size_t ncp = C->darwin ? sizeof gpr_caller_darwin : sizeof gpr_caller_linux;
+		const uint8_t *cp = C->darwin_abi ? gpr_caller_darwin : gpr_caller_linux;
+		size_t ncp = C->darwin_abi ? sizeof gpr_caller_darwin : sizeof gpr_caller_linux;
 		for (size_t i = 0; i < ncp; i++)
 			p->all[p->nall++] = cp[i];
 		for (size_t i = 0; i < sizeof gpr_callee; i++)
@@ -2209,7 +2209,7 @@ static int sw_caller_saved(const struct a64_ctx *C, int fp, int x)
 {
 	if (fp)
 		return x < 8 || x > 15;
-	return x <= 17 || (x == 18 && !C->darwin);
+	return x <= 17 || (x == 18 && !C->darwin_abi);
 }
 
 static int sw_loc_ok(const struct a64_ctx *C, const struct a64_loc *l)

@@ -237,10 +237,10 @@ uint32_t a64_add_import(struct a64_ctx *C, const char *raw_name, const char *lib
 	uint32_t idx = C->nimports++;
 	struct a64_import *imp = &C->imports[idx];
 	imp->raw_name = raw_name;
-	/* lib: NULL is the system's (the runtime's own calls, macOS's
+	/* lib: NULL is the system's (the runtime's own calls, Darwin's
 	 * boundary_lib), "" any library the image needs ([c] shared's, an
 	 * extern "C" function: docs/host.md §19.3), else that one */
-	if (C->is_macos) {
+	if (C->is_darwin) {
 		size_t n = strlen(raw_name);
 		char *pref = arena_alloc(C->a, n + 2);
 		pref[0] = '_';
@@ -256,7 +256,7 @@ uint32_t a64_add_import(struct a64_ctx *C, const char *raw_name, const char *lib
 	if (imp->lib)
 		add_needed(C, imp->lib);
 	imp->got_sym = a64_add_sym(C, A64SYM_GOT, idx);
-	if (!C->is_macos)
+	if (!C->is_darwin)
 		C->is_dynamic = 1;
 	return imp->got_sym;
 }
@@ -633,7 +633,7 @@ void a64_emit_sp_store_fp(struct a64_ctx *C, struct a64_fn *fn, int sz, int rt, 
 uint32_t a64_import_fixed(const struct a64_ctx *C, const char *name, uint32_t n)
 {
 	const struct host_manifest *hm = C->hm;
-	if (!C->darwin || !hm || !name)
+	if (!C->darwin_abi || !hm || !name)
 		return n;
 	for (uint32_t i = 0; i < hm->nimports; i++) {
 		const char *sym = hm->imports[i].symbol;
@@ -702,7 +702,7 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 	 * own size, aligned to it (a BOOL one byte, a short two), where
 	 * AAPCS64 gives each eight (Apple's "Writing ARM64 code for Apple
 	 * platforms"; a variadic import's "..." keeps eight, a64_sel.c) */
-	int pack = C && C->darwin && c_abi;
+	int pack = C && C->darwin_abi && c_abi;
 	a->np = f->nparams;
 	for (uint32_t i = 0; i < IR_MAX_ARGS + 1; i++)
 		a->reg[i] = -1;
@@ -767,13 +767,14 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 			}
 			if (nh) {
 				/* no room: the whole HFA on the stack, and no later float
-				 * argument goes in a register (AAPCS64 C.3) */
+				 * argument goes in a register (AAPCS64 C.3). Darwin
+				 * packs f32 members at their natural size and alignment. */
 				nfpr = 8u;
 				uint32_t nw = (sz + 7u) / 8u;
 				a->nwords[j] = (uint8_t)nw;
-				stk = a64_align_up(stk, 8u);
+				stk = a64_align_up(stk, pack && !dbl ? 4u : 8u);
 				a->stk_off[j] = stk;
-				stk += nw * 8u;
+				stk += pack ? sz : nw * 8u;
 				continue;
 			}
 			if (sz <= 16u) {
@@ -827,6 +828,13 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 			if (ngpr + 2u <= 8u) {
 				a->reg[j] = (int8_t)ngpr;
 				ngpr += 2u;
+			} else if (c_abi && ngpr == 7u) {
+				/* A slice's pointer and length are separate C arguments.
+				 * The pointer fits in x7 and the length goes on the stack. */
+				a->reg[j] = (int8_t)ngpr++;
+				stk = a64_align_up(stk, 8u);
+				a->stk_off[j] = stk;
+				stk += 8u;
 			} else {
 				ngpr = 8u;
 				stk = a64_align_up(stk, 8u);
@@ -1618,14 +1626,18 @@ again:
 				if (out > max_out)
 					max_out = out;
 			}
-			if (in->op != IR_CALL || !in->callee)
+			/* A dispatch call has the body's ABI. As in gen_call, its
+			 * first operand is the pointer, before the actual arguments. */
+			int call_ptr = in->op == IR_INTRINSIC && in->aux == IRI_CALL_PTR;
+			if ((in->op != IR_CALL && !call_ptr) || !in->callee)
 				continue;
 			const struct a64_abi *ca = &C->abi[in->callee->mark];
 			if (ca->stack_args > max_out)
 				max_out = ca->stack_args;
 			uint32_t ct = 0;
 			uint32_t po = in->callee->sret ? 1u : 0u;
-			for (uint32_t k = 0; k < in->n && k + po < ca->np; k++) {
+			uint32_t base = call_ptr ? 1u : 0u;
+			for (uint32_t k = 0; k + base < in->n && k + po < ca->np; k++) {
 				uint32_t j = k + po;
 				if (ca->byval[j] && ca->size[j])
 					ct += a64_align_up(ca->size[j], 16u);
@@ -1803,6 +1815,13 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 {
 	if (!ir || !hm)
 		return NULL;
+	/* iOS uses Apple's linker and startup code. The built-in executable
+	 * and dylib writer emits macOS load commands and signatures. */
+	if (host_is_ios(hm) && (!(flags & HOST_OPT_LIB) || (flags & HOST_OPT_SHARED))) {
+		error_plain("%s: use build --lib for a Mach-O object (.o) or static archive (.a), "
+			    "or build --bundle for an iOS app", hm->name);
+		return NULL;
+	}
 
 	/* Rewrite variable-mode enum IR_NEXT_VARIANT first (matches avr/thumb/rv32). */
 	ir_select_variants(ir);
@@ -1821,7 +1840,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	img->host = hm;
 	img->is_lib = (flags & HOST_OPT_LIB) != 0;
 	img->is_shared = img->is_lib && (flags & HOST_OPT_SHARED) != 0;
-	img->is_dynamic = (flags & HOST_OPT_DYNAMIC) != 0 || hm->os == HOST_OS_MACOS;
+	img->is_dynamic = (flags & HOST_OPT_DYNAMIC) != 0 || host_is_darwin(hm);
 	img->check_roots = (flags & HOST_OPT_CHECK_ROOTS) != 0;
 
 	struct a64_ctx C;
@@ -1831,8 +1850,8 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	C.ir = ir;
 	C.hm = hm;
 	C.flags = flags;
-	C.darwin = hm->abi == HOST_ABI_AAPCS64_DARWIN;
-	C.is_macos = hm->os == HOST_OS_MACOS;
+	C.darwin_abi = hm->abi == HOST_ABI_AAPCS64_DARWIN;
+	C.is_darwin = host_is_darwin(hm);
 	C.is_dynamic = img->is_dynamic;
 	C.is_lib = img->is_lib;
 	C.is_shared = img->is_shared;
@@ -1897,7 +1916,10 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 			continue;
 		}
 		uint32_t fi = 0;
-		struct a64_fn *fn = a64_new_fn(&C, f->name ? f->name : "<fn>", f, &fi);
+		/* C calls an export by its declaration's name even when it
+		 * comes from a module (for example UIKit's frame callback). */
+		const char *name = (f->flags & IRF_EXPORT) ? ir_csym(f) : f->name;
+		struct a64_fn *fn = a64_new_fn(&C, name ? name : "<fn>", f, &fi);
 		fn->is_export = (f->flags & IRF_EXPORT) != 0;
 		C.fn_idx[i] = fi;
 		C.fn_sym[i] = a64_add_sym(&C, A64SYM_FUNC, fi);
@@ -1913,7 +1935,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		}
 	}
 
-	C.linux_pthreads = C.nthreads && !C.is_macos && C.is_dynamic;
+	C.linux_pthreads = C.nthreads && !C.is_darwin && C.is_dynamic;
 	if (C.linux_pthreads)   /* separate from libc before glibc 2.34 */
 		add_needed(&C, "libpthread.so.0");
 

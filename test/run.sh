@@ -588,6 +588,12 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run mqtt sh "$root/test/mqtt/run.sh" "$OUT/gyr" "$root"
 	# Cross-build desktop programs and optionally run native smoke tests.
 	run desktop sh "$root/test/desktop/run.sh" "$OUT/gyr" "$root"
+	# Native iOS objects, UIKit callbacks and app tooling. Only the optional
+	# simulator smoke test boots a device, created just for that run.
+	run ios:objects sh "$root/test/ios/objects.sh" "$OUT/gyr" "$root"
+	run ios:gfx sh "$root/test/ios/gfx.sh" "$OUT/gyr" "$root"
+	posix "needs the host C ABI" ios:input sh "$root/test/ios/input.sh" "$OUT/gyr" "$root"
+	posix "builds iOS apps with POSIX tools" ios:app sh "$root/test/ios/run.sh" "$OUT/gyr" "$root"
 	# tools/macapp.sh: a macOS binary wrapped in a NAME.app bundle (its
 	# Info.plist, executable, resources and ad-hoc signature); a Mac only.
 	run macapp sh "$root/test/macapp/run.sh" "$OUT/gyr" "$root"

@@ -17,6 +17,7 @@ enum cmd {
 	/* project and build */
 	CMD_NEW,
 	CMD_BUILD,
+	CMD_PACKAGE,
 	CMD_CHECK,
 	CMD_RUN,
 	CMD_TEST,
@@ -201,6 +202,7 @@ struct opts {
 	int wasm_import_memory, wasm_initial_pages, wasm_max_pages;
 	int game_template;   /* new --template game2d */
 	int desktop_template; /* new --template desktop */
+	int mobile_template; /* new --template mobile */
 	int watch;           /* --watch: re-run on file changes */
 	const char *check_regression; /* bench: allowed slowdown in percent */
 	int diff;            /* --diff: gyr bench against the last run (docs/tools.md §2.9) */

@@ -665,8 +665,8 @@ unit at 0x0: version 5, address size 8, 3128 bytes
         abstract_origin: <8de>
         low_pc: 0x400970
         high_pc: +0xc
-        call_file: file 11
-        call_line: 81
+        call_file: file 12
+        call_line: 5
         call_column: 21
 <7ba>       variable
           name: "a"
@@ -1056,8 +1056,9 @@ lines:
   file 9: "../../../std/hal/timer/timer.host.gyr"
   file 10: "../../../std/os/stdio/stdio.gyr"
   file 11: "../../../std/exec/event/event.host.gyr"
-  file 12: "../../../std/os/sys/sys.linux.gyr"
-  file 13: "../../../std/os/clock/clock.gyr"
+  file 12: "../../../std/exec/event/end.host.gyr"
+  file 13: "../../../std/os/sys/sys.linux.gyr"
+  file 14: "../../../std/os/clock/clock.gyr"
   0x40010c full.gyr:28:8
   0x400120 wake.gyr:137:24 prologue_end
   0x400128 wake.gyr:137:11
@@ -1250,8 +1251,8 @@ lines:
   0x400930 stdio.gyr:16:17
   0x400934 stdio.gyr:17:20
   0x40093c types.gyr:61:17
-  0x400944 event.host.gyr:30:9
-  0x400960 event.host.gyr:81:21
+  0x400944 event.host.gyr:28:9
+  0x400960 end.host.gyr:5:21
   0x400970 types.gyr:69:13
   0x40097c wake.gyr:147:17
   0x400980 wake.gyr:147:31

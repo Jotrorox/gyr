@@ -33,6 +33,7 @@
 #include "stacks.h"
 #include "host.h"
 #include "host_dbg.h"
+#include "ios.h"
 #include "a64.h"
 #include "x64.h"
 #include "wasm.h"
@@ -125,6 +126,7 @@ static const struct {
 	[CMD_NONE] = {"", NULL},
 	[CMD_NEW] = {"new", cmd_new},
 	[CMD_BUILD] = {"build", cmd_build},
+	[CMD_PACKAGE] = {"package", cmd_build},
 	[CMD_CHECK] = {"check", cmd_check},
 	[CMD_RUN] = {"run", cmd_run},
 	[CMD_GPU] = {"gpu", cmd_gpu},
@@ -179,12 +181,43 @@ int driver_run(const struct opts *o)
 	if (o->cmd <= CMD_NONE || o->cmd >= CMD__COUNT)
 		return EXIT_USAGE;
 	struct opts d = *o;
-	if (!d.host && host_wasm_name(d.target)) {
-		d.host = host_wasm_name(d.target);
+	if (d.cmd == CMD_BUILD || d.cmd == CMD_RUN || d.cmd == CMD_PACKAGE) {
+		if (d.dry_run) {
+			error_plain("%s: --dry-run is for flash and fuse; use gyr check to check a project", cmd_name(d.cmd));
+			return EXIT_USAGE;
+		}
+		if (d.identity) {
+			error_plain("%s: --identity is not supported; use GYR_IOS_TEAM and, for manual signing, "
+				    "GYR_IOS_PROFILE and GYR_IOS_SIGN_IDENTITY (docs/ios.md)", cmd_name(d.cmd));
+			return EXIT_USAGE;
+		}
+	}
+	/* iOS and WebAssembly are host targets with a --target spelling. */
+	if (!d.host && (host_wasm_name(d.target) || host_ios_name(d.target))) {
+		d.host = d.target;
 		d.target = NULL;
 	}
 	if (host_wasm_name(d.host))
 		d.host = host_wasm_name(d.host);
+	if (host_ios_name(d.host))
+		d.host = host_ios_name(d.host);
+	if (d.cmd == CMD_NEW) {
+		if (!d.host && !d.target && d.mobile_template)
+			d.host = "ios-sim-aarch64";
+		if (host_ios_name(d.host) && !d.desktop_template && !d.game_template)
+			d.mobile_template = 1;
+	}
+	if (d.cmd == CMD_PACKAGE) {
+		if (!d.target && !d.host)
+			d.host = "ios-aarch64";
+		if (d.target || !d.host || strcmp(d.host, "ios-aarch64") || d.lib || d.asm_ || d.prof_image) {
+			error_plain("package: expected an iOS device app (gyr package PROJECT --target ios-aarch64)");
+			return EXIT_USAGE;
+		}
+		d.bundle = 1;
+		if (!d.opt)
+			d.opt = 2;
+	}
 	/* --host native, or a bare --host: the machine gyr runs on */
 	if (d.host && !strcmp(d.host, "native")) {
 		d.host = host_native_name();
@@ -199,10 +232,20 @@ int driver_run(const struct opts *o)
 	/* gyr run, build or check without a path in a project's directory: the
 	 * project (gyr test already looks under .) */
 	struct stat pst;
-	if (d.ninputs == 0 && !d.dashdash &&
-	    (o->cmd == CMD_RUN || o->cmd == CMD_BUILD || o->cmd == CMD_CHECK) &&
-	    stat("gyr.toml", &pst) == 0 && stat("src/main.gyr", &pst) == 0)
-		d.inputs[d.ninputs++] = ".";
+	if (((d.ninputs == 0 && !d.dashdash) || (d.cmd == CMD_RUN && d.dashdash == 1)) &&
+	    (o->cmd == CMD_RUN || o->cmd == CMD_BUILD || o->cmd == CMD_PACKAGE || o->cmd == CMD_CHECK) &&
+	    stat("gyr.toml", &pst) == 0 && stat("src/main.gyr", &pst) == 0) {
+		if (d.ninputs == OPTS_MAX_INPUTS) {
+			error_plain("run: project and arguments exceed OPTS_MAX_INPUTS = %d", OPTS_MAX_INPUTS);
+			return EXIT_USAGE;
+		}
+		if (d.dashdash) {
+			memmove(d.inputs + 1, d.inputs, (size_t)d.ninputs * sizeof d.inputs[0]);
+			d.dashdash++;
+		}
+		d.inputs[0] = ".";
+		d.ninputs++;
+	}
 	for (int k = 0; k < d.ninputs; k++) {
 		struct stat st;
 		const char *in = d.inputs[k];
@@ -231,7 +274,7 @@ int driver_run(const struct opts *o)
 			d.project = in;
 	}
 	/* The commands that make an image need a part (docs/flash.md §1). */
-	d.need_part = o->cmd == CMD_BUILD || o->cmd == CMD_FLASH || o->cmd == CMD_STACK ||
+	d.need_part = o->cmd == CMD_BUILD || o->cmd == CMD_PACKAGE || o->cmd == CMD_FLASH || o->cmd == CMD_STACK ||
 		      o->cmd == CMD_TIMING || (o->cmd == CMD_SIZE && !o->why && !o->checks &&
 					       !o->tasks && !o->traps && !o->stacks && !o->events);
 	return cmds[o->cmd].fn(&d);
@@ -763,7 +806,7 @@ static const char *host_family(const char *host)
 {
 	if (host_wasm_name(host))
 		return "wasm";
-	static const char *const oses[] = {"macos", "linux", "windows"};
+	static const char *const oses[] = {"macos", "ios", "linux", "windows"};
 	for (size_t k = 0; host && k < sizeof oses / sizeof *oses; k++) {
 		size_t n = strlen(oses[k]);
 		if (!strncmp(host, oses[k], n) && (host[n] == '-' || host[n] == '_' || !host[n]))
@@ -1111,6 +1154,19 @@ static void gen_add(struct program *p)
 			}
 }
 
+/* Only [c] and the selected host's [c.OS] libraries participate in a
+ * link. A part sees only [c]. Keep the declaration order for diagnostics
+ * and for Windows' implicit DLL when there is just one library. */
+static uint32_t active_shared(const struct c_cfg *c, const struct host_manifest *h,
+			      uint32_t indices[CFG_MAX_C_SHARED])
+{
+	uint32_t count = 0;
+	for (uint32_t i = 0; c && i < c->nshared; i++)
+		if (!c->shared[i].os_only || (h && c->shared[i].os_only == host_c_os(h) + 1))
+			indices[count++] = i;
+	return count;
+}
+
 /* Discovered suites can have more files than fit in the command-line
  * argument array. Pass the file set through every front-end reload. */
 static int front_end_files(const struct opts *o, struct program *p, int *loaded, int dump,
@@ -1265,8 +1321,9 @@ reload:;
 		error_plain("--no-simd requires a WebAssembly target (--host wasm32 or wasm32-wasi)");
 		no_device = 1;
 	}
-	if (rc == 0 && !no_device && !is_host && p->c && p->c->nshared && (target || has_device(p))) {
-		error_at(p->c->shared[0].sp, "[c] shared names a shared library, which only a host's "
+	uint32_t libs[CFG_MAX_C_SHARED];
+	if (rc == 0 && !no_device && !is_host && (target || has_device(p)) && active_shared(p->c, NULL, libs)) {
+		error_at(p->c->shared[libs[0]].sp, "[c] shared names a shared library, which only a host's "
 			 "dynamic loader binds; a part links C as archives and objects ([c] archives, "
 			 "docs/toolchain.md)");
 		no_device = 1;
@@ -1445,8 +1502,8 @@ reload:;
 			}
 			if (diag_error_count() == before) {
 				if (is_host) {
-					/* a library's exports are its entry points, the
-					 * data stacks' among them (docs/export.md §11.3) */
+					/* A library's exports are its entry points, the data
+					 * stacks' among them (docs/export.md §11.3). */
 					if (o->lib)
 						p->lib = 1;
 					struct host_opts ho = {.host = host,
@@ -2081,6 +2138,8 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	fflush(stderr);
 	if (diag_error_count())
 		return -1;
+	uint32_t libs[CFG_MAX_C_SHARED];
+	uint32_t ns = active_shared(p->c, hm, libs);
 	if (hm->arch == HOST_ARCH_WASM32) {
 		if (wasm_runner_opts(o, p))
 			return -1;
@@ -2088,14 +2147,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 			error_plain("wasm32: desktop bundles, native debug printers and sampling profiles require a native host");
 			return -1;
 		}
-		/* A portable dependency may also declare [c.macos], [c.linux]
-		 * or [c.windows] libraries. Only the active target's entries
-		 * participate in the link. */
-		int native = p->c && p->c->nfiles;
-		for (uint32_t i = 0; p->c && i < p->c->nshared; i++)
-			if (!p->c->shared[i].os_only || p->c->shared[i].os_only == hm->os + 1)
-				native = 1;
-		if (native) {
+		if (ns || (p->c && p->c->nfiles)) {
 			error_plain("wasm32: native [c] libraries cannot be linked into WebAssembly; "
 				    "use #[link(\"module\")] on an extern \"C\" block to import functions");
 			return -1;
@@ -2138,7 +2190,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		if (!(f->flags & IRF_EXTERN))
 			continue;
 		const char *nm = f->decl && f->decl->name ? f->decl->name : f->name;
-		uint32_t ns = p->c ? p->c->nshared : 0, k = 0;
+		uint32_t k = 0;
 		/* a std module's own imports on Windows (docs/targets.md, the host table):
 		 * a #[link("NAME")] block names one of the host manifest's LIBS,
 		 * with no [c] shared of the program's (std.win's user32, gdi32,
@@ -2178,8 +2230,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		if (fm && fm->std && f->c_lib)
 			continue;
 		if (f->c_lib) {
-			while (k < ns && (strcmp(p->c->shared[k].name, f->c_lib) ||
-					  (p->c->shared[k].os_only && p->c->shared[k].os_only != (uint8_t)(hm->os + 1))))
+			while (k < ns && strcmp(p->c->shared[libs[k]].name, f->c_lib))
 				k++;
 			if (k == ns) {
 				error_at(f->sp, "#[link(\"%s\")] on %s names no library of [c] shared: name it "
@@ -2198,7 +2249,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		} else {
 			continue;
 		}
-		f->c_dll = host_shared_file(hm, p->c->shared[k].name);
+		f->c_dll = host_shared_file(hm, p->c->shared[libs[k]].name);
 	}
 	if (diag_error_count())
 		return -1;
@@ -2289,7 +2340,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 
 static int host_backend(const struct opts *o, struct program *p, struct host_build *hb, const char *path)
 {
-	return host_backend_flags(o, p, hb, 0, path);
+	return host_backend_flags(o, p, hb, host_is_ios(p->host_mf) ? HOST_OPT_LIB : 0, path);
 }
 
 /* The default output has the executable suffix of the target. Leave
@@ -2366,12 +2417,16 @@ static void host_print_link(const struct host_manifest *hm, const struct host_bu
 		fprintf(out, "%s %s", i ? "," : "", imports[i]);
 	if (!nimports)
 		fprintf(out, " none\n");
+	else if (host_is_ios(hm))
+		fprintf(out, " (%u, resolved by the Apple linker)\n", nimports);
 	else   /* a PE's loader binds the IAT (docs/windows.md §3) */
 		fprintf(out, " (%u, bound into the %s)\n", nimports, hm->image == HOST_IMAGE_PE64 ? "IAT" : "GOT");
 }
 
 static const char *host_image_kind(const struct host_manifest *hm, const struct host_build *hb)
 {
+	if (host_is_ios(hm))
+		return "Mach-O 64 object";
 	if (hm->image == HOST_IMAGE_WASM)
 		return "WebAssembly";
 	if (hb->a64 && hb->a64->is_shared)
@@ -2587,6 +2642,48 @@ static int build_host(const struct opts *o, struct program *p)
 	return bad;
 }
 
+/* The iOS app's object has a C entry point for UIKit, even when it runs
+ * async main. Only the Apple toolchain links and signs the executable. */
+static int build_ios_app(const struct opts *o, struct program *p)
+{
+	int run = o->cmd == CMD_RUN;
+	if (run && o->asm_) {
+		error_plain("run: use gyr build --asm for an iOS assembly listing");
+		return 1;
+	}
+	if (o->prof_image || o->printers || o->statics || o->until || (run && o->lib)) {
+		error_plain("iOS apps do not support --prof, --statics, --until, --lib or desktop debugging");
+		return 1;
+	}
+	if ((!o->asm_ || o->output) && (!p->cfg.app.table.end || (!run && o->ninputs != 1))) {
+		error_plain("iOS: expected a project with an [app] name and identifier (gyr new NAME "
+			    "--template mobile), or use build --lib for a library");
+		return 1;
+	}
+	struct host_build hb;
+	int bad = host_backend(o, p, &hb, "Gyr.o") != 0;
+	if (!bad) {
+		int frame = 0;
+		for (uint32_t i = 0; i < hb.ir->nfuncs; i++) {
+			const struct ir_func *f = hb.ir->funcs[i];
+			if ((f->flags & IRF_EXPORT) && !strcmp(ir_csym(f), "gyr_frame") &&
+			    !f->nparams && f->ret && f->ret->kind == TY_UNIT)
+				frame = 1;
+		}
+		if (!frame) {
+			error_plain("iOS: UIKit requires async fn main() or pub extern \"C\" fn gyr_frame() "
+				    "without parameters or a return value");
+			bad = 1;
+		} else if (o->asm_) {
+			a64_print_asm(hb.a64, stdout);
+		}
+		if (!bad && (!o->asm_ || o->output))
+			bad = ios_build(o, p, hb.bytes, hb.size) != 0;
+	}
+	host_build_free(&hb);
+	return bad;
+}
+
 /* gyr build --lib for a host (docs/export.md §10): the exports as a
  * relocatable object for the host's C toolchain, and NAME.h. */
 static int build_host_lib(const struct opts *o, struct program *p)
@@ -2619,6 +2716,10 @@ static int build_host_lib(const struct opts *o, struct program *p)
 	size_t pl = strlen(path);
 	int so = pl > 3 && !strcmp(path + pl - 3, ".so"), dylib = pl > 6 && !strcmp(path + pl - 6, ".dylib");
 	int dll = pl > 4 && !strcmp(path + pl - 4, ".dll");
+	if (host_is_ios(hm) && (so || dylib || dll)) {
+		error_plain("build --lib: for %s, -o names an object (NAME.o) or a static archive (libNAME.a)", hm->name);
+		return 0;
+	}
 	if (pe != dll) {
 		error_plain("build --lib: '%s' is %s, and host %s's library is %s (docs/toolchain.md, "
 			    "docs/targets.md)", path, dll ? "a .dll" : "not a .dll", hm->name,
@@ -2689,7 +2790,7 @@ static int size_host(const struct opts *o, struct program *p)
 			char err[256];
 			if (pe_dump(hb.bytes, hb.size, stdout, err, sizeof err) != 0)
 				error_plain("the PE32+ image does not read back: %s", err);
-		} else if (hm->image == HOST_IMAGE_MACHO64) {
+		} else if (hm->image == HOST_IMAGE_MACHO64 && !hb.a64->is_lib) {
 			macho_print_segments(hb.bytes, hb.size, stdout);
 			macho_print_dynamic(hb.bytes, hb.size, stdout);
 		} else if (hm->image == HOST_IMAGE_ELF64) {
@@ -3508,6 +3609,8 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 			error_plain("run: builds and runs a host program; give --host NAME or [target] host "
 				    "in gyr.toml (a part's program runs in the simulator: gyr sim)");
 			rc = 1;
+		} else if (host_is_ios(hm)) {
+			status = build_ios_app(o, &p) ? EXIT_ERRORS : EXIT_OK;
 		} else if (!host_is_native(hm) && !host_container_dyn(&p)) {
 			no_host_runner("run", hm);
 			rc = 1;
@@ -3808,7 +3911,7 @@ int cmd_build(const struct opts *o)
 		return EXIT_USAGE;
 	}
 	if (o->bundle && (!o->project || o->ninputs != 1 || o->asm_ || o->lib)) {
-		error_plain("build: --bundle needs one desktop project directory and an executable");
+		error_plain("build: --bundle needs one project directory and an executable");
 		return EXIT_USAGE;
 	}
 	int esp_rc;
@@ -3833,6 +3936,8 @@ int cmd_build(const struct opts *o)
 		bad_out = 1;
 	} else if (fe && p.host_mf && o->lib && p.host_mf->arch != HOST_ARCH_WASM32) {
 		bad_out = build_host_lib(o, &p);
+	} else if (fe && host_is_ios(p.host_mf)) {
+		bad_out = build_ios_app(o, &p);
 	} else if (fe && p.host_mf) {
 		bad_out = build_host(o, &p);
 	} else if (fe && o->lib) {
@@ -6060,7 +6165,8 @@ static void new_list_manifests(const char *std, const char *sub, int dashes, cha
 	while (dp && (e = readdir(dp)) != NULL) {
 		if (e->d_name[0] == '.' || strlen(e->d_name) >= 32 || n == DEVICE_MAX)
 			continue;
-		snprintf(names[n], 32, "%.31s", e->d_name);   /* shorter, as checked above */
+		const char *ios = dashes ? host_ios_name(e->d_name) : NULL;
+		snprintf(names[n], 32, "%.31s", ios ? ios : e->d_name);
 		char *us = dashes ? strchr(names[n], '_') : NULL;
 		if (us)
 			*us = '-';   /* linux_x86_64 is --host linux-x86_64 */
@@ -6093,8 +6199,12 @@ static int new_fail(void)
 
 int cmd_new(const struct opts *o)
 {
-	if ((o->game_template || o->desktop_template) && o->target) {
+	if ((o->game_template || o->desktop_template) && (o->target || host_ios_name(o->host))) {
 		error_plain("new: %s needs a desktop host", o->game_template ? "game2d" : "desktop");
+		return new_fail();
+	}
+	if (o->mobile_template && !host_ios_name(o->host)) {
+		error_plain("new: mobile needs --target ios-sim-aarch64 or ios-aarch64");
 		return new_fail();
 	}
 	if (o->ninputs != 1) {
@@ -6200,17 +6310,13 @@ int cmd_new(const struct opts *o)
 			    has_toml ? "gyr.toml" : "src/main.gyr");
 		return new_fail();
 	}
-	if ((mkdir(dpath, 0777) != 0 && errno != EEXIST) || (mkdir(src, 0777) != 0 && errno != EEXIST)) {
-		error_plain("new: cannot create %s: %s", src, strerror(errno));
-		return new_fail();
-	}
-	char text[512];
+	char text[768];
 	snprintf(text, sizeof text, "[project]\nname = \"%s\"\ngyr = \"0.1\"\n%s%s", name,
 		 target_line[0] ? "\n" : "", target_line);
 	const char *main_text = is_device ? "fn main() -> never {\n    loop {}\n}\n"
 					  : "use fmt\n\nfn main() {\n    fmt.println(\"hello, world\")\n}\n";
 	char desktop_main[1024];
-	if (o->desktop_template) {
+	if (o->desktop_template || o->mobile_template) {
 		char slug[sizeof name];
 		memcpy(slug, name, nl + 1);
 		for (size_t i = 0; i < nl; i++)
@@ -6218,8 +6324,22 @@ int cmd_new(const struct opts *o)
 				slug[i] = '-';
 		size_t len = strlen(text);
 		snprintf(text + len, sizeof text - len,
-			 "\n[app]\nname = \"%s\"\nidentifier = \"com.example.%s\"\nversion = \"1.0.0\"\n"
-			 "\n[deps]\ngui = { lib = \"gui\" }\n", name, slug);
+			 "\n[app]\nname = \"%s\"\nidentifier = \"com.example.%s\"\nversion = \"1.0.0\"\n%s", name, slug,
+			 o->mobile_template ? "\n[ios]\nminimum_version = \"17.0\"\norientations = [\"portrait\"]\n"
+					     : "\n[deps]\ngui = { lib = \"gui\" }\n");
+	}
+	if (o->mobile_template) {
+		char path[BUNDLE_PATH_MAX];
+		if (!std || snprintf(path, sizeof path, "%s/hal/ios/main.gyr.in", std) >= (int)sizeof path) {
+			error_plain("new: cannot locate the mobile template under std/hal/ios");
+			return new_fail();
+		}
+		int file = diag_load_file(path);
+		if (file < 0)
+			return new_fail();
+		main_text = diag_file((uint32_t)file)->text;
+	}
+	if (o->desktop_template) {
 		snprintf(desktop_main, sizeof desktop_main,
 			 "use gui\n"
 			 "use gui.app\n"
@@ -6276,10 +6396,15 @@ int cmd_new(const struct opts *o)
 			"    gfx.close_window(dev, w)\n"
 			"}\n";
 	}
+	if ((mkdir(dpath, 0777) != 0 && errno != EEXIST) || (mkdir(src, 0777) != 0 && errno != EEXIST)) {
+		error_plain("new: cannot create %s: %s", src, strerror(errno));
+		return new_fail();
+	}
 	if (new_write(toml, text) != 0 || new_write(main_path, main_text) != 0)
 		return new_fail();
 	printf("created %s\ncreated %s\n", toml, main_path);
-	printf("next: gyr %s %s\n", is_device ? "build" : "run", dpath);
+	int ios_device = o->mobile_template && !strcmp(o->host, "ios-aarch64");
+	printf("next: gyr %s %s%s\n", is_device || ios_device ? "build" : "run", dpath, ios_device ? " --bundle" : "");
 	return 0;
 }
 

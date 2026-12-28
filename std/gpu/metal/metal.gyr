@@ -2,7 +2,7 @@
 // functions and types of gpu.vulkan's interface (docs/gpu.md §5.1) over
 // Metal, reached through the Objective-C runtime (gpu.objc): std.gpu calls
 // it as `gpu.backend` when the program's shader engine is msl, the default
-// on macOS (docs/shader.md §11.1), and the msl engine's generated source
+// on macOS and iOS, and the msl engine's generated source
 // calls prog_load, the binds, dispatch and draw.
 //
 // The model, as gpu.vulkan's: the system's default device (Apple silicon's
@@ -17,14 +17,13 @@
 // share a render encoder into the layer's next drawable, cleared by the
 // frame's first (black, or clear_color's colour); present ends the frame, presents the drawable,
 // commits and moves on to the other frame, whose command buffer the
-// caller awaits (frame_fence, wait_fence: waitUntilCompleted on the wait
-// thread). Every buffer is shared memory, the CPU's and the GPU's on
+// caller awaits (frame_fence, wait_fence on the macOS wait thread, or
+// fence_ready on iOS). Every buffer is shared memory, the CPU's and the GPU's on
 // Apple silicon: `write` and `read` are copies through its contents.
 //
-// Clip space has +y up, Metal's own (no viewport flip). Objects made by
-// alloc, new or copy are released here; an autoreleased one (a command
-// buffer, an encoder, a drawable, a descriptor) by the frame's pool,
-// drained when the frame is committed.
+// Clip space has +y up, Metal's own (no viewport flip). Retain autoreleased
+// objects stored between calls (command buffers, open encoders, drawable).
+// A Gyr task can suspend mid-frame and UIKit can drain its callback pool.
 
 use hal.host
 use gpu.inspect
@@ -124,7 +123,7 @@ pub affine struct Device {
     frames: [Frame; 2],
     cur: usize,
     recording: bool,
-    pool: usize,         // the frame's autorelease pool
+    pool: usize,         // the frame's autorelease pool, 0 under UIKit
     upload_enc: usize,   // shared by consecutive buffer-to-texture blits
     enc: usize,          // the render encoder open, 0 none
     drawable: usize,     // this frame's drawable, 0 before its first draw
@@ -440,9 +439,7 @@ pub fn close(d: Device) {
         objc.release(f.ring)
         objc.release(f.sbuf)
     }
-    if d.pool != 0 {
-        objc.drain(d.pool)
-    }
+    finish_recording(&mut d)
     objc.release(d.cap.buffer as usize)
     for i in 0..MAX_MRT {
         objc.release(d.tgts[i])
@@ -685,7 +682,7 @@ pub fn upload_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: u32, sr
     let off = stage_bytes(d, src, n)
     if d.upload_enc == 0 {
         end_pass(d)
-        d.upload_enc = msg(d.frames[d.cur].cmd, sel("blitCommandEncoder\0"))
+        d.upload_enc = objc.retain(msg(d.frames[d.cur].cmd, sel("blitCommandEncoder\0")))
         if d.upload_enc == 0 { fail(-4) }
     }
     let f = &d.frames[d.cur]
@@ -831,7 +828,12 @@ pub fn capabilities(d: &Device) -> Capabilities {
             c.name[i as usize] = b
         }
     }
-    c.memory_bytes = msg(d.dev, sel("recommendedMaxWorkingSetSize\0")) as u64
+    // iOS added the working set estimate in 16.0. Older devices report
+    // the same unknown limit as other adapters without an estimate.
+    let working_set = sel("recommendedMaxWorkingSetSize\0")
+    if objc.yes(objc.msg1_bool(d.dev, sel("respondsToSelector:\0"), working_set)) {
+        c.memory_bytes = msg(d.dev, working_set) as u64
+    }
     c.max_buffer_bytes = msg(d.dev, sel("maxBufferLength\0")) as u64
     c.max_color_targets = MAX_MRT as u32
     c.sample_counts = 1
@@ -911,7 +913,7 @@ pub fn sampler_free_on(device: u64, smp: u64) {
 
 // The OS compiles src (the msl engine's MSL, zero-terminated) with fast
 // math off: MTLMathModeSafe and precise functions where the OS has them
-// (macOS 15), else fastMathEnabled = NO. Each stage's function by its
+// (macOS 15 and iOS 18), else fastMathEnabled = NO. Each stage's function by its
 // entry's name in names; a compute stage's pipeline state at once.
 pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bkinds: &[u8], push: u32) -> Result<Prog, Error> {
     let opts = objc.new("MTLCompileOptions\0")
@@ -1192,12 +1194,12 @@ fn set_all(enc: usize, p: &Prog, at: u32) {
 
 // ---- recording -------------------------------------------------------------------------
 
-// Starts the current frame: its pool and command buffer, when it has none.
+// Starts the current frame and its first command buffer.
 pub fn begin(d: &mut Device) {
     if d.recording {
         return
     }
-    d.pool = objc.pool()
+    d.pool = frame_pool()
     let k = d.cur
     let cmd = objc.retain(msg(d.queue, sel("commandBuffer\0")))
     if cmd == 0 {
@@ -1470,7 +1472,7 @@ fn begin_pass(d: &mut Device) -> bool {
                 d.width = s.width as u32
                 d.height = s.height as u32
             }
-            d.drawable = msg(d.layer, sel("nextDrawable\0"))
+            d.drawable = objc.retain(msg(d.layer, sel("nextDrawable\0")))
             if d.drawable == 0 {
                 return false
             }
@@ -1535,7 +1537,7 @@ fn begin_pass(d: &mut Device) -> bool {
         let s1 = sample(d, 0xFF)
         let _ = msg1(att, sel("setEndOfFragmentSampleIndex:\0"), s1)
     }
-    d.enc = msg1(d.frames[d.cur].cmd, sel("renderCommandEncoderWithDescriptor:\0"), rpd)
+    d.enc = objc.retain(msg1(d.frames[d.cur].cmd, sel("renderCommandEncoderWithDescriptor:\0"), rpd))
     if d.enc != 0 {
         // the viewport and the scissor of the draws: what the program set,
         // else the whole target
@@ -1551,12 +1553,14 @@ fn begin_pass(d: &mut Device) -> bool {
 fn end_pass(d: &mut Device) {
     if d.upload_enc != 0 {
         let _ = msg(d.upload_enc, sel("endEncoding\0"))
+        objc.release(d.upload_enc)
         d.upload_enc = 0
     }
     if d.enc == 0 {
         return
     }
     let _ = msg(d.enc, sel("endEncoding\0"))
+    objc.release(d.enc)
     d.enc = 0
     d.pass_tex = 0
     let f = &mut d.frames[d.cur]
@@ -1564,6 +1568,17 @@ fn end_pass(d: &mut Device) {
         f.marks[(f.nq - 1) as usize] = d.pass_mark
     }
     d.pass_mark = 0xFF
+}
+
+// Submission and close both end a frame. A flush keeps its drawable.
+fn finish_recording(d: &mut Device) {
+    objc.release(d.drawable)
+    d.drawable = 0
+    if d.pool != 0 {
+        objc.drain(d.pool)
+        d.pool = 0
+    }
+    d.recording = false
 }
 
 // Ends and commits the frame (presenting its drawable when it has one);
@@ -1617,10 +1632,7 @@ fn end_submit(d: &mut Device, present: bool) -> bool {
         let _ = msg(d.drawable, sel("present\0"))
     }
     d.frames[k].submitted = true
-    d.recording = false
-    d.drawable = 0
-    objc.drain(d.pool)
-    d.pool = 0
+    finish_recording(d)
     true
 }
 
@@ -1687,15 +1699,20 @@ pub fn frame_fence(d: &Device) -> u64 {
     if d.frames[d.cur].submitted { d.frames[d.cur].cmd as u64 } else { 0 }
 }
 
-// Waits on the spot for a frame's command buffer (the wait thread's call,
-// docs/gpu.md §5.5). 0, or -1 when the GPU reported an error.
 // A window's vsync (gpu.set_surface_sync): macOS's std.win sets its
-// layer's displaySyncEnabled itself.
+// layer's displaySyncEnabled itself. On iOS UIKit paces the display link.
 pub fn set_surface_sync(surface: u64, on: bool) {
     let _ = surface
     let _ = on
 }
 
+// Both completed (4) and failed (5) command buffers are terminal.
+// frame_done diagnoses errors before reusing the frame's resources.
+pub fn fence_ready(fence: u64) -> bool {
+    msg(fence as usize, sel("status\0")) >= STATUS_COMPLETED
+}
+
+// Waits on the spot for a frame's command buffer. 0, or -1 on failure.
 pub fn wait_fence(device: u64, fence: u64) -> i32 {
     let _ = device
     let _ = msg(fence as usize, sel("waitUntilCompleted\0"))

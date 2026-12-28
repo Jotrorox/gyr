@@ -1,0 +1,37 @@
+use gfx.font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.test
+use str
+use win
+
+#[test]
+fn label_spans_preserve_selection_and_hit_geometry() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 600.0, 300.0, 1.0)
+    let text = "é ok https://example.org/"
+    gui.label_wrapped(&mut ui, text, 88.0)
+    let i = ui.tree.last_node
+    let id = gui.last(&ui)
+    gui.make_selectable(&mut ui, id)
+    assert(!layout.decorate(&mut ui.tree, 0, 1, layout.SPAN_ITALIC))
+    assert(!layout.decorate(&mut ui.tree, 0, text.len() + 1, layout.SPAN_ITALIC))
+    assert(layout.decorate(&mut ui.tree, 0, 2, layout.SPAN_BOLD))
+    assert(layout.decorate(&mut ui.tree, 6, text.len(), layout.SPAN_LINK, 0x66CCFF))
+    assert(layout.decorations(&ui.tree, i).len() == 2)
+    gui.arrange(&mut ui)
+    var rs: [[f32; 4]; >..] = []
+    let n = layout.text_spans(&ui.tree, i, 6, text.len(), &mut rs)
+    assert(n > 0 && !layout.link_at(&ui.tree, i, 500.0, 0.0).is_some())
+    test.click_at(&mut ui, rs[0][0] + rs[0][2] * 0.5, rs[0][1] + rs[0][3] * 0.5)
+    assert(gui.cursor(&ui) == win.Cursor.Pointer)
+    assert(str.eq(gui.clicked_link(&ui).unwrap(), "https://example.org/"))
+    test.key_with(&mut ui, win.Key.A, test.cmd())
+    assert(str.eq(gui.selected_text(&ui, id), text) && gui.clicked_link(&ui).is_none())
+    gui.frame(&mut ui, &f, 600.0, 300.0, 1.0)
+    assert(ui.tree.spans.len() == 0)
+}

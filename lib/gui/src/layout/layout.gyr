@@ -104,6 +104,7 @@ pub const FOCUS: u16 = 2            // Tab can bring the keyboard to it
 pub const DISABLED: u16 = 4         // drawn dimmed, and it answers nothing
 pub const READ_ONLY: u16 = 8        // an Editor: the caret moves, the text does not change
 pub const SINGLE_LINE: u16 = 8      // a Label: keep one line when given less than its text width
+pub const PASSWORD: u16 = 16        // a TextInput: hide contents and suppress copy and undo
 pub const OBLIQUE: u16 = 16         // a Label: slant its text about the baseline
 pub const GUTTER: u16 = 16          // an Editor: line numbers
 pub const DRAG: u16 = 32            // a drag source: the mouse can carry it away
@@ -332,6 +333,8 @@ pub struct Box {
     pub font_size: f32,
     pub text_at: u16,       // its label in the tree's texts
     pub text_len: u16,
+    pub span_at: u16,       // first inline decoration of a label
+    pub span_len: u16,
     pub lo: f32,            // a slider's range; an Editor: its tab stop, in cells
     pub hi: f32,
     pub flags: u16,
@@ -392,6 +395,8 @@ const FREE: Box = Box {
     font_size: 0.0,
     text_at: 0,
     text_len: 0,
+    span_at: 0,
+    span_len: 0,
     lo: 0.0,
     hi: 1.0,
     flags: 0,
@@ -431,6 +436,7 @@ pub struct Tree {
     occurrences: [u16; ID_SLOTS],
     pub nodes: [Box; ..NODES_MAX],
     pub texts: [u8; ..TEXT_MAX],
+    pub spans: [TextSpan; ..SPANS_MAX],
     pub overlays: [u16; ..OVERLAYS_MAX],
     pub has_modal: bool,
     pub last_node: u16,
@@ -467,6 +473,7 @@ pub const EMPTY: Tree = Tree {
     occurrences: [0; ID_SLOTS],
     nodes: [],
     texts: [],
+    spans: [],
     overlays: [],
     has_modal: false,
     last_node: NONE,
@@ -511,6 +518,7 @@ pub fn begin(t: &mut Tree, face: &Font, width: f32, height: f32, scale: f32, fon
     t.first_id = [0; ID_SLOTS]
     t.nodes.clear()
     t.texts.clear()
+    t.spans.clear()
     t.overlays.clear()
     t.has_modal = false
     t.last_node = NONE
@@ -1044,10 +1052,15 @@ pub fn baseline(t: &Tree, size: f32) -> f32 {
 // Measures multiline or wrapped text at `size` within `max_w` (0 means wrap
 // only on explicit newlines). Returns (width, height).
 pub fn measure_wrapped(t: &Tree, s: &[u8], size: f32, max_w: f32) -> (f32, f32) {
+    measure_in_face(t, s, size, max_w, false)
+}
+
+fn measure_in_face(t: &Tree, s: &[u8], size: f32, max_w: f32, fixed: bool) -> (f32, f32) {
     let lh = line_h(t, size)
     let cap = if max_w > 0.0 { max_w } else { 1000000.0 }
     var lines: [text_layout.Line; >..] = []
-    let count = match (&t.font, &t.fallback) {
+    let face = if fixed && t.mono.is_some() { &t.mono } else { &t.font }
+    let count = match (face, &t.fallback) {
         (Some(f), Some(b)) => text_layout.wrap_fb(f, b, size, s, cap, &mut lines),
         (Some(f), None) => text_layout.wrap(f, size, s, cap, &mut lines),
         _ => return (0.0, lh),
@@ -1080,6 +1093,7 @@ pub struct TextBox {
     pub inner_w: f32,
     pub line_h: f32,
     pub wrapped: bool,
+    pub fixed: bool,
     pub dir: shape.Dir,
 }
 
@@ -1095,26 +1109,29 @@ pub fn text_box(t: &Tree, i: u16, lines: &mut [text_layout.Line; >..]) -> TextBo
     let lh = line_h(t, size)
     let inner_w = (b.w - b.pad[0] - b.pad[2]).max(1.0)
     if label_wraps(b) {
-        let _ = match (&t.font, &t.fallback) {
+        let fixed = fixed_label(t, i)
+        let face = if fixed { &t.mono } else { &t.font }
+        let _ = match (face, &t.fallback) {
             (Some(f), Some(fb)) => text_layout.wrap_fb(f, fb, size, s, inner_w, lines),
             (Some(f), None) => text_layout.wrap(f, size, s, inner_w, lines),
             _ => 0,
         }
-        let dir = match &t.font {
+        let dir = match face {
             Some(f) => if shape.plain(f, s) { shape.Dir.Ltr } else { shape.direction(s) },
             None => shape.Dir.Ltr,
         }
-        return TextBox { x: b.x + b.pad[0], top: b.y + b.pad[1], inner_w: inner_w, line_h: lh, wrapped: true, dir: dir }
+        return TextBox { x: b.x + b.pad[0], top: b.y + b.pad[1], inner_w: inner_w, line_h: lh, wrapped: true, fixed: fixed, dir: dir }
     }
     lines.push(text_layout.Line { start: 0, end: s.len(), width: text_w(t, s, size) })
     let inner_h = b.h - b.pad[1] - b.pad[3]
-    TextBox { x: b.x + b.pad[0], top: b.y + b.pad[1] + ((inner_h - lh) * 0.5).floor(), inner_w: inner_w, line_h: lh, wrapped: false, dir: shape.Dir.Auto }
+    TextBox { x: b.x + b.pad[0], top: b.y + b.pad[1] + ((inner_h - lh) * 0.5).floor(), inner_w: inner_w, line_h: lh, wrapped: false, fixed: false, dir: shape.Dir.Auto }
 }
 
 // Line l of a label (s its whole text) shaped as gui.draw draws it, into
 // run; the x its left edge is drawn at.
-fn line_shaped(t: &Tree, tb: &TextBox, s: &[u8], l: &text_layout.Line, size: f32, run: &mut [shape.Glyph; >..]) -> f32 {
-    let w = match (&t.font, &t.fallback) {
+pub fn line_shaped(t: &Tree, tb: &TextBox, s: &[u8], l: &text_layout.Line, size: f32, run: &mut [shape.Glyph; >..]) -> f32 {
+    let face = if tb.fixed { &t.mono } else { &t.font }
+    let w = match (face, &t.fallback) {
         (Some(f), Some(fb)) => shape.line(f, fb, size, &s[l.start..l.end], tb.dir, run),
         (Some(f), None) => shape.line(f, f, size, &s[l.start..l.end], tb.dir, run),
         _ => 0.0,
@@ -1587,7 +1604,7 @@ fn rewrap(t: &mut Tree, i: usize) {
     let inner = (b.w - b.pad[0] - b.pad[2]).max(1.0)
     let at = b.text_at as usize
     let len = b.text_len as usize
-    let (_, h) = measure_wrapped(t, &t.texts[at..at + len], b.font_size, inner)
+    let (_, h) = measure_in_face(t, &t.texts[at..at + len], b.font_size, inner, fixed_label(t, i as u16))
     let edge = b.pad[1] + b.pad[3]
     t.nodes[i].want_h = h + edge
 }

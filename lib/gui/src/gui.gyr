@@ -668,6 +668,18 @@ pub fn label_selectable(ui: &mut Ui, text: &[u8]) -> u32 { widgets.label_selecta
 // labelf, whose id gui.last gives) selectable, as label_selectable is.
 pub fn make_selectable(ui: &mut Ui, id: u32) { widgets.make_selectable(ui, id) }
 
+// The visible text of a link clicked in a selectable label this frame.
+// Drag selections and multi-clicks stay available for copy. The caller
+// decides how to validate and handle the link.
+pub fn clicked_link(ui: &Ui) -> Option<&[u8]> {
+    let id = ui.let_go
+    if id == 0 || !clicked(ui, id) || ui.inp.clicks > 1 || ui.inp.mods.shift || selected_text(ui, id).len() != 0 { return None }
+    let i = node_of(&ui.tree, id)
+    if i == layout.NONE || ui.tree.nodes[i as usize].span_len == 0 { return None }
+    if (ui.inp.release_x - ui.inp.press_x).abs() > 3.0 * ui.tree.scale || (ui.inp.release_y - ui.inp.press_y).abs() > 3.0 * ui.tree.scale { return None }
+    layout.link_at(&ui.tree, i, ui.inp.release_x, ui.inp.release_y)
+}
+
 // What is selected in the label or text field `id`: the byte offsets of its
 // text (lo, hi), lo == hi when nothing is (or it does not have the focus).
 pub fn selection(ui: &Ui, id: u32) -> (usize, usize) {
@@ -684,6 +696,7 @@ pub fn selection(ui: &Ui, id: u32) -> (usize, usize) {
     }
     match state.get(&ui.st, id) {
         Some(e) => {
+            if e.masked { return (0, 0) }
             let a = (e.anchor as usize).min(n)
             let c = (e.caret as usize).min(n)
             if a < c { (a, c) } else { (c, a) }
@@ -722,6 +735,38 @@ pub fn slider(ui: &mut Ui, text: &[u8], lo: f32, hi: f32) -> u32 { widgets.slide
 // commits, an input method's preedit, and the clipboard (Cmd-C, Cmd-X,
 // Cmd-V, Cmd-A).
 pub fn text_input(ui: &mut Ui, placeholder: &[u8]) -> u32 { widgets.text_input(ui, placeholder) }
+
+// A single-line password. text() returns only the mask. Read the value
+// explicitly with password(), then call clear_password() when done.
+pub fn password_input(ui: &mut Ui, placeholder: &[u8]) -> u32 {
+    push_id(ui, 0x5057_4421)
+    let id = widgets.text_input(ui, placeholder)
+    pop_id(ui)
+    if id != 0 {
+        ui.tree.nodes[ui.tree.last_node as usize].flags |= layout.PASSWORD
+        let e = state.slot(&mut ui.st, id)
+        ui.st.entries[e].masked = true
+    }
+    id
+}
+
+pub fn password(ui: &Ui, id: u32) -> &[u8] {
+    if let Some(e) = state.get(&ui.st, id) {
+        if e.masked { return &e.text[0..e.text_len] }
+    }
+    &NO_TEXT[0..0]
+}
+
+pub fn clear_password(ui: &mut Ui, id: u32) {
+    let i = state.find(&ui.st, id)
+    if i == state.STATE_MAX || !ui.st.entries[i].masked { return }
+    let e = &mut ui.st.entries[i]
+    e.text = [0; state.TEXT_MAX]
+    e.text_len = 0
+    e.caret = 0
+    e.anchor = 0
+    e.scroll_x = 0.0
+}
 
 // Empty space of `size` pixels along the container's direction.
 pub fn spacer(ui: &mut Ui, size: f32) { widgets.spacer(ui, size) }
@@ -1297,8 +1342,7 @@ pub fn text(ui: &Ui, id: u32) -> &[u8] {
     if i == state.STATE_MAX {
         return &NO_TEXT[0..0]
     }
-    let e = &ui.st.entries[i]
-    &e.text[0..e.text_len]
+    state.display_text(&ui.st.entries[i])
 }
 
 // A text field's text, replaced (what it held is dropped; the caret goes
@@ -2218,7 +2262,7 @@ pub fn accessibility_snapshot(ui: &Ui, out: &mut [win.Accessible; >..]) {
         var editable = win.access_text(role) && b.flags & layout.READ_ONLY == 0
         if win.access_text(role) {
             if let Some(e) = state.get(&ui.st, b.id) {
-                len = e.text_len
+                if e.masked { editable = false } else { len = e.text_len }
                 anchor = (e.anchor as usize).min(len)
                 caret = (e.caret as usize).min(len)
                 if b.kind == Kind.Editor && e.access_partial { editable = false }

@@ -606,7 +606,9 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                 }
             }
             let inner_w = (b.w - b.pad[0] - b.pad[2]).max(1.0)
-            if layout.label_wraps(b) {
+            if b.span_len != 0 && !disabled {
+                decorated_label(ui, r, i as u16, font, fb)
+            } else if layout.label_wraps(b) {
                 let _ = gfx.paragraph_fb(r, font, fb, size, b.x + b.pad[0], b.y + b.pad[1] + base, inner_w, line_h, label, ink(&c))
             } else {
                 let y = centered(base, line_h, b.y + b.pad[1], b.h - b.pad[1] - b.pad[3])
@@ -639,7 +641,7 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                 Some(e) => e.text_len,
                 None => 0,
             }
-            let preedit = focused && ui.inp.preedit_on
+            let preedit = focused && ui.inp.preedit_on && b.flags & layout.PASSWORD == 0
             let cy = b.y + ((b.h - line_h) * 0.5).floor()
             if n == 0 && !preedit {
                 let _ = gfx.text_fb(r, font, fb, size, b.x + b.pad[0], y, label, ink(&theme.dim(&ui.theme)))
@@ -647,19 +649,19 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                     gfx.rect(r, b.x + b.pad[0], cy, ink_w, line_h, ink(&theme.text(&ui.theme)))
                 }
             } else if let Some(e) = st {
-                let t = &e.text
+                let t = state.display_text(e)
                 let (lo, hi) = {
-                    let a = e.anchor as usize
-                    let c = e.caret as usize
+                    let a = state.display_pos(e, e.anchor as usize)
+                    let c = state.display_pos(e, e.caret as usize)
                     (if a < c { a } else { c }, if a > c { a } else { c })
                 }
                 if focused && lo != hi {
-                    field_selection(ui, r, &t[0..n], size, x0, cy, line_h, lo, hi)
+                    field_selection(ui, r, t, size, x0, cy, line_h, lo, hi)
                 }
                 let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
-                let _ = gfx.text_fb(r, font, fb, size, x0, y, &t[0..n], ink(&c))
+                let _ = gfx.text_fb(r, font, fb, size, x0, y, t, ink(&c))
                 if focused {
-                    var cx = x0 + layout.field_x(&ui.tree, &t[0..n], size, e.caret as usize)
+                    var cx = x0 + layout.field_x(&ui.tree, t, size, state.display_pos(e, e.caret as usize))
                     // an input method's marked text, at the caret, underlined
                     if preedit {
                         let p = &ui.inp.preedit

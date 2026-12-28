@@ -1,0 +1,99 @@
+use gfx
+use gfx.font.Font
+use gfx.layout as text_layout
+use gfx.shape
+use gui
+use gui.layout
+use gui.theme
+
+struct Paint {
+    flags: u8,
+    fg: u32,
+    bg: u32,
+}
+
+struct Segment {
+    start: usize,
+    end: usize,
+    paint: Paint,
+}
+
+// A glyph cluster keeps the style of its first byte. Shaping whole
+// lines preserves kerning, ligatures, fallback faces and bidi order.
+fn paint_of(spans: &[layout.TextSpan], at: usize, lo: usize, hi: usize) -> Paint {
+    var p = Paint { flags: 0, fg: layout.INHERIT, bg: layout.INHERIT }
+    for s in spans {
+        if at < s.start as usize || at >= s.end as usize { continue }
+        p.flags |= s.flags
+        if s.fg != layout.INHERIT { p.fg = s.fg }
+        if s.bg != layout.INHERIT { p.bg = s.bg }
+    }
+    if at >= lo && at < hi {
+        p.fg = layout.INHERIT
+        p.bg = layout.INHERIT
+    }
+    p
+}
+
+fn draw_run(r: &mut gfx.Renderer, face: &Font, fb: &Font, size: f32, x: f32, y: f32, glyphs: &[shape.Glyph], c: gfx.Color, slanted: bool) {
+    if slanted { gfx.glyphs_oblique(r, face, fb, size, x, y, glyphs, c) } else { gfx.glyphs(r, face, fb, size, x, y, glyphs, c) }
+}
+
+#[noinline]
+fn decorated_label(ui: &gui.Ui, r: &mut gfx.Renderer, i: u16, font: &Font, fallback: &Font) {
+    let b = &ui.tree.nodes[i as usize]
+    let text = layout.label(&ui.tree, i)
+    let size = b.font_size
+    let base = layout.baseline(&ui.tree, size)
+    let spans = layout.decorations(&ui.tree, i)
+    let (lo, hi) = gui.selection(ui, b.id)
+    var lines: [text_layout.Line; >..] = []
+    let tb = layout.text_box(&ui.tree, i, &mut lines)
+    let face = if tb.fixed { ui.tree.mono.unwrap() } else { font }
+    let fb = if ui.tree.fallback.is_some() { fallback } else { face }
+    let stroke = ui.tree.scale.max(1.0)
+    for k in 0..lines.len() {
+        let line = &lines[k]
+        let top = tb.top + tb.line_h * k as f32
+        if top + tb.line_h < b.clip[1] || top > b.clip[3] { continue }
+        var run: [shape.Glyph; >..] = []
+        let x = layout.line_shaped(&ui.tree, &tb, text, line, size, &mut run)
+        var groups: [Segment; >..] = []
+        for j in 0..run.len() {
+            let paint = paint_of(spans, line.start + run[j].start as usize, lo, hi)
+            if groups.len() != 0 {
+                let last = &mut groups[groups.len() - 1]
+                if paint.flags == last.paint.flags && paint.fg == last.paint.fg && paint.bg == last.paint.bg {
+                    last.end = j + 1
+                    continue
+                }
+            }
+            groups.push(Segment { start: j, end: j + 1, paint: paint })
+        }
+        // Paint all backgrounds before the glyphs. An italic glyph can
+        // extend into the next span.
+        for group in groups {
+            let start = group.start
+            let end = group.end
+            let paint = group.paint
+            let left = x + run[start].x
+            let width = (run[end - 1].x + run[end - 1].adv - run[start].x).max(0.0)
+            if paint.bg != layout.INHERIT { gfx.rect(r, left, top, width, tb.line_h, ink(&theme.rgb(paint.bg))) }
+            let c = if paint.fg == layout.INHERIT { ink(&b.fg) } else { ink(&theme.rgb(paint.fg)) }
+            let y = top + base
+            if paint.flags & (layout.SPAN_UNDERLINE | layout.SPAN_LINK) != 0 { gfx.rect(r, left, y + stroke, width, stroke, c) }
+            if paint.flags & layout.SPAN_STRIKE != 0 { gfx.rect(r, left, y - size * 0.3, width, stroke, c) }
+        }
+        for group in groups {
+            let start = group.start
+            let end = group.end
+            let p = group.paint
+            let c = if p.fg == layout.INHERIT { ink(&b.fg) } else { ink(&theme.rgb(p.fg)) }
+            let slanted = p.flags & layout.SPAN_ITALIC != 0
+            draw_run(r, face, fb, size, x, top + base, &run[start..end], c, slanted)
+            if p.flags & layout.SPAN_BOLD != 0 {
+                draw_run(r, face, fb, size, x + size * 0.045, top + base, &run[start..end], c, slanted)
+            }
+        }
+    }
+}

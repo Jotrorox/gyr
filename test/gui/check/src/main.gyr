@@ -498,6 +498,7 @@ async fn main() -> u8 {
     await workspace_frame(&mut r, &target, &mut bytes, &f)
     await gutter_frame(&mut r, &target, &mut bytes, &f)
     await disclosure_frame(&mut r, &target, &mut bytes, &f)
+    await spans_frame(&mut r, &target, &mut bytes, &f)
 
     gfx.close(r)
     target.release_texture()

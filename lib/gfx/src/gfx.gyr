@@ -1522,6 +1522,14 @@ pub fn glyphs(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: f32, r
     }
 }
 
+// As text_oblique_fb, for an already shaped run. Advance positions stay
+// unchanged so an inline change of style never breaks selection geometry.
+pub fn glyphs_oblique(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: f32, run: &[shaper.Glyph], c: Color) {
+    r.oblique = true
+    glyphs(r, a, b, size, x, y, run, c)
+    r.oblique = false
+}
+
 // s wrapped at max wide (gfx.layout's wrap), drawn from (x, y) on the
 // first baseline, each line line_h below the one before; the y of the
 // baseline after the last line. A paragraph written right to left (its

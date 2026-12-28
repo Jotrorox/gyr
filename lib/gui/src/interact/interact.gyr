@@ -433,9 +433,8 @@ fn label_keys(ui: &mut gui.Ui, i: usize, set: fn(&[u8])) {
 fn caret_from_x(ui: &gui.Ui, i: usize, e: usize, px: f32) -> usize {
     let b = &ui.tree.nodes[i]
     let x0 = b.x + b.pad[0] - ui.st.entries[e].scroll_x
-    let n = ui.st.entries[e].text_len
-    let t = &ui.st.entries[e].text
-    layout.field_hit(&ui.tree, &t[0..n], b.font_size, px - x0)
+    let entry = &ui.st.entries[e]
+    state.text_pos(entry, layout.field_hit(&ui.tree, state.display_text(entry), b.font_size, px - x0))
 }
 
 // Keeps the caret visible inside a single-line TextInput by updating scroll_x.
@@ -443,10 +442,11 @@ fn sync_text_scroll(ui: &mut gui.Ui, i: usize, e: usize) {
     let b = &ui.tree.nodes[i]
     let inner_w = (b.w - b.pad[0] - b.pad[2]).max(1.0)
     let size = b.font_size
-    let n = ui.st.entries[e].text_len
-    let caret = (ui.st.entries[e].caret as usize).min(n)
-    let cx = layout.field_x(&ui.tree, &ui.st.entries[e].text[0..n], size, caret)
-    let total_w = layout.text_w(&ui.tree, &ui.st.entries[e].text[0..n], size)
+    let entry = &ui.st.entries[e]
+    let text = state.display_text(entry)
+    let caret = state.display_pos(entry, entry.caret as usize)
+    let cx = layout.field_x(&ui.tree, text, size, caret)
+    let total_w = layout.text_w(&ui.tree, text, size)
     var sx = ui.st.entries[e].scroll_x
     if cx < sx {
         sx = cx
@@ -803,7 +803,7 @@ fn edit_key_plain(ui: &mut gui.Ui, e: usize, key: Key, mods: win.Mods, multiline
 // Clipboard keys (Cmd-C, Cmd-X, Cmd-V) for a text entry. Kept small because
 // functions taking `fn` parameters are specialized at call sites.
 fn edit_key_clip(ui: &mut gui.Ui, e: usize, key: Key, mods: win.Mods, multiline: bool, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) -> bool {
-    if !mods.cmd {
+    if !mods.cmd || (ui.st.entries[e].masked && key != Key.V) {
         return false
     }
     let lo = sel_lo(&ui.st.entries[e])
@@ -2108,7 +2108,11 @@ fn interact_post(ui: &mut gui.Ui) {
     } else if over < n {
         match ui.tree.nodes[over].kind {
             Kind.TextInput | Kind.TextArea | Kind.Editor => Cursor.IBeam,
-            Kind.Label => if ui.tree.nodes[over].flags & layout.SELECT != 0 { Cursor.IBeam } else { Cursor.Arrow },
+            Kind.Label => {
+                if ui.tree.nodes[over].span_len != 0 && layout.link_at(&ui.tree, over as u16, mx, my).is_some() {
+                    Cursor.Pointer
+                } else if ui.tree.nodes[over].flags & layout.SELECT != 0 { Cursor.IBeam } else { Cursor.Arrow }
+            }
             Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.TreeNode | Kind.TreeRow | Kind.Tab | Kind.Radio | Kind.Dropdown | Kind.DropdownItem | Kind.DragItem | Kind.Menu | Kind.MenuItem => Cursor.Pointer,
             Kind.DragFloat => Cursor.ResizeH,
             Kind.TableHeader => {
@@ -2145,9 +2149,9 @@ fn interact_post(ui: &mut gui.Ui) {
             if let Kind.TextInput = b.kind {
                 let e = state.slot(&mut ui.st, b.id)
                 sync_text_scroll(ui, i, e)
-                let caret = ui.st.entries[e].caret as usize
-                let t = &ui.st.entries[e].text
-                let x = ui.tree.nodes[i].x + ui.tree.nodes[i].pad[0] + layout.field_x(&ui.tree, &t[0..ui.st.entries[e].text_len], ui.tree.nodes[i].font_size, caret) - ui.st.entries[e].scroll_x
+                let entry = &ui.st.entries[e]
+                let caret = state.display_pos(entry, entry.caret as usize)
+                let x = b.x + b.pad[0] + layout.field_x(&ui.tree, state.display_text(entry), b.font_size, caret) - entry.scroll_x
                 field_ime = [x, ui.tree.nodes[i].y, ui.theme.border_w.max(1.0), ui.tree.nodes[i].h]
             }
             if let Kind.TextArea = ui.tree.nodes[i].kind {
@@ -2358,7 +2362,9 @@ fn focused_text_entry(ui: &mut gui.Ui) -> (usize, bool) {
         let b = &ui.tree.nodes[i]
         if b.id == ui.st.focus && b.flags & layout.DISABLED == 0 {
             if let Kind.TextInput = b.kind {
-                return (state.slot(&mut ui.st, b.id), false)
+                let i = state.slot(&mut ui.st, b.id)
+                if b.flags & layout.PASSWORD != 0 { ui.st.entries[i].masked = true }
+                return (i, false)
             }
             if let Kind.TextArea = b.kind {
                 return (state.slot(&mut ui.st, b.id), true)

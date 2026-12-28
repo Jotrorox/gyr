@@ -1,0 +1,67 @@
+// Decorations refer to byte ranges of one UTF-8 label. The label stays a
+// single layout and selection unit, including across wraps and bidi runs.
+pub const SPANS_MAX: usize = 1024
+pub const INHERIT: u32 = 0x1000000
+pub const SPAN_BOLD: u8 = 1
+pub const SPAN_ITALIC: u8 = 2
+pub const SPAN_UNDERLINE: u8 = 4
+pub const SPAN_STRIKE: u8 = 8
+pub const SPAN_LINK: u8 = 16
+// A wrapped label with code uses the mono face for the whole paragraph.
+// Its wrapping, selection and hit-testing can then share one shaping run.
+pub const SPAN_CODE: u8 = 32
+
+fn fixed_label(t: &Tree, i: u16) -> bool {
+    if t.mono.is_none() || t.nodes[i as usize].span_len == 0 { return false }
+    for span in decorations(t, i) { if span.flags & SPAN_CODE != 0 { return true } }
+    false
+}
+
+pub struct TextSpan {
+    pub start: u16,
+    pub end: u16,
+    pub fg: u32,    // 0xRRGGBB or INHERIT for the label's foreground
+    pub bg: u32,    // 0xRRGGBB or INHERIT for no fill
+    pub flags: u8,
+}
+
+// Decorate the last label. Later spans override earlier colors and add
+// flags. A caller can fall back to plain text when the table is full.
+pub fn decorate(t: &mut Tree, start: usize, end: usize, flags: u8, fg: u32 = INHERIT, bg: u32 = INHERIT) -> bool {
+    if t.last_node == NONE || t.spans.len() == SPANS_MAX || start >= end || fg > INHERIT || bg > INHERIT { return false }
+    let b = &mut t.nodes[t.last_node as usize]
+    if b.kind != Kind.Label || end > b.text_len as usize { return false }
+    let s = label(t, t.last_node)
+    if s[start] & 0xC0 == 0x80 || (end < s.len() && s[end] & 0xC0 == 0x80) { return false }
+    if b.span_len == 0 { b.span_at = t.spans.len() as u16 }
+    if b.span_at as usize + b.span_len as usize != t.spans.len() { return false }
+    t.spans.push(TextSpan { start: start as u16, end: end as u16, fg: fg, bg: bg, flags: flags })
+    b.span_len += 1
+    true
+}
+
+pub fn decorations(t: &Tree, i: u16) -> &[TextSpan] {
+    let b = &t.nodes[i as usize]
+    let at = b.span_at as usize
+    &t.spans[at..at + b.span_len as usize]
+}
+
+// Test the actual ink advance rectangles, so a click in blank space
+// beyond the end of a wrapped line never activates a nearby link.
+pub fn link_at(t: &Tree, i: u16, x: f32, y: f32) -> Option<&[u8]> {
+    let b = &t.nodes[i as usize]
+    if x < b.clip[0] || y < b.clip[1] || x >= b.clip[2] || y >= b.clip[3] { return None }
+    for span in decorations(t, i) {
+        if span.flags & SPAN_LINK == 0 { continue }
+        var rs: [[f32; 4]; >..] = []
+        let lo = span.start as usize
+        let hi = span.end as usize
+        let _ = text_spans(t, i, lo, hi, &mut rs)
+        for rect in rs {
+            if x >= rect[0] && y >= rect[1] && x < rect[0] + rect[2] && y < rect[1] + rect[3] {
+                return Some(&label(t, i)[lo..hi])
+            }
+        }
+    }
+    None
+}

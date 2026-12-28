@@ -16,6 +16,8 @@
 // have eased to (hover_a, press_a, on_a, open_a: gui.anim), which pass 2
 // moves toward them by the time the frame took.
 
+use gfx.grapheme
+
 // The entries of the table. A frame with more stateful widgets than this
 // drops the oldest.
 pub const STATE_MAX: usize = 512
@@ -49,6 +51,7 @@ pub const EMPTY_UNDO: UndoSnap = UndoSnap { text: [0; TEXT_MAX], text_len: 0, ca
 pub struct Entry {
     pub id: u32,
     pub used: bool,
+    pub masked: bool,     // password entry: no copy, cut, or undo snapshots
     pub access_base: usize,
     pub access_partial: bool, // a read-only excerpt of a caller-owned document
     pub frame: u32,       // the frame it was last asked for
@@ -88,9 +91,40 @@ pub struct Entry {
     pub text_len: usize,
 }
 
+// Passwords render one ASCII star per grapheme. Caret and selection in
+// Entry always use byte offsets into the original UTF-8 bytes.
+static MASK: [u8; TEXT_MAX] = [42; TEXT_MAX]
+
+pub fn display_pos(e: &Entry, offset: usize) -> usize {
+    if !e.masked { return offset.min(e.text_len) }
+    var at: usize = 0
+    var n: usize = 0
+    while at < offset.min(e.text_len) {
+        at = grapheme.next(&e.text[0..e.text_len], at)
+        n += 1
+    }
+    n
+}
+
+pub fn text_pos(e: &Entry, offset: usize) -> usize {
+    if !e.masked { return offset.min(e.text_len) }
+    var at: usize = 0
+    for _ in 0..offset.min(e.text_len) {
+        if at == e.text_len { break }
+        at = grapheme.next(&e.text[0..e.text_len], at)
+    }
+    at
+}
+
+pub fn display_text(e: &Entry) -> &[u8] {
+    if e.masked { return &MASK[0..display_pos(e, e.text_len)] }
+    &e.text[0..e.text_len]
+}
+
 pub const FREE: Entry = Entry {
     id: 0,
     used: false,
+    masked: false,
     access_base: 0,
     access_partial: false,
     frame: 0,
@@ -309,6 +343,7 @@ fn apply_snap(e: &mut Entry, s: &UndoSnap) {
 // Ensures the undo history belongs to entry `idx` (seeding it with the
 // entry's current text if switching widgets or starting fresh).
 pub fn undo_ensure(t: &mut Table, idx: usize) {
+    if t.entries[idx].masked { return }
     let id = t.entries[idx].id
     if t.undo_id != id || t.undo_len == 0 {
         t.undo_id = id
@@ -321,6 +356,7 @@ pub fn undo_ensure(t: &mut Table, idx: usize) {
 // Records the entry's current text as a new undo snapshot (discarding any
 // redo tail). Does nothing if the text is identical to the current snapshot.
 pub fn undo_push(t: &mut Table, idx: usize) {
+    if t.entries[idx].masked { return }
     undo_ensure(t, idx)
     let cur = &t.undo[t.undo_pos]
     var same = cur.text_len == t.entries[idx].text_len
@@ -352,6 +388,7 @@ pub fn undo_push(t: &mut Table, idx: usize) {
 
 // Steps back one snapshot; returns true if the text changed.
 pub fn undo_step(t: &mut Table, idx: usize) -> bool {
+    if t.entries[idx].masked { return false }
     if t.undo_id != t.entries[idx].id || t.undo_pos == 0 || t.undo_len == 0 {
         return false
     }
@@ -363,6 +400,7 @@ pub fn undo_step(t: &mut Table, idx: usize) -> bool {
 
 // Steps forward one snapshot; returns true if the text changed.
 pub fn redo_step(t: &mut Table, idx: usize) -> bool {
+    if t.entries[idx].masked { return false }
     if t.undo_id != t.entries[idx].id || t.undo_pos + 1 >= t.undo_len {
         return false
     }

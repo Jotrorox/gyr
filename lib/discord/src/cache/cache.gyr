@@ -1,0 +1,218 @@
+// Optional owned snapshots in caller-sized LRU tables. A cache owns every
+// byte it retains and survives reuse of the JSON, node and scratch buffers.
+// Use .get to promote an entry or .peek for a read without promotion.
+use discord.model
+use discord.wire
+use std.collections.lru.LruCache
+use std.time
+
+pub struct User {
+    pub username: [u8; ..320],
+    pub global_name: Option<[u8; ..128]>,
+    pub bot: bool,
+}
+
+pub struct Guild {
+    pub name: [u8; ..400],
+    pub owner_id: model.UserId,
+    pub available: bool,
+}
+
+pub struct Channel {
+    pub guild_id: Option<model.GuildId>,
+    pub parent_id: Option<model.ChannelId>,
+    pub kind: u8,
+    pub name: Option<[u8; ..400]>,
+}
+
+pub struct Message<L: usize> {
+    pub channel_id: model.ChannelId,
+    pub guild_id: Option<model.GuildId>,
+    pub author_id: model.UserId,
+    // Preserve metadata if text exceeds L bytes. Never truncate UTF-8.
+    pub content: Option<[u8; ..L]>,
+    pub edited_timestamp: Option<time.Timestamp>,
+}
+
+pub type Users<N: usize> = LruCache<model.UserId, User, N>
+pub type Guilds<N: usize> = LruCache<model.GuildId, Guild, N>
+pub type Channels<N: usize> = LruCache<model.ChannelId, Channel, N>
+pub type Messages<N: usize, L: usize> = LruCache<model.MessageId, Message<L>, N>
+
+// U, G, C and M count users, guilds, channels and messages respectively.
+// L is the per-message content budget in bytes. Zero disables a table.
+pub struct Cache<U: usize, G: usize, C: usize, M: usize, L: usize> {
+    pub users: Users<U>,
+    pub guilds: Guilds<G>,
+    pub channels: Channels<C>,
+    pub messages: Messages<M, L>,
+}
+
+pub fn new<U: usize, G: usize, C: usize, M: usize, L: usize>() -> Cache<U, G, C, M, L> {
+    Cache<U, G, C, M, L> { users: LruCache.new(), guilds: LruCache.new(), channels: LruCache.new(), messages: LruCache.new() }
+}
+
+fn copy<N: usize>(text: &[u8]) -> Option<[u8; ..N]> {
+    if text.len() > N { return None }
+    var out: [u8; ..N] = []
+    out.extend(text)
+    Some(out)
+}
+
+pub fn put_user<N: usize>(rows: &mut Users<N>, u: &model.User) -> Result<(), wire.Error> {
+    if N == 0 { return Ok(()) }
+    let name = copy<320>(u.username)
+    var global: Option<[u8; ..128]> = None
+    if let Some(value) = u.global_name { global = copy<128>(value) }
+    if name.is_none() || (u.global_name.is_some() && global.is_none()) {
+        _ = rows.remove(u.id)
+        return Err(wire.Error.NoSpace)
+    }
+    _ = rows.put(u.id, User { username: name.unwrap(), global_name: global, bot: u.bot })
+    Ok(())
+}
+
+pub fn put_guild<N: usize>(rows: &mut Guilds<N>, g: &model.Guild) -> Result<(), wire.Error> {
+    if N == 0 { return Ok(()) }
+    if let Some(name) = copy<400>(g.name) {
+        _ = rows.put(g.id, Guild { name: name, owner_id: g.owner_id, available: true })
+        return Ok(())
+    }
+    _ = rows.remove(g.id)
+    Err(wire.Error.NoSpace)
+}
+
+pub fn put_channel<N: usize>(rows: &mut Channels<N>, c: &model.Channel) -> Result<(), wire.Error> {
+    if N == 0 { return Ok(()) }
+    var name: Option<[u8; ..400]> = None
+    if let Some(value) = c.name {
+        name = copy<400>(value)
+        if name.is_none() {
+            _ = rows.remove(c.id)
+            return Err(wire.Error.NoSpace)
+        }
+    }
+    _ = rows.put(c.id, Channel { name: name, guild_id: c.guild_id, parent_id: c.parent_id, kind: c.kind })
+    Ok(())
+}
+
+pub fn put_message<N: usize, L: usize>(rows: &mut Messages<N, L>, m: &model.Message) {
+    if N == 0 { return }
+    _ = rows.put(m.id, Message<L> {
+        channel_id: m.channel_id, guild_id: m.guild_id, author_id: m.author.id,
+        content: copy<L>(m.content), edited_timestamp: m.edited_timestamp,
+    })
+}
+
+pub fn edit<N: usize, L: usize>(rows: &mut Messages<N, L>, m: &model.MessageUpdate) {
+    if let Some(row) = rows.get_mut(m.id) {
+        match m.content {
+            model.Field.Omit => {}
+            model.Field.Null => { row.content = None }
+            model.Field.Set(text) => { row.content = copy<L>(text) }
+        }
+        match m.edited_timestamp {
+            model.Field.Omit => {}
+            model.Field.Null => { row.edited_timestamp = None }
+            model.Field.Set(t) => { row.edited_timestamp = Some(t) }
+        }
+    }
+}
+
+enum Removed { Guild(model.GuildId), Channel(model.ChannelId) }
+
+fn affected(key: model.ChannelId, ch: &Channel, why: Removed) -> bool {
+    match why {
+        Removed.Guild(id) => {
+            if let Some(g) = ch.guild_id { return g.value == id.value }
+        }
+        Removed.Channel(id) => {
+            if key.value == id.value { return true }
+            if model.is_thread_kind(ch.kind) {
+                if let Some(p) = ch.parent_id { return p.value == id.value }
+            }
+        }
+    }
+    false
+}
+
+// Reinsert survivors from least to most recent. This preserves order and
+// needs one entry of extra space, independent of the cache capacity. Check
+// messages first, while their channels and thread parents are still known.
+fn invalidate<C: usize, M: usize, L: usize>(channels: &mut Channels<C>, messages: &mut Messages<M, L>, why: Removed) {
+    let count = messages.len()
+    for _i in 0..count {
+        let (key, m) = messages.pop_lru().unwrap()
+        match why {
+            Removed.Channel(id) => if m.channel_id.value == id.value { continue },
+            Removed.Guild(id) => if let Some(g) = m.guild_id {
+                if g.value == id.value { continue }
+            },
+        }
+        if let Some(ch) = channels.peek(m.channel_id) {
+            if affected(m.channel_id, &ch, why) { continue }
+        }
+        _ = messages.put(key, m)
+    }
+    let n = channels.len()
+    for _i in 0..n {
+        let (key, previous) = channels.pop_lru().unwrap()
+        if affected(key, &previous, why) { continue }
+        var ch = previous
+        // Removing a category detaches its surviving children.
+        if let Removed.Channel(id) = why {
+            if let Some(p) = ch.parent_id {
+                if p.value == id.value { ch.parent_id = None }
+            }
+        }
+        _ = channels.put(key, ch)
+    }
+}
+
+fn remember_member<N: usize>(rows: &mut Users<N>, m: &model.Member) -> Result<(), wire.Error> {
+    if let Some(u) = m.user { put_user(rows, &u)? }
+    Ok(())
+}
+
+// Observe top-level dispatches. A GUILD_CREATE can contain thousands of
+// embedded entities. Load selected entries explicitly with put_* if needed.
+pub fn observe<U: usize, G: usize, C: usize, M: usize, L: usize>(c: &mut Cache<U, G, C, M, L>, ev: &model.Event) -> Result<(), wire.Error> {
+    match ev {
+        model.Event.UserUpdate(u) => put_user(&mut c.users, &u)?,
+        model.Event.MemberAdd(_, m) | model.Event.MemberUpdate(_, m) => remember_member(&mut c.users, &m)?,
+        model.Event.GuildCreate(g) | model.Event.GuildUpdate(g) => put_guild(&mut c.guilds, &g)?,
+        model.Event.GuildUnavailable(id) => {
+            if let Some(g) = c.guilds.get_mut(id) { g.available = false }
+        }
+        model.Event.GuildDelete(id) => {
+            _ = c.guilds.remove(id)
+            invalidate(&mut c.channels, &mut c.messages, Removed.Guild(id))
+        }
+        model.Event.ChannelCreate(ch) | model.Event.ChannelUpdate(ch) |
+            model.Event.ThreadCreate(ch) | model.Event.ThreadUpdate(ch) => put_channel(&mut c.channels, &ch)?,
+        model.Event.ChannelDelete(ch) | model.Event.ThreadDelete(ch) => {
+            invalidate(&mut c.channels, &mut c.messages, Removed.Channel(ch.id))
+        }
+        model.Event.MessageCreate(m) => {
+            put_message(&mut c.messages, &m)
+            put_user(&mut c.users, &m.author)?
+        }
+        model.Event.MessageUpdate(m) => edit(&mut c.messages, &m),
+        model.Event.MessageDelete(m) => { _ = c.messages.remove(m.id) }
+        model.Event.MessageDeleteBulk(m) => {
+            var it = m.ids.iter()
+            while let Some(value) = it.next() {
+                _ = c.messages.remove(model.MessageId { value: wire.id(value)? })
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub fn clear<U: usize, G: usize, C: usize, M: usize, L: usize>(c: &mut Cache<U, G, C, M, L>) {
+    c.users.clear()
+    c.guilds.clear()
+    c.channels.clear()
+    c.messages.clear()
+}

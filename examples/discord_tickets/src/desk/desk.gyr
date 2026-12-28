@@ -1,0 +1,90 @@
+// One open request per member per server. The modal submission ID is a
+// stable ticket ID. Reusing a slot never gives an old button a new target.
+use discord.interactions
+use discord.model
+use discord.permissions
+use discord.wire
+use std.str
+use std.str.utf8
+
+pub const CAPACITY: usize = 32
+pub const CHARACTERS: u16 = 300
+pub const BYTES: usize = 4 * (CHARACTERS as usize)
+
+pub struct Member {
+    pub guild: model.GuildId,
+    pub user: model.UserId,
+    pub staff: bool,
+}
+
+// Check the invoking member on every interaction. The application's
+// permissions and the visibility of the slash command do not grant access.
+pub fn member(i: &interactions.Interaction) -> Option<Member> {
+    let guild = match i.guild_id { Some(g) => g, None => return None }
+    let raw = i.raw.get("member")
+    if wire.id(raw.path("user.id")).unwrap_or(0) != i.user_id.value { return None }
+    let mask = wire.id(raw.get("permissions")).unwrap_or(0)
+    let staff = (mask & (permissions.MANAGE_GUILD | permissions.ADMINISTRATOR)) != 0
+    Some(Member { guild: guild, user: i.user_id, staff: staff })
+}
+
+pub struct Ticket {
+    pub id: model.InteractionId,
+    guild: model.GuildId,
+    pub owner: model.UserId,
+    pub details: [u8; ..BYTES],
+}
+
+const EMPTY: Ticket = Ticket {
+    id: model.InteractionId { value: 0 }, guild: model.GuildId { value: 0 },
+    owner: model.UserId { value: 0 }, details: [],
+}
+
+pub struct Queue { slots: [Ticket; CAPACITY] }
+
+pub fn new() -> Queue { Queue { slots: [EMPTY; CAPACITY] } }
+
+// The oldest open ticket for this server, restricted to the caller's own
+// unless an authorized staff member explicitly requests the staff queue.
+pub fn current(q: &Queue, who: Member, staff_view: bool = false) -> Option<&Ticket> {
+    if staff_view && !who.staff { return None }
+    var selected: Option<&Ticket> = None
+    for i in 0..CAPACITY {
+        let t = &q.slots[i]
+        if t.id.value == 0 || t.guild.value != who.guild.value { continue }
+        if !staff_view && t.owner.value != who.user.value { continue }
+        if let Some(prev) = selected { if prev.id.value < t.id.value { continue } }
+        selected = Some(t)
+    }
+    selected
+}
+
+pub enum Error { Invalid, Duplicate, Full }
+
+pub fn open(q: &mut Queue, who: Member, id: model.InteractionId, text: &[u8]) -> Result<&Ticket, Error> {
+    let trimmed = str.trim(text)
+    if id.value == 0 || trimmed.len() == 0 || trimmed.len() > BYTES ||
+        utf8.count(trimmed).unwrap_or(BYTES) > CHARACTERS as usize { return Err(Error.Invalid) }
+    if current(q, who).is_some() { return Err(Error.Duplicate) }
+    for i in 0..CAPACITY {
+        if q.slots[i].id.value != 0 { continue }
+        var ticket = Ticket { id: id, guild: who.guild, owner: who.user, details: [] }
+        // Copy before the interaction ends and keep Markdown fences intact.
+        for ch in trimmed { ticket.details.push(if ch == 96 { 39 } else { ch }) }
+        q.slots[i] = ticket
+        return Ok(&q.slots[i])
+    }
+    Err(Error.Full)
+}
+
+pub fn resolve(q: &mut Queue, who: Member, id: u64) -> bool {
+    if id == 0 { return false }
+    for i in 0..CAPACITY {
+        let t = &q.slots[i]
+        if t.id.value != id || t.guild.value != who.guild.value { continue }
+        if !who.staff && t.owner.value != who.user.value { return false }
+        q.slots[i] = EMPTY
+        return true
+    }
+    false
+}

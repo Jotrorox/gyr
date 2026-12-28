@@ -1,0 +1,208 @@
+// Discord Gateway v10. A Session belongs to one shard. Shards on the
+// same cooperative executor can share one Limiter for the application.
+// https://docs.discord.com/developers/events/gateway
+use net
+use std.collections.bitset.BitSet
+use std.encoding.json
+use std.str
+use std.str.utf8
+use std.ws
+use std.ws.reconnect
+use tls
+
+pub const PATH: [u8] = "/?v=10&encoding=json"
+pub const URL_MAX: usize = 272
+pub const OUTBOUND_MAX: usize = 4096
+pub const CONCURRENCY_MAX: usize = 256
+
+pub enum Error {
+    Config,
+    Url,
+    Protocol,
+    TooLarge,
+    TooManyBuckets,
+    SessionLimit,
+    NotReady,
+    Busy,
+    RateLimited,
+    Reconnect,
+    Closed(u16),
+    Tls(tls.Error),
+    Transport(ws.Error),
+}
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.Config => "invalid Gateway token, intents or shard",
+        Error.Url => "invalid Discord Gateway URL",
+        Error.Protocol => "invalid Discord Gateway payload or state",
+        Error.TooLarge => "Gateway payload exceeds storage",
+        Error.TooManyBuckets => "Gateway max_concurrency exceeds CONCURRENCY_MAX",
+        Error.SessionLimit => "no Discord session starts remaining",
+        Error.NotReady => "Gateway session not ready",
+        Error.Busy => "Gateway outbox occupied",
+        Error.RateLimited => "Gateway send budget exhausted",
+        Error.Reconnect => "Gateway requested a reconnect or missed a heartbeat",
+        Error.Closed(4004) => "Discord authentication failed",
+        Error.Closed(4010) => "Discord rejected the shard",
+        Error.Closed(4011) => "Discord requires sharding",
+        Error.Closed(4012) => "Discord rejected the API version",
+        Error.Closed(4013) => "Discord rejected the intents",
+        Error.Closed(4014) => "Discord disallowed a privileged intent",
+        Error.Closed(_) => "Discord closed the Gateway",
+        Error.Tls(tls.Error.Certificate) => "untrusted Gateway certificate",
+        Error.Tls(tls.Error.Busy) => "no free TLS connection slot",
+        Error.Tls(_) => "Gateway TLS handshake failed",
+        Error.Transport(cause) => ws.describe(cause),
+    }
+}
+
+pub struct Config {
+    token: &[u8],
+    pub intents: u32,
+    pub shard_id: u32,
+    pub shard_count: u32,
+    pub policy: reconnect.Policy,
+    // A fixed dial address skips DNS. The Gateway name is still used
+    // for HTTP, SNI and certificate verification.
+    pub address: Option<net.SocketAddr>,
+}
+
+pub fn config(token: &[u8], intents: u32 = 0, shard_id: u32 = 0, shard_count: u32 = 1) -> Config {
+    Config { token: token, intents: intents, shard_id: shard_id, shard_count: shard_count, policy: reconnect.policy(), address: None }
+}
+
+fn validate(c: &Config) -> Result<(), Error> {
+    if c.shard_id >= c.shard_count || c.intents & ~INTENTS != 0 ||
+        c.token.len() == 0 || c.token.len() > OUTBOUND_MAX || !utf8.valid(c.token) {
+        return Err(Error.Config)
+    }
+    Ok(())
+}
+
+pub struct StartLimit {
+    pub total: u32,
+    pub remaining: u32,
+    pub reset_after: u32,
+    pub max_concurrency: u32,
+}
+
+pub struct Discovery {
+    pub url: [u8; ..URL_MAX],
+    pub shards: u32,
+    pub session_start_limit: StartLimit,
+}
+
+// Parse GET /gateway/bot. The returned data outlives the JSON tape.
+pub fn discovery(v: json.Value) -> Result<Discovery, Error> {
+    let d = match json.decode<Discovery>(v) {
+        Ok(info) => info,
+        Err(_) => return Err(Error.Protocol),
+    }
+    host(&d.url)?
+    check_limits(&d)?
+    Ok(d)
+}
+
+// Only send credentials to a verified Discord Gateway host. Operations
+// on an already authenticated, caller-owned stream use exchange instead.
+pub fn host(url: &[u8]) -> Result<&[u8], Error> {
+    if url.len() <= 6 || !str.starts_with(url, "wss://") { return Err(Error.Url) }
+    var end = url.len()
+    if url[end - 1] == b'/' { end -= 1 }
+    if str.ends_with(&url[6..end], ":443") { end -= 4 }
+    let name = &url[6..end]
+    if name.len() > 253 || !str.ends_with(name, ".discord.gg") ||
+        !(str.eq(name, "gateway.discord.gg") || str.starts_with(name, "gateway-")) {
+        return Err(Error.Url)
+    }
+    let label = &name[0..name.len() - 11]
+    if label.len() > 63 || label[label.len() - 1] == b'-' { return Err(Error.Url) }
+    for ch in label {
+        if !str.is_alnum(ch) && ch != b'-' { return Err(Error.Url) }
+    }
+    Ok(name)
+}
+
+fn check_limits(d: &Discovery) -> Result<(), Error> {
+    let l = d.session_start_limit
+    if d.shards == 0 || l.total == 0 || l.remaining > l.total || l.max_concurrency == 0 {
+        return Err(Error.Protocol)
+    }
+    if l.max_concurrency > CONCURRENCY_MAX as u32 { return Err(Error.TooManyBuckets) }
+    Ok(())
+}
+
+// The shard responsible for guild events. Unscoped events go to shard 0.
+pub fn shard_for(guild_id: u64, count: u32) -> Option<u32> {
+    if count == 0 { return None }
+    Some(((guild_id >> 22) % (count as u64)) as u32)
+}
+
+pub struct Limiter {
+    total: u32,
+    remaining: u32,
+    reset: u64,
+    buckets: u32,
+    next: [u64; CONCURRENCY_MAX],
+    group: Option<u32>,
+    started: BitSet<CONCURRENCY_MAX>,
+}
+
+fn after_ms(now: u64, delay: u32) -> u64 {
+    match now +? (delay as u64) {
+        Some(t) => t,
+        None => 0xffffffffffffffff,
+    }
+}
+
+// Set ordered for a shared limiter launching every shard from zero.
+// Later groups wait until all max_concurrency keys in the previous
+// group have started. Standalone shards use an external launch order.
+pub fn limiter(d: &Discovery, now: u64, ordered: bool = false) -> Result<Limiter, Error> {
+    check_limits(d)?
+    let l = d.session_start_limit
+    Ok(Limiter { total: l.total, remaining: l.remaining, reset: after_ms(now, l.reset_after),
+        buckets: l.max_concurrency, next: [0; CONCURRENCY_MAX],
+        group: if ordered { Some(0) } else { None }, started: BitSet.new() })
+}
+
+pub fn remaining(l: &Limiter) -> u32 { l.remaining }
+
+pub fn reset_at(l: &Limiter) -> u64 { l.reset }
+
+// Check availability without consuming a start. The driver checks
+// before opening a socket and acquires immediately before sending.
+pub fn identify_delay(l: &mut Limiter, shard_id: u32, now: u64) -> Result<u32, Error> {
+    if now >= l.reset {
+        l.remaining = l.total
+        l.reset = after_ms(now, 86400000)
+    }
+    if l.remaining == 0 { return Err(Error.SessionLimit) }
+    if let Some(group) = l.group {
+        if shard_id / l.buckets > group { return Ok(5000) }
+    }
+    let i = (shard_id % l.buckets) as usize
+    if l.next[i] > now { return Ok((l.next[i] - now).min(5000) as u32) }
+    Ok(0)
+}
+
+// A positive result is time until the shard may try again. Only Ok(0)
+// spends a start. Resume never needs a start. To run multiple processes
+// supply a shared coordinator outside this single-executor adapter.
+pub fn acquire(l: &mut Limiter, shard_id: u32, now: u64) -> Result<u32, Error> {
+    let ms = identify_delay(l, shard_id, now)?
+    if ms != 0 { return Ok(ms) }
+    let i = (shard_id % l.buckets) as usize
+    l.next[i] = after_ms(now, 5000)
+    l.remaining -= 1
+    let group = shard_id / l.buckets
+    if l.group == Some(group) {
+        let _ = l.started.insert(i)
+        if l.started.len() == l.buckets as usize {
+            l.group = group +? 1
+            l.started.clear()
+        }
+    }
+    Ok(0)
+}

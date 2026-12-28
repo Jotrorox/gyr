@@ -1,0 +1,222 @@
+use discord.model
+use std.bytes
+use std.str
+use net
+
+// The voice server must offer this mode. DAVE protects the audio frame
+// end-to-end before a second AEAD seals it for the UDP transport.
+pub const MODE: [u8] = "aead_xchacha20_poly1305_rtpsize"
+pub const SILENCE: [u8] = b"\xF8\xFF\xFE"
+
+// Source supplies one stereo packet per frame. Count PCM samples per
+// channel, while OPUS_MAX measures bytes in the compressed packet.
+pub const SAMPLE_RATE: usize = 48000
+pub const FRAME_MS: usize = 20
+pub const FRAME_SAMPLES: usize = SAMPLE_RATE * FRAME_MS / 1000
+pub const OPUS_MAX: usize = 1275
+
+pub enum Action {
+    None,
+    Discover,
+    Text(usize),
+    Binary(usize),
+    Recover(u16, usize),
+}
+
+// All MLS messages are opaque to the transport. Handle them in signaling
+// order using an established DAVE implementation. The optional sibling
+// module discord.voice.dave binds Discord's libdave C API.
+pub enum Signal {
+    Begin { version: u16, channel: model.ChannelId, user: model.UserId, ssrc: u32 },
+    Join(model.UserId),
+    Leave(model.UserId),
+    Epoch(u64, u16),
+    Prepare(u16, u16),
+    Execute(u16),
+    External(&[u8]),
+    Proposals(&[u8]),
+    Commit(u16, &[u8]),
+    Welcome(u16, &[u8]),
+}
+
+pub enum Response {
+    None,
+    KeyPackage(usize),
+    CommitWelcome(usize),
+    Ready(u16),
+    Invalid(u16, usize),
+}
+
+pub trait Provider {
+    fn dave_version(&self) -> u16
+    // True only after a group transition has installed a sending key.
+    fn active(&self) -> bool
+    // Input slices expire at return. Join and Leave get an empty output
+    // buffer and must return None. For other signals write just the
+    // native MLS payload. The voice driver adds the WebSocket opcode.
+    fn signal(&mut self, event: Signal, out: &mut [u8]) -> Result<Response, Error>
+    // Encode an authenticated DAVE frame. Never pass Opus through.
+    fn protect(&mut self, ssrc: u32, opus: &[u8], out: &mut [u8]) -> Result<usize, Error>
+    // Seal in place using XChaCha20-Poly1305 with header as additional
+    // data. The last 16 bytes of data are space for the transport tag.
+    fn seal(&mut self, key: &[u8; 32], nonce: &[u8; 24], header: &[u8], data: &mut [u8]) -> Result<(), Error>
+}
+
+// For Action.Recover, send this text first, then the binary key package.
+pub fn invalid(transition_id: u16, out: &mut [u8]) -> Result<usize, Error> {
+    var w = envelope(31, out)
+    w.key("transition_id").uint(transition_id as u64)
+    finish(&mut w)
+}
+
+fn signal<P: Provider>(p: &mut P, event: Signal, out: &mut [u8]) -> Result<Action, Error> {
+    if out.len() == 0 { return Err(Error.TooLarge) }
+    match p.signal(event, &mut out[1..])? {
+        Response.None => Ok(Action.None),
+        Response.Ready(id) => {
+            var w = envelope(23, out)
+            w.key("transition_id").uint(id as u64)
+            Ok(Action.Text(finish(&mut w)?))
+        }
+        Response.KeyPackage(n) => {
+            if n == 0 || n >= out.len() { return Err(Error.Dave) }
+            out[0] = 26
+            Ok(Action.Binary(n + 1))
+        }
+        Response.CommitWelcome(n) => {
+            if n == 0 || n >= out.len() { return Err(Error.Dave) }
+            out[0] = 28
+            Ok(Action.Binary(n + 1))
+        }
+        Response.Invalid(id, n) => {
+            if n == 0 || n >= out.len() { return Err(Error.Dave) }
+            out[0] = 26
+            Ok(Action.Recover(id, n + 1))
+        }
+    }
+}
+
+// Server binary messages include a big-endian sequence number. Outbound
+// messages start with the opcode and never include a sequence number.
+pub fn binary<P: Provider>(s: &mut Session, p: &mut P, data: &[u8], out: &mut [u8]) -> Result<Action, Error> {
+    if data.len() < 4 { return Err(Error.Protocol) }
+    let phase = s.state.phase
+    if phase == Phase.Closed || phase == Phase.Fresh || phase == Phase.Suspended { return Err(Error.NotReady) }
+    if data[2] != 25 && phase != Phase.Connected { return Err(Error.Protocol) }
+    let event = match data[2] {
+        25 => Signal.External(&data[3..]),
+        27 => Signal.Proposals(&data[3..]),
+        29 | 30 => {
+            if data.len() < 6 { return Err(Error.Protocol) }
+            let id = bytes.get_u16be(data, 3)
+            if data[2] == 29 { Signal.Commit(id, &data[5..]) } else { Signal.Welcome(id, &data[5..]) }
+        }
+        _ => return Err(Error.Protocol),
+    }
+    let action = signal(p, event, out)?
+    s.state.seq = bytes.get_u16be(data, 0) as i32
+    Ok(action)
+}
+
+fn ipv6_part(part: &[u8], buf: &mut [u8; 16]) -> Result<usize, Error> {
+    if part.len() == 0 { return Ok(0) }
+    var pieces = str.split(part, b':')
+    var n: usize = 0
+    while let Some(piece) = str.next(&mut pieces) {
+        if n == 16 || piece.len() == 0 || piece.len() > 4 { return Err(Error.Protocol) }
+        for b in piece { if !str.is_hex(b) { return Err(Error.Protocol) } }
+        bytes.set_u16be(buf, n, str.parse_hex(piece).unwrap() as u16)
+        n += 2
+    }
+    Ok(n)
+}
+
+// Discord supplies a numeric IP. Do not start a DNS lookup for untrusted
+// UDP discovery data.
+fn address_ip(address: &[u8]) -> Result<net.IpAddr, Error> {
+    if str.find(address, b':').is_some() {
+        var addr: [u8; 16] = [0; 16]
+        if let Some(at) = str.find_str(address, "::") {
+            var tail: [u8; 16] = [0; 16]
+            let a = ipv6_part(&address[..at], &mut addr)?
+            let b = ipv6_part(&address[at + 2..], &mut tail)?
+            if a + b >= 16 { return Err(Error.Protocol) }
+            for i in 0..b { addr[16 - b + i] = tail[i] }
+        } else if ipv6_part(address, &mut addr)? != 16 { return Err(Error.Protocol) }
+        return Ok(net.IpAddr.V6(addr))
+    }
+    var octets = str.split(address, b'.')
+    var ip: [u8; 4] = [0; 4]
+    for i in 0..4 {
+        let v = match str.next(&mut octets) { Some(v) => v, None => return Err(Error.Protocol) }
+        let n = str.parse_u32(v).unwrap_or(256)
+        if n > 255 || v.len() > 3 || (v.len() > 1 && v[0] == b'0') { return Err(Error.Protocol) }
+        ip[i] = n as u8
+    }
+    if str.next(&mut octets).is_some() { return Err(Error.Protocol) }
+    Ok(net.IpAddr.V4(ip))
+}
+
+pub fn discovery(s: &Session, out: &mut [u8; 74]) -> Result<net.SocketAddr, Error> {
+    if s.state.phase != Phase.Discovering { return Err(Error.NotReady) }
+    out = [0 as u8; 74]
+    bytes.set_u16be(out, 0, 1)
+    bytes.set_u16be(out, 2, 70)
+    bytes.set_u32be(out, 4, s.state.ssrc)
+    Ok(s.state.remote)
+}
+
+fn same_peer(a: net.SocketAddr, b: net.SocketAddr) -> bool {
+    if a.port != b.port { return false }
+    match (a.ip, b.ip) {
+        (net.IpAddr.V4(left), net.IpAddr.V4(right)) => str.eq(&left, &right),
+        (net.IpAddr.V6(left), net.IpAddr.V6(right)) => str.eq(&left, &right),
+        _ => false,
+    }
+}
+
+// Validate the origin as well as the datagram before selecting a protocol.
+pub fn select_protocol(s: &mut Session, peer: net.SocketAddr, response: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let st = &mut s.state
+    if st.phase != Phase.Discovering { return Err(Error.NotReady) }
+    if !same_peer(peer, st.remote) || response.len() != 74 || bytes.get_u16be(response, 0) != 2 ||
+        bytes.get_u16be(response, 2) != 70 || bytes.get_u32be(response, 4) != st.ssrc { return Err(Error.Protocol) }
+    let raw = &response[8..72]
+    let end = match str.find(raw, 0) { Some(n) => n, None => return Err(Error.Protocol) }
+    let address = &raw[..end]
+    let _ = address_ip(address)?
+    let port = bytes.get_u16be(response, 72)
+    if port == 0 { return Err(Error.Protocol) }
+    var w = envelope(1, out)
+    w.key("protocol").str("udp").key("data").begin_object()
+    w.key("address").str(address).key("port").uint(port as u64).key("mode").str(&MODE)
+    let n = finish(&mut w)?
+    st.phase = Phase.Selecting
+    Ok(n)
+}
+
+// One already encoded stereo Opus frame at 48 kHz. A failed encryption
+// consumes its transport nonce. Never wrap that counter under the same key.
+pub fn packet<P: Provider>(s: &mut Session, p: &mut P, opus: &[u8], out: &mut [u8], samples: u32 = FRAME_SAMPLES as u32) -> Result<usize, Error> {
+    let st = &mut s.state
+    if st.phase != Phase.Connected || !st.speaking { return Err(Error.NotReady) }
+    if !p.active() { return Err(Error.Dave) }
+    if opus.len() == 0 || samples == 0 || samples % 120 != 0 || samples > 5760 { return Err(Error.Invalid) }
+    if out.len() <= 32 || opus.len() > out.len() - 32 { return Err(Error.TooLarge) }
+    if st.counter > 0xFFFFFFFF { return Err(Error.Rejoin) }
+    let n = p.protect(st.ssrc, opus, &mut out[12..out.len() - 20])?
+    if n <= opus.len() || n > out.len() - 32 { return Err(Error.Dave) }
+    out[0] = 0x80
+    out[1] = 0x78
+    bytes.set_u16be(out, 2, st.sequence)
+    bytes.set_u32be(out, 4, st.timestamp)
+    bytes.set_u32be(out, 8, st.ssrc)
+    var nonce: [u8; 24] = [0; 24]
+    bytes.set_u32be(&mut nonce, 0, st.counter as u32)
+    bytes.set_u32be(out, 28 + n, st.counter as u32)
+    st.counter += 1
+    p.seal(&st.key, &nonce, &out[..12], &mut out[12..28 + n])?
+    st.sequence +%= 1
+    st.timestamp +%= samples
+    Ok(n + 32)
+}

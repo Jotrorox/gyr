@@ -1,0 +1,41 @@
+use discord
+use discord.model
+use os.env
+use std.fmt
+use std.str
+
+#[test]
+fn bot_configuration() {
+    let app = model.ApplicationId { value: 42 }
+    var b = discord.bot("private-token", app).unwrap()
+    assert(!b.events && b.intents == 0 && b.shard_id == 0 && b.shard_count == 1)
+    b.intents = 1
+    let c = b.config()
+    assert(c.intents == 1 && c.shard_id == 0 && c.shard_count == 1)
+    assert(discord.bot("", app).is_err())
+    assert(discord.bot("Bot token", app).is_err())
+    assert(discord.bot("secret\r\nAuthorization", app).is_err())
+    assert(discord.bot("token", model.ApplicationId { value: 0 }).is_err())
+    let token = [65 as u8; discord.TOKEN_MAX + 1]
+    assert(discord.bot(&token, app).is_err())
+    let s = fmt.text(n = 2048, "{:?}", b)
+    assert(!str.contains(s.bytes(), "private-token"))
+}
+
+#[test]
+fn bot_uses_distinct_environment_values() {
+    env.unset("DISCORD_TOKEN").unwrap()
+    env.unset("DISCORD_APPLICATION_ID").unwrap()
+    assert(discord.bot_from_env().is_err())
+    env.set("DISCORD_TOKEN", "test-token").unwrap()
+    assert(discord.bot_from_env().is_err())
+    env.set("DISCORD_APPLICATION_ID", "10345678901234567890").unwrap()
+    let b = discord.bot_from_env().unwrap()
+    assert(b.application_id.value == 10345678901234567890)
+    env.set("DISCORD_APPLICATION_ID", "103456789012345678901").unwrap()
+    assert(discord.bot_from_env().is_err())
+    env.set("DISCORD_APPLICATION_ID", "1").unwrap()
+    let token = [65 as u8; discord.TOKEN_MAX + 1]
+    env.set("DISCORD_TOKEN", &token).unwrap()
+    assert(discord.bot_from_env().is_err())
+}

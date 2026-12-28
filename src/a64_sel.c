@@ -5198,9 +5198,29 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 				a64_emit_bcond_lbl(g->C, g->fn, A64_NE, lp);
 			}
 		} else {
-			/* Aggregate element fill: loop calling __gyr_memcpy. */
+			/* Aggregate fill. Only unroll small arrays: a table of 65536
+			 * records can otherwise exceed a conditional branch's reach.
+			 * RA counts the fill as a call, and our private memcpy helper
+			 * only clobbers x0-x2, x16 and x17 (a64_rt.c). */
 			struct val ev = val_of(g, &in->a[1], t_uint_bits(64));
 			uint32_t mcp = a64_need_helper(g->C, A64H_MEMCPY);
+			if (cnt > 8u) {
+				struct pm m[2];
+				int nm = pm_add_val(m, 0, &dv, A64_X3);
+				nm = pm_add_val(m, nm, &ev, A64_X4);
+				pmove(g, m, nm);
+				a64_emit_mov_imm(g->C, g->fn, 1, A64_X5, cnt);
+				uint32_t lp = a64_label_new(g->C, g->fn);
+				a64_label_place(g->fn, lp);
+				EMIT(g, a64_mov_reg(1, A64_X0, A64_X3));
+				EMIT(g, a64_mov_reg(1, A64_X1, A64_X4));
+				a64_emit_mov_imm(g->C, g->fn, 1, A64_X2, es);
+				a64_emit_bl_sym(g->C, g->fn, mcp);
+				a64_emit_add_imm(g->C, g->fn, A64_X3, A64_X3, es, A64_SCR0);
+				EMIT(g, a64_subs_imm(1, A64_X5, A64_X5, 1, 0));
+				a64_emit_bcond_lbl(g->C, g->fn, A64_NE, lp);
+				break;
+			}
 			for (uint32_t k = 0; k < cnt; k++) {
 				struct pm m[3];
 				int nm = 0;

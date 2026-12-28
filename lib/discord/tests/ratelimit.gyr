@@ -1,0 +1,129 @@
+use discord.ratelimit
+use std.http
+use std.str
+
+#[test]
+fn discord_rate_emoji_path_parameters() {
+    let s = ratelimit.scheduler()
+    let a = ratelimit.key(http.Put, "/channels/7/messages/4/reactions/%E2%9C%85/@me")
+    let b = ratelimit.key(http.Put, "/channels/7/messages/5/reactions/custom%3A91/@me")
+    let other = ratelimit.key(http.Put, "/channels/8/messages/4/reactions/%E2%9C%85/@me")
+    assert(s.same_bucket(a, b) && !s.same_bucket(a, other))
+}
+
+#[test]
+fn discord_rate_fractional_seconds() {
+    assert(ratelimit.milliseconds("7").unwrap() == 7000)
+    assert(ratelimit.milliseconds("1.45").unwrap() == 1450)
+    assert(ratelimit.milliseconds("0.001").unwrap() == 1)
+    assert(ratelimit.milliseconds("0.0000001").unwrap() == 1)
+    assert(ratelimit.milliseconds("0.99999").unwrap() == 1000)
+    assert(ratelimit.milliseconds("18446744073709551.615").unwrap() == 0xFFFFFFFFFFFFFFFF)
+    assert(ratelimit.milliseconds("18446744073709551.616").is_none())
+    assert(ratelimit.milliseconds("18446744073709552").is_none())
+    assert(ratelimit.milliseconds("-1").is_none())
+    assert(ratelimit.milliseconds("1.").is_none())
+    assert(ratelimit.milliseconds("2.0.1").is_none())
+    assert(ratelimit.milliseconds("NaN").is_none())
+}
+
+#[test]
+fn discord_rate_headers() {
+    let h = http.parse_fields("X-RateLimit-Bucket: abc\r\nX-RateLimit-Remaining: 3\r\nX-RateLimit-Reset: 11.55\r\nX-RateLimit-Scope: shared\r\nRetry-After: 1\r\n").unwrap()
+    let info = ratelimit.parse(&h, 429, "{\"retry_after\":1.2431,\"global\":false}", 10000)
+    assert(info.remaining.unwrap() == 3 && info.reset_ms == 1550)
+    assert(str.eq(info.bucket, "abc"))
+    assert(info.retry_ms.unwrap() == 1244 && info.resource_scope && !info.global)
+    let ok = ratelimit.parse(&h, 200, "", 12000)
+    assert(ok.retry_ms.is_none() && ok.reset_ms == 0)
+    let bad = http.parse_fields("Retry-After: oops\r\nX-RateLimit-Scope: global\r\n").unwrap()
+    let missing = ratelimit.parse(&bad, 429, "non-JSON", 0)
+    assert(missing.retry_ms.is_none() && missing.global)
+    let h2 = http.parse_fields("X-RateLimit-Reset: 333\r\nX-RateLimit-Reset-After: 0.111\r\n").unwrap()
+    assert(ratelimit.parse(&h2, 429, "", 0).retry_ms.unwrap() == 111)
+}
+
+#[test]
+fn discord_rate_normalization_and_bucket_learning() {
+    let a = ratelimit.key(http.Get, "/channels/23/messages/423?limit=1")
+    let b = ratelimit.key(http.Get, "/channels/23/messages/517")
+    let other = ratelimit.key(http.Get, "/channels/24/messages/423?limit=1")
+    let patch = ratelimit.key(http.Patch, "/channels/23/messages/700")
+    let h = http.parse_fields("X-RateLimit-Bucket: abc\r\nX-RateLimit-Remaining: 1\r\nX-RateLimit-Reset-After: 2\r\n").unwrap()
+    var s = ratelimit.scheduler()
+    ratelimit.observe(&mut s, a, 300, ratelimit.parse(&h, 200, "", 0))
+    assert(ratelimit.reserve(&mut s, b, 301) == 0)
+    assert(ratelimit.reserve(&mut s, a, 302) == 1998)
+    assert(ratelimit.delay(&s, other, 302) == 0)
+    assert(ratelimit.delay(&s, patch, 302) == 0)
+    let learn = http.parse_fields("X-RateLimit-Bucket: abc\r\n").unwrap()
+    ratelimit.observe(&mut s, patch, 303, ratelimit.parse(&learn, 204, "", 0))
+    assert(ratelimit.delay(&s, patch, 304) == 1996)
+    assert(ratelimit.delay(&s, b, 2300) == 0)
+}
+
+#[test]
+fn discord_rate_global_shared_and_webhooks() {
+    let a = ratelimit.key(http.Get, "/guilds/5/members/1", 71)
+    let b = ratelimit.key(http.Post, "/channels/5/messages", 71)
+    let c = ratelimit.key(http.Get, "/guilds/5/members/2", 74)
+    let callback = ratelimit.key(http.Post, "/interactions/1/token/callback", 71, true)
+    var s = ratelimit.scheduler()
+    let h = http.parse_fields("").unwrap()
+    let global = ratelimit.parse(&h, 429, "{\"global\":true,\"retry_after\":0.2}", 0)
+    ratelimit.observe(&mut s, a, 0, global)
+    assert(ratelimit.delay(&s, b, 1) == 199)
+    assert(ratelimit.delay(&s, c, 1) == 0)
+    assert(ratelimit.delay(&s, callback, 1) == 0)
+    let r = http.parse_fields("X-RateLimit-Scope: shared\r\nRetry-After: 2\r\n").unwrap()
+    ratelimit.observe(&mut s, a, 300, ratelimit.parse(&r, 429, "", 0))
+    assert(ratelimit.delay(&s, c, 400) == 1900)
+    assert(ratelimit.delay(&s, b, 400) == 0)
+    let x = ratelimit.key(http.Post, "/webhooks/9/a?wait=true")
+    let y = ratelimit.key(http.Post, "/webhooks/9/b")
+    let z = ratelimit.key(http.Post, "/webhooks/10/a")
+    ratelimit.observe(&mut s, x, 500, ratelimit.parse(&r, 429, "", 0))
+    assert(ratelimit.delay(&s, x, 501) == 1999)
+    assert(ratelimit.delay(&s, y, 501) == 0)
+    assert(ratelimit.delay(&s, z, 501) == 0)
+}
+
+#[test]
+fn discord_rate_sublimit_and_overflow() {
+    var s = ratelimit.scheduler()
+    let k = ratelimit.key(http.Post, "/channels/7/messages")
+    let h = http.parse_fields("X-RateLimit-Remaining: 2\r\nX-RateLimit-Reset-After: 30\r\nRetry-After: 0.25\r\n").unwrap()
+    ratelimit.observe(&mut s, k, 0, ratelimit.parse(&h, 429, "", 0))
+    assert(ratelimit.reserve(&mut s, k, 100) == 150)
+    assert(ratelimit.reserve(&mut s, k, 250) == 0)
+    assert(ratelimit.reserve(&mut s, k, 251) == 0)
+    assert(ratelimit.reserve(&mut s, k, 252) == 29748)
+    let retry = http.parse_fields("Retry-After: 7\r\n").unwrap()
+    let info = ratelimit.parse(&retry, 429, "", 0)
+    for i in 1..100 {
+        let other = ratelimit.key(http.Get, "/users/@me", i as u64)
+        ratelimit.observe(&mut s, other, 1000, info)
+        assert(ratelimit.delay(&s, other, 1000) >= 7000)
+    }
+    assert(ratelimit.delay(&s, k, 1001) == 28999)
+    let cb = ratelimit.key(http.Post, "/interactions/1/token/callback", 0, true)
+    assert(ratelimit.delay(&s, cb, 1001) == 0)
+    assert(ratelimit.delay(&s, k, 30000) == 0)
+}
+
+#[test]
+fn discord_rate_active_quota_does_not_block_unrelated_work() {
+    var s = ratelimit.scheduler()
+    let h = http.parse_fields("X-RateLimit-Remaining: 3\r\nX-RateLimit-Reset-After: 60\r\n").unwrap()
+    let info = ratelimit.parse(&h, 200, "", 0)
+    for i in 1..129 {
+        let k = ratelimit.key(http.Get, "/users/@me", i as u64)
+        ratelimit.observe(&mut s, k, 0, info)
+    }
+    let fresh = ratelimit.key(http.Post, "/channels/7/messages")
+    assert(ratelimit.delay(&s, fresh, 1) == 0)
+    let retry = http.parse_fields("Retry-After: 1\r\n").unwrap()
+    ratelimit.observe(&mut s, fresh, 1, ratelimit.parse(&retry, 429, "", 0))
+    assert(ratelimit.delay(&s, fresh, 2) == 999)
+    assert(ratelimit.delay(&s, ratelimit.key(http.Post, "/channels/8/messages"), 2) == 0)
+}

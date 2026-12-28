@@ -1,0 +1,284 @@
+// The scalar fields are decoded eagerly. Large collections remain views
+// into the caller's JSON tape: e.g. model.role(g.roles.at(i), &mut scratch).
+use discord.wire
+use std.encoding.json
+use std.time
+
+fn object(v: json.Value) -> Result<(), wire.Error> {
+    if !v.exists() { return Err(wire.Error.Missing) }
+    if !v.is_object() { return Err(wire.Error.Type) }
+    Ok(())
+}
+
+fn list(v: json.Value, required: bool = false) -> Result<json.Value, wire.Error> {
+    if !v.exists() {
+        if required { return Err(wire.Error.Missing) }
+    } else if !v.is_array() { return Err(wire.Error.Type) }
+    Ok(v)
+}
+
+fn bool_or_false(v: json.Value) -> Result<bool, wire.Error> {
+    if !v.exists() { return Ok(false) }
+    if let Some(b) = v.as_bool() { return Ok(b) }
+    Err(wire.Error.Type)
+}
+
+fn uint_or_zero(v: json.Value) -> Result<u32, wire.Error> {
+    if !v.exists() { return Ok(0) }
+    if let Some(x) = v.as_u32() { return Ok(x) }
+    Err(wire.Error.Type)
+}
+
+fn optional_guild(v: json.Value) -> Result<Option<GuildId>, wire.Error> {
+    if wire.absent(v) { return Ok(None) }
+    Ok(Some(GuildId { value: wire.id(v)? }))
+}
+
+fn optional_channel(v: json.Value) -> Result<Option<ChannelId>, wire.Error> {
+    if wire.absent(v) { return Ok(None) }
+    Ok(Some(ChannelId { value: wire.id(v)? }))
+}
+
+pub struct User {
+    pub id: UserId,
+    pub username: &[u8],
+    pub global_name: Option<&[u8]>,
+    pub avatar: Option<&[u8]>,
+    pub bot: bool,
+    pub system: bool,
+    pub public_flags: u32,
+}
+
+pub fn user(v: json.Value, s: &mut wire.Scratch) -> Result<User, wire.Error> {
+    object(v)?
+    Ok(User {
+        id: UserId { value: wire.id(v.get("id"))? },
+        username: wire.text(v.get("username"), s)?,
+        global_name: wire.optional_text(v.get("global_name"), s)?,
+        avatar: wire.optional_text(v.get("avatar"), s)?,
+        bot: bool_or_false(v.get("bot"))?,
+        system: bool_or_false(v.get("system"))?,
+        public_flags: uint_or_zero(v.get("public_flags"))?,
+    })
+}
+
+pub fn display_name(u: &User) -> &[u8] { u.global_name.unwrap_or(u.username) }
+
+pub struct Role {
+    pub id: RoleId,
+    pub name: &[u8],
+    pub position: u32,
+    pub permissions: u64,
+    pub managed: bool,
+    pub mentionable: bool,
+}
+
+pub fn role(v: json.Value, s: &mut wire.Scratch) -> Result<Role, wire.Error> {
+    object(v)?
+    Ok(Role {
+        id: RoleId { value: wire.id(v.get("id"))? },
+        name: wire.text(v.get("name"), s)?,
+        position: uint_or_zero(v.get("position"))?,
+        permissions: wire.id(v.get("permissions"))?,
+        managed: bool_or_false(v.get("managed"))?,
+        mentionable: bool_or_false(v.get("mentionable"))?,
+    })
+}
+
+pub struct Member {
+    // Message member data omits the user. The author is on the Message.
+    pub user: Option<User>,
+    pub nick: Option<&[u8]>,
+    pub roles: json.Value,
+    pub joined_at: Option<time.Timestamp>,
+    pub communication_disabled_until: Option<time.Timestamp>,
+    pub permissions: Option<u64>,
+    pub pending: bool,
+    pub flags: u32,
+}
+
+pub fn member(v: json.Value, s: &mut wire.Scratch) -> Result<Member, wire.Error> {
+    object(v)?
+    var who: Option<User> = None
+    if v.has("user") { who = Some(user(v.get("user"), s)?) }
+    Ok(Member {
+        user: who,
+        nick: wire.optional_text(v.get("nick"), s)?,
+        roles: list(v.get("roles"), true)?,
+        joined_at: wire.optional_timestamp(v.get("joined_at"))?,
+        communication_disabled_until: wire.optional_timestamp(v.get("communication_disabled_until"))?,
+        permissions: wire.optional_id(v.get("permissions"))?,
+        pending: bool_or_false(v.get("pending"))?,
+        flags: uint_or_zero(v.get("flags"))?,
+    })
+}
+
+// Decode role IDs into caller storage. Reject truncation, since a missing
+// role could hide a permission denial.
+pub fn role_ids(m: &Member, out: &mut [RoleId]) -> Result<usize, wire.Error> {
+    if m.roles.len() > out.len() { return Err(wire.Error.NoSpace) }
+    var i: usize = 0
+    var it = m.roles.iter()
+    while let Some(value) = it.next() {
+        out[i] = RoleId { value: wire.id(value)? }
+        i += 1
+    }
+    Ok(i)
+}
+
+pub fn timed_out(m: &Member, now: time.Timestamp) -> bool {
+    if let Some(until) = m.communication_disabled_until {
+        return until.secs > now.secs || (until.secs == now.secs && until.nanos > now.nanos)
+    }
+    false
+}
+
+pub struct Guild {
+    pub id: GuildId,
+    pub name: &[u8],
+    pub owner_id: UserId,
+    pub icon: Option<&[u8]>,
+    pub description: Option<&[u8]>,
+    pub roles: json.Value,
+    pub channels: json.Value,
+    pub members: json.Value,
+}
+
+pub fn guild(v: json.Value, s: &mut wire.Scratch) -> Result<Guild, wire.Error> {
+    object(v)?
+    Ok(Guild {
+        id: GuildId { value: wire.id(v.get("id"))? },
+        name: wire.text(v.get("name"), s)?,
+        owner_id: UserId { value: wire.id(v.get("owner_id"))? },
+        icon: wire.optional_text(v.get("icon"), s)?,
+        description: wire.optional_text(v.get("description"), s)?,
+        roles: list(v.get("roles"))?,
+        channels: list(v.get("channels"))?,
+        members: list(v.get("members"))?,
+    })
+}
+
+// Keep the numeric kind so newer channel types are still readable.
+pub const GUILD_TEXT: u8 = 0
+pub const DM: u8 = 1
+pub const GUILD_VOICE: u8 = 2
+pub const GROUP_DM: u8 = 3
+pub const GUILD_CATEGORY: u8 = 4
+pub const GUILD_ANNOUNCEMENT: u8 = 5
+pub const ANNOUNCEMENT_THREAD: u8 = 10
+pub const PUBLIC_THREAD: u8 = 11
+pub const PRIVATE_THREAD: u8 = 12
+pub const GUILD_STAGE_VOICE: u8 = 13
+pub const GUILD_DIRECTORY: u8 = 14
+pub const GUILD_FORUM: u8 = 15
+pub const GUILD_MEDIA: u8 = 16
+
+pub struct Channel {
+    pub id: ChannelId,
+    pub kind: u8,
+    pub guild_id: Option<GuildId>,
+    pub parent_id: Option<ChannelId>,
+    pub name: Option<&[u8]>,
+    pub topic: Option<&[u8]>,
+    pub nsfw: bool,
+    // Resolved interaction channels include the invoking user's and
+    // application's computed permissions. Other channels may omit both.
+    pub permissions: Option<u64>,
+    pub app_permissions: Option<u64>,
+    pub permission_overwrites: json.Value,
+}
+
+pub fn channel(v: json.Value, s: &mut wire.Scratch) -> Result<Channel, wire.Error> {
+    object(v)?
+    let kind = match v.get("type").as_u8() {
+        Some(k) => k,
+        None => return Err(wire.Error.Type),
+    }
+    Ok(Channel {
+        id: ChannelId { value: wire.id(v.get("id"))? },
+        kind: kind,
+        guild_id: optional_guild(v.get("guild_id"))?,
+        parent_id: optional_channel(v.get("parent_id"))?,
+        name: wire.optional_text(v.get("name"), s)?,
+        topic: wire.optional_text(v.get("topic"), s)?,
+        nsfw: bool_or_false(v.get("nsfw"))?,
+        permissions: wire.optional_id(v.get("permissions"))?,
+        app_permissions: wire.optional_id(v.get("app_permissions"))?,
+        permission_overwrites: list(v.get("permission_overwrites"))?,
+    })
+}
+
+pub fn is_thread_kind(kind: u8) -> bool { kind >= ANNOUNCEMENT_THREAD && kind <= PRIVATE_THREAD }
+pub fn is_thread(c: &Channel) -> bool { is_thread_kind(c.kind) }
+pub fn is_dm(c: &Channel) -> bool { c.kind == DM || c.kind == GROUP_DM }
+pub fn is_voice(c: &Channel) -> bool { c.kind == GUILD_VOICE || c.kind == GUILD_STAGE_VOICE }
+
+pub struct Attachment {
+    pub id: AttachmentId,
+    pub filename: &[u8],
+    pub url: &[u8],
+    pub size: u64,
+    pub content_type: Option<&[u8]>,
+    pub description: Option<&[u8]>,
+    pub ephemeral: bool,
+}
+
+pub fn attachment(v: json.Value, s: &mut wire.Scratch) -> Result<Attachment, wire.Error> {
+    object(v)?
+    let size = match v.get("size").as_u64() {
+        Some(n) => n,
+        None => return Err(wire.Error.Type),
+    }
+    Ok(Attachment {
+        id: AttachmentId { value: wire.id(v.get("id"))? },
+        filename: wire.text(v.get("filename"), s)?,
+        url: wire.text(v.get("url"), s)?,
+        size: size,
+        content_type: wire.optional_text(v.get("content_type"), s)?,
+        description: wire.optional_text(v.get("description"), s)?,
+        ephemeral: bool_or_false(v.get("ephemeral"))?,
+    })
+}
+
+pub struct Message {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub author: User,
+    pub member: json.Value,
+    pub content: &[u8],
+    pub timestamp: Option<time.Timestamp>,
+    pub edited_timestamp: Option<time.Timestamp>,
+    pub kind: u32,
+    pub flags: u32,
+    pub webhook_id: Option<WebhookId>,
+    pub attachments: json.Value,
+    pub mentions: json.Value,
+    pub embeds: json.Value,
+    pub components: json.Value,
+}
+
+pub fn message(v: json.Value, s: &mut wire.Scratch) -> Result<Message, wire.Error> {
+    object(v)?
+    let member = v.get("member")
+    if !wire.absent(member) { object(member)? }
+    var webhook: Option<WebhookId> = None
+    if let Some(id) = wire.optional_id(v.get("webhook_id"))? { webhook = Some(WebhookId { value: id }) }
+    Ok(Message {
+        id: MessageId { value: wire.id(v.get("id"))? },
+        channel_id: ChannelId { value: wire.id(v.get("channel_id"))? },
+        guild_id: optional_guild(v.get("guild_id"))?,
+        author: user(v.get("author"), s)?,
+        member: member,
+        content: wire.text(v.get("content"), s)?,
+        timestamp: wire.optional_timestamp(v.get("timestamp"))?,
+        edited_timestamp: wire.optional_timestamp(v.get("edited_timestamp"))?,
+        kind: uint_or_zero(v.get("type"))?,
+        flags: uint_or_zero(v.get("flags"))?,
+        webhook_id: webhook,
+        attachments: list(v.get("attachments"))?,
+        mentions: list(v.get("mentions"))?,
+        embeds: list(v.get("embeds"))?,
+        components: list(v.get("components"))?,
+    })
+}

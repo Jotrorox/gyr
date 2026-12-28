@@ -1,0 +1,389 @@
+// A flat list holds at most 40 components. The serializer groups buttons
+// into action rows, and uses the stored end index to close each container.
+// No references into this list, recursive layout or heap allocation.
+use discord.messages.validation
+use std.encoding.json
+use std.encoding.json.write
+use std.str
+
+pub const COMPONENTS_MAX: usize = 40
+pub const DISPLAY_MAX: usize = 4000
+
+pub struct Media {
+    url: &[u8],
+    description: &[u8],
+    spoiler: bool,
+}
+
+pub fn media(url: &[u8], description: &[u8] = "", spoiler: bool = false) -> Media {
+    Media { url: url, description: description, spoiler: spoiler }
+}
+
+pub enum Accessory { Button(Button), Thumbnail(Media), Overflow(&[Group]) }
+
+enum Item {
+    Action(Accessory, bool),
+    Menu(Menu),
+    Text(&[u8]),
+    Separator(bool, bool),
+    File(&[u8], bool),
+    Gallery(&[Media]),
+    Section(&[&[u8]], Accessory),
+    Container(Option<u32>, bool, usize),
+    Collapsible(usize),
+}
+
+// Each panel owns a nonempty run of children and consumes no component
+// slots of its own. Its first child's index identifies that run.
+struct Panel {
+    label: &[u8],
+    description: &[u8],
+    expanded: bool,
+    start: usize,
+}
+
+pub struct Layout {
+    items: [Item; ..COMPONENTS_MAX],
+    panels: [Panel; ..COMPONENTS_MAX],
+    count: usize,
+    characters: usize,
+    rows: usize,
+    buttons: usize,
+    container: Option<usize>,
+    collapsible: Option<usize>,
+    panel_count: usize,
+    v2: bool,
+}
+
+pub fn layout(v2: bool = false) -> Layout {
+    Layout {
+        items: [], panels: [], count: 0, characters: 0, rows: 0, buttons: 0,
+        container: None, collapsible: None, panel_count: 0, v2: v2,
+    }
+}
+
+pub fn len(l: &Layout) -> usize { l.count }
+pub fn is_v2(l: &Layout) -> bool { l.v2 }
+
+// Explicitly end an action row. A select menu or sixth button also
+// starts a new row automatically.
+pub fn new_row(l: &mut Layout) { l.buttons = 0 }
+
+fn uses_id(accessory: Accessory, id: &[u8]) -> bool {
+    match accessory {
+        Accessory.Button(b) => str.eq(b.id, id),
+        Accessory.Thumbnail(_) => false,
+        Accessory.Overflow(groups) => {
+            for g in groups {
+                for a in g.actions { if str.eq(a.button.id, id) { return true } }
+            }
+            false
+        }
+    }
+}
+
+fn unique(l: &Layout, id: &[u8]) -> Result<(), Error> {
+    if id.len() == 0 { return Ok(()) }
+    for item in l.items {
+        let used = match item {
+            Item.Action(a, _) => uses_id(a, id),
+            Item.Section(_, a) => uses_id(a, id),
+            Item.Menu(m) => str.eq(m.id, id),
+            _ => false,
+        }
+        if used { return Err(validation.Error.DuplicateId) }
+    }
+    Ok(())
+}
+
+fn room(l: &Layout, amount: usize, row: bool) -> Result<(), Error> {
+    if l.count + amount > COMPONENTS_MAX || (row && !l.v2 && l.rows == 5) {
+        return Err(validation.Error.TooMany)
+    }
+    Ok(())
+}
+
+fn check_accessory(l: &Layout, accessory: Accessory) -> Result<usize, Error> {
+    match accessory {
+        Accessory.Button(b) => {
+            check_button(&b)?
+            unique(l, b.id)?
+        }
+        Accessory.Thumbnail(m) => check_media(&m)?,
+        Accessory.Overflow(groups) => return check_groups(l, groups),
+    }
+    Ok(1)
+}
+
+fn add_action(l: &mut Layout, accessory: Accessory, v2: bool) -> Result<(), Error> {
+    let n = check_accessory(l, accessory)?
+    let row = l.buttons == 0 || l.buttons == 5
+    room(l, if row { n + 1 } else { n }, row && !v2)?
+    if row {
+        l.rows += 1
+        l.count += 1
+        l.buttons = 0
+    }
+    l.items.push(Item.Action(accessory, row))
+    l.count += n
+    l.buttons += 1
+    if v2 { l.v2 = true }
+    Ok(())
+}
+
+pub fn add(l: &mut Layout, b: Button) -> Result<(), Error> {
+    add_action(l, Accessory.Button(b), false)
+}
+
+pub fn overflow(l: &mut Layout, groups: &[Group]) -> Result<(), Error> {
+    add_action(l, Accessory.Overflow(groups), true)
+}
+
+pub fn add_menu(l: &mut Layout, m: Menu) -> Result<(), Error> {
+    check_menu(&m, false)?
+    unique(l, m.id)?
+    room(l, 2, true)?
+    l.items.push(Item.Menu(m))
+    l.count += 2
+    l.rows += 1
+    l.buttons = 0
+    Ok(())
+}
+
+fn push_v2(l: &mut Layout, item: Item, count: usize, characters: usize = 0) -> Result<(), Error> {
+    room(l, count, false)?
+    if l.characters + characters > DISPLAY_MAX { return Err(validation.Error.TooLong) }
+    l.items.push(item)
+    l.count += count
+    l.characters += characters
+    l.buttons = 0
+    l.v2 = true
+    Ok(())
+}
+
+pub fn text(l: &mut Layout, content: &[u8]) -> Result<(), Error> {
+    let n = validation.count(content, DISPLAY_MAX)?
+    push_v2(l, Item.Text(content), 1, n)
+}
+
+pub fn separator(l: &mut Layout, large: bool = false, divider: bool = true) -> Result<(), Error> {
+    push_v2(l, Item.Separator(large, divider), 1)
+}
+
+pub fn display_file(l: &mut Layout, url: &[u8], spoiler: bool = false) -> Result<(), Error> {
+    if !str.starts_with(url, "attachment://") { return Err(validation.Error.InvalidUrl) }
+    validation.url(url, true)?
+    push_v2(l, Item.File(url, spoiler), 1)
+}
+
+fn check_media(m: &Media) -> Result<(), Error> {
+    validation.url(m.url, true)?
+    validation.count(m.description, 1024, true)?
+    Ok(())
+}
+
+pub fn gallery(l: &mut Layout, items: &[Media]) -> Result<(), Error> {
+    if items.len() == 0 || items.len() > 10 { return Err(validation.Error.InvalidComponent) }
+    for m in items { check_media(&m)? }
+    push_v2(l, Item.Gallery(items), 1)
+}
+
+pub fn section(l: &mut Layout, lines: &[&[u8]], accessory: Accessory) -> Result<(), Error> {
+    if lines.len() == 0 || lines.len() > 3 { return Err(validation.Error.InvalidComponent) }
+    var n: usize = 0
+    for line in lines { n += validation.count(line, DISPLAY_MAX)? }
+    let slots = check_accessory(l, accessory)?
+    // The section, each child, and the accessory all consume a slot.
+    push_v2(l, Item.Section(lines, accessory), 1 + slots + lines.len(), n)
+}
+
+pub fn begin_container(l: &mut Layout, color: Option<u32> = None, spoiler: bool = false) -> Result<(), Error> {
+    if l.container.is_some() || l.collapsible.is_some() { return Err(validation.Error.InvalidComponent) }
+    if let Some(rgb) = color { if rgb > 0xFFFFFF { return Err(validation.Error.InvalidColor) } }
+    // Do not open a container unless there is room for a child.
+    room(l, 2, false)?
+    let i = l.items.len()
+    push_v2(l, Item.Container(color, spoiler, 0), 1)?
+    l.container = Some(i)
+    Ok(())
+}
+
+pub fn end_container(l: &mut Layout) -> Result<(), Error> {
+    if l.collapsible.is_some() { return Err(validation.Error.InvalidComponent) }
+    if let Some(i) = l.container {
+        let end = l.items.len()
+        if end == i + 1 { return Err(validation.Error.Empty) }
+        if let Item.Container(color, spoiler, _) = l.items[i] {
+            l.items[i] = Item.Container(color, spoiler, end)
+            l.container = None
+            l.buttons = 0
+            return Ok(())
+        }
+    }
+    Err(validation.Error.InvalidComponent)
+}
+
+fn panel(label: &[u8], description: &[u8], expanded: bool, start: usize) -> Result<Panel, Error> {
+    validation.count(label, 100)?
+    validation.count(description, 100, true)?
+    Ok(Panel { label: label, description: description, expanded: expanded, start: start })
+}
+
+pub fn begin_collapsible(l: &mut Layout, label: &[u8], description: &[u8] = "", expanded: bool = false) -> Result<(), Error> {
+    if l.collapsible.is_some() { return Err(validation.Error.InvalidComponent) }
+    room(l, 2, false)?
+    let i = l.items.len()
+    let p = panel(label, description, expanded, i + 1)?
+    push_v2(l, Item.Collapsible(0), 1)?
+    l.panels.push(p)
+    l.panel_count = 1
+    l.collapsible = Some(i)
+    Ok(())
+}
+
+pub fn next_panel(l: &mut Layout, label: &[u8], description: &[u8] = "", expanded: bool = false) -> Result<(), Error> {
+    if l.collapsible.is_none() { return Err(validation.Error.InvalidComponent) }
+    if l.panel_count == 10 { return Err(validation.Error.TooMany) }
+    let i = l.items.len()
+    if i == l.panels[l.panels.len() - 1].start { return Err(validation.Error.Empty) }
+    room(l, 1, false)?
+    l.panels.push(panel(label, description, expanded, i)?)
+    l.panel_count += 1
+    l.buttons = 0
+    Ok(())
+}
+
+pub fn end_collapsible(l: &mut Layout) -> Result<(), Error> {
+    if let Some(i) = l.collapsible {
+        let end = l.items.len()
+        if end == l.panels[l.panels.len() - 1].start { return Err(validation.Error.Empty) }
+        l.items[i] = Item.Collapsible(end)
+        l.collapsible = None
+        l.buttons = 0
+        return Ok(())
+    }
+    Err(validation.Error.InvalidComponent)
+}
+
+fn write_media(w: &mut write.Writer, m: &Media, thumbnail: bool) {
+    w.begin_object()
+    if thumbnail { w.key("type").uint(11) }
+    w.key("media").begin_object().key("url").str(m.url).end()
+    if m.description.len() > 0 { w.key("description").str(m.description) }
+    if m.spoiler { w.key("spoiler").boolean(true) }
+    w.end()
+}
+
+fn write_text(w: &mut write.Writer, text: &[u8]) {
+    w.begin_object().key("type").uint(10).key("content").str(text).end()
+}
+
+fn write_accessory(w: &mut write.Writer, a: Accessory) {
+    match a {
+        Accessory.Button(b) => write_button(w, &b),
+        Accessory.Thumbnail(m) => write_media(w, &m, true),
+        Accessory.Overflow(groups) => write_overflow(w, groups),
+    }
+}
+
+fn begin_row(w: &mut write.Writer) {
+    w.begin_object().key("type").uint(1).key("components").begin_array()
+}
+
+fn begin_panel(w: &mut write.Writer, p: &Panel) {
+    w.begin_object().key("label").str(p.label)
+    if p.description.len() > 0 { w.key("description").str(p.description) }
+    if p.expanded { w.key("expanded").boolean(true) }
+    w.key("components").begin_array()
+}
+
+pub fn append(w: &mut write.Writer, l: &Layout) -> Result<(), Error> {
+    if l.container.is_some() || l.collapsible.is_some() { return Err(validation.Error.InvalidComponent) }
+    w.begin_array()
+    var row = false
+    var close: usize = 0
+    var close_panels: usize = 0
+    var next: usize = 0
+    for i, item in l.items {
+        if row {
+            if let Item.Action(_, false) = item {} else {
+                w.end().end()
+                row = false
+            }
+        }
+        if close_panels != 0 && close_panels == i {
+            w.end().end().end().end()
+            close_panels = 0
+        }
+        if close != 0 && close == i {
+            w.end().end()
+            close = 0
+        }
+        if next < l.panels.len() && l.panels[next].start == i {
+            w.end().end()
+            begin_panel(w, &l.panels[next])
+            next += 1
+        }
+        match item {
+            Item.Action(a, start) => {
+                if start {
+                    begin_row(w)
+                    row = true
+                }
+                write_accessory(w, a)
+            }
+            Item.Menu(m) => {
+                begin_row(w)
+                write_menu(w, &m, false)
+                w.end().end()
+            }
+            Item.Text(content) => write_text(w, content),
+            Item.Separator(large, divider) => {
+                w.begin_object().key("type").uint(14).key("divider").boolean(divider)
+                w.key("spacing").uint(if large { 2 } else { 1 }).end()
+            }
+            Item.File(url, spoiler) => {
+                w.begin_object().key("type").uint(13)
+                w.key("file").begin_object().key("url").str(url).end()
+                if spoiler { w.key("spoiler").boolean(true) }
+                w.end()
+            }
+            Item.Gallery(images) => {
+                w.begin_object().key("type").uint(12).key("items").begin_array()
+                for m in images { write_media(w, &m, false) }
+                w.end().end()
+            }
+            Item.Section(lines, accessory) => {
+                w.begin_object().key("type").uint(9).key("components").begin_array()
+                for line in lines { write_text(w, line) }
+                w.end().key("accessory")
+                write_accessory(w, accessory)
+                w.end()
+            }
+            Item.Container(color, spoiler, end) => {
+                w.begin_object().key("type").uint(17)
+                if let Some(rgb) = color { w.key("accent_color").uint(rgb as u64) }
+                if spoiler { w.key("spoiler").boolean(true) }
+                w.key("components").begin_array()
+                close = end
+            }
+            Item.Collapsible(end) => {
+                w.begin_object().key("type").uint(24).key("items").begin_array()
+                begin_panel(w, &l.panels[next])
+                next += 1
+                close_panels = end
+            }
+        }
+    }
+    if row { w.end().end() }
+    if close_panels != 0 { w.end().end().end().end() }
+    if close != 0 { w.end().end() }
+    w.end()
+    Ok(())
+}
+
+pub fn encode(l: &Layout, out: &mut [u8]) -> Result<usize, Error> {
+    var w = json.writer(out)
+    append(&mut w, l)?
+    validation.finish(&mut w)
+}

@@ -1,0 +1,273 @@
+// A message borrows all text, embeds, options, poll answers and files. Keep
+// those inputs unchanged until encode/payload/callback has returned. A
+// Payload then borrows only the supplied output buffer and static headers.
+use discord.components
+use discord.embeds
+use discord.messages.validation
+use discord.model
+use discord.wire
+use std.encoding.json
+use std.encoding.json.write
+
+pub type Error = validation.Error
+
+pub const EMBEDS_MAX: usize = 10
+pub const FILES_MAX: usize = 10
+pub const CONTENT_MAX: usize = 2000
+
+const SUPPRESS_EMBEDS: u32 = 1 << 2
+const EPHEMERAL: u32 = 1 << 6
+const SUPPRESS_NOTIFICATIONS: u32 = 1 << 12
+const IS_COMPONENTS_V2: u32 = 1 << 15
+
+pub struct Message {
+    content: model.Field<&[u8]>,
+    cards: [&embeds.Embed; ..EMBEDS_MAX],
+    pub components: components.Layout,
+    files: [File; ..FILES_MAX],
+    kept: [model.AttachmentId; ..FILES_MAX],
+    mentions: Mentions,
+    reply: Option<model.MessageId>,
+    vote: Option<Poll>,
+    nonce_value: &[u8],
+    enforce_nonce: bool,
+    username: &[u8],
+    avatar_url: &[u8],
+    thread_name: &[u8],
+    fail_missing: bool,
+    flags: u32,
+    replace_flags: bool,
+    upgrade: bool,
+    replace_embeds: bool,
+    replace_components: bool,
+    replace_attachments: bool,
+}
+
+pub fn message(content: &[u8] = "") -> Message {
+    let text: model.Field<&[u8]> = if content.len() > 0 { model.Field.Set(content) } else { model.Field.Omit }
+    Message {
+        content: text,
+        cards: [], components: components.layout(), files: [], kept: [],
+        mentions: no_mentions(), reply: None, fail_missing: true, flags: 0,
+        vote: None, nonce_value: "", enforce_nonce: false,
+        username: "", avatar_url: "", thread_name: "",
+        replace_flags: false, upgrade: false,
+        replace_embeds: false, replace_components: false, replace_attachments: false,
+    }
+}
+
+// Setting an empty string explicitly clears content on edit. The blank
+// constructor leaves existing content alone.
+pub fn content(m: &mut Message, text: &[u8]) -> Result<(), Error> {
+    validation.count(text, CONTENT_MAX, true)?
+    m.content = model.Field.Set(text)
+    Ok(())
+}
+
+pub fn clear_content(m: &mut Message) { m.content = model.Field.Null }
+
+pub fn embed(m: &mut Message, card: &embeds.Embed) -> Result<(), Error> {
+    if m.cards.len() == EMBEDS_MAX { return Err(validation.Error.TooMany) }
+    m.cards.push(card)
+    Ok(())
+}
+
+pub fn clear_embeds(m: &mut Message) {
+    m.cards = []
+    m.replace_embeds = true
+}
+
+pub fn button(m: &mut Message, id: &[u8], label: &[u8], style: components.Style = components.Style.Primary,
+    disabled: bool = false, emoji: &[u8] = "") -> Result<(), Error> {
+    m.components.add(components.button(id, label, style, disabled, emoji))
+}
+
+pub fn link(m: &mut Message, url: &[u8], label: &[u8], disabled: bool = false, emoji: &[u8] = "") -> Result<(), Error> {
+    m.components.add(components.link(url, label, disabled, emoji))
+}
+
+pub fn menu(m: &mut Message, menu: components.Menu) -> Result<(), Error> {
+    m.components.add_menu(menu)
+}
+
+pub fn clear_components(m: &mut Message) {
+    m.components = components.layout()
+    m.replace_components = true
+}
+
+// On an edit that enables Components V2, Discord requires any existing
+// text, embeds, stickers and poll to be cleared in that same operation.
+// The flag stays set for the remaining lifetime of the Discord message.
+pub fn upgrade_to_v2(m: &mut Message) {
+    m.upgrade = true
+    m.vote = None
+    clear_content(m)
+    clear_embeds(m)
+}
+
+pub fn ephemeral(m: &mut Message) { m.flags |= EPHEMERAL }
+pub fn silent(m: &mut Message) { m.flags |= SUPPRESS_NOTIFICATIONS }
+pub fn suppress_embeds(m: &mut Message, suppress: bool = true) {
+    if suppress { m.flags |= SUPPRESS_EMBEDS } else { m.flags &= ~SUPPRESS_EMBEDS }
+    m.replace_flags = true
+}
+
+pub fn reply_to(m: &mut Message, id: model.MessageId, fail_if_missing: bool = true) -> Result<(), Error> {
+    if id.value == 0 { return Err(validation.Error.InvalidCombination) }
+    m.reply = Some(id)
+    m.fail_missing = fail_if_missing
+    Ok(())
+}
+
+// For channel Create Message requests only. Reusing an enforced nonce
+// lets Discord return a recent message instead of posting a duplicate.
+pub fn nonce(m: &mut Message, value: &[u8], enforce: bool = true) -> Result<(), Error> {
+    validation.count(value, 25)?
+    m.nonce_value = value
+    m.enforce_nonce = enforce
+    Ok(())
+}
+
+// Incoming webhook overrides. Supply thread_name to create a thread
+// in a forum or media channel. Use the thread query for an existing one.
+pub fn webhook(m: &mut Message, username: &[u8] = "", avatar_url: &[u8] = "", thread_name: &[u8] = "") -> Result<(), Error> {
+    validation.count(username, 80, true)?
+    if avatar_url.len() > 0 { validation.url(avatar_url)? }
+    validation.count(thread_name, 100, true)?
+    m.username = username
+    m.avatar_url = avatar_url
+    m.thread_name = thread_name
+    Ok(())
+}
+
+fn has_overrides(m: &Message) -> bool {
+    m.username.len() > 0 || m.avatar_url.len() > 0 || m.thread_name.len() > 0
+}
+
+struct Mentions {
+    users: &[model.UserId],
+    roles: &[model.RoleId],
+    everyone: bool,
+    all_users: bool,
+    all_roles: bool,
+    replied_user: bool,
+}
+
+static NO_USERS: [model.UserId; 0] = []
+static NO_ROLES: [model.RoleId; 0] = []
+
+fn no_mentions() -> Mentions {
+    Mentions { users: &NO_USERS, roles: &NO_ROLES, everyone: false, all_users: false, all_roles: false, replied_user: false }
+}
+
+// By default, even user-supplied @everyone or <@id> text cannot ping.
+// A category can have an allowlist or allow all of its IDs, never both.
+pub fn mentions(m: &mut Message, users: &[model.UserId] = &NO_USERS, roles: &[model.RoleId] = &NO_ROLES,
+    everyone: bool = false, all_users: bool = false, all_roles: bool = false, replied_user: bool = false) -> Result<(), Error> {
+    if users.len() > 100 || roles.len() > 100 || (all_users && users.len() > 0) || (all_roles && roles.len() > 0) {
+        return Err(validation.Error.InvalidMentions)
+    }
+    for i, id in users {
+        if id.value == 0 { return Err(validation.Error.InvalidMentions) }
+        for j in 0..i { if users[j].value == id.value { return Err(validation.Error.DuplicateId) } }
+    }
+    for i, id in roles {
+        if id.value == 0 { return Err(validation.Error.InvalidMentions) }
+        for j in 0..i { if roles[j].value == id.value { return Err(validation.Error.DuplicateId) } }
+    }
+    m.mentions = Mentions {
+        users: users, roles: roles, everyone: everyone, all_users: all_users, all_roles: all_roles, replied_user: replied_user,
+    }
+    Ok(())
+}
+
+fn write_mentions(w: &mut write.Writer, allow: &Mentions) {
+    w.key("allowed_mentions").begin_object().key("parse").begin_array()
+    if allow.everyone { w.str("everyone") }
+    if allow.all_users { w.str("users") }
+    if allow.all_roles { w.str("roles") }
+    w.end()
+    if allow.users.len() > 0 {
+        w.key("users").begin_array()
+        for id in allow.users { wire.write_id(w, id.value) }
+        w.end()
+    }
+    if allow.roles.len() > 0 {
+        w.key("roles").begin_array()
+        for id in allow.roles { wire.write_id(w, id.value) }
+        w.end()
+    }
+    w.key("replied_user").boolean(allow.replied_user).end()
+}
+
+fn has_content(m: &Message) -> bool {
+    if let model.Field.Set(text) = m.content { if text.len() > 0 { return true } }
+    m.cards.len() > 0 || m.components.len() > 0 || m.files.len() > 0 || m.vote.is_some()
+}
+
+fn write_message(w: &mut write.Writer, m: &Message) -> Result<(), Error> {
+    let v2 = m.components.is_v2() || m.upgrade
+    if v2 && m.cards.len() > 0 { return Err(validation.Error.InvalidCombination) }
+    if m.vote.is_some() && (v2 || (m.flags & EPHEMERAL) != 0) { return Err(validation.Error.InvalidCombination) }
+    if has_overrides(m) && (m.reply.is_some() || m.nonce_value.len() > 0 || (m.flags & EPHEMERAL) != 0) {
+        return Err(validation.Error.InvalidCombination)
+    }
+    if let model.Field.Omit = m.content {
+        if !has_content(m) && m.kept.len() == 0 && !m.replace_flags && !m.replace_embeds && !m.replace_components && !m.replace_attachments {
+            return Err(validation.Error.Empty)
+        }
+    }
+    w.begin_object()
+    if m.username.len() > 0 { w.key("username").str(m.username) }
+    if m.avatar_url.len() > 0 { w.key("avatar_url").str(m.avatar_url) }
+    if m.thread_name.len() > 0 { w.key("thread_name").str(m.thread_name) }
+    if m.nonce_value.len() > 0 {
+        w.key("nonce").str(m.nonce_value).key("enforce_nonce").boolean(m.enforce_nonce)
+    }
+    if let Some(p) = m.vote { write_poll(w, &p) }
+    match m.content {
+        model.Field.Omit => {}
+        model.Field.Null => { w.key("content").null() }
+        model.Field.Set(value) => {
+            if v2 { return Err(validation.Error.InvalidCombination) }
+            validation.count(value, CONTENT_MAX, true)?
+            w.key("content").str(value)
+        }
+    }
+    if m.upgrade {
+        w.key("sticker_ids").begin_array().end()
+        w.key("poll").null()
+    }
+    write_mentions(w, &m.mentions)
+    if let Some(id) = m.reply {
+        w.key("message_reference").begin_object().key("message_id")
+        wire.write_id(w, id.value)
+        w.key("fail_if_not_exists").boolean(m.fail_missing).end()
+    }
+    var flags = m.flags
+    if v2 { flags |= IS_COMPONENTS_V2 }
+    if flags != 0 || m.replace_flags { w.key("flags").uint(flags as u64) }
+    if m.cards.len() > 0 || m.replace_embeds {
+        w.key("embeds").begin_array()
+        var chars: usize = 0
+        for card in m.cards {
+            chars += embeds.append(w, card)?
+            if chars > embeds.TEXT_MAX { return Err(validation.Error.TooLong) }
+        }
+        w.end()
+    }
+    if m.components.len() > 0 || m.replace_components {
+        w.key("components")
+        components.append(w, &m.components)?
+    }
+    if m.files.len() > 0 || m.kept.len() > 0 || m.replace_attachments { write_attachments(w, m) }
+    w.end()
+    Ok(())
+}
+
+// The JSON part only. Use payload or callback to include any file bodies.
+pub fn encode(m: &Message, out: &mut [u8]) -> Result<usize, Error> {
+    var w = json.writer(out)
+    write_message(&mut w, m)?
+    validation.finish(&mut w)
+}

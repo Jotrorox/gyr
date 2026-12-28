@@ -1,0 +1,219 @@
+// One reflected record describes the registration options and decodes the
+// supplied arguments. Both operations honor #[name] on fields and variants.
+use discord.model
+use discord.wire
+use std.encoding.json
+use std.reflect
+
+// The resolved users and roles in the interaction identify the concrete
+// type of a mentionable. No conversion to either ID is implicit.
+pub struct MentionableId { pub value: u64 }
+
+#[reflect]
+fn string_capacity<T, N: usize>(x: &[T; ..N]) -> usize {
+    if reflect.is<T, u8>() { N } else { reflect.fail<T>("expected a bounded byte string") }
+}
+
+#[reflect]
+fn scalar_kind<T>() -> OptionKind {
+    if reflect.is<T, model.UserId>() {
+        OptionKind.User
+    } else if reflect.is<T, model.ChannelId>() {
+        OptionKind.Channel
+    } else if reflect.is<T, model.RoleId>() {
+        OptionKind.Role
+    } else if reflect.is<T, model.AttachmentId>() {
+        OptionKind.Attachment
+    } else if reflect.is<T, MentionableId>() {
+        OptionKind.Mentionable
+    } else if reflect.is<T, &[u8]>() {
+        OptionKind.String
+    } else {
+        match reflect.kind<T>() {
+            reflect.Kind.Bool => OptionKind.Boolean,
+            reflect.Kind.Int => OptionKind.Integer,
+            reflect.Kind.Float => OptionKind.Number,
+            reflect.Kind.Enum => OptionKind.String,
+            reflect.Kind.List => {
+                var x: T = undefined
+                _ = string_capacity(&x)
+                OptionKind.String
+            }
+            _ => reflect.fail<T>("unsupported Discord command option"),
+        }
+    }
+}
+
+#[reflect]
+fn argument<T>(arg: json.Value, name: &flash [u8], s: &mut wire.Scratch) -> Result<T, Error> {
+    if !arg.exists() { return Err(Error.Missing(name)) }
+    let kind = scalar_kind<T>()
+    if arg.get("type").as_u8().unwrap_or(0) != kind as u8 { return Err(Error.BadValue(name)) }
+    let v = arg.get("value")
+    if reflect.is<T, model.UserId>() || reflect.is<T, model.ChannelId>() || reflect.is<T, model.RoleId>() ||
+        reflect.is<T, model.AttachmentId>() || reflect.is<T, MentionableId>() {
+        var id: T = undefined
+        id.value = match wire.id(v) {
+            Ok(n) => n,
+            Err(_) => return Err(Error.BadValue(name)),
+        }
+        if id.value == 0 { return Err(Error.BadValue(name)) }
+        Ok(id)
+    } else if reflect.is<T, &[u8]>() {
+        match wire.text(v, s) {
+            Ok(text) => Ok(text),
+            Err(wire.Error.NoSpace) => Err(Error.NoSpace),
+            Err(_) => Err(Error.BadValue(name)),
+        }
+    } else {
+        match reflect.kind<T>() {
+            reflect.Kind.Int => {
+                let n = v.as_i64().unwrap_or(MAX_INTEGER + 1)
+                if n < -MAX_INTEGER || n > MAX_INTEGER { return Err(Error.BadValue(name)) }
+            }
+            reflect.Kind.Float => {
+                let n = v.as_f64().unwrap_or(MAX_NUMBER * 2.0)
+                if !valid_number(n) { return Err(Error.BadValue(name)) }
+                return Ok(n as T)
+            }
+            reflect.Kind.Enum => {
+                if !v.is_string() { return Err(Error.BadValue(name)) }
+            }
+            _ => {}
+        }
+        match json.decode<T>(v) {
+            Ok(value) => Ok(value),
+            Err(_) => Err(Error.BadValue(name)),
+        }
+    }
+}
+
+#[reflect]
+fn read_optional<T>(x: &mut Option<T>, arg: json.Value, name: &flash [u8], s: &mut wire.Scratch) -> Result<(), Error> {
+    let value: Option<T> = if arg.exists() { Some(argument<T>(arg, name, s)?) } else { None }
+    x = value
+    Ok(())
+}
+
+fn find_arg(list: json.Value, name: &[u8]) -> json.Value {
+    var it = list.iter()
+    while let Some(arg) = it.next() {
+        if arg.get("name").eq(name) { return arg }
+    }
+    missing(list)
+}
+
+// Pass interaction.data, including for a subcommand. Omitted Option fields
+// become None and extra options are ignored. Escaped &[u8] values borrow
+// scratch, unescaped ones borrow the JSON. [u8; ..N] fields own their bytes.
+#[reflect]
+pub fn decode<T>(data: json.Value, scratch: &mut [u8]) -> Result<T, Error> {
+    let p = path(data)?
+    var s = wire.scratch(scratch)
+    var x: T = undefined
+    for f in reflect.fields(x) {
+        let arg = find_arg(p.options, f.name)
+        match reflect.kind<f.Type>() {
+            reflect.Kind.Option => read_optional(&mut f.value, arg, f.name, &mut s)?,
+            _ => { f.value = argument<f.Type>(arg, f.name, &mut s)? }
+        }
+    }
+    Ok(x)
+}
+
+// Keep narrow integer limits in the registration, too. Discord's own
+// integer bounds already lie inside i64 and u64 (except for the sign).
+#[reflect]
+fn limits<T>(o: &mut OptionDef) {
+    if reflect.is<T, u8>() || reflect.is<T, u16>() || reflect.is<T, u32>() ||
+        reflect.is<T, u64>() || reflect.is<T, usize>() {
+        o.min_value = Some(0.0)
+    }
+    if reflect.is<T, u8>() { o.max_value = Some(255.0) }
+    if reflect.is<T, u16>() { o.max_value = Some(65535.0) }
+    if reflect.is<T, u32>() { o.max_value = Some(4294967295.0) }
+    if reflect.is<T, i8>() {
+        o.min_value = Some(-128.0)
+        o.max_value = Some(127.0)
+    }
+    if reflect.is<T, i16>() {
+        o.min_value = Some(-32768.0)
+        o.max_value = Some(32767.0)
+    }
+    if reflect.is<T, i32>() {
+        o.min_value = Some(-2147483648.0)
+        o.max_value = Some(2147483647.0)
+    }
+}
+
+#[reflect]
+fn field<T>(name: &[u8], description: &[u8], required: bool, choices: Option<&mut [Choice]>, used: &mut usize) -> Result<OptionDef, Error> {
+    var def = option(scalar_kind<T>(), name, description, required)
+    match reflect.kind<T>() {
+        reflect.Kind.Int => limits<T>(&mut def),
+        reflect.Kind.List => {
+            // Discord counts characters. A bounded byte string can hold at
+            // most this many, and decoding checks its UTF-8 byte limit too.
+            var x: T = undefined
+            let n = string_capacity(&x)
+            if n == 0 { return Err(Error.InvalidRange) }
+            if n < 6000 { def.max_length = Some(n as u16) }
+        }
+        reflect.Kind.Enum => {
+            let buf = match choices {
+                Some(b) => b,
+                None => return Err(Error.NoSpace),
+            }
+            let start: usize = used
+            for v in reflect.variants<T>() {
+                if v.count != 0 { return Err(Error.InvalidChoice) }
+                if v.index >= 25 { return Err(Error.TooMany) }
+                if used >= buf.len() { return Err(Error.NoSpace) }
+                buf[used] = choice(v.name, Value.Text(v.name))
+                used += 1
+            }
+            def.choices = &buf[start..used]
+        }
+        _ => {}
+    }
+    Ok(def)
+}
+
+#[reflect]
+fn optional_field<T>(x: &Option<T>, name: &[u8], description: &[u8], choices: Option<&mut [Choice]>, used: &mut usize) -> Result<OptionDef, Error> {
+    field<T>(name, description, false, choices, used)
+}
+
+// Write one option per struct field. Descriptions follow declaration order,
+// falling back to each field name. Enum fields use one caller-owned Choice
+// per variant, filled with its reflected name as both label and wire value.
+// The returned prefix is stably ordered with required arguments first.
+#[reflect]
+pub fn derive<T>(out: &mut [OptionDef], descriptions: &[&[u8]] = &NO_STRINGS,
+    choices: Option<&mut [Choice]> = None) -> Result<usize, Error> {
+    var fields: T = undefined
+    var count: usize = 0
+    var used: usize = 0
+    var required: usize = 0
+    for f in reflect.fields(fields) {
+        if count == 25 { return Err(Error.TooMany) }
+        if count >= out.len() { return Err(Error.NoSpace) }
+        let desc: &[u8] = if f.index < descriptions.len() { descriptions[f.index] } else { f.name }
+        let def = match reflect.kind<f.Type>() {
+            reflect.Kind.Option => optional_field(&f.value, f.name, desc, choices, &mut used)?,
+            _ => field<f.Type>(f.name, desc, true, choices, &mut used)?,
+        }
+        var i = count
+        if def.required {
+            while i > required {
+                out[i] = out[i - 1]
+                i -= 1
+            }
+            required += 1
+        }
+        out[i] = def
+        count += 1
+    }
+    if descriptions.len() > count { return Err(Error.InvalidDescription) }
+    Ok(count)
+}

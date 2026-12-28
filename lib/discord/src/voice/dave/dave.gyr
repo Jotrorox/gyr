@@ -1,0 +1,181 @@
+// Optional send-only provider for the libdave 1.3.0 C ABI and libsodium.
+// The application declares these libraries in its own [c.<host>] section.
+// Previous libdave releases use incompatible proposal and welcome APIs.
+use discord.voice.{Error, Response, Signal}
+use hal.host
+use std.fmt
+
+// The native session owns the recognized-user set, MLS state, and
+// transient signing identity. No credentials or keys are persisted.
+pub affine struct Provider {
+    session: usize,
+    encryptor: usize,
+    group: u64,
+    user: [u8; 21],
+    ssrc: u32,
+    pending: Option<u16>,
+    established: bool,
+    live: bool,
+}
+
+#[c_callback]
+fn ignore(severity: i32, source: usize, line: i32, message: usize) {}
+
+// libdave logs group membership and signaling details by default. It
+// exposes a process-wide log sink. Pass false when the host already
+// installed its own sink, otherwise initialize this on the main thread.
+pub fn new(quiet: bool = true) -> Result<Provider, Error> {
+    if quiet { daveSetLogSinkCallback(ignore) }
+    if sodium_init() < 0 || daveMaxSupportedProtocolVersion() < 1 { return Err(Error.Dave) }
+    let session = daveSessionCreate(0, 0, 0, 0)
+    if session == 0 { return Err(Error.Dave) }
+    let encryptor = daveEncryptorCreate()
+    if encryptor == 0 {
+        daveSessionDestroy(session)
+        return Err(Error.Dave)
+    }
+    Ok(Provider { session: session, encryptor: encryptor, group: 0, user: [0; 21], ssrc: 0,
+        pending: None, established: false, live: false })
+}
+
+pub fn close(p: Provider) {
+    let Provider { session, encryptor, group: _, user: _, ssrc: _, pending: _, established: _, live: _ } = p
+    daveEncryptorDestroy(encryptor)
+    daveSessionDestroy(session)
+}
+
+pub fn dave_version(p: &Provider) -> u16 { 1 }
+
+pub fn active(p: &Provider) -> bool {
+    p.live && daveEncryptorHasKeyRatchet(p.encryptor) && !daveEncryptorIsPassthroughMode(p.encryptor)
+}
+
+fn user_id(value: u64) -> [u8; 21] {
+    var buf: [u8; 21] = [0; 21]
+    let _ = fmt.write(&mut buf, "{}", value).unwrap()
+    buf
+}
+
+// libdave allocates outbound MLS messages. Copy once into the caller's
+// bounded tx space and return the native allocation in all cases.
+fn take(ptr: usize, n: usize, out: &mut [u8]) -> Result<usize, Error> {
+    if ptr == 0 { return Err(Error.Dave) }
+    if n <= out.len() { for i in 0..n { out[i] = host.mem_u8(ptr + i) } }
+    daveFree(ptr)
+    if n == 0 { return Err(Error.Dave) }
+    if n > out.len() { return Err(Error.TooLarge) }
+    Ok(n)
+}
+
+fn initialize(p: &mut Provider, out: &mut [u8]) -> Result<usize, Error> {
+    p.live = false
+    p.established = false
+    p.pending = None
+    if p.group == 0 { return Err(Error.Dave) }
+    daveSessionInit(p.session, 1, p.group, &p.user[0])
+    var ptr: usize = 0
+    var n: usize = 0
+    daveSessionGetMarshalledKeyPackage(p.session, &mut ptr, &mut n)
+    take(ptr, n, out)
+}
+
+fn activate(p: &mut Provider, id: u16) -> Result<Response, Error> {
+    if p.pending != Some(id) { return Err(Error.Dave) }
+    p.pending = None
+    // A sole participant can have a pending group without a commit.
+    if !p.established { return Ok(Response.None) }
+    p.live = false
+    let r = daveSessionGetKeyRatchet(p.session, &p.user[0])
+    if r == 0 { return Err(Error.Dave) }
+    daveEncryptorSetKeyRatchet(p.encryptor, r)
+    daveKeyRatchetDestroy(r)
+    p.live = true
+    if !active(p) { return Err(Error.Dave) }
+    Ok(Response.None)
+}
+
+fn prepare(p: &mut Provider, id: u16) -> Result<Response, Error> {
+    p.pending = Some(id)
+    if id == 0 { return activate(p, id) }
+    Ok(Response.Ready(id))
+}
+
+pub fn signal(p: &mut Provider, event: Signal, out: &mut [u8]) -> Result<Response, Error> {
+    match event {
+        Signal.Begin { version, channel, user, ssrc } => {
+            if version != 1 || p.group != 0 || channel.value == 0 || user.value == 0 || ssrc == 0 { return Err(Error.Dave) }
+            p.group = channel.value
+            p.user = user_id(user.value)
+            p.ssrc = ssrc
+            daveEncryptorAssignSsrcToCodec(p.encryptor, ssrc, 1)
+            return Ok(Response.KeyPackage(initialize(p, out)?))
+        }
+        Signal.Join(u) => {
+            let name = user_id(u.value)
+            daveSessionAddRecognizedUser(p.session, &name[0])
+        }
+        Signal.Leave(u) => {
+            let name = user_id(u.value)
+            daveSessionRemoveRecognizedUser(p.session, &name[0])
+        }
+        Signal.External(b) => {
+            if b.len() == 0 { return Err(Error.Dave) }
+            daveSessionSetExternalSender(p.session, &b[0], b.len())
+        }
+        Signal.Epoch(epoch, version) => {
+            if version != 1 || epoch == 0 { return Err(Error.Dave) }
+            if epoch == 1 { return Ok(Response.KeyPackage(initialize(p, out)?)) }
+        }
+        Signal.Proposals(b) => {
+            if b.len() == 0 || p.group == 0 { return Err(Error.Dave) }
+            var ptr: usize = 0
+            var n: usize = 0
+            daveSessionProcessProposals(p.session, &b[0], b.len(), &mut ptr, &mut n)
+            if ptr != 0 { return Ok(Response.CommitWelcome(take(ptr, n, out)?)) }
+        }
+        Signal.Commit(id, b) => {
+            if b.len() == 0 || p.group == 0 { return Err(Error.Dave) }
+            let r = daveSessionProcessCommit(p.session, &b[0], b.len())
+            if r == 0 { return Err(Error.Dave) }
+            let failed = daveCommitResultIsFailed(r)
+            let ignored = daveCommitResultIsIgnored(r)
+            daveCommitResultDestroy(r)
+            if failed { return Ok(Response.Invalid(id, initialize(p, out)?)) }
+            if ignored { return Ok(Response.None) }
+            p.established = true
+            return prepare(p, id)
+        }
+        Signal.Welcome(id, b) => {
+            if b.len() == 0 || p.group == 0 { return Err(Error.Dave) }
+            let r = daveSessionProcessWelcome(p.session, &b[0], b.len())
+            if r == 0 { return Ok(Response.Invalid(id, initialize(p, out)?)) }
+            daveWelcomeResultDestroy(r)
+            p.established = true
+            return prepare(p, id)
+        }
+        Signal.Prepare(id, version) => {
+            if version != 1 || p.group == 0 { return Err(Error.Dave) }
+            return prepare(p, id)
+        }
+        Signal.Execute(id) => return activate(p, id),
+    }
+    Ok(Response.None)
+}
+
+pub fn protect(p: &mut Provider, ssrc: u32, opus: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if !active(p) || p.ssrc != ssrc || opus.len() == 0 { return Err(Error.Dave) }
+    if out.len() < daveEncryptorGetMaxCiphertextByteSize(p.encryptor, 0, opus.len()) { return Err(Error.TooLarge) }
+    var n: usize = 0
+    let status = daveEncryptorEncrypt(p.encryptor, 0, ssrc, &opus[0], opus.len(), &mut out[0], out.len(), &mut n)
+    if status != 0 || n <= opus.len() || n > out.len() { return Err(Error.Dave) }
+    Ok(n)
+}
+
+pub fn seal(p: &mut Provider, key: &[u8; 32], nonce: &[u8; 24], header: &[u8], data: &mut [u8]) -> Result<(), Error> {
+    if data.len() <= 16 || header.len() != 12 { return Err(Error.Invalid) }
+    var n: u64 = 0
+    let status = crypto_aead_xchacha20poly1305_ietf_encrypt(&mut data[0], &mut n, &data[0],
+        (data.len() - 16) as u64, &header[0], 12, 0, nonce, key)
+    if status != 0 || n != data.len() as u64 { return Err(Error.Encryption) }
+    Ok(())
+}

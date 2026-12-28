@@ -1,0 +1,41 @@
+use discord.model
+use discord.webhook
+use std.http
+use std.str
+
+#[test]
+fn webhook_token_is_one_path_segment() {
+    let h = webhook.from_url("https://discord.com/api/webhooks/1201234567890123456/a_Z-b8.99").unwrap()
+    assert(h.id.value == 1201234567890123456 && str.eq(h.token(), "a_Z-b8.99"))
+    assert(webhook.from_url("https://discord.com/api/v10/webhooks/12/token").is_ok())
+    assert(webhook.from_url("http://discord.com/api/webhooks/12/token").is_err())
+    assert(webhook.from_url("https://discord.com@other.net/api/webhooks/12/token").is_err())
+    assert(webhook.from_url("https://discord.com/api/webhooks/12/token?thread_id=1").is_err())
+    assert(webhook.from_url("https://discord.com/api/webhooks/12/..").is_err())
+    assert(webhook.from_url("https://discord.com/api/webhooks/12/").is_err())
+    assert(webhook.from_url("https://discord.com/api/webhooks/12/token/other").is_err())
+    assert(webhook.from_url("https://discord.com/api/webhooks/12/a%2Fb").is_err())
+    assert(webhook.from_url("https://discord.com/api/webhooks/12/a\r\nX: y").is_err())
+    assert(webhook.from_url("https://discord.com/api/webhooks/0/token").is_err())
+    assert(webhook.from_url("https://discord.com/api/webhooks/18446744073709551616/token").is_err())
+}
+
+#[test]
+fn webhook_action_validation() {
+    let h = webhook.endpoint(model.WebhookId { value: 111 }, "x").unwrap()
+    let message = model.MessageId { value: 12 }
+    let thread = Some(model.ChannelId { value: 34 })
+    var buf: [u8; 128] = [0; 128]
+    assert(webhook.request(&h, webhook.Action.Get(message), &mut buf, thread = thread).unwrap().method == http.Get)
+    assert(webhook.request(&h, webhook.Action.Send, &mut buf, "{}").unwrap().method == http.Post)
+    assert(webhook.request(&h, webhook.Action.Edit(message), &mut buf, "{}").unwrap().method == http.Patch)
+    assert(webhook.request(&h, webhook.Action.Delete(message), &mut buf).unwrap().method == http.Delete)
+    assert(webhook.request(&h, webhook.Action.GetWebhook, &mut buf).unwrap().method == http.Get)
+    assert(webhook.request(&h, webhook.Action.DeleteWebhook, &mut buf).unwrap().method == http.Delete)
+    assert(webhook.request(&h, webhook.Action.EditWebhook, &mut buf, "{}").unwrap().method == http.Patch)
+    assert(webhook.request(&h, webhook.Action.GetWebhook, &mut buf, thread = thread).is_err())
+    assert(webhook.request(&h, webhook.Action.Delete(message), &mut buf, "{}").is_err())
+    assert(webhook.request(&h, webhook.Action.Edit(message), &mut buf).is_err())
+    assert(webhook.request(&h, webhook.Action.Send, &mut buf[0..4], "{}").is_err())
+    assert(webhook.request(&h, webhook.Action.Get(model.MessageId { value: 0 }), &mut buf).is_err())
+}

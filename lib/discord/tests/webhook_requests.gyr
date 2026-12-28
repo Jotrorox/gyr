@@ -1,0 +1,66 @@
+use discord.model
+use discord.rest
+use discord.webhook
+use std.str
+use std.test.pipe
+
+fn webhook_exchange(req: &rest.Request, first_line: &[u8], suffix: &[u8]) {
+    var stream: pipe.Pipe<1024> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", chunk = 1)
+    var s = rest.session()
+    var c = rest.client("bot-secret", "")
+    var out: [u8; 16] = [0; 16]
+    let n = rest.exchange(&mut c, &mut stream, &mut s, req, &mut out).block().unwrap()
+    assert(str.eq(&out[0..n], "{}"))
+    let wire = stream.output()
+    assert(str.starts_with(wire, first_line) && str.ends_with(wire, suffix))
+    assert(str.find_str(wire, "Authorization:").is_none() && str.find_str(wire, "bot-secret").is_none())
+}
+
+#[test]
+fn webhook_token_routes() {
+    let h = webhook.endpoint(model.WebhookId { value: 123 }, "test").unwrap()
+    let m = model.MessageId { value: 56 }
+    let thread = Some(model.ChannelId { value: 34 })
+    var path: [u8; 128] = [0; 128]
+    let send = webhook.request(&h, webhook.Action.Send, &mut path, "{}", thread = thread, with_components = true).unwrap()
+    webhook_exchange(&send, "POST /api/v10/webhooks/123/test?wait=true&thread_id=34&with_components=true HTTP/1.1\r\n", "\r\n\r\n{}")
+    let silent = webhook.request(&h, webhook.Action.Send, &mut path, "{}", wait = false).unwrap()
+    webhook_exchange(&silent, "POST /api/v10/webhooks/123/test HTTP/1.1\r\n", "\r\n\r\n{}")
+    let get = webhook.request(&h, webhook.Action.Get(m), &mut path, thread = thread).unwrap()
+    webhook_exchange(&get, "GET /api/v10/webhooks/123/test/messages/56?thread_id=34 HTTP/1.1\r\n", "\r\n\r\n")
+    let edit = webhook.request(&h, webhook.Action.Edit(m), &mut path, "raw", "multipart/form-data; boundary=bar", with_components = true).unwrap()
+    webhook_exchange(&edit, "PATCH /api/v10/webhooks/123/test/messages/56?with_components=true HTTP/1.1\r\n",
+        "Content-Type: multipart/form-data; boundary=bar\r\nContent-Length: 3\r\n\r\nraw")
+    let del = webhook.request(&h, webhook.Action.Delete(m), &mut path).unwrap()
+    webhook_exchange(&del, "DELETE /api/v10/webhooks/123/test/messages/56 HTTP/1.1\r\n", "\r\n\r\n")
+}
+
+fn admin_exchange(action: webhook.Management, first_line: &[u8], body: &[u8] = "") {
+    var path: [u8; 64] = [0; 64]
+    let req = webhook.bot_request(action, &mut path, body).unwrap()
+    var stream: pipe.Pipe<1024> = pipe.new("HTTP/1.1 204 No Content\r\n\r\n")
+    var c = rest.client("managed", "")
+    var s = rest.session()
+    var out: [u8; 16] = [0; 16]
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block().unwrap() == 0)
+    assert(str.starts_with(stream.output(), first_line))
+    assert(str.find_str(stream.output(), "\r\nAuthorization: Bot managed\r\n").is_some())
+}
+
+#[test]
+fn webhook_bot_management_routes() {
+    let c = model.ChannelId { value: 99 }
+    let g = model.GuildId { value: 98 }
+    let h = model.WebhookId { value: 97 }
+    admin_exchange(webhook.Management.Create(c), "POST /api/v10/channels/99/webhooks HTTP/1.1\r\n", "{\"name\":\"deploys\"}")
+    admin_exchange(webhook.Management.ListChannel(c), "GET /api/v10/channels/99/webhooks HTTP/1.1\r\n")
+    admin_exchange(webhook.Management.ListGuild(g), "GET /api/v10/guilds/98/webhooks HTTP/1.1\r\n")
+    admin_exchange(webhook.Management.Get(h), "GET /api/v10/webhooks/97 HTTP/1.1\r\n")
+    admin_exchange(webhook.Management.Edit(h), "PATCH /api/v10/webhooks/97 HTTP/1.1\r\n", "{\"channel_id\":\"77\"}")
+    admin_exchange(webhook.Management.Delete(h), "DELETE /api/v10/webhooks/97 HTTP/1.1\r\n")
+    var buf: [u8; 64] = [0; 64]
+    assert(webhook.bot_request(webhook.Management.Create(c), &mut buf).is_err())
+    assert(webhook.bot_request(webhook.Management.Delete(h), &mut buf, "{}").is_err())
+    assert(webhook.bot_request(webhook.Management.ListGuild(g), &mut buf[0..6]).is_err())
+    assert(webhook.bot_request(webhook.Management.Get(model.WebhookId { value: 0 }), &mut buf).is_err())
+}

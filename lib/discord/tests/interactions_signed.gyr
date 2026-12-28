@@ -1,0 +1,101 @@
+use discord.interactions
+use std.encoding.json
+use std.http
+use std.str
+use std.test.pipe
+
+// Independent Ed25519 fixtures from Node's crypto.sign(null, message, key),
+// seed bytes 00..1f. The timestamp and the exact body form the message.
+const KEY: &[u8] = "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+const SIG: &[u8] = "c1098e97d711377f30225d53d94b89d43537f92e5b3afaddc590781b1f9f9d4b2eeab335d370be3b9a090bc61a85b86448bc140dcd195f1569c2bff181257607"
+const TS: &[u8] = "1700000000"
+const BODY: &[u8] = "{\"type\":1}"
+const NOW: u64 = 1700000000
+
+#[test]
+fn interaction_http_ping() {
+    var conn: pipe.Pipe<256> = pipe.new("POST /interactions HTTP/1.1\r\nHost: test\r\nContent-Length: 16\r\nX-Signature-Ed25519: 612c404a93c3b063751454a94866b0ccf3eb938256ca47aaad590e68af79d8555df99bb105259e384aece636fd0a6f3032fe4426a72c7517a4ff003610bbed00\r\nx-SIGNATURE-timestamp: 1700000000\r\n\r\n { \"type\" : 1 }\n", chunk = 3)
+    var buf: [u8; ..512] = []
+    let req = http.read_request(&mut conn, &mut buf).block()
+    assert(str.eq(req.body, " { \"type\" : 1 }\n"))
+    let key = interactions.public_key(KEY).unwrap()
+    var nodes: [json.Node; 3] = [json.NODE; 3]
+    var scratch: [u8; 26] = [0; 26]
+    let i = interactions.receive(&req, &key, NOW, &mut scratch, &mut nodes).unwrap()
+    if let interactions.Kind.Ping = i.kind {} else { assert(false) }
+    http.respond(&mut conn, 200, "application/json", interactions.PONG).block()
+    assert(str.ends_with(conn.output(), "\r\n\r\n{\"type\":1}"))
+    assert(interactions.verify_request(&req, &key, NOW, &mut scratch).is_ok())
+    assert(interactions.verify_body(&req.headers, BODY, &key, NOW, &mut scratch).is_err())
+}
+
+#[test]
+fn interaction_http_limits() {
+    let key = interactions.public_key(KEY).unwrap()
+    var scratch: [u8; 20] = [0; 20]
+    assert(interactions.public_key("00").is_err())
+    assert(interactions.verify(&key, SIG, TS, BODY, NOW - 300, &mut scratch).is_ok())
+    assert(interactions.verify(&key, SIG, TS, BODY, NOW + 301, &mut scratch).is_err())
+    assert(interactions.verify(&key, SIG, TS, BODY, NOW - 301, &mut scratch).is_err())
+    assert(interactions.verify(&key, SIG, TS, BODY, NOW + 1, &mut scratch, 0).is_err())
+    assert(interactions.verify(&key, SIG, "1700000001", BODY, NOW, &mut scratch).is_err())
+    assert(interactions.verify(&key, SIG, "170000000x", BODY, NOW, &mut scratch).is_err())
+    assert(interactions.verify(&key, SIG, TS, "{\"type\":2}", NOW, &mut scratch).is_err())
+    assert(interactions.verify(&key, "", TS, BODY, NOW, &mut scratch).is_err())
+    match interactions.verify(&key, SIG, TS, BODY, NOW, &mut scratch[..19]) {
+        Err(e) => assert(interactions.status(e) == 413),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn interaction_http_verification_order() {
+    let key = interactions.public_key(KEY).unwrap()
+    var scratch: [u8; 256] = [0; 256]
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    let headers = http.parse_fields("X-Signature-Ed25519: 0d207d093cc3e9f8abcb394879719753c05306ed284db8300e10374393f712302da6735da0fc6b2ef856317227cfa642b778fb13fdccc7696c21f91a8fb2ed0b\r\nX-Signature-Timestamp: 1700000000\r\n").unwrap()
+    match interactions.receive_body(&headers, "{", &key, NOW, &mut scratch, &mut nodes) {
+        Err(e) => assert(interactions.status(e) == 400),
+        _ => assert(false),
+    }
+    match interactions.receive_body(&headers, "[", &key, NOW, &mut scratch, &mut nodes) {
+        Err(e) => assert(interactions.status(e) == 401),
+        _ => assert(false),
+    }
+    let dup = http.parse_fields("X-Signature-Timestamp: 1700000000\r\nx-signature-timestamp: 1700000001\r\nX-Signature-Ed25519: c1098e97d711377f30225d53d94b89d43537f92e5b3afaddc590781b1f9f9d4b2eeab335d370be3b9a090bc61a85b86448bc140dcd195f1569c2bff181257607\r\n").unwrap()
+    assert(interactions.verify_body(&dup, BODY, &key, NOW, &mut scratch).is_err())
+    var conn: pipe.Pipe<8> = pipe.new("GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+    var buf: [u8; ..128] = []
+    let req = http.read_request(&mut conn, &mut buf).block()
+    match interactions.receive(&req, &key, NOW, &mut scratch, &mut nodes) {
+        Err(e) => assert(interactions.status(e) == 405),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn interaction_http_chunked_command() {
+    var conn: pipe.Pipe<64> = pipe.new("POST /interactions HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\nX-Signature-Ed25519: eee005ee1c880588cf4e975ac0085f31afd97d5b5c590cf466c74a39809f8d1456cfe4e7054e8248c8d44713a3d5a6d699596743a035227b3133c602cca5b005\r\nX-Signature-Timestamp: 1700000000\r\n\r\n14\r\n{\"type\":2,\"id\":\"88\",\r\n5f\r\n\"application_id\":\"42\",\"token\":\"ok\",\"user\":{\"id\":\"99\"},\"data\":{\"id\":\"1\",\"type\":1,\"name\":\"ping\"}}\r\n0\r\n\r\n", chunk = 11)
+    var head = [0 as u8; 512]
+    var body = [0 as u8; 128]
+    var reader = http.reader()
+    let req = http.read_request_head(&mut conn, &mut reader, &mut head).block().unwrap()
+    assert(req.method == http.Method.Post && req.chunked)
+    var n: usize = 0
+    loop {
+        let count = http.read_body(&mut conn, &mut reader, &mut body[n..]).block().unwrap()
+        if count == 0 { break }
+        n += count
+    }
+    assert(n == 115)
+    let key = interactions.public_key(KEY).unwrap()
+    var scratch = [0 as u8; 125]
+    var nodes = [json.NODE; 32]
+    let i = interactions.receive_body(&req.headers, &body[..n], &key, NOW, &mut scratch, &mut nodes).unwrap()
+    assert(i.kind == interactions.Kind.Command && str.eq(i.name, "ping"))
+    assert(i.id.value == 88 && i.application_id.value == 42 && i.user_id.value == 99)
+    match interactions.receive_body(&req.headers, &body[..n], &key, NOW, &mut scratch, &mut nodes[..3]) {
+        Err(e) => assert(interactions.status(e) == 413),
+        _ => assert(false),
+    }
+}

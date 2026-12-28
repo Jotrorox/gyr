@@ -1,0 +1,30 @@
+use discord.voice
+use discord.voice.opus as codec
+use os.file
+use song
+
+struct Local { file: &file.File }
+type Track = song.Track<Local>
+
+pub fn size(source: &Local) -> u64 { file.size(source.file).unwrap_or(0) }
+
+pub fn read(source: &Local, buf: &mut [u8], at: u64) -> bool {
+    file.read_exact_at(source.file, buf, at).is_ok()
+}
+
+struct Source {
+    app: &mut App,
+    encoder: &mut codec.Encoder,
+    track: &Track,
+    pos: usize,
+}
+
+pub fn opus(s: &mut Source, out: &mut [u8]) -> Result<usize, voice.Error> {
+    if s.app.abort != Abort.None || s.pos == s.track.len { return Ok(0) }
+    var pcm: [i16; voice.FRAME_SAMPLES * 2] = [0; voice.FRAME_SAMPLES * 2]
+    let n = song.pcm(s.track, s.pos, &mut pcm)?
+    let written = codec.encode(s.encoder, &pcm, out)?
+    if s.pos == 0 { set_phase(s.app, Phase.Playing) }
+    s.pos += n
+    Ok(written)
+}

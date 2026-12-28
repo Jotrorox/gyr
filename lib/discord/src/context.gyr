@@ -1,0 +1,277 @@
+use discord.commands
+use discord.gateway
+use discord.interactions
+use discord.interactions.Callback
+use discord.model
+use discord.rest
+use discord.wire
+use os.clock
+use std.encoding.json
+use std.fmt
+use std.http
+
+// Implement handle in the module that defines the application type.
+// Handlers can suspend while the Gateway continues to read and heartbeat.
+// A Context and all values decoded from it are scoped to this invocation.
+pub trait Handler {
+    async fn handle(&mut self, ctx: &mut Context) -> Result<(), Error>
+}
+
+pub const RESPONSE_MAX: usize = 65536
+
+// A copied Context is a view of the same exchange. All views share the
+// acknowledgement, time budget and ownership of the two I/O buffers.
+struct Exchange {
+    call: Option<Interaction>,
+    state: Option<interactions.State>,
+    arrived: u64,
+    busy: bool,
+    received: usize,
+}
+
+fn exchange(call: Option<Interaction>, at: u64) -> Exchange {
+    let state: Option<interactions.State> = match call {
+        Some(i) => Some(interactions.state(&i, at)),
+        None => None,
+    }
+    Exchange { call: call, state: state, arrived: at, busy: false, received: 0 }
+}
+
+pub struct Context {
+    pub name: &[u8],
+    pub data: json.Value,
+    pub received_ms: u64,
+    io: &mut Exchange,
+    api: &mut rest.Client,
+    session: Option<&mut gateway.Session>,
+    inline_reply: Option<&mut Inline>,
+    tx: &mut [u8],
+    rx: &mut [u8],
+}
+
+fn context(name: &[u8], data: json.Value, io: &mut Exchange,
+    api: &mut rest.Client, session: Option<&mut gateway.Session>, inline_reply: Option<&mut Inline>,
+    tx: &mut [u8], rx: &mut [u8]) -> Context {
+    Context { name: name, data: data, received_ms: io.arrived, io: io,
+        api: api, session: session, inline_reply: inline_reply, tx: tx, rx: rx }
+}
+
+// Encoding is synchronous. Reject a second operation before it can
+// overwrite a body still being transmitted by a suspended first call.
+fn idle(ctx: &Context) -> Result<(), Error> {
+    if ctx.io.busy { return Err(Error.Busy) }
+    Ok(())
+}
+
+fn output(ctx: &mut Context) -> Result<&mut [u8], Error> {
+    idle(ctx)?
+    Ok(ctx.tx)
+}
+
+// Cancellation releases the buffers, but never undoes an acknowledgement.
+affine struct Sending { io: &mut Exchange }
+
+fn sending(ctx: &mut Context) -> Sending {
+    ctx.io.busy = true
+    ctx.io.received = 0
+    Sending { io: ctx.io }
+}
+
+fn release(job: Sending) {
+    let Sending { io } = job
+    io.busy = false
+}
+
+pub fn interaction(ctx: &Context) -> Option<Interaction> { ctx.io.call }
+
+pub fn input(ctx: &Context) -> Result<Interaction, Error> {
+    match ctx.io.call { Some(i) => Ok(i), None => Err(Error.NoInteraction) }
+}
+
+pub fn command<T>(ctx: &Context, definitions: &[commands.Command<T>]) -> Result<T, Error> {
+    let i = input(ctx)?
+    match i.kind {
+        interactions.Kind.Command | interactions.Kind.Autocomplete => command_result(commands.route(definitions, i.data)),
+        _ => Err(Error.Command(commands.Error.UnknownCommand)),
+    }
+}
+
+// Strict routing checks the supplied option kinds, required arguments,
+// choices and ranges against the same table used for deployment.
+pub fn checked_command<T>(ctx: &Context, definitions: &[commands.Command<T>], scratch: &mut [u8]) -> Result<T, Error> {
+    let i = input(ctx)?
+    match i.kind {
+        interactions.Kind.Command | interactions.Kind.Autocomplete =>
+            command_result(commands.checked_route(definitions, i.data, scratch, i.kind == interactions.Kind.Autocomplete)),
+        _ => Err(Error.Command(commands.Error.UnknownCommand)),
+    }
+}
+
+// Decode options into a record, borrowing escaped strings from scratch.
+#[reflect]
+pub fn args<T>(ctx: &Context, scratch: &mut [u8]) -> Result<T, Error> {
+    let i = input(ctx)?
+    if i.kind != interactions.Kind.Command { return Err(Error.Command(commands.Error.UnknownCommand)) }
+    command_result(commands.decode<T>(i.data, scratch))
+}
+
+// Decode a non-interaction dispatch. Unknown names retain the raw data.
+pub fn event_data(ctx: &Context, scratch: &mut wire.Scratch) -> Result<model.Event, Error> {
+    decoded(model.event(ctx.name, ctx.data, scratch))
+}
+
+pub fn session(ctx: &mut Context) -> Result<&mut gateway.Session, Error> {
+    match ctx.session { Some(s) => Ok(s), None => Err(Error.NoGateway) }
+}
+
+pub fn stop(ctx: &mut Context) -> Result<(), Error> {
+    gateway.stop(session(ctx)?)
+    Ok(())
+}
+
+pub fn http_client(ctx: &mut Context) -> &mut rest.Client { ctx.api }
+
+// Last successful REST response body. Borrow until the next request.
+pub fn response(ctx: &Context) -> &[u8] { &ctx.rx[0..ctx.io.received] }
+
+pub fn acknowledged(ctx: &Context) -> bool {
+    if let Some(s) = ctx.io.state { return interactions.acknowledged(&s) }
+    false
+}
+
+fn now_ms() -> u64 { clock.monotonic_us() / 1000 }
+
+// Consume the single acknowledgement before any I/O. A write failure
+// does not prove that the callback failed to reach Discord.
+async fn initial(ctx: &mut Context, kind: Callback, body: &[u8], ctype: &[u8] = "application/json") -> Result<(), Error> {
+    let i = input(ctx)?
+    if ctx.inline_reply.is_some() && (body.len() > RESPONSE_MAX || ctype.len() > CONTENT_TYPE_MAX) {
+        return Err(Error.TooLarge)
+    }
+    let at = now_ms()
+    var state = ctx.io.state.unwrap()
+    interaction_result(interactions.ack(&mut state, kind, at))?
+    ctx.io.state = Some(state)
+    let job = sending(ctx)
+    if let Some(reply) = ctx.inline_reply {
+        let result = await deliver(reply, body, ctype)
+        release(job)
+        return result
+    }
+    let left = interactions.INITIAL_MS - (at - ctx.io.arrived)
+    let result = await rest.callback(ctx.api, i.id, interactions.token(&i), body, ctx.rx, ctype, left as u32)
+    release(job)
+    ctx.io.received = request(result)?
+    Ok(())
+}
+
+pub async fn reply(ctx: &mut Context, text: &[u8], ephemeral: bool = false) -> Result<(), Error> {
+    let n = interaction_result(interactions.reply(output(ctx)?, text, ephemeral))?
+    await initial(ctx, Callback.Message, &ctx.tx[0..n])
+}
+
+pub async fn reply_ephemeral(ctx: &mut Context, text: &[u8]) -> Result<(), Error> {
+    await reply(ctx, text, true)
+}
+
+#[format]
+pub async fn reply_fmt(ctx: &mut Context, text: fmt.Text<8000>) -> Result<(), Error> {
+    if text.full { return Err(Error.TooLarge) }
+    await reply(ctx, text.bytes())
+}
+
+pub async fn defer_reply(ctx: &mut Context, ephemeral: bool = false) -> Result<(), Error> {
+    let n = interaction_result(interactions.defer_reply(output(ctx)?, ephemeral))?
+    await initial(ctx, Callback.Defer, &ctx.tx[0..n])
+}
+
+pub async fn defer_ephemeral(ctx: &mut Context) -> Result<(), Error> {
+    await defer_reply(ctx, true)
+}
+
+pub async fn defer_update(ctx: &mut Context) -> Result<(), Error> {
+    let n = interaction_result(interactions.callback(output(ctx)?, Callback.DeferUpdate))?
+    await initial(ctx, Callback.DeferUpdate, &ctx.tx[0..n])
+}
+
+pub async fn update(ctx: &mut Context, text: &[u8]) -> Result<(), Error> {
+    let n = interaction_result(interactions.update(output(ctx)?, text))?
+    await initial(ctx, Callback.Update, &ctx.tx[0..n])
+}
+
+pub async fn autocomplete(ctx: &mut Context, choices: &[commands.Choice]) -> Result<(), Error> {
+    let n = interaction_result(interactions.autocomplete(output(ctx)?, choices))?
+    await initial(ctx, Callback.Autocomplete, &ctx.tx[0..n])
+}
+
+// A validated JSON object for callbacks that do not use the message builder.
+pub async fn callback(ctx: &mut Context, kind: Callback, data: &[u8] = "") -> Result<(), Error> {
+    let n = interaction_result(interactions.callback(output(ctx)?, kind, data))?
+    await initial(ctx, kind, &ctx.tx[0..n])
+}
+
+// These routes share one token lifetime. Original edits require a
+// message-producing callback. Follow-ups may also follow a modal.
+async fn after_reply(ctx: &mut Context, method: http.Method, body: &[u8] = "",
+    ctype: &[u8] = "application/json", followup: Option<model.MessageId> = None) -> Result<(), Error> {
+    idle(ctx)?
+    let i = input(ctx)?
+    let state = ctx.io.state.unwrap()
+    let target = if method == http.Post {
+        interaction_result(interactions.check_followup(&state, now_ms()))?
+        rest.Endpoint.Followups(i.application_id)
+    } else {
+        match followup {
+            Some(id) => {
+                interaction_result(interactions.check_followup(&state, now_ms()))?
+                rest.Endpoint.Followup(i.application_id, id)
+            }
+            None => {
+                interaction_result(interactions.check_edit(&state, now_ms()))?
+                rest.Endpoint.Original(i.application_id)
+            }
+        }
+    }
+    let job = sending(ctx)
+    let result = await rest.execute(ctx.api, method, target, ctx.rx, body, interactions.token(&i), ctype)
+    release(job)
+    ctx.io.received = request(result)?
+    Ok(())
+}
+
+// The default target is the original response. Pass a follow-up ID to
+// retrieve, edit or delete a later message. The body borrows ctx.response().
+pub async fn get_reply(ctx: &mut Context, followup: Option<model.MessageId> = None) -> Result<&[u8], Error> {
+    (await after_reply(ctx, http.Get, followup = followup))?
+    Ok(response(ctx))
+}
+
+pub async fn delete_reply(ctx: &mut Context, followup: Option<model.MessageId> = None) -> Result<(), Error> {
+    await after_reply(ctx, http.Delete, followup = followup)
+}
+
+pub async fn edit_reply(ctx: &mut Context, text: &[u8], followup: Option<model.MessageId> = None) -> Result<(), Error> {
+    let n = interaction_result(interactions.message(output(ctx)?, text))?
+    await after_reply(ctx, http.Patch, &ctx.tx[0..n], followup = followup)
+}
+
+pub async fn followup(ctx: &mut Context, text: &[u8], ephemeral: bool = false) -> Result<(), Error> {
+    if text.len() == 0 { return Err(Error.Interaction(interactions.Error.Payload)) }
+    let n = interaction_result(interactions.message(output(ctx)?, text, ephemeral))?
+    await after_reply(ctx, http.Post, &ctx.tx[0..n])
+}
+
+// A channel send is independent of interaction response state.
+pub async fn send_message(ctx: &mut Context, channel: model.ChannelId, text: &[u8]) -> Result<(), Error> {
+    if text.len() == 0 { return Err(Error.Interaction(interactions.Error.Payload)) }
+    let n = interaction_result(interactions.message(output(ctx)?, text))?
+    await channel_send(ctx, channel, &ctx.tx[0..n])
+}
+
+async fn channel_send(ctx: &mut Context, channel: model.ChannelId, body: &[u8], ctype: &[u8] = "application/json") -> Result<(), Error> {
+    let job = sending(ctx)
+    let result = await rest.send_message(ctx.api, channel, body, ctx.rx, ctype)
+    release(job)
+    ctx.io.received = request(result)?
+    Ok(())
+}

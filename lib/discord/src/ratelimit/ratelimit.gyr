@@ -1,0 +1,211 @@
+// Deterministic rate-limit accounting. Request paths, tokens and bucket
+// strings are never retained. Callers supply monotonic millisecond times.
+use std.http
+use std.str
+
+pub struct Key {
+    route: u64,
+    major: u64,
+    owner: u64,
+    interaction: bool,
+}
+
+const ROUTES: usize = 64
+const WINDOWS: usize = 64
+
+struct Mapping { route: u64, bucket: u64 }
+struct Window {
+    bucket: u64,
+    major: u64,
+    owner: u64,
+    remaining: u32,
+    reset: u64,
+    retry: bool,
+    global: bool,
+    resource_scope: bool,
+    interaction: bool,
+}
+
+const EMPTY: Window = Window { bucket: 0, major: 0, owner: 0, remaining: 0, reset: 0,
+    retry: false, global: false, resource_scope: false, interaction: false }
+
+pub struct Scheduler {
+    routes: [Mapping; ROUTES],
+    next: usize,
+    windows: [Window; WINDOWS],
+    overflow: [u64; 2],
+}
+
+pub fn scheduler() -> Scheduler {
+    Scheduler { routes: [Mapping { route: 0, bucket: 0 }; ROUTES], next: 0,
+        windows: [EMPTY; WINDOWS], overflow: [0; 2] }
+}
+
+// Normalize snowflakes and remove the query before hashing a route.
+// A learned bucket is shared by methods/routes but not by different
+// top-level channels, guilds or webhooks (including webhook tokens).
+// owner distinguishes authentication identities. Interaction endpoints
+// are independent of the bot's global quota.
+pub fn key(method: http.Method, path: &[u8], owner: u64 = 0, interaction: bool = false) -> Key {
+    let end = str.find(path, b'?').unwrap_or(path.len())
+    let start: usize = if end > 0 && path[0] == b'/' { 1 } else { 0 }
+    var parts = str.split(&path[start..end], b'/')
+    let first = parts.next().unwrap_or("")
+    let webhook = str.eq(first, "webhooks")
+    let token_path = webhook || str.eq(first, "interactions")
+    let has_major = webhook || str.eq(first, "channels") || str.eq(first, "guilds")
+    var route = str.hash_seeded(first, str.hash(http.method_name(method)))
+    var major: u64 = 0
+    var index: usize = 0
+    var reaction = false
+    while let Some(part) = parts.next() {
+        index += 1
+        if has_major && index == 1 { major = str.hash_seeded(part, str.hash(first)) }
+        if token_path && index == 2 {
+            if webhook { major = str.hash_seeded(part, major) }
+            route = str.hash_seeded(":token", route)
+        } else if reaction {
+            route = str.hash_seeded(":emoji", route)
+        } else if str.parse_u64(part).is_some() {
+            route = str.hash_seeded(":id", route)
+        } else {
+            route = str.hash_seeded(part, route)
+        }
+        reaction = index == 4 && str.eq(first, "channels") && str.eq(part, "reactions")
+    }
+    // Provisional keys are odd, server bucket identifiers even.
+    Key { route: route | 1, major: major, owner: owner, interaction: interaction }
+}
+
+fn lookup(s: &Scheduler, k: Key) -> u64 {
+    for entry in &s.routes {
+        if entry.route == k.route { return entry.bucket }
+    }
+    k.route
+}
+
+fn matches(w: &Window, k: Key, bucket: u64) -> bool {
+    w.interaction == k.interaction && (w.resource_scope || w.owner == k.owner) &&
+        (w.global || (w.bucket == bucket && w.major == k.major))
+}
+
+fn lane(interaction: bool) -> usize { if interaction { 1 } else { 0 } }
+
+// If the table fills, retain the displaced deadline conservatively.
+// Dropping an active mapping silently could send a request too early.
+fn overflow(s: &mut Scheduler, interaction: bool, reset: u64) {
+    let i = lane(interaction)
+    if s.overflow[i] < reset { s.overflow[i] = reset }
+}
+
+fn bind(s: &mut Scheduler, k: Key, bucket: u64, now: u64) {
+    for i in 0..ROUTES {
+        if s.routes[i].route == k.route {
+            s.routes[i].bucket = bucket
+            return
+        }
+    }
+    let old = s.routes[s.next]
+    for i in 0..WINDOWS {
+        let w = s.windows[i]
+        if w.reset <= now || w.global { continue }
+        if w.bucket == k.route { s.windows[i].bucket = bucket }
+        if old.route != 0 && w.bucket == old.bucket && w.remaining == 0 { overflow(s, w.interaction, w.reset) }
+    }
+    s.routes[s.next] = Mapping { route: k.route, bucket: bucket }
+    s.next = (s.next + 1) % ROUTES
+}
+
+// Queries do not spend a unit. Call reserve immediately before sending.
+pub fn delay(s: &Scheduler, k: Key, now: u64) -> u64 {
+    let bucket = lookup(s, k)
+    var reset = s.overflow[lane(k.interaction)]
+    for w in &s.windows {
+        if w.reset > reset && w.remaining == 0 && matches(&w, k, bucket) { reset = w.reset }
+    }
+    if reset > now { reset - now } else { 0 }
+}
+
+// No await between checking a deadline and reserving the last unit.
+// A cancelled write conservatively consumes its reservation.
+pub fn reserve(s: &mut Scheduler, k: Key, now: u64) -> u64 {
+    let wait = delay(s, k, now)
+    if wait != 0 { return wait }
+    let bucket = lookup(s, k)
+    for i in 0..WINDOWS {
+        let w = &mut s.windows[i]
+        if w.reset > now && matches(w, k, bucket) { w.remaining -= 1 }
+    }
+    0
+}
+
+fn install(s: &mut Scheduler, value: Window, now: u64) {
+    if value.reset <= now { return }
+    var empty = WINDOWS
+    var spare = WINDOWS
+    for i in 0..WINDOWS {
+        let w = &mut s.windows[i]
+        if w.reset <= now {
+            empty = i
+            continue
+        }
+        if w.remaining > 0 && (spare == WINDOWS || w.remaining > s.windows[spare].remaining) { spare = i }
+        if w.retry == value.retry && w.global == value.global && w.resource_scope == value.resource_scope &&
+            w.owner == value.owner && w.interaction == value.interaction &&
+            w.bucket == value.bucket && w.major == value.major {
+            // Out-of-order completions must not restore a spent unit.
+            if value.remaining < w.remaining { w.remaining = value.remaining }
+            if value.reset > w.reset { w.reset = value.reset }
+            return
+        }
+    }
+    // Prefer expired windows and then a bucket with capacity. Learning
+    // about many channels that still have quota must not stall the bot.
+    if empty != WINDOWS {
+        s.windows[empty] = value
+    } else if spare != WINDOWS {
+        s.windows[spare] = value
+    } else if value.remaining == 0 {
+        overflow(s, value.interaction, value.reset)
+    }
+}
+
+fn deadline(now: u64, ms: u64) -> u64 {
+    (now +? ms).unwrap_or(0xFFFFFFFFFFFFFFFF)
+}
+
+// Always learn the bucket, even on a 204 or when no reset is supplied.
+pub fn observe(s: &mut Scheduler, k: Key, now: u64, info: Info) {
+    if info.bucket.len() > 0 { bind(s, k, str.hash(info.bucket) & 0xFFFFFFFFFFFFFFFE, now) }
+    let bucket = lookup(s, k)
+    var w = Window { bucket: bucket, major: k.major, owner: k.owner, interaction: k.interaction,
+        remaining: 0, reset: 0, retry: false, global: false, resource_scope: false }
+    if let Some(n) = info.remaining {
+        w.remaining = n
+        w.reset = deadline(now, info.reset_ms)
+        install(s, w, now)
+    }
+    if let Some(retry_ms) = info.retry_ms {
+        // A 429 can carry a shorter sublimit while the main bucket still
+        // has capacity. Keep its cooldown distinct from normal quota.
+        w.retry = true
+        w.remaining = 0
+        w.reset = deadline(now, retry_ms)
+        if info.global {
+            w.global = true
+            w.bucket = 0
+            w.major = 0
+        } else if info.resource_scope {
+            w.resource_scope = true
+            w.owner = 0
+        }
+        install(s, w, now)
+    }
+}
+
+// Whether two requests currently compete for the same route quota.
+// Re-evaluate when a response teaches us about a shared bucket.
+pub fn same_bucket(s: &Scheduler, a: Key, b: Key) -> bool {
+    a.interaction == b.interaction && a.owner == b.owner && a.major == b.major &&
+        lookup(s, a) == lookup(s, b)
+}

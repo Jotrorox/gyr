@@ -1,0 +1,280 @@
+use discord.rest
+use discord.model
+use std.fmt
+use std.http
+use std.str
+use std.test.pipe
+
+#[test]
+fn discord_rest_history_and_reactions() {
+    let c = model.ChannelId { value: 17 }
+    let m = model.MessageId { value: 9 }
+    var path = [0 as u8; 160]
+    let after = rest.Endpoint.History(c, rest.Cursor.After(m), 100)
+    let around = rest.Endpoint.History(c, rest.Cursor.Around(m), 1)
+    assert(rest.endpoint(http.Get, after, &mut path).is_ok())
+    assert(str.starts_with(&path, "/channels/17/messages?limit=100&after=9"))
+    assert(rest.endpoint(http.Get, around, &mut path).is_ok())
+    assert(str.starts_with(&path, "/channels/17/messages?limit=1&around=9"))
+    for limit in [0 as u8, 101 as u8] {
+        assert(rest.endpoint(http.Get, rest.Endpoint.History(c, rest.Cursor.Latest, limit), &mut path).is_err())
+    }
+    assert(rest.endpoint(http.Get, rest.Endpoint.Gateway, &mut path, bearer = "secret").is_err())
+    assert(rest.endpoint(http.Put, rest.Endpoint.Reaction(c, m, "..", None), &mut path).is_err())
+    assert(rest.endpoint(http.Put, rest.Endpoint.Reaction(c, m, "", None), &mut path).is_err())
+    let huge = [65 as u8; 513]
+    assert(rest.endpoint(http.Put, rest.Endpoint.Reaction(c, m, &huge, None), &mut path).is_err())
+}
+
+#[test]
+fn discord_rest_stream_and_reuse() {
+    var c = rest.client("bot-token", "")
+    var stream: pipe.Pipe<1024> = pipe.new("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\nHTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+    var s = rest.session()
+    let req = rest.route(http.Post, "/channels/1/messages", "{\"content\":\"a\"}")
+    var out: [u8; 2] = [0; 2]
+    let n = rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block().unwrap()
+    assert(n == 2 && str.eq(&out, "{}"))
+    let got = stream.output()
+    assert(str.starts_with(got, "POST /api/v10/channels/1/messages HTTP/1.1\r\nHost: discord.com\r\nUser-Agent: DiscordBot ("))
+    assert(str.ends_with(got, "Authorization: Bot bot-token\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"content\":\"a\"}"))
+    assert(rest.reusable(&s))
+    let cb = rest.route(http.Post, "/interactions/1/token/callback", "{}", rest.Auth.Interaction)
+    stream.clear()
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &cb, &mut out).block().unwrap() == 0)
+    assert(str.find_str(stream.output(), "Authorization").is_none())
+    assert(!rest.reusable(&s))
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block().is_err())
+}
+
+#[test]
+fn discord_rest_structured_errors() {
+    var c = rest.client("bot", "")
+    var stream: pipe.Pipe<512> = pipe.new("HTTP/1.1 403 Forbidden\r\nContent-Length: 14\r\n\r\n{\"code\":50013}HTTP/1.1 400 Bad Request\r\nContent-Length: 14\r\n\r\n{\"code\":50035}", chunk = 3)
+    var s = rest.session()
+    let req = rest.route(http.Get, "/users/@me")
+    var out: [u8; 128] = [0; 128]
+    match rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block() {
+        Err(rest.Error.Api(e)) => {
+            assert(e.status == 403 && e.code == 50013 && e.len == 14)
+            assert(str.eq(&out[0..e.len], "{\"code\":50013}"))
+        }
+        _ => assert(false),
+    }
+    match rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out[0..0]).block() {
+        Err(rest.Error.Api(e)) => assert(e.status == 400 && e.code == 50035 && e.len == 0),
+        _ => assert(false),
+    }
+    assert(rest.reusable(&s))
+}
+
+#[test]
+fn discord_rest_rate_retry_and_global() {
+    var c = rest.client("bot", "")
+    c.max_retries = 1
+    var stream: pipe.Pipe<2048> = pipe.new("HTTP/1.1 429 Rate Limited\r\nContent-Length: 0\r\nRetry-After: 0.001\r\n\r\nHTTP/1.1 429 Rate Limited\r\nContent-Length: 33\r\n\r\n{\"global\":true,\"retry_after\":1.5}HTTP/1.1 204 No Content\r\n\r\n")
+    var s = rest.session()
+    var out: [u8; 1] = [0]
+    let req = rest.route(http.Get, "/channels/7")
+    match rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block() {
+        Err(rest.Error.RateLimited { retry_ms: ms, global: g }) => assert(ms == 1500 && g),
+        _ => assert(false),
+    }
+    assert(str.count_str(stream.output(), "GET /api/v10/channels/7 ") == 2)
+    // An unrelated bot-global cooldown cannot delay an interaction.
+    c.timeout_ms = 500
+    let cb = rest.route(http.Post, "/interactions/1/tok/callback", "{}", rest.Auth.Interaction)
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &cb, &mut out).block().unwrap() == 0)
+}
+
+#[test]
+fn discord_rest_cancellation_and_truncation() {
+    var c = rest.client("bot", "")
+    let req = rest.route(http.Get, "/users/@me")
+    var out: [u8; 2] = [0; 2]
+    var stream: pipe.Pipe<256> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n123")
+    var s = rest.session()
+    match rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block() {
+        Err(rest.Error.TooLarge) => {}
+        _ => assert(false),
+    }
+    assert(!rest.reusable(&s))
+    s = rest.session()
+    stream.feed("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n1")
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block().is_err())
+    assert(!rest.reusable(&s))
+    s = rest.session()
+    stream.feed("")
+    stream.ends(pipe.End.Stall)
+    c.timeout_ms = 50
+    match rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block() {
+        Err(rest.Error.Timeout) => {}
+        _ => assert(false),
+    }
+    assert(!rest.reusable(&s))
+}
+
+fn rejected(token: &[u8], req: rest.Request) {
+    var c = rest.client(token, "")
+    var stream: pipe.Pipe<1> = pipe.new("")
+    var s = rest.session()
+    var out: [u8; 1] = [0]
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block().is_err())
+    assert(stream.sent == 0 && stream.reads == 0 && rest.reusable(&s))
+}
+
+#[test]
+fn discord_rest_no_header_or_url_injection() {
+    rejected("", rest.route(http.Get, "/users/@me"))
+    rejected("tok\r\nX: value", rest.route(http.Get, "/users/@me"))
+    rejected("tok", rest.route(http.Get, "https://example.com/"))
+    rejected("tok", rest.route(http.Get, "//example.com/users"))
+    rejected("tok", rest.route(http.Get, "/../users"))
+    rejected("tok", rest.route(http.Get, "/users/../me"))
+    rejected("tok", rest.route(http.Get, "/channels/1?x=x\r\nX: value"))
+    rejected("tok", rest.route(http.Get, "/users/@me#fragment"))
+    rejected("tok", rest.route(http.Other, "/users/@me"))
+    rejected("tok", rest.route(http.Get, "/users/@me", auth = rest.Auth.Interaction))
+    rejected("tok", rest.route(http.Post, "/webhooks/123/hook-token", "{}"))
+    rejected("tok", rest.route(http.Post, "/interactions/1/token/callback", "{}", rest.Auth.Bearer("secret")))
+    rejected("tok", rest.route(http.Post, "/oauth2/token", "x", rest.Auth.Basic("a\rb")))
+    rejected("tok", rest.route(http.Get, "/a", auth = rest.Auth.Bearer("a b")))
+    rejected("tok", rest.route(http.Post, "/a", "{}", ctype = "application/json\r\nX: a"))
+    rejected("tok", rest.route(http.Get, "/a", lines = "Host: evil.example\r\n"))
+    rejected("tok", rest.route(http.Get, "/a", lines = "AUTHORIZATION: Basic secret\r\n"))
+    rejected("tok", rest.route(http.Get, "/a", lines = "Content-Length: 1\r\n"))
+    rejected("tok", rest.route(http.Get, "/a", lines = "Transfer-Encoding: chunked\r\n"))
+    rejected("tok", rest.route(http.Get, "/a", lines = "X: header\r\n\r\n"))
+    rejected("tok", rest.route(http.Get, "/a", lines = "X: header\n"))
+    rejected("tok", rest.route(http.Get, "/a", lines = "Connection: upgrade\r\n"))
+}
+
+#[test]
+fn discord_rest_credentials_and_commands() {
+    var c = rest.client("bot-secret", "")
+    var stream: pipe.Pipe<1024> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]HTTP/1.1 204 No Content\r\n\r\n")
+    var s = rest.session()
+    var path: [u8; 256] = [0; 256]
+    var out: [u8; 64] = [0; 64]
+    let app = model.ApplicationId { value: 157 }
+    let guild = model.GuildId { value: 458 }
+    let endpoint = rest.Endpoint.Commands(app, Some(guild))
+    let cmd = rest.endpoint(http.Put, endpoint, &mut path, "[]", bearer = "bearer-secret").unwrap()
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &cmd, &mut out).block().unwrap() == 2)
+    assert(str.starts_with(stream.output(), "PUT /api/v10/applications/157/guilds/458/commands HTTP/1.1\r\n"))
+    assert(str.contains(stream.output(), "\r\nAuthorization: Bearer bearer-secret\r\n"))
+    assert(!str.contains(stream.output(), "bot-secret"))
+    stream.clear()
+    let form = rest.route(http.Post, "/oauth2/token", "code=secret", rest.Auth.Basic("YWJjZA=="), "application/x-www-form-urlencoded")
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &form, &mut out).block().unwrap() == 0)
+    assert(str.contains(stream.output(), "\r\nAuthorization: Basic YWJjZA==\r\n"))
+    assert(str.contains(stream.output(), "\r\nContent-Type: application/x-www-form-urlencoded\r\n"))
+    assert(!str.contains(stream.output(), "bot-secret"))
+    let hidden = fmt.text(n = 512, "{:?} {} {:?} {:?} {:?}", rest.Auth.Bearer("secret"),
+        rest.Auth.Basic("secret"), c, form, cmd)
+    assert(!hidden.full && !str.contains(hidden.bytes(), "secret"))
+}
+
+#[test]
+fn discord_rest_endpoint_validation() {
+    var path: [u8; 256] = [0; 256]
+    let app = model.ApplicationId { value: 23 }
+    let target = rest.Endpoint.Followups(app)
+    assert(rest.endpoint(http.Post, target, &mut path, "{}").is_err())
+    assert(rest.endpoint(http.Post, target, &mut path, "{}", "../a").is_err())
+    assert(rest.endpoint(http.Post, target, &mut path, "{}", "a?b").is_err())
+    assert(rest.endpoint(http.Post, target, &mut path, "{}", "a", bearer = "b").is_err())
+    assert(rest.endpoint(http.Post, target, &mut path[0..4], "{}", "abc").is_err())
+    assert(rest.endpoint(http.Post, target, &mut path, "{}", "abc==").is_ok())
+    let n = rest.audit_reason("audit test\r\nHeader: value", &mut path).unwrap()
+    assert(str.eq(&path[0..n], "X-Audit-Log-Reason: audit%20test%0D%0AHeader%3A%20value\r\n"))
+    assert(rest.audit_reason("", &mut path).unwrap() == 0)
+    assert(rest.audit_reason("test", &mut path[0..2]).is_err())
+    assert(rest.audit_reason(b"\xff", &mut path).is_err())
+}
+
+#[test]
+fn discord_rest_cooldown_survives_cancelled_body() {
+    var c = rest.client("bot", "")
+    var stream: pipe.Pipe<1> = pipe.new("HTTP/1.1 429 Too Many Requests\r\nX-RateLimit-Global: true\r\nRetry-After: 20\r\nContent-Length: 1\r\n\r\n")
+    stream.ends(pipe.End.Stall)
+    var s = rest.session()
+    let req = rest.route(http.Get, "/channels/2")
+    var out: [u8; 8] = [0; 8]
+    match rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out, Some(50)).block() {
+        Err(rest.Error.Timeout) => assert(!rest.reusable(&s)),
+        _ => assert(false),
+    }
+    let different = rest.route(http.Get, "/users/@me")
+    var other: pipe.Pipe<1> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+    var fresh = rest.session()
+    match rest.exchange(&mut c, &mut other, &mut fresh, &different, &mut out, Some(50)).block() {
+        Err(rest.Error.Timeout) => assert(rest.reusable(&fresh) && other.sent == 0),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn discord_rest_multipart_and_redirect() {
+    var c = rest.client("dummy", "")
+    var p: pipe.Pipe<1024> = pipe.new("HTTP/1.1 307 Temporary Redirect\r\nLocation: https://elsewhere.invalid/\r\nContent-Length: 0\r\n\r\n")
+    var s = rest.session()
+    let r = rest.route(http.Post, "/channels/7/messages", b"part\0\xff", ctype = "multipart/form-data; boundary=example")
+    var out: [u8; 1] = [0]
+    match rest.exchange(&mut c, &mut p, &mut s, &r, &mut out).block() {
+        Err(rest.Error.Api(e)) => assert(e.status == 307),
+        _ => assert(false),
+    }
+    assert(str.ends_with(p.output(), b"Content-Type: multipart/form-data; boundary=example\r\nContent-Length: 6\r\n\r\npart\0\xff"))
+    assert(str.count_str(p.output(), "Authorization") == 1)
+    assert(!str.contains(p.output(), "elsewhere"))
+}
+
+#[test]
+fn discord_rest_single_command_and_permission_routes() {
+    var c = rest.client("bot", "")
+    var stream: pipe.Pipe<768> = pipe.new("HTTP/1.1 204 No Content\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n")
+    var s = rest.session()
+    var path: [u8; 256] = [0; 256]
+    var out: [u8; 1] = [0]
+    let app = model.ApplicationId { value: 1 }
+    let guild = model.GuildId { value: 2 }
+    let cmd = model.CommandId { value: 3 }
+    let one = rest.endpoint(http.Delete, rest.Endpoint.Command(app, None, cmd), &mut path).unwrap()
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &one, &mut out).block().unwrap() == 0)
+    assert(str.starts_with(stream.output(), "DELETE /api/v10/applications/1/commands/3 HTTP/1.1\r\n"))
+    stream.clear()
+    let target = rest.Endpoint.CommandPermissions(app, guild, cmd)
+    let grant = rest.endpoint(http.Put, target, &mut path, "{}", bearer = "holder").unwrap()
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &grant, &mut out).block().unwrap() == 0)
+    assert(str.starts_with(stream.output(), "PUT /api/v10/applications/1/guilds/2/commands/3/permissions HTTP/1.1\r\n"))
+    assert(str.contains(stream.output(), "Authorization: Bearer holder\r\n"))
+}
+
+fn rest_path(target: rest.Endpoint, expected: &[u8], token: &[u8] = "") {
+    var path: [u8; 160] = [0; 160]
+    let _ = rest.endpoint(http.Get, target, &mut path, token = token).unwrap()
+    assert(str.eq(&path[0..expected.len()], expected) && path[expected.len()] == 0)
+}
+
+#[test]
+fn discord_rest_typed_paths() {
+    let app = model.ApplicationId { value: 1 }
+    let guild = model.GuildId { value: 2 }
+    let user = model.UserId { value: 3 }
+    let channel = model.ChannelId { value: 4 }
+    let message = model.MessageId { value: 0xFFFFFFFFFFFFFFFF }
+    let role = model.RoleId { value: 6 }
+    let command = model.CommandId { value: 7 }
+    rest_path(rest.Endpoint.CurrentApplication, "/applications/@me")
+    rest_path(rest.Endpoint.User(user), "/users/3")
+    rest_path(rest.Endpoint.Guild(guild), "/guilds/2")
+    rest_path(rest.Endpoint.Channel(channel), "/channels/4")
+    rest_path(rest.Endpoint.Message(channel, message), "/channels/4/messages/18446744073709551615")
+    rest_path(rest.Endpoint.Member(guild, user), "/guilds/2/members/3")
+    rest_path(rest.Endpoint.MemberRole(guild, user, role), "/guilds/2/members/3/roles/6")
+    rest_path(rest.Endpoint.Commands(app, None), "/applications/1/commands")
+    rest_path(rest.Endpoint.Command(app, Some(guild), command), "/applications/1/guilds/2/commands/7")
+    rest_path(rest.Endpoint.Followups(app), "/webhooks/1/tok", "tok")
+    rest_path(rest.Endpoint.Followup(app, message), "/webhooks/1/tok/messages/18446744073709551615", "tok")
+}

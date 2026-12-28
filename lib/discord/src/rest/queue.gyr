@@ -1,0 +1,75 @@
+// Cooperative FIFO admission per learned bucket and major resource.
+// Unrelated channels and endpoints proceed independently. Initial
+// interaction callbacks have their own deadline and never wait behind
+// bot work. They still respect Discord's actual rate-limit responses.
+use discord.ratelimit
+use exec.event
+use std.str
+
+pub const PENDING_MAX: usize = 32
+
+struct Entry {
+    rank: usize,
+    key: Option<ratelimit.Key>,
+}
+
+struct Queue {
+    entries: [Entry; PENDING_MAX],
+    count: usize,
+    waiters: u32,
+}
+
+fn queue() -> Queue {
+    Queue { entries: [Entry { rank: 0, key: None }; PENDING_MAX], count: 0, waiters: 0 }
+}
+
+// The affine closer also runs when a handler cancels while queued,
+// opening a socket, waiting for a rate limit, or sending the request.
+affine struct Ticket { q: &mut Queue, slot: usize }
+
+fn enqueue(q: &mut Queue, r: &Request, key: ratelimit.Key) -> Result<Ticket, Error> {
+    if str.starts_with(r.path, "/interactions/") { return Ok(Ticket { q: q, slot: PENDING_MAX }) }
+    for i in 0..PENDING_MAX {
+        if q.entries[i].key.is_none() {
+            q.entries[i] = Entry { rank: q.count, key: Some(key) }
+            q.count += 1
+            return Ok(Ticket { q: q, slot: i })
+        }
+    }
+    Err(Error.Busy)
+}
+
+fn release(ticket: Ticket) {
+    let Ticket { q, slot } = ticket
+    if slot == PENDING_MAX { return }
+    let rank = q.entries[slot].rank
+    q.entries[slot].key = None
+    q.count -= 1
+    for i in 0..PENDING_MAX {
+        if q.entries[i].rank > rank { q.entries[i].rank -= 1 }
+    }
+    if q.waiters != 0 {
+        event.wake_set(q.waiters)
+        q.waiters = 0
+    }
+}
+
+fn first(q: &Queue, limits: &ratelimit.Scheduler, slot: usize) -> bool {
+    let e = q.entries[slot]
+    for other in &q.entries {
+        if other.rank < e.rank {
+            if let Some(key) = other.key {
+                if ratelimit.same_bucket(limits, key, e.key.unwrap()) { return false }
+            }
+        }
+    }
+    true
+}
+
+async fn wait_turn(c: &mut Client, slot: usize) {
+    if slot == PENDING_MAX { return }
+    while !first(&c.queue, &c.limits, slot) {
+        c.queue.waiters |= event.me()
+        await event.pending()
+    }
+}

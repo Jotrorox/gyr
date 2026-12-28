@@ -1,0 +1,53 @@
+// A local HTTPS reverse proxy terminates TLS and forwards the unmodified
+// request body. Share the endpoint's duplicate ID window across connections
+// on this cooperative executor.
+use discord
+use discord.rest
+use exec.full.with_timeout
+use hal.host.Errno
+use os.socket
+use os.socket.tcp
+use std.fmt
+use std.http
+use std.str
+
+async fn request(ep: &mut discord.Endpoint, conn: &mut tcp.TcpStream, buf: &mut [u8; ..discord.INTERACTION_BYTES]) -> bool {
+    let req = await http.read_request(conn, buf)
+    if req.method == http.Invalid {
+        await http.refuse(conn, req.error)
+        return false
+    }
+    if !str.eq(req.path, "/interactions") {
+        await http.respond(conn, 404, "text/plain", "Not found")
+        return req.keep_alive
+    }
+    var app = App {}
+    // Both handlers reply inline. No credentials or outbound requests.
+    var api = rest.client("", "")
+    // handle_http checks POST, verifies the signature and answers even
+    // on failure. Never write a second response for the same request.
+    if (await discord.handle_http(ep, &mut app, &mut api, conn, &req)).is_err() { return false }
+    req.keep_alive
+}
+
+#[pool(4)]
+async fn connection(ep: &mut discord.Endpoint, var conn: tcp.TcpStream) {
+    var buf: [u8; ..discord.INTERACTION_BYTES] = []
+    while let Ok(again) = await with_timeout(5.s(), request(ep, &mut conn, &mut buf)) {
+        if !again { break }
+    }
+    conn.close()
+}
+
+fn listen(port: u16) -> Result<socket.TcpListener, Errno> {
+    let listener = socket.listen(socket.localhost(port))?
+    let address = match socket.local_addr(&listener) {
+        Ok(a) => a,
+        Err(e) => {
+            socket.close(listener)
+            return Err(e)
+        }
+    }
+    fmt.println("Listening on http://127.0.0.1:{}/interactions", address.port)
+    Ok(listener)
+}

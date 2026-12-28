@@ -1,0 +1,110 @@
+use discord.wire
+use std.encoding.json
+use std.encoding.json.write
+use std.fmt
+use std.reflect
+
+// Nominal IDs prevent mixing unrelated resources. Discord represents these
+// as unsigned decimal strings on the wire (discord.wire).
+pub struct UserId { pub value: u64 }
+pub struct GuildId { pub value: u64 }
+pub struct ChannelId { pub value: u64 }
+pub struct MessageId { pub value: u64 }
+pub struct RoleId { pub value: u64 }
+pub struct ApplicationId { pub value: u64 }
+pub struct InteractionId { pub value: u64 }
+pub struct WebhookId { pub value: u64 }
+pub struct CommandId { pub value: u64 }
+pub struct AttachmentId { pub value: u64 }
+pub struct EmojiId { pub value: u64 }
+pub struct StickerId { pub value: u64 }
+pub struct IntegrationId { pub value: u64 }
+
+// An absent field leaves a resource alone. Null clears it. Set replaces it.
+pub enum Field<T> { Omit, Null, Set(T) }
+
+pub const EPOCH_MS: u64 = 1420070400000
+
+// First 42 bits are milliseconds since 2015-01-01. The other 22 distinguish
+// objects made within the same millisecond.
+pub fn timestamp_ms(id: u64) -> u64 { EPOCH_MS + (id >> 22) }
+
+// Build the lower pagination boundary for a Unix timestamp.
+pub fn first_id(ms: u64) -> Option<u64> {
+    if ms < EPOCH_MS || ms - EPOCH_MS >= (1 as u64) << 42 { return None }
+    Some((ms - EPOCH_MS) << 22)
+}
+
+pub fn display_user_id(id: UserId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_guild_id(id: GuildId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_channel_id(id: ChannelId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_message_id(id: MessageId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_role_id(id: RoleId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_application_id(id: ApplicationId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_interaction_id(id: InteractionId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_webhook_id(id: WebhookId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_command_id(id: CommandId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_attachment_id(id: AttachmentId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_emoji_id(id: EmojiId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_sticker_id(id: StickerId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+pub fn display_integration_id(id: IntegrationId) -> fmt.Text<20> { fmt.text(n = 20, "{}", id.value) }
+
+// A role replacement often contains an entire list of snowflakes. Keep
+// byte strings as strings, including bounded byte arrays.
+#[reflect]
+fn write_list<T>(w: &mut write.Writer, xs: &[T]) {
+    if reflect.is<T, u8>() {
+        w.str(xs)
+    } else {
+        w.begin_array()
+        for i in 0..xs.len() { write_value(w, &xs[i]) }
+        w.end()
+    }
+}
+
+#[reflect]
+fn write_value<T>(w: &mut write.Writer, x: &T) {
+    if reflect.is<T, UserId>() || reflect.is<T, GuildId>() ||
+        reflect.is<T, ChannelId>() || reflect.is<T, MessageId>() ||
+        reflect.is<T, RoleId>() || reflect.is<T, ApplicationId>() ||
+        reflect.is<T, InteractionId>() || reflect.is<T, WebhookId>() ||
+        reflect.is<T, CommandId>() || reflect.is<T, AttachmentId>() ||
+        reflect.is<T, EmojiId>() || reflect.is<T, StickerId>() ||
+        reflect.is<T, IntegrationId>() {
+        wire.write_id(w, x.value)
+    } else {
+        match reflect.kind<T>() {
+            reflect.Kind.Slice | reflect.Kind.List => write_list(w, &x[0..x.len()]),
+            reflect.Kind.Array => {
+                w.begin_array()
+                for i in 0..x.len { write_value(w, &x[i]) }
+                w.end()
+            }
+            _ => { json.encode(w, x) }
+        }
+    }
+}
+
+// Write one field of a PATCH object. Nominal IDs and lists of IDs use
+// decimal strings. Other types use std.encoding.json's representation.
+#[reflect]
+pub fn write_field<T>(w: &mut write.Writer, key: &[u8], field: Field<T>) {
+    match field {
+        Field.Omit => {}
+        Field.Null => { w.key(key).null() }
+        Field.Set(x) => {
+            w.key(key)
+            write_value(w, &x)
+        }
+    }
+}
+
+// Encode a struct of Field<T> members. #[name("...")] renames a key.
+#[reflect]
+pub fn patch<T>(x: &T, out: &mut [u8]) -> Result<usize, write.Full> {
+    var w = json.writer(out)
+    w.begin_object()
+    for f in reflect.fields(x) { write_field(&mut w, f.name, f.value) }
+    w.end()
+    w.finish()
+}

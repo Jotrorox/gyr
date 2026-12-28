@@ -1,0 +1,127 @@
+use discord.embeds
+use discord.messages
+use discord_dive.dive
+use std.encoding.json
+use std.str
+
+const ME: dive.Player = dive.Player { user: 2, guild: 1 }
+const SAFE: [u8; 12] = [255; 12]
+const HITS: [u8; 12] = [0; 12]
+
+fn press(f: &mut dive.Fleet, id: u64, text: &[u8]) -> dive.Run {
+    f.play(ME, dive.parse(text).unwrap(), id, id, HITS).unwrap()
+}
+
+#[test]
+fn dive_bank_and_replay() {
+    var f = dive.new()
+    let fresh = f.play(ME, dive.start(), 1, 1, SAFE).unwrap()
+    assert(fresh.depth == 0 && fresh.loot == 0)
+    assert(f.play(ME, dive.parse("dive:surface:1").unwrap(), 2, 2, HITS).is_err())
+    let a = press(&mut f, 3, "dive:reef:1")
+    assert(a.loot == 10 && a.depth == 1)
+    let b = press(&mut f, 4, "dive:trench:3")
+    assert(b.loot == 60 && b.gain == 50)
+    let c = press(&mut f, 5, "dive:surface:4")
+    assert(c.phase == dive.Phase.Banked && c.best == 60)
+    assert(f.play(ME, dive.parse("dive:reef:5").unwrap(), 6, 6, HITS).is_err())
+    let d = press(&mut f, 7, "dive:replay:5")
+    assert(d.depth == 0 && d.best == 60 && d.loot == 0)
+    assert(press(&mut f, 8, "dive:reef:7").hits == 1)
+    let wreck = press(&mut f, 9, "dive:trench:8")
+    assert(wreck.phase == dive.Phase.Wrecked && wreck.best == 60)
+}
+
+#[test]
+fn dive_last_step() {
+    for k in 0..2 {
+        var f = dive.new()
+        var rolls = SAFE
+        if k == 1 { rolls[1] = 127; rolls[11] = 127 }
+        var run = f.play(ME, dive.start(), 1, 1, rolls).unwrap()
+        for i in 0..6 {
+            let id = (i + 2) as u64
+            let action = dive.Move { action: dive.Action.Trench, turn: run.turn }
+            run = f.play(ME, action, id, id, HITS).unwrap()
+        }
+        assert(run.depth == 6)
+        if k == 0 {
+            assert(run.phase == dive.Phase.Bottom && run.loot == 625 && run.best == 625)
+        } else {
+            assert(run.phase == dive.Phase.Wrecked && run.best == 0 && run.loot == 350)
+        }
+    }
+}
+
+#[test]
+fn dive_ownership_and_recovery() {
+    var f = dive.new()
+    let _ = f.play(ME, dive.start(), 1, 1, SAFE).unwrap()
+    let action = dive.parse("dive:trench:1").unwrap()
+    assert(f.play(dive.Player { user: 3, guild: 1 }, action, 2, 2, HITS).is_err())
+    assert(f.play(dive.Player { user: 2, guild: 3 }, action, 3, 3, HITS).is_err())
+    let _ = f.play(ME, action, 4, 4, HITS).unwrap()
+    assert(f.play(ME, action, 5, 5, HITS).is_err())
+    let restored = f.play(ME, dive.start(), 6, 6, HITS).unwrap()
+    assert(restored.turn == 6 && restored.depth == 1 && restored.loot == 25)
+    assert(f.play(ME, dive.parse("dive:scan:4").unwrap(), 7, 7, HITS).is_err())
+    assert(f.play(ME, dive.parse("dive:replay:6").unwrap(), 8, 8, HITS).is_err())
+    assert(press(&mut f, 9, "dive:reef:6").loot == 45)
+    assert(f.play(ME, dive.parse("dive:reef:9").unwrap(), 10, dive.TIMEOUT + 9, HITS).is_err())
+    assert(f.play(ME, dive.start(), 11, dive.TIMEOUT + 10, SAFE).unwrap().depth == 0)
+}
+
+#[test]
+fn dive_limits() {
+    assert(dive.parse("dive:scan:0").is_err())
+    assert(dive.parse("dive:scan:1:2").is_err())
+    assert(dive.parse("dive:skip:2").is_err())
+    assert(dive.parse("dive:reef:18446744073709551616").is_err())
+    assert(dive.parse("ping:reef:1").is_err())
+    var f = dive.new()
+    for i in 0..dive.CAPACITY {
+        let p = dive.Player { user: (i + 3) as u64, guild: 1 }
+        let _ = f.play(p, dive.start(), p.user, 1, SAFE).unwrap()
+    }
+    assert(f.play(ME, dive.start(), 1000, 2, SAFE).is_err())
+    assert(f.play(ME, dive.start(), 1001, 1 + dive.TIMEOUT, SAFE).is_ok())
+}
+
+fn render(r: &dive.Run, initial: bool, out: &mut [u8], nodes: &mut [json.Node]) -> json.Value {
+    let v = dive.panel(r)
+    var e = embeds.embed()
+    let msg = dive.message(&v, &mut e, initial).unwrap()
+    let p = messages.callback(&msg, out, if initial { 4 } else { 7 }).unwrap()
+    json.parse(p.body, nodes).unwrap()
+}
+
+#[test]
+fn dive_card_and_sonar() {
+    var out = [0 as u8; 4096]
+    var nodes = [json.NODE; 160]
+    var f = dive.new()
+    var rolls = SAFE
+    rolls[0] = 63
+    rolls[1] = 128
+    let a = f.play(ME, dive.start(), 1, 1, rolls).unwrap()
+    let first = render(&a, true, &mut out, &mut nodes)
+    assert(first.get("type").as_u8() == Some(4) && first.path("data.flags").as_u32() == Some(64))
+    let buttons = first.path("data.components").at(0).get("components")
+    assert(buttons.len() == 4 && buttons.at(3).get("disabled").as_bool() == Some(true))
+    let m = dive.parse(buttons.at(2).get("custom_id").as_str().unwrap()).unwrap()
+    let b = f.play(ME, m, 2, 2, HITS).unwrap()
+    assert(b.sonar == dive.Sonar.Showing && b.depth == 0)
+    assert(f.play(ME, dive.parse("dive:scan:2").unwrap(), 3, 3, HITS).is_err())
+    let shown = render(&b, false, &mut out, &mut nodes)
+    assert(shown.get("type").as_u8() == Some(7) && !shown.path("data.flags").exists())
+    assert(shown.path("data.components").at(0).get("components").at(2).get("disabled").as_bool() == Some(true))
+    var text = [0 as u8; 1024]
+    let desc = shown.path("data.embeds").at(0).get("description").text(&mut text).unwrap()
+    assert(str.contains(desc, "🔴 hit") && str.contains(desc, "🟢 clear"))
+    let c = press(&mut f, 4, "dive:trench:2")
+    assert(c.sonar == dive.Sonar.Spent && c.hits == 0 && c.loot == 25)
+    let d = press(&mut f, 5, "dive:surface:4")
+    let ended = render(&d, false, &mut out, &mut nodes)
+    let replay = ended.path("data.components").at(0).get("components")
+    assert(replay.len() == 1 && replay.at(0).get("custom_id").eq("dive:replay:5"))
+}

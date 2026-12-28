@@ -1,0 +1,18 @@
+[project]
+name = "discord_client_tests"
+
+[target]
+host = "native"
+
+[deps]
+discord = { path = ".." }
+peer = { path = "../test_peer" }
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 120000
+
+[memory]
+tls = { connections = 8 }

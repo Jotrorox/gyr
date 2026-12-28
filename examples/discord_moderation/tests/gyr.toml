@@ -1,0 +1,12 @@
+[project]
+name = "discord_moderation_tests"
+
+[target]
+host = "native"
+
+[deps]
+discord_moderation = { path = ".." }
+discord = { lib = "discord" }
+
+[std]
+features = { net = ["tls"] }

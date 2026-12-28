@@ -1,0 +1,172 @@
+use discord.messages.validation
+use discord.model
+use discord.wire
+use std.encoding.json
+use std.encoding.json.write
+use std.fmt
+use std.str
+use std.str.utf8
+
+pub struct File {
+    filename: &[u8],
+    data: &[u8],
+    ctype: &[u8],
+    description: &[u8],
+    spoiler: bool,
+}
+
+pub fn file(filename: &[u8], data: &[u8], ctype: &[u8] = "application/octet-stream", description: &[u8] = "", spoiler: bool = false) -> File {
+    File { filename: filename, data: data, ctype: ctype, description: description, spoiler: spoiler }
+}
+
+// Both fields become MIME headers. Restrict Content-Type to a bare
+// type/subtype and filename to a single safe, quoted UTF-8 path segment.
+fn check_file(f: &File) -> Result<(), Error> {
+    if f.filename.len() == 0 || !utf8.valid(f.filename) || str.eq(f.filename, ".") || str.eq(f.filename, "..") {
+        return Err(validation.Error.InvalidFile)
+    }
+    for ch in f.filename {
+        if ch < 32 || ch == 127 || ch == 34 || ch == 47 || ch == 92 { return Err(validation.Error.InvalidFile) }
+    }
+    var slash = false
+    for i, ch in f.ctype {
+        if ch == b'/' {
+            if slash || i == 0 || i + 1 == f.ctype.len() { return Err(validation.Error.InvalidFile) }
+            slash = true
+        } else if !(ch >= b'a' && ch <= b'z') && !(ch >= b'A' && ch <= b'Z') && !(ch >= b'0' && ch <= b'9') &&
+            str.find("!#$&^_.+-", ch).is_none() {
+            return Err(validation.Error.InvalidFile)
+        }
+    }
+    if !slash { return Err(validation.Error.InvalidFile) }
+    validation.count(f.description, 1024, true)?
+    Ok(())
+}
+
+pub fn attach(m: &mut Message, f: File) -> Result<(), Error> {
+    if m.files.len() + m.kept.len() == FILES_MAX { return Err(validation.Error.TooMany) }
+    check_file(&f)?
+    for other in m.files {
+        if str.eq(other.filename, f.filename) { return Err(validation.Error.DuplicateId) }
+    }
+    m.files.push(f)
+    Ok(())
+}
+
+// PATCH replaces the attachment list. Include every existing attachment
+// that should survive alongside any newly uploaded files.
+pub fn keep_attachment(m: &mut Message, id: model.AttachmentId) -> Result<(), Error> {
+    if m.files.len() + m.kept.len() == FILES_MAX { return Err(validation.Error.TooMany) }
+    if id.value == 0 { return Err(validation.Error.InvalidFile) }
+    for prev in m.kept { if prev.value == id.value { return Err(validation.Error.DuplicateId) } }
+    m.kept.push(id)
+    Ok(())
+}
+
+pub fn clear_attachments(m: &mut Message) {
+    m.files = []
+    m.kept = []
+    m.replace_attachments = true
+}
+
+fn write_attachments(w: &mut write.Writer, m: &Message) {
+    w.key("attachments").begin_array()
+    for id in m.kept {
+        w.begin_object().key("id")
+        wire.write_id(w, id.value)
+        w.end()
+    }
+    for i, f in m.files {
+        w.begin_object().key("id").uint(i as u64).key("filename").str(f.filename)
+        if f.description.len() > 0 { w.key("description").str(f.description) }
+        if f.spoiler { w.key("is_spoiler").boolean(true) }
+        w.end()
+    }
+    w.end()
+}
+
+pub struct Payload {
+    pub body: &[u8],
+    pub ctype: &[u8],
+}
+
+const PREFIX: [u8] = "multipart/form-data; boundary="
+const PRIMARY: [u8] = "multipart/form-data; boundary=gyr-discord-6020a7cddaa944ef"
+const FALLBACK: [u8] = "multipart/form-data; boundary=gyr-discord-d2ff7bfc171e4601"
+
+// A delimiter must not occur in file data. Compact JSON escapes all CR/LF
+// and cannot introduce a delimiter line. Check headers again here because
+// a caller can reuse the backing storage between attach and payload.
+fn multipart_type(m: &Message) -> Result<&[u8], Error> {
+    var primary = true
+    var fallback = true
+    for f in m.files {
+        check_file(&f)?
+        if str.contains(f.data, &PRIMARY[PREFIX.len()..PRIMARY.len()]) { primary = false }
+        if str.contains(f.data, &FALLBACK[PREFIX.len()..FALLBACK.len()]) { fallback = false }
+    }
+    if primary { return Ok(&PRIMARY) }
+    if fallback { return Ok(&FALLBACK) }
+    Err(validation.Error.InvalidFile)
+}
+
+fn header(out: &mut [u8], boundary: &[u8]) -> usize {
+    var w = fmt.writer(out)
+    w.add_str("--")
+    w.add_str(boundary)
+    w.add_str("\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n")
+    w.written()
+}
+
+fn tail(out: &mut [u8], boundary: &[u8], files: &[File]) -> usize {
+    var w = fmt.writer(out)
+    for i, f in files {
+        w.add_str("\r\n--")
+        w.add_str(boundary)
+        w.add_str("\r\nContent-Disposition: form-data; name=\"files[")
+        w.add_u32(i as u32)
+        w.add_str("]\"; filename=\"")
+        w.add_str(f.filename)
+        w.add_str("\"\r\nContent-Type: ")
+        w.add_str(f.ctype)
+        w.add_str("\r\n\r\n")
+        w.add_str(f.data)
+    }
+    w.add_str("\r\n--")
+    w.add_str(boundary)
+    w.add_str("--\r\n")
+    w.written()
+}
+
+// Count even after filling the buffer so the caller can retry once with
+// precisely the required size. No second temporary buffer for payload_json.
+fn serialize(m: &Message, out: &mut [u8], kind: u8) -> Result<Payload, Error> {
+    let ctype: &[u8] = if m.files.len() == 0 { "application/json" } else { multipart_type(m)? }
+    let boundary: &[u8] = if m.files.len() == 0 { "" } else { &ctype[PREFIX.len()..ctype.len()] }
+    var n: usize = 0
+    if boundary.len() > 0 { n = header(out, boundary) }
+    var w = json.writer(&mut out[n.min(out.len())..out.len()])
+    if kind != 0 { w.begin_object().key("type").uint(kind as u64).key("data") }
+    write_message(&mut w, m)?
+    if kind != 0 { w.end() }
+    n += w.written()
+    if boundary.len() > 0 { n += tail(&mut out[n.min(out.len())..out.len()], boundary, &m.files) }
+    if n > out.len() { return Err(validation.Error.BufferTooSmall(n)) }
+    Ok(Payload { body: &out[0..n], ctype: ctype })
+}
+
+// For channel messages, webhook sends, edits and followups.
+pub fn payload(m: &Message, out: &mut [u8]) -> Result<Payload, Error> { serialize(m, out, 0) }
+
+// Initial interaction response (4) or component message update (7).
+pub fn callback(m: &Message, out: &mut [u8], kind: u8 = 4) -> Result<Payload, Error> {
+    if (kind != 4 && kind != 7) || m.reply.is_some() || m.nonce_value.len() > 0 || has_overrides(m) ||
+        (kind == 7 && ((m.flags & EPHEMERAL) != 0 || m.vote.is_some())) {
+        return Err(validation.Error.InvalidCombination)
+    }
+    if kind == 4 {
+        if m.upgrade || m.kept.len() > 0 { return Err(validation.Error.InvalidCombination) }
+        if !has_content(m) { return Err(validation.Error.Empty) }
+    }
+    serialize(m, out, kind)
+}

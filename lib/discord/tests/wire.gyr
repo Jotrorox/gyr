@@ -1,0 +1,54 @@
+use discord.wire
+use std.encoding.json
+use std.str
+
+#[test]
+fn wire_decimal_exactness_and_limits() {
+    let src: &[u8] = "[\"18446744073709551615\",18446744073709551615,\"\\u0031\\u0032\",0,\"\",\"+1\",\"18446744073709551616\",1e3,1.0,-2,-0,null,true,{}]"
+    var nodes = [json.NODE; 16]
+    let root = json.parse(src, &mut nodes).unwrap()
+    assert(wire.id(root.at(0)).unwrap() == 0xFFFF_FFFF_FFFF_FFFF)
+    assert(wire.id(root.at(1)).unwrap() == 0xFFFF_FFFF_FFFF_FFFF)
+    assert(wire.id(root.at(2)).unwrap() == 12)
+    assert(wire.id(root.at(3)).unwrap() == 0)
+    for i in 4..15 { assert(wire.id(root.at(i)).is_err()) }
+    assert(wire.optional_id(root.at(11)).unwrap().is_none())
+    assert(wire.optional_id(root.at(14)).unwrap().is_none())
+    var out: [u8; 22] = [0; 22]
+    var w = json.writer(&mut out)
+    wire.write_id(&mut w, 0xFFFF_FFFF_FFFF_FFFF)
+    assert(w.finish().unwrap() == 22)
+    assert(str.eq(&out, "\"18446744073709551615\""))
+}
+
+#[test]
+fn wire_borrowed_and_escaped_strings() {
+    let src: &[u8] = "[\"abcd\",\"\\uD83C\\uDF1F\",\"b\\nc\",\"abc\\t\",null,1]"
+    var nodes = [json.NODE; 8]
+    let root = json.parse(src, &mut nodes).unwrap()
+    var buf: [u8; 7] = [0; 7]
+    var s = wire.scratch(&mut buf)
+    assert(str.eq(wire.text(root.at(0), &mut s).unwrap(), "abcd"))
+    assert(wire.used(&s) == 0)
+    let star = wire.text(root.at(1), &mut s).unwrap()
+    assert(wire.remaining(&s) == 3)
+    if let Err(wire.Error.NoSpace) = wire.text(root.at(3), &mut s) {} else { assert(false) }
+    assert(wire.used(&s) == 4)
+    assert(str.eq(wire.text(root.at(2), &mut s).unwrap(), "b\nc"))
+    assert(str.eq(star, "\u{1F31F}"))
+    assert(wire.remaining(&s) == 0)
+    assert(wire.optional_text(root.at(4), &mut s).unwrap().is_none())
+    assert(wire.optional_text(root.at(5), &mut s).is_err())
+    assert(wire.text(root.at(6), &mut s).is_err())
+}
+
+#[test]
+fn wire_rfc3339_timestamp() {
+    var nodes = [json.NODE; 5]
+    let root = json.parse("[\"2015-01-01T01:00:00.123456+01:00\",\"2015-01-01T00:00:00Z\",\"bad\",null]", &mut nodes).unwrap()
+    let time = wire.timestamp(root.at(0)).unwrap()
+    assert(time.secs == 1420070400 && time.nanos == 123456000)
+    assert(wire.timestamp(root.at(1)).unwrap().secs == time.secs)
+    assert(wire.timestamp(root.at(2)).is_err())
+    assert(wire.optional_timestamp(root.at(3)).unwrap().is_none())
+}

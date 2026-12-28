@@ -1,0 +1,37 @@
+// C ABI of libdave 1.3.0 and libsodium. Keep native.windows.gyr in sync.
+extern "C" {
+    fn daveSetLogSinkCallback(callback: fn(i32, usize, i32, usize))
+    fn daveMaxSupportedProtocolVersion() -> u16
+    fn daveSessionCreate(context: usize, auth: usize, callback: usize, data: usize) -> usize
+    fn daveSessionDestroy(session: usize)
+    fn daveSessionInit(session: usize, version: u16, group: u64, user: &u8)
+    fn daveSessionAddRecognizedUser(session: usize, user: &u8)
+    fn daveSessionRemoveRecognizedUser(session: usize, user: &u8)
+    fn daveSessionSetExternalSender(session: usize, data: &u8, n: usize)
+    fn daveSessionGetMarshalledKeyPackage(session: usize, data: &mut usize, n: &mut usize)
+    fn daveSessionProcessProposals(session: usize, input: &u8, n: usize, data: &mut usize, size: &mut usize)
+    fn daveSessionProcessCommit(session: usize, input: &u8, n: usize) -> usize
+    fn daveSessionProcessWelcome(session: usize, input: &u8, n: usize) -> usize
+    fn daveCommitResultIsFailed(result: usize) -> bool
+    fn daveCommitResultIsIgnored(result: usize) -> bool
+    fn daveCommitResultDestroy(result: usize)
+    fn daveWelcomeResultDestroy(result: usize)
+    fn daveFree(ptr: usize)
+    fn daveSessionGetKeyRatchet(session: usize, user: &u8) -> usize
+    fn daveKeyRatchetDestroy(ratchet: usize)
+    fn daveEncryptorCreate() -> usize
+    fn daveEncryptorDestroy(encryptor: usize)
+    fn daveEncryptorAssignSsrcToCodec(encryptor: usize, ssrc: u32, codec: i32)
+    fn daveEncryptorSetKeyRatchet(encryptor: usize, ratchet: usize)
+    fn daveEncryptorHasKeyRatchet(encryptor: usize) -> bool
+    fn daveEncryptorIsPassthroughMode(encryptor: usize) -> bool
+    fn daveEncryptorGetMaxCiphertextByteSize(encryptor: usize, media: i32, size: usize) -> usize
+    fn daveEncryptorEncrypt(encryptor: usize, media: i32, ssrc: u32, frame: &u8, size: usize,
+        out: &mut u8, capacity: usize, written: &mut usize) -> i32
+}
+
+extern "C" {
+    fn sodium_init() -> i32
+    fn crypto_aead_xchacha20poly1305_ietf_encrypt(out: &mut u8, written: &mut u64, data: &u8,
+        n: u64, aad: &u8, aad_len: u64, nsec: usize, nonce: &[u8; 24], key: &[u8; 32]) -> i32
+}

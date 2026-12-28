@@ -1,0 +1,11 @@
+[project]
+name = "discord_tests"
+
+[target]
+host = "native"
+
+[deps]
+discord = { path = ".." }
+
+[std]
+features = { net = ["tls"] }

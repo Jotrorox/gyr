@@ -1,0 +1,130 @@
+use exec.event
+use exec.full.with_timeout
+use net
+use std.encoding.json
+use std.ws
+use std.ws.reconnect
+use tls
+
+// Retry network loss, never certificate, authentication, protocol,
+// configuration or storage errors. Verify both the chain and the name
+// on every connection, including connections to the READY resume URL.
+fn transient(e: Error) -> bool {
+    match e {
+        Error.Reconnect | Error.Transport(ws.Error.Io) | Error.Transport(ws.Error.Timeout) | Error.Transport(ws.Error.Closed) => true,
+        _ => false,
+    }
+}
+
+async fn connect(ep: &reconnect.Endpoint, cfg: &tls.ClientConfig) -> Result<tls.Conn<net.TcpStream>, Error> {
+    let raw = match await reconnect.dial(ep) {
+        Ok(conn) => conn,
+        Err(e) => return Err(Error.Transport(e)),
+    }
+    match await tls.connect(raw, cfg, "http/1.1") {
+        Ok(conn) => Ok(conn),
+        Err(tls.Error.Closed) | Err(tls.Error.Io) => Err(Error.Transport(ws.Error.Io)),
+        Err(e) => Err(Error.Tls(e)),
+    }
+}
+
+async fn attempt<H: Handler>(s: &mut Session, limit: &mut Limiter, c: &Config, url: &[u8],
+    anchors: &[u8], handler: &mut H, buf: &mut [u8], nodes: &mut [json.Node]) -> Result<(), Error> {
+    var target: [u8; ..URL_MAX] = []
+    if resumable(s) { target.extend(resume_url(s)) } else { target.extend(url) }
+    let name = host(&target)?
+    let cfg = tls.ClientConfig { host: name, anchors: anchors, verify: true }
+    let ep = match c.address {
+        Some(a) => reconnect.endpoint(name, a.port, &PATH, address = Some(a.ip)),
+        None => reconnect.endpoint(name, 443, &PATH),
+    }
+    var conn = if c.policy.handshake_ms == 0 {
+        (await connect(&ep, &cfg))?
+    } else {
+        match await with_timeout(c.policy.handshake_ms.ms(), connect(&ep, &cfg)) {
+            Ok(r) => r?,
+            Err(_) => return Err(Error.Transport(ws.Error.Timeout)),
+        }
+    }
+    let result: Result<(), Error> = match await reconnect.upgrade(&mut conn, &ep, buf, c.policy, 443) {
+        Ok(socket) => {
+            var sock = socket
+            if s.stopping { Ok(()) } else { await exchange(s, limit, c, &mut conn, &mut sock, handler, buf, nodes) }
+        }
+        Err(e) => Err(Error.Transport(e)),
+    }
+    // A canceled WebSocket read or write may have consumed part of a
+    // frame. Closing the transport preserves resumable sessions.
+    conn.close()
+    result
+}
+
+async fn cancelled_connect(s: &Session) {
+    while !s.stopping || s.phase != Phase.Connecting { await event.pending() }
+}
+
+async fn drive<H: Handler>(s: &mut Session, limit: &mut Limiter, c: &Config, url: &[u8],
+    anchors: &[u8], handler: &mut H, buf: &mut [u8], nodes: &mut [json.Node]) -> Result<(), Error> {
+    var retry = reconnect.backoff(c.policy)
+    var failed_resume = false
+    while !s.stopping {
+        s.waker = event.me()
+        if !resumable(s) {
+            let delay = identify_delay(limit, c.shard_id, now_ms())?
+            if delay != 0 {
+                s.phase = Phase.Backoff
+                await wait(s, delay)
+                continue
+            }
+        }
+        s.phase = Phase.Connecting
+        s.authenticated = false
+        s.retry_ms = None
+        let result: Result<(), Error> = select {
+            r = attempt(s, limit, c, url, anchors, handler, buf, nodes) => r,
+            _ = cancelled_connect(s) => Ok(()),
+        }
+        if s.stopping || result.is_ok() { return Ok(()) }
+        if let Err(e) = result { if !transient(e) { return Err(e) } }
+        if s.authenticated {
+            // Earn a fresh retry budget only after a heartbeat round
+            // trip. Repeated READY followed by immediate disconnect
+            // must still exhaust the retry policy.
+            if s.latency.is_some() { retry = reconnect.backoff(c.policy) }
+            failed_resume = false
+        } else if resumable(s) && s.retry_ms.is_none() {
+            // If repeated attempts cannot establish a stream at the
+            // session URL, fall back to the original discovery URL.
+            if failed_resume { forget(s) }
+            failed_resume = true
+        }
+        var delay = match retry.next_delay(random_draw()) {
+            Some(ms) => ms,
+            None => return result,
+        }
+        if let Some(ms) = s.retry_ms { delay = ms }
+        s.phase = Phase.Backoff
+        s.waker = event.me()
+        if delay != 0 { await wait(s, delay) }
+    }
+    Ok(())
+}
+
+// Run until stop, a false handler result, or a terminal failure. Use
+// one task per shard in increasing shard order. Pass the original
+// discovery URL, trusted DER roots and caller-chosen receive limits.
+pub async fn run<H: Handler>(s: &mut Session, limit: &mut Limiter, c: &Config, url: &[u8],
+    anchors: &[u8], handler: &mut H, buf: &mut [u8], nodes: &mut [json.Node]) -> Result<(), Error> {
+    validate(c)?
+    host(url)?
+    if anchors.len() == 0 { return Err(Error.Tls(tls.Error.Certificate)) }
+    if buf.len() < 125 || nodes.len() == 0 { return Err(Error.TooLarge) }
+    let result = await drive(s, limit, c, url, anchors, handler, buf, nodes)
+    s.phase = Phase.Stopped
+    s.waker = 0
+    if s.stopping {
+        forget(s)
+        s.stopping = false
+    }
+    result
+}

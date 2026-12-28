@@ -1,0 +1,113 @@
+use discord.interactions
+use discord.interactions.Callback
+use std.encoding.json
+use std.fmt
+use std.str
+
+// Assemble expected callback fixtures independently of the JSON encoder.
+// This also pins field order and escaping for byte-for-byte regression tests.
+fn response_fixture(actual: &[u8], kind: u8, data: &[u8] = "") {
+    var expected = [0 as u8; 1024]
+    let n = if data.len() == 0 {
+        fmt.write(&mut expected, "{{\"type\":{}}}", kind).unwrap()
+    } else {
+        fmt.write(&mut expected, "{{\"type\":{},\"data\":{}}}", kind, data).unwrap()
+    }
+    assert(str.eq(actual, &expected[..n]))
+    var nodes = [json.NODE; 64]
+    let item = json.parse(actual, &mut nodes).unwrap()
+    assert(item.get("type").as_u8().unwrap() == kind)
+    assert(item.has("data") == (data.len() > 0))
+}
+
+#[test]
+fn interaction_message_responses() {
+    var out = [0 as u8; 512]
+    let n = interactions.reply(&mut out, "Hello @everyone\n\"Gyr\" 👋", true).unwrap()
+    response_fixture(&out[..n], 4, "{\"content\":\"Hello @everyone\\n\\\"Gyr\\\" 👋\",\"flags\":64,\"allowed_mentions\":{\"parse\":[]}}")
+    let m = interactions.reply(&mut out, "Pong!").unwrap()
+    response_fixture(&out[..m], 4, "{\"content\":\"Pong!\",\"allowed_mentions\":{\"parse\":[]}}")
+    let bare = interactions.message(&mut out, "Report ready").unwrap()
+    assert(str.eq(&out[..bare], "{\"content\":\"Report ready\",\"allowed_mentions\":{\"parse\":[]}}"))
+    let updated = interactions.update(&mut out, "Done").unwrap()
+    response_fixture(&out[..updated], 7, "{\"content\":\"Done\",\"allowed_mentions\":{\"parse\":[]}}")
+    let a = interactions.defer_reply(&mut out).unwrap()
+    response_fixture(&out[..a], 5)
+    let b = interactions.defer_reply(&mut out, true).unwrap()
+    response_fixture(&out[..b], 5, "{\"flags\":64}")
+    let c = interactions.callback(&mut out, Callback.DeferUpdate).unwrap()
+    response_fixture(&out[..c], 6)
+    let d = interactions.callback(&mut out, Callback.Pong).unwrap()
+    response_fixture(&out[..d], 1)
+    let e = interactions.callback(&mut out, Callback.Launch).unwrap()
+    response_fixture(&out[..e], 12)
+}
+
+#[test]
+fn interaction_raw_response_data() {
+    var out = [0 as u8; 1024]
+    let data: &[u8] = "{\"custom_id\":\"feedback\",\"title\":\"Feedback\",\"components\":[{\"type\":18,\"label\":\"Your feedback\",\"component\":{\"type\":4,\"style\":2,\"custom_id\":\"text\"}}]}"
+    let n = interactions.callback(&mut out, Callback.Modal, data).unwrap()
+    response_fixture(&out[..n], 9, data)
+    let update: &[u8] = "{\"components\":[],\"content\":\"Vote recorded!\"}"
+    var nodes = [json.NODE; 8]
+    let body = json.parse(update, &mut nodes).unwrap()
+    let m = interactions.callback_value(&mut out, Callback.Update, body).unwrap()
+    response_fixture(&out[..m], 7, update)
+    let a = interactions.callback(&mut out, Callback.Defer, "{\"flags\":64}").unwrap()
+    response_fixture(&out[..a], 5, "{\"flags\":64}")
+    let b = interactions.callback(&mut out, Callback.Autocomplete, "{\"choices\":[]}").unwrap()
+    response_fixture(&out[..b], 8, "{\"choices\":[]}")
+}
+
+#[test]
+fn interaction_choices() {
+    var out = [0 as u8; 512]
+    let choices = [interactions.choice("Berlin", "de"), interactions.choice("London", "uk")]
+    let n = interactions.autocomplete(&mut out, &choices).unwrap()
+    response_fixture(&out[..n], 8, "{\"choices\":[{\"name\":\"Berlin\",\"value\":\"de\"},{\"name\":\"London\",\"value\":\"uk\"}]}")
+    let a = interactions.autocomplete(&mut out, &choices[..0]).unwrap()
+    response_fixture(&out[..a], 8, "{\"choices\":[]}")
+    let integers = [interactions.integer_choice("Low", -1)]
+    let b = interactions.autocomplete(&mut out, &integers).unwrap()
+    response_fixture(&out[..b], 8, "{\"choices\":[{\"name\":\"Low\",\"value\":-1}]}")
+    let numbers = [interactions.number_choice("Half", 0.5)]
+    let c = interactions.autocomplete(&mut out, &numbers).unwrap()
+    response_fixture(&out[..c], 8, "{\"choices\":[{\"name\":\"Half\",\"value\":0.5}]}")
+    let many = [interactions.choice("x", "y"); 26]
+    assert(interactions.autocomplete(&mut out, &many).is_err())
+    let mixed = [integers[0], choices[0]]
+    assert(interactions.autocomplete(&mut out, &mixed).is_err())
+    assert(interactions.autocomplete(&mut out[..8], &choices).is_err())
+}
+
+#[test]
+fn interaction_invalid_callbacks() {
+    var out = [0 as u8; 512]
+    let invalid: [&[u8]; 6] = ["", "false", "null", "[]", "{", "{},\"type\":9,\"data\":{}"]
+    for raw in invalid { assert(interactions.callback(&mut out, Callback.Message, raw).is_err()) }
+    assert(interactions.callback(&mut out, Callback.Pong, "{}").is_err())
+    assert(interactions.callback(&mut out, Callback.Launch, "{}").is_err())
+    assert(interactions.callback(&mut out, Callback.DeferUpdate, "{}").is_err())
+    assert(interactions.callback(&mut out, Callback.Defer, "{\"content\":\"oops\"}").is_err())
+    assert(interactions.callback(&mut out, Callback.Defer, "{\"flags\":65}").is_err())
+    assert(interactions.callback(&mut out, Callback.Defer, "{\"flags\":64,\"flags\":65}").is_err())
+    assert(interactions.callback(&mut out, Callback.Autocomplete, "{\"choices\":{}}").is_err())
+    assert(interactions.callback(&mut out, Callback.Modal, "{\"custom_id\":\"x\",\"title\":\"Test\",\"components\":[]}").is_err())
+    assert(interactions.callback(&mut out, Callback.Modal, "{\"custom_id\":\"x\",\"title\":\"1234567890123456789012345678901234567890123456\",\"components\":[{}]}").is_err())
+    assert(interactions.callback(&mut out[..5], Callback.Pong).is_err())
+}
+
+#[test]
+fn interaction_text_bounds() {
+    var out = [0 as u8; 4096]
+    let content = [65 as u8; 2001]
+    let n = interactions.reply(&mut out, &content[..2000]).unwrap()
+    assert(interactions.reply(&mut out[..n], &content[..2000]).unwrap() == n)
+    assert(interactions.reply(&mut out[..n - 1], &content[..2000]).is_err())
+    assert(interactions.reply(&mut out, &content).is_err())
+    assert(interactions.reply(&mut out, "").is_err())
+    assert(interactions.reply(&mut out, b"\xff").is_err())
+    assert(interactions.message(&mut out[..0], "hello").is_err())
+    assert(interactions.defer_reply(&mut out[..10], true).is_err())
+}

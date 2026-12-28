@@ -1,0 +1,244 @@
+// The state machine uses an explicit monotonic clock and random draw.
+// It never borrows a packet after received returns.
+use std.encoding.json
+
+pub enum Phase { Disconnected, Connecting, WaitingHello, Identifying, Resuming, Ready, Backoff, Stopped }
+pub enum Action { None, Identify, Resume, Heartbeat, Dispatch, Reconnect, Stop }
+
+struct Ready {
+    session_id: [u8; ..256],
+    resume_gateway_url: [u8; ..URL_MAX],
+}
+
+pub struct Session {
+    phase: Phase,
+    ready: Ready,
+    sequence: Option<u64>,
+    close_code: u16,
+    interval: u32,
+    next_beat: u64,
+    outstanding: Option<u64>,
+    latency: Option<u64>,
+    // Per-connection driver state. The writer is the sole application
+    // sender on the WebSocket, including the first identify or resume.
+    outbox: Outbox,
+    connection: u32,
+    flushed: u32,
+    waiters: u32,
+    stopping: bool,
+    waker: u32,
+    revision: u32,
+    requested: bool,
+    authenticated: bool,
+    retry_ms: Option<u32>,
+}
+
+pub fn new() -> Session {
+    Session { phase: Phase.Disconnected, ready: Ready { session_id: [], resume_gateway_url: [] },
+        sequence: None, close_code: 0, interval: 0, next_beat: 0, outstanding: None, latency: None,
+        outbox: empty_outbox(), connection: 0, flushed: 0, waiters: 0, stopping: false, waker: 0, revision: 0,
+        requested: false, authenticated: false, retry_ms: None }
+}
+
+pub fn phase(s: &Session) -> Phase { s.phase }
+pub fn sequence(s: &Session) -> Option<u64> { s.sequence }
+pub fn close_code(s: &Session) -> u16 { s.close_code }
+pub fn latency_ms(s: &Session) -> Option<u64> { s.latency }
+pub fn resume_url(s: &Session) -> &[u8] { &s.ready.resume_gateway_url }
+pub fn resumable(s: &Session) -> bool { s.ready.session_id.len() != 0 && s.sequence.is_some() }
+
+fn forget(s: &mut Session) {
+    s.ready.session_id.clear()
+    s.ready.resume_gateway_url.clear()
+    s.sequence = None
+}
+
+// Begin a new upgraded WebSocket, keeping the previous resume ticket.
+// An application command from the previous stream is never replayed.
+pub fn begin(s: &mut Session) {
+    s.connection +%= 1
+    s.phase = Phase.WaitingHello
+    s.close_code = 0
+    s.interval = 0
+    s.next_beat = 0
+    s.outstanding = None
+    s.latency = None
+    s.requested = false
+    s.authenticated = false
+    s.retry_ms = None
+    s.stopping = false
+    s.outbox = empty_outbox()
+}
+
+// Called when the peer sends a close frame, or with code 0 on EOF.
+pub fn disconnect(s: &mut Session, code: u16) -> Action {
+    s.close_code = code
+    s.phase = Phase.Disconnected
+    s.interval = 0
+    s.outstanding = None
+    match code {
+        4004 | 4010 | 4011 | 4012 | 4013 | 4014 => {
+            forget(s)
+            s.phase = Phase.Stopped
+            return Action.Stop
+        }
+        1000 | 1001 | 4003 | 4007 | 4009 => forget(s),
+        _ => {}
+    }
+    Action.Reconnect
+}
+
+fn dispatch_event(s: &mut Session, packet: json.Value, data: json.Value) -> Result<Action, Error> {
+    if s.phase == Phase.WaitingHello { return Err(Error.Protocol) }
+    let kind = packet.get("t")
+    let len = kind.text_len()
+    if !data.exists() || len == 0 { return Err(Error.Protocol) }
+    if len > 128 { return Err(Error.TooLarge) }
+    let seq = match packet.get("s").as_u64() {
+        Some(n) => n,
+        None => return Err(Error.Protocol),
+    }
+    if let Some(last) = s.sequence {
+        // A replay can include events already handed to the app. A
+        // RESUMED marker can share the sequence of the last replay.
+        if seq < last || (seq == last && !(s.phase == Phase.Resuming && kind.eq("RESUMED"))) {
+            return Ok(Action.None)
+        }
+    }
+    if kind.eq("READY") {
+        if s.phase != Phase.Identifying { return Err(Error.Protocol) }
+        let info = match json.decode<Ready>(data) {
+            Ok(info) => info,
+            Err(_) => return Err(Error.Protocol),
+        }
+        if info.session_id.len() == 0 { return Err(Error.Protocol) }
+        host(&info.resume_gateway_url)?
+        s.ready = info
+        s.phase = Phase.Ready
+        s.authenticated = true
+    } else {
+        // Discord may replay dispatches before RESUMED. Do not rewind
+        // the cursor or invoke an application twice for a replayed event.
+        if s.phase != Phase.Ready && s.phase != Phase.Resuming { return Err(Error.Protocol) }
+        if kind.eq("RESUMED") {
+            if s.phase != Phase.Resuming { return Err(Error.Protocol) }
+            s.phase = Phase.Ready
+            s.authenticated = true
+        }
+    }
+    s.sequence = Some(seq)
+    Ok(Action.Dispatch)
+}
+
+// Call once per complete JSON payload. A Dispatch action refers to
+// this packet's t and d. Other opcodes never advance the sequence.
+pub fn received(s: &mut Session, packet: json.Value, now: u64, draw: u32 = 0) -> Result<Action, Error> {
+    if s.phase == Phase.Disconnected || s.phase == Phase.Connecting || s.phase == Phase.Stopped || s.phase == Phase.Backoff {
+        return Err(Error.Protocol)
+    }
+    let op = match packet.get("op").as_u32() {
+        Some(n) => n,
+        None => return Err(Error.Protocol),
+    }
+    let data = packet.get("d")
+    match op {
+        0 => dispatch_event(s, packet, data),
+        1 => {
+            if s.interval == 0 { return Err(Error.Protocol) }
+            if s.outstanding.is_none() { s.outstanding = Some(now) }
+            Ok(Action.Heartbeat)
+        }
+        7 => { s.retry_ms = Some(0); Ok(disconnect(s, 0)) }
+        9 => {
+            let can_resume = match data.as_bool() {
+                Some(b) => b,
+                None => return Err(Error.Protocol),
+            }
+            if !can_resume { forget(s) }
+            s.retry_ms = Some(1000 + draw % 4001)
+            Ok(disconnect(s, 0))
+        }
+        10 => {
+            if s.phase != Phase.WaitingHello { return Err(Error.Protocol) }
+            let interval = match data.get("heartbeat_interval").as_u32() {
+                Some(n) => n,
+                None => return Err(Error.Protocol),
+            }
+            if interval == 0 { return Err(Error.Protocol) }
+            s.interval = interval
+            let jitter = ((interval as u64 * draw as u64) >> 32) as u32
+            s.next_beat = after_ms(now, jitter)
+            if resumable(s) {
+                s.phase = Phase.Resuming
+                Ok(Action.Resume)
+            } else {
+                s.phase = Phase.Identifying
+                Ok(Action.Identify)
+            }
+        }
+        11 => {
+            if let Some(sent) = s.outstanding {
+                if now >= sent { s.latency = Some(now - sent) }
+                s.outstanding = None
+            }
+            Ok(Action.None)
+        }
+        _ => Ok(Action.None),
+    }
+}
+
+// A server-requested heartbeat does not move the periodic schedule.
+// If it arrives just before a tick, allow a full interval for its ACK.
+pub fn tick(s: &mut Session, now: u64) -> Action {
+    if s.interval == 0 { return Action.None }
+    if let Some(sent) = s.outstanding {
+        if now >= after_ms(sent, s.interval) { return disconnect(s, 0) }
+    }
+    if now < s.next_beat { return Action.None }
+    s.next_beat = after_ms(now, s.interval)
+    if s.outstanding.is_none() { s.outstanding = Some(now) }
+    Action.Heartbeat
+}
+
+pub fn deadline(s: &Session) -> Option<u64> {
+    if s.interval == 0 { return None }
+    if let Some(sent) = s.outstanding { return Some(s.next_beat.min(after_ms(sent, s.interval))) }
+    Some(s.next_beat)
+}
+
+// Encode only actions with a corresponding outbound payload. The caller
+// owns the output buffer, which contains credentials for Identify/Resume.
+pub fn encode(s: &Session, c: &Config, action: Action, out: &mut [u8]) -> Result<usize, Error> {
+    var w = json.writer(out)
+    w.begin_object().key("op")
+    match action {
+        Action.Identify => {
+            validate(c)?
+            w.uint(2).key("d").begin_object()
+            w.key("token").str(c.token).key("intents").uint(c.intents as u64)
+            w.key("properties").begin_object().key("os").str(&PLATFORM)
+            w.key("browser").str("gyr").key("device").str("gyr").end()
+            if c.shard_count > 1 {
+                w.key("shard").begin_array().uint(c.shard_id as u64).uint(c.shard_count as u64).end()
+            }
+        }
+        Action.Resume => {
+            validate(c)?
+            if !resumable(s) { return Err(Error.Protocol) }
+            w.uint(6).key("d").begin_object().key("token").str(c.token)
+            w.key("session_id").str(&s.ready.session_id).key("seq").uint(s.sequence.unwrap())
+        }
+        Action.Heartbeat => {
+            w.uint(1).key("d")
+            match s.sequence {
+                Some(seq) => { w.uint(seq) }
+                None => { w.null() }
+            }
+        }
+        _ => return Err(Error.Protocol),
+    }
+    match w.finish() {
+        Ok(n) => if n <= OUTBOUND_MAX { Ok(n) } else { Err(Error.TooLarge) },
+        Err(_) => Err(Error.TooLarge),
+    }
+}

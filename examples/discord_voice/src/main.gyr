@@ -1,0 +1,136 @@
+use discord
+use discord.gateway
+use discord.model
+use discord.voice
+use discord.wire
+use exec.event
+use exec.full.{join, with_timeout}
+use os.env
+use os.process
+use std.fmt
+use std.str
+
+enum Phase { Waiting, Playing, Finished }
+
+struct App {
+    guild: model.GuildId,
+    channel: model.ChannelId,
+    pending: Option<voice.Join>,
+    phase: Phase,
+    task: u32,
+    played: bool,
+}
+
+fn signal(a: &mut App, phase: Phase) {
+    a.phase = phase
+    event.wake_set(a.task)
+}
+
+// Only owned join data crosses into the independent voice connection.
+async fn player(a: &mut App, anchors: &[u8]) {
+    while a.phase == Phase.Waiting { await event.pending() }
+    if a.phase == Phase.Playing {
+        if let Some(j) = a.pending {
+            match await with_timeout(30.s(), play(&j, anchors)) {
+                Ok(Ok(_)) => { a.played = true }
+                Ok(Err(e)) => fmt.eprintln("{}", voice.display_error(e)),
+                Err(_) => fmt.eprintln("Timed out waiting for an encrypted voice session."),
+            }
+        }
+        signal(a, Phase.Finished)
+    }
+}
+
+async fn connect(bot: &mut discord.Bot, a: &mut App, anchors: &[u8]) -> Result<(), discord.Error> {
+    let result = await discord.run_with_roots(bot, a, anchors)
+    signal(a, Phase.Finished)
+    result
+}
+
+async fn change(ctx: &mut discord.Context, guild: model.GuildId, channel: Option<model.ChannelId>) -> Result<(), discord.Error> {
+    var buf: [u8; 256] = [0; 256]
+    let n = match voice.update_state(guild, channel, &mut buf) {
+        Ok(n) => n,
+        Err(_) => return Err(discord.Error.Payload),
+    }
+    match await gateway.send_command(ctx.session()?, &buf[..n]) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(discord.Error.Gateway(e)),
+    }
+}
+
+async fn dispatch(a: &mut App, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    if str.eq(ctx.name, "READY") {
+        let user = discord.decoded(wire.id(ctx.data.get("user").get("id")))?
+        a.pending = Some(voice.join(a.guild, a.channel, model.UserId { value: user }))
+        return await change(ctx, a.guild, Some(a.channel))
+    }
+    if !str.eq(ctx.name, "VOICE_SERVER_UPDATE") && !str.eq(ctx.name, "VOICE_STATE_UPDATE") {
+        return Ok(())
+    }
+    var j = match a.pending { Some(j) => j, None => return Ok(()) }
+    match voice.observe(&mut j, ctx.name, ctx.data) {
+        Ok(false) => { a.pending = Some(j); return Ok(()) }
+        Err(e) => fmt.eprintln("{}", voice.display_error(e)),
+        Ok(true) => {
+            a.pending = Some(j)
+            signal(a, Phase.Playing)
+            while a.phase == Phase.Playing { await event.pending() }
+        }
+    }
+    a.pending = None
+    (await change(ctx, a.guild, None))?
+    ctx.stop()
+}
+
+pub async fn handle(a: &mut App, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    let result = await dispatch(a, ctx)
+    if result.is_err() { ctx.stop()? }
+    result
+}
+
+fn id(name: &[u8]) -> u64 {
+    var digits: [u8; 21] = [0; 21]
+    let n = env.get(name, &mut digits).unwrap_or(0)
+    if n > 20 { return 0 }
+    str.parse_u64(&digits[..n]).unwrap_or(0)
+}
+
+async fn run() -> Result<u8, discord.Error> {
+    let guild = model.GuildId { value: id("DISCORD_GUILD_ID") }
+    let channel = model.ChannelId { value: id("DISCORD_CHANNEL_ID") }
+    if guild.value == 0 || channel.value == 0 {
+        fmt.eprintln("Set DISCORD_GUILD_ID and DISCORD_CHANNEL_ID to numeric IDs.")
+        return Ok(2)
+    }
+    var bot = discord.bot_from_env()?
+    bot.events = true
+    bot.intents = gateway.GUILD_VOICE_STATES
+    var anchors: [u8; discord.ROOTS_MAX] = [0; discord.ROOTS_MAX]
+    let n = discord.system_roots(&mut anchors)?
+    var app = App { guild: guild, channel: channel, pending: None, phase: Phase.Waiting, task: event.me(), played: false }
+    let (result, _) = await join(connect(&mut bot, &mut app, &anchors[..n]), player(&mut app, &anchors[..n]))
+    result?
+    if let Some(e) = bot.last_error { return Err(e) }
+    if app.played { return Ok(0) }
+    Ok(1)
+}
+
+async fn main() {
+    var arg: [u8; 16] = [0; 16]
+    let n = env.arg(1, &mut arg).unwrap_or(0)
+    if env.count() == 2 && str.eq(&arg[..n], "--self-test") {
+        self_test()
+        fmt.println("Opus encoding, DAVE initialization and transport encryption passed.")
+        return
+    }
+    if env.count() != 2 || !str.eq(&arg[..n], "--play") {
+        fmt.eprintln("Run discord_voice --self-test or discord_voice --play.")
+        process.exit(2)
+    }
+    match await with_timeout(60.s(), run()) {
+        Ok(Ok(status)) => { if status != 0 { process.exit(status as i32) } }
+        Ok(Err(e)) => { fmt.eprintln("{}", discord.display_error(e)); process.exit(1) }
+        Err(_) => { fmt.eprintln("Timed out waiting for Discord voice."); process.exit(1) }
+    }
+}

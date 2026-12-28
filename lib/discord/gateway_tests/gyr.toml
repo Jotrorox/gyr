@@ -1,0 +1,12 @@
+[project]
+name = "discord_gateway_tests"
+
+[target]
+host = "native"
+
+[deps]
+discord = { path = ".." }
+peer = { path = "../test_peer" }
+
+[std]
+features = { net = ["tls"] }

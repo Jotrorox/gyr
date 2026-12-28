@@ -1,0 +1,218 @@
+// OAuth2 and installation links. Keep the state and PKCE verifier in the
+// initiating user's session. Consume them once, when handling the redirect.
+use discord.model
+use os.sys
+use std.crypto.hkdf
+use std.crypto.sha256
+use std.encoding.base64
+use std.encoding.url
+use std.fmt
+use std.str
+
+pub enum Error {
+    InvalidArgument,
+    InvalidVerifier,
+    InvalidCallback,
+    StateMismatch,
+    WrongIssuer,
+    Denied,
+    TooLarge,
+    Entropy,
+}
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.InvalidArgument => "invalid Discord OAuth2 parameters",
+        Error.InvalidVerifier => "invalid PKCE verifier",
+        Error.InvalidCallback => "invalid authorization response",
+        Error.StateMismatch => "authorization state is missing or incorrect",
+        Error.WrongIssuer => "expected Discord as the authorization issuer",
+        Error.Denied => "authorization declined",
+        Error.TooLarge => "OAuth2 data exceeds the buffer or state limit",
+        Error.Entropy => "could not obtain OS randomness",
+    }
+}
+
+pub enum Install { Default, Guild, GuildCommands, User }
+pub enum Prompt { Default, Consent, None }
+
+const AUTHORIZE: [u8] = "https://discord.com/oauth2/authorize?"
+pub const MAX_STATE: usize = 512
+
+// 256 bits of fresh OS entropy as 43 URL-safe characters. Generate
+// independent nonces for state and for the PKCE verifier.
+pub fn nonce() -> Result<[u8; 43], Error> {
+    var random: [u8; 32] = [0; 32]
+    if sys.try_random(&mut random).is_err() { return Err(Error.Entropy) }
+    Ok(base64url(&random))
+}
+
+fn base64url(bytes: &[u8; 32]) -> [u8; 43] {
+    var encoded: [u8; 43] = [0; 43]
+    base64.encode_with(bytes, &mut encoded, base64.URL_NO_PAD).unwrap()
+    encoded
+}
+
+fn valid_verifier(verifier: &[u8]) -> bool {
+    if verifier.len() < 43 || verifier.len() > 128 { return false }
+    for ch in verifier {
+        if !url.is_unreserved(ch) { return false }
+    }
+    true
+}
+
+// Discord supports the S256 PKCE method (RFC 7636).
+pub fn challenge(verifier: &[u8]) -> Result<[u8; 43], Error> {
+    if !valid_verifier(verifier) { return Err(Error.InvalidVerifier) }
+    let digest = sha256.digest_of(verifier)
+    Ok(base64url(&digest))
+}
+
+pub fn has_scope(scopes: &[u8], name: &[u8]) -> bool {
+    var parts = str.fields(scopes)
+    while let Some(scope) = parts.next() {
+        if str.eq(scope, name) { return true }
+    }
+    false
+}
+
+fn valid_scopes(scopes: &[u8]) -> bool {
+    var parts = str.split(scopes, b' ')
+    while let Some(scope) = parts.next() {
+        if scope.len() == 0 { return false }
+        for ch in scope {
+            if ch < 33 || ch > 126 || ch == b'"' || ch == 92 { return false }
+        }
+    }
+    scopes.len() > 0
+}
+
+fn valid_redirect(s: &[u8]) -> bool {
+    if let Ok(u) = url.parse(s) {
+        if u.scheme.len() == 0 || u.has_fragment || u.userinfo.len() != 0 { return false }
+        if u.port.len() != 0 && u.port_number().unwrap_or(0) == 0 { return false }
+        if str.eq_ignore_case(u.scheme, "https") || str.eq_ignore_case(u.scheme, "http") { return u.host.len() > 0 }
+        // Native clients can register a custom URI scheme.
+        return u.host.len() > 0 || u.path.len() > 0
+    }
+    false
+}
+
+fn number(q: &mut url.QueryWriter, key: &[u8], value: u64) {
+    var buf: [u8; 20] = [0; 20]
+    let n = fmt.write(&mut buf, "{}", value).unwrap()
+    q.pair(key, &buf[0..n])
+}
+
+fn start(out: &mut [u8], app: model.ApplicationId, scopes: &[u8], install: Install,
+    permissions: u64, guild: Option<model.GuildId>, lock_guild: bool) -> Result<url.QueryWriter, Error> {
+    if app.value == 0 || (lock_guild && guild.is_none()) { return Err(Error.InvalidArgument) }
+    if out.len() < AUTHORIZE.len() { return Err(Error.TooLarge) }
+    var buf = fmt.writer(out)
+    buf.add_str(&AUTHORIZE)
+    var q = url.query_writer(&mut out[AUTHORIZE.len()..out.len()])
+    number(&mut q, "client_id", app.value)
+    if scopes.len() > 0 { q.pair("scope", scopes) }
+    let bot = has_scope(scopes, "bot")
+    let commands = has_scope(scopes, "applications.commands")
+    if install != Install.Default {
+        if !commands || (bot != (install == Install.Guild)) { return Err(Error.InvalidArgument) }
+        q.pair("integration_type", if install == Install.User { "1" } else { "0" })
+    }
+    if permissions != 0 && scopes.len() > 0 && !bot { return Err(Error.InvalidArgument) }
+    if bot || permissions != 0 { number(&mut q, "permissions", permissions) }
+    if let Some(g) = guild {
+        if g.value == 0 || install == Install.User || (scopes.len() > 0 && !commands && !bot) {
+            return Err(Error.InvalidArgument)
+        }
+        number(&mut q, "guild_id", g.value)
+        if lock_guild { q.pair("disable_guild_select", "true") }
+    }
+    Ok(q)
+}
+
+fn finish(q: &mut url.QueryWriter) -> Result<usize, Error> {
+    match q.finish() {
+        Ok(n) => Ok(AUTHORIZE.len() + n),
+        Err(_) => Err(Error.TooLarge),
+    }
+}
+
+// Default uses the portal's installation settings. Guild installs a bot
+// and its commands. GuildCommands and User install commands alone.
+pub fn install_url(app: model.ApplicationId, install: Install, out: &mut [u8],
+    permissions: u64 = 0, guild: Option<model.GuildId> = None, lock_guild: bool = false) -> Result<usize, Error> {
+    let scopes: &[u8] = match install {
+        Install.Default => "",
+        Install.Guild => "bot applications.commands",
+        Install.GuildCommands | Install.User => "applications.commands",
+    }
+    var q = start(out, app, scopes, install, permissions, guild, lock_guild)?
+    finish(&mut q)
+}
+
+// A code grant with space-separated scopes. Pass the original verifier,
+// never its hash. If combining installation and authorization, include
+// the installation scopes explicitly, e.g. "identify applications.commands".
+pub fn authorize_url(app: model.ApplicationId, scopes: &[u8], redirect_uri: &[u8], state: &[u8], out: &mut [u8],
+    verifier: &[u8] = "", prompt: Prompt = Prompt.Default, install: Install = Install.Default,
+    permissions: u64 = 0, guild: Option<model.GuildId> = None, lock_guild: bool = false) -> Result<usize, Error> {
+    if !valid_scopes(scopes) || !valid_redirect(redirect_uri) || state.len() == 0 { return Err(Error.InvalidArgument) }
+    if state.len() > MAX_STATE { return Err(Error.TooLarge) }
+    var q = start(out, app, scopes, install, permissions, guild, lock_guild)?
+    q.pair("response_type", "code").pair("redirect_uri", redirect_uri).pair("state", state)
+    if prompt != Prompt.Default { q.pair("prompt", if prompt == Prompt.Consent { "consent" } else { "none" }) }
+    if verifier.len() > 0 {
+        if has_scope(scopes, "role_connections.write") { return Err(Error.InvalidArgument) }
+        let hash = challenge(verifier)?
+        q.pair("code_challenge", &hash).pair("code_challenge_method", "S256")
+    }
+    finish(&mut q)
+}
+
+// Decode the unmodified query string. Reject ambiguous responses, wrong
+// issuers (RFC 9207) and missing state before exposing any code to the caller.
+pub fn callback(query: &[u8], expected_state: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if expected_state.len() == 0 || expected_state.len() > MAX_STATE { return Err(Error.InvalidArgument) }
+    var state_ok = false
+    var issuer_ok = false
+    var denied = false
+    var code: Option<url.Pair> = None
+    var fields = url.query(query)
+    while let Some(p) = fields.next() {
+        if p.key_is("state") {
+            if state_ok { return Err(Error.InvalidCallback) }
+            var buf: [u8; MAX_STATE] = [0; MAX_STATE]
+            let n = match p.value_into(&mut buf) {
+                Ok(n) => n,
+                Err(_) => return Err(Error.StateMismatch),
+            }
+            if !hkdf.ct_eq(&buf[0..n], expected_state) { return Err(Error.StateMismatch) }
+            state_ok = true
+        } else if p.key_is("iss") {
+            if issuer_ok { return Err(Error.InvalidCallback) }
+            if !url.eq_decoded(p.value, "https://discord.com") { return Err(Error.WrongIssuer) }
+            issuer_ok = true
+        } else if p.key_is("code") {
+            if code.is_some() || p.value.len() == 0 { return Err(Error.InvalidCallback) }
+            code = Some(p)
+        } else if p.key_is("error") {
+            if denied || p.value.len() == 0 { return Err(Error.InvalidCallback) }
+            denied = true
+        }
+    }
+    if !state_ok { return Err(Error.StateMismatch) }
+    if !issuer_ok { return Err(Error.WrongIssuer) }
+    let p = match code {
+        Some(pair) => {
+            if denied { return Err(Error.InvalidCallback) }
+            pair
+        }
+        None => return Err(if denied { Error.Denied } else { Error.InvalidCallback }),
+    }
+    match p.value_into(out) {
+        Ok(n) => Ok(n),
+        Err(url.Error.Short) => Err(Error.TooLarge),
+        Err(_) => Err(Error.InvalidCallback),
+    }
+}

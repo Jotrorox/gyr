@@ -1,0 +1,290 @@
+use discord.ratelimit
+use exec.full.with_timeout
+use hal.timer
+use net
+use os.clock
+use std.encoding.json
+use std.encoding.url
+use std.fmt
+use std.http
+use std.str
+use std.stream.Stream
+use tls
+
+pub const HEAD_MAX: usize = 8192
+const DETAIL: usize = 2048
+
+fn visible(s: &[u8], space: bool) -> bool {
+    for b in s {
+        if b <= 32 && !(space && b == 32) || b >= 127 { return false }
+    }
+    true
+}
+
+fn credential(c: &Client, auth: Auth) -> &[u8] {
+    match auth {
+        Auth.Bot => c.token,
+        Auth.Bearer(value) => value,
+        Auth.Basic(value) => value,
+        _ => "",
+    }
+}
+
+fn scheme(auth: Auth) -> &flash [u8] {
+    match auth {
+        Auth.Bot => "Authorization: Bot ",
+        Auth.Bearer(_) => "Authorization: Bearer ",
+        Auth.Basic(_) => "Authorization: Basic ",
+        _ => "",
+    }
+}
+
+fn reserved(fields: &http.Headers) -> bool {
+    fields.get("authorization").is_some() || fields.get("proxy-authorization").is_some() ||
+        fields.get("content-type").is_some() || fields.get("user-agent").is_some() ||
+        fields.get("connection").is_some() || fields.get("upgrade").is_some() ||
+        fields.get("accept-encoding").is_some() ||
+        fields.get("expect").is_some() || fields.get("trailer").is_some() ||
+        fields.get("cookie").is_some() || fields.get("te").is_some()
+}
+
+fn validate(c: &Client, r: &Request) -> Result<ratelimit.Key, Error> {
+    match r.method {
+        http.Method.Invalid | http.Method.Other => return Err(Error.InvalidRequest),
+        _ => {}
+    }
+    if r.path.len() > HEAD_MAX || r.lines.len() > HEAD_MAX || r.ctype.len() > HEAD_MAX ||
+        credential(c, r.auth).len() > HEAD_MAX { return Err(Error.TooLarge) }
+    let u = match url.parse(r.path) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.InvalidRequest),
+    }
+    if !str.starts_with(r.path, "/") || u.has_authority || u.has_fragment || u.path.len() < 2 ||
+        str.starts_with(u.path, "/api/") || !visible(r.ctype, true) ||
+        (r.ctype.len() == 0 && r.body.len() != 0) { return Err(Error.InvalidRequest) }
+    var parts = str.split(&u.path[1..u.path.len()], b'/')
+    let first = parts.next().unwrap_or("")
+    if str.eq(first, ".") || str.eq(first, "..") || first.len() == 0 { return Err(Error.InvalidRequest) }
+    var count: usize = 1
+    while let Some(p) = parts.next() {
+        if str.eq(p, ".") || str.eq(p, "..") || p.len() == 0 { return Err(Error.InvalidRequest) }
+        count += 1
+    }
+    let token_path = str.eq(first, "interactions") || (str.eq(first, "webhooks") && count >= 3)
+    let interaction = if let Auth.Interaction = r.auth { true } else { str.eq(first, "interactions") }
+    let value = credential(c, r.auth)
+    if token_path && scheme(r.auth).len() != 0 || interaction && !token_path { return Err(Error.InvalidRequest) }
+    if scheme(r.auth).len() != 0 && value.len() == 0 { return Err(Error.MissingToken) }
+    if !visible(value, false) { return Err(Error.InvalidRequest) }
+    let fields = match http.parse_fields(r.lines) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.InvalidRequest),
+    }
+    if reserved(&fields) { return Err(Error.InvalidRequest) }
+    let owner = str.hash_seeded(value, str.hash(scheme(r.auth)))
+    Ok(ratelimit.key(r.method, r.path, owner, interaction))
+}
+
+// Build the complete HTTP head before I/O, in particular before any
+// write containing credentials. One TLS write avoids tiny records.
+fn head(c: &Client, r: &Request, out: &mut [u8]) -> Result<usize, Error> {
+    let auth = scheme(r.auth)
+    let end = if auth.len() > 0 { "\r\n" } else { "" }
+    let prefix = if r.ctype.len() > 0 { "Content-Type: " } else { "" }
+    let sep = if r.ctype.len() > 0 { "\r\n" } else { "" }
+    match fmt.write(out,
+        "{} /api/v10{} HTTP/1.1\r\nHost: discord.com\r\nUser-Agent: DiscordBot (https://github.com/Jotrorox/gyr, 0.1.0)\r\nAccept: application/json\r\nAccept-Encoding: identity\r\n{}{}{}{}{}{}Content-Length: {}\r\n{}\r\n",
+        http.method_name(r.method), r.path, auth, credential(c, r.auth), end, prefix, r.ctype, sep, r.body.len(), r.lines) {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.TooLarge),
+    }
+}
+
+fn now_ms() -> u64 { clock.monotonic_ns() / 1000000 }
+
+async fn acquire(c: &mut Client, key: ratelimit.Key, reserve: bool, expires: u64) -> Result<(), Error> {
+    loop {
+        let now = now_ms()
+        if now >= expires { return Err(Error.Timeout) }
+        let delay = if reserve { ratelimit.reserve(&mut c.limits, key, now) } else { ratelimit.delay(&c.limits, key, now) }
+        if delay == 0 { return Ok(()) }
+        // Do not wait for a quota that cannot fit the caller's budget.
+        // On a host without an executor timer.after sleeps synchronously.
+        if delay >= expires - now { return Err(Error.Timeout) }
+        await timer.after((delay as u32).ms())
+    }
+}
+
+async fn read_body<T: Stream>(stream: &mut T, s: &mut Session, out: &mut [u8]) -> Result<usize, Error> {
+    var used: usize = 0
+    while used < out.len() {
+        match await http.read_body(stream, &mut s.reader, &mut out[used..out.len()]) {
+            Ok(0) => return Ok(used),
+            Ok(n) => { used += n }
+            Err(e) => return Err(Error.Http(e)),
+        }
+    }
+    // A final read distinguishes a body that fits exactly from overflow.
+    var last: [u8; 1] = [0]
+    match await http.read_body(stream, &mut s.reader, &mut last) {
+        Ok(0) => Ok(used),
+        Ok(_) => Err(Error.TooLarge),
+        Err(e) => Err(Error.Http(e)),
+    }
+}
+
+fn error_code(body: &[u8]) -> u32 {
+    var nodes: [json.Node; 128] = [json.NODE; 128]
+    if let Ok(doc) = json.parse(body, &mut nodes) {
+        return doc.get("code").as_u32().unwrap_or(0)
+    }
+    0
+}
+
+async fn once<T: Stream>(c: &mut Client, stream: &mut T, s: &mut Session, r: &Request,
+    key: ratelimit.Key, out: &mut [u8], expires: u64) -> Result<usize, Error> {
+    var buf: [u8; HEAD_MAX] = [0; HEAD_MAX]
+    let n = head(c, r, &mut buf)?
+    (await acquire(c, key, true, expires))?
+    if !s.open { return Err(Error.Closed) }
+    // A partial exchange (including cancellation) poisons the stream.
+    s.open = false
+    if (await stream.write(&buf[0..n])).is_err() { return Err(Error.Closed) }
+    if r.body.len() > 0 && (await stream.write(r.body)).is_err() { return Err(Error.Closed) }
+    let response = match await http.read_response_head(stream, &mut s.reader, &mut buf, r.method == http.Head) {
+        Ok(h) => h,
+        Err(e) => return Err(Error.Http(e)),
+    }
+    let status = response.status
+    let received = now_ms()
+    let wall = clock.realtime_ns() / 1000000
+    // Throttle peers as soon as the headers arrive. A slow or cancelled
+    // body must not discard a known reset or global Retry-After.
+    var limits = ratelimit.parse(&response.headers, status, "", wall)
+    if status == 429 && response.headers.get("retry-after").is_none() {
+        // Wait for retry_after before falling back to the main reset.
+        limits.retry_ms = None
+    }
+    ratelimit.observe(&mut c.limits, key, received, limits)
+    let ok = status >= 200 && status < 300
+    // Even a caller expecting a 204 with no output space must get the
+    // retry interval and the Discord error code on an error response.
+    var detail: [u8; DETAIL] = [0; DETAIL]
+    let scratch = !ok && out.len() < DETAIL
+    let target: &mut [u8] = if scratch { &mut detail[0..DETAIL] } else { out }
+    let result = await read_body(stream, s, target)
+    let count = result.unwrap_or(0)
+    let body = &target[0..count]
+    s.open = result.is_ok() && response.keep_alive
+    if ok { return result }
+    if status == 429 {
+        var info = ratelimit.parse(&response.headers, status, body, wall)
+        info.bucket = ""
+        info.remaining = None
+        ratelimit.observe(&mut c.limits, key, now_ms(), info)
+        return Err(Error.RateLimited { retry_ms: info.retry_ms.unwrap_or(0), global: info.global })
+    }
+    let len = if count > out.len() { out.len() } else { count }
+    if scratch { for i in 0..len { out[i] = body[i] } }
+    Err(Error.Api(ApiError { status: status, code: error_code(body), len: len }))
+}
+
+// Only retry explicit rate-limit refusals. An I/O error, even on the
+// first read, can mean a non-idempotent request was already processed.
+fn retry(result: Result<usize, Error>, retries: u32, expires: u64) -> bool {
+    let now = now_ms()
+    if retries == 0 || now >= expires { return false }
+    match result {
+        Err(Error.RateLimited { retry_ms: ms, global: _ }) => ms > 0 && ms < expires - now,
+        _ => false,
+    }
+}
+
+async fn on_stream<T: Stream>(c: &mut Client, stream: &mut T, s: &mut Session, r: &Request,
+    key: ratelimit.Key, out: &mut [u8], slot: usize, expires: u64) -> Result<usize, Error> {
+    await wait_turn(c, slot)
+    var left = c.max_retries
+    loop {
+        let result = await once(c, stream, s, r, key, out, expires)
+        if !s.open || !retry(result, left, expires) { return result }
+        left -= 1
+    }
+}
+
+// One caller-owned connection, e.g. from connect(). A Session retains its
+// buffered reader and must stay paired with the stream. Never pass an
+// untrusted or plaintext connection when supplying real credentials.
+pub async fn exchange<T: Stream>(c: &mut Client, stream: &mut T, s: &mut Session,
+    r: &Request, out: &mut [u8], timeout_ms: Option<u32> = None) -> Result<usize, Error> {
+    if !s.open { return Err(Error.Closed) }
+    let key = validate(c, r)?
+    let budget = timeout_ms.unwrap_or(c.timeout_ms)
+    if budget == 0 { return Err(Error.Timeout) }
+    let expires = now_ms() + budget as u64
+    let ticket = enqueue(&mut c.queue, r, key)?
+    let outcome = match await with_timeout(budget.ms(), on_stream(c, stream, s, r, key, out, ticket.slot, expires)) {
+        Ok(result) => result,
+        Err(_) => Err(Error.Timeout),
+    }
+    release(ticket)
+    outcome
+}
+
+async fn dial(c: &Client) -> Result<tls.Conn<net.TcpStream>, Error> {
+    if c.cfg.anchors.len() == 0 { return Err(Error.InvalidRequest) }
+    let result = match c.loopback_port {
+        Some(0) => return Err(Error.InvalidRequest),
+        Some(port) => await net.connect(net.ip(127, 0, 0, 1), port),
+        None => await net.connect_host(c.cfg.host, 443),
+    }
+    let raw = match result {
+        Ok(t) => t,
+        Err(e) => return Err(Error.Network(e)),
+    }
+    match await tls.connect(raw, &c.cfg, "http/1.1") {
+        Ok(conn) => Ok(conn),
+        Err(e) => Err(Error.Tls(e)),
+    }
+}
+
+// For repeated exchange calls. The caller must close the returned
+// connection when finished or when its Session is no longer reusable.
+pub async fn connect(c: &Client) -> Result<tls.Conn<net.TcpStream>, Error> {
+    if c.timeout_ms == 0 { return Err(Error.Timeout) }
+    match await with_timeout(c.timeout_ms.ms(), dial(c)) {
+        Ok(result) => result,
+        Err(_) => Err(Error.Timeout),
+    }
+}
+
+async fn attempts(c: &mut Client, r: &Request, key: ratelimit.Key, out: &mut [u8], expires: u64, slot: usize) -> Result<usize, Error> {
+    await wait_turn(c, slot)
+    var left = c.max_retries
+    loop {
+        // Do not occupy a TLS slot during a known cooldown. Re-check
+        // after the handshake in case another task consumed the quota.
+        (await acquire(c, key, false, expires))?
+        var conn = (await dial(c))?
+        var s = session()
+        let result = await once(c, &mut conn, &mut s, r, key, out, expires)
+        conn.close()
+        if !retry(result, left, expires) { return result }
+        left -= 1
+    }
+}
+
+// Verified HTTPS to discord.com, never following redirects. A single
+// deadline covers rate-limit waits, DNS, TCP, TLS and any 429 retries.
+pub async fn request(c: &mut Client, r: &Request, out: &mut [u8], timeout_ms: Option<u32> = None) -> Result<usize, Error> {
+    let key = validate(c, r)?
+    let budget = timeout_ms.unwrap_or(c.timeout_ms)
+    if budget == 0 { return Err(Error.Timeout) }
+    let expires = now_ms() + budget as u64
+    let ticket = enqueue(&mut c.queue, r, key)?
+    let outcome = match await with_timeout(budget.ms(), attempts(c, r, key, out, expires, ticket.slot)) {
+        Ok(result) => result,
+        Err(_) => Err(Error.Timeout),
+    }
+    release(ticket)
+    outcome
+}

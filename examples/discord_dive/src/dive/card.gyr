@@ -1,0 +1,115 @@
+use discord.components
+use discord.embeds
+use discord.messages
+use std.fmt
+
+// Own the dynamic text until the borrowed embed and buttons are serialized.
+pub struct Panel {
+    title: fmt.Text<96>,
+    body: fmt.Text<1024>,
+    footer: fmt.Text<128>,
+    color: u32,
+    reef: fmt.Text<48>,
+    trench: fmt.Text<48>,
+    scan: fmt.Text<48>,
+    surface: fmt.Text<48>,
+    replay: fmt.Text<48>,
+    phase: Phase,
+    sonar: Sonar,
+    depth: usize,
+}
+
+fn zone(depth: usize) -> &flash [u8] {
+    match depth {
+        0 => "Sunlit Bay",
+        1 => "Kelp Forest",
+        2 => "Coral Maze",
+        3 => "The Shipwreck",
+        4 => "Blackwater",
+        5 => "The Rift",
+        _ => "The Abyss",
+    }
+}
+
+fn track(depth: usize) -> &flash [u8] {
+    match depth {
+        0 => "●──────",
+        1 => "━●─────",
+        2 => "━━●────",
+        3 => "━━━●───",
+        4 => "━━━━●──",
+        5 => "━━━━━●─",
+        _ => "━━━━━━●",
+    }
+}
+
+fn report(r: &Run) -> fmt.Text<192> {
+    match r.phase {
+        Phase.Wrecked => fmt.text(n = 192, "💥 **Hull breached.** You lost {} pearls. Your personal best is safe.", r.loot),
+        Phase.Banked => fmt.text(n = 192, "⚓ **Back in port!** You banked {} pearls.", r.loot),
+        Phase.Bottom => fmt.text(n = 192, "🏆 **You reached the abyss!** Banked {} pearls, including a 100 pearl depth bonus.", r.loot),
+        Phase.Diving => {
+            if r.sonar == Sonar.Showing { return fmt.text(n = 192, "📡 **Sonar active.** Both routes revealed for this descent.") }
+            if r.depth == 0 { return fmt.text(n = 192, "Collect pearls and surface before two hits sink your sub. Reach 600 m for **100 bonus pearls**.") }
+            if r.gain == 0 { return fmt.text(n = 192, "⚠️ **Hull damaged!** One more hit and you lose the haul.") }
+            fmt.text(n = 192, "🦪 **+{} pearls.** Dive deeper or surface to bank your haul.", r.gain)
+        }
+    }
+}
+
+fn outlook(r: &Run, deep: bool) -> &flash [u8] {
+    if r.sonar == Sonar.Showing {
+        if hazard(r, deep) { return "🔴 hit" }
+        return "🟢 clear"
+    }
+    if deep { "50% risk" } else { "25% risk" }
+}
+
+pub fn panel(r: &Run) -> Panel {
+    let hull: &[u8] = match r.hits { 0 => "🟩🟩", 1 => "🟧⬛", _ => "🟥🟥" }
+    let status = report(r)
+    let choices = if r.phase == Phase.Diving {
+        fmt.text(n = 256, "\n\n**Next stop  ·  {} m**\n🪸  Reef   **+{}**  ·  {}\n🦑  Trench   **+{}**  ·  {}",
+            (r.depth + 1) * 100, prize(r, false), outlook(r, false), prize(r, true), outlook(r, true))
+    } else { fmt.text(n = 256, "") }
+    let available: &[u8] = if r.sonar == Sonar.Ready && r.phase == Phase.Diving { "   •   Sonar reveals both routes once" } else { "" }
+    let color: u32 = match r.phase {
+        Phase.Wrecked => 0xE85555,
+        Phase.Bottom => 0xF9BA33,
+        Phase.Banked => 0x1DBD8D,
+        Phase.Diving => if r.hits == 0 { 0x16B7D9 } else { 0xFF853D },
+    }
+    let held = if r.phase == Phase.Wrecked { 0 } else { r.loot }
+    Panel {
+        title: fmt.text(n = 96, "🤿  Abyss Run  ·  {}", zone(r.depth)),
+        body: fmt.text(n = 1024, "`{}  {} m`\n\n{}  Hull     •     🫧  **{} pearls**\n\n{}{}",
+            track(r.depth), r.depth * 100, hull, held, status.bytes(), choices.bytes()),
+        footer: fmt.text(n = 128, "Personal best  •  {} pearls{}", r.best, available),
+        color: color,
+        reef: fmt.text(n = 48, "dive:reef:{}", r.turn),
+        trench: fmt.text(n = 48, "dive:trench:{}", r.turn),
+        scan: fmt.text(n = 48, "dive:scan:{}", r.turn),
+        surface: fmt.text(n = 48, "dive:surface:{}", r.turn),
+        replay: fmt.text(n = 48, "dive:replay:{}", r.turn),
+        phase: r.phase, sonar: r.sonar, depth: r.depth,
+    }
+}
+
+pub fn message(v: &Panel, card: &mut embeds.Embed, initial: bool) -> Result<messages.Message, messages.Error> {
+    card.title(v.title.bytes())?
+    card.description(v.body.bytes())?
+    card.color(v.color)?
+    card.footer(v.footer.bytes())?
+    var msg = messages.message()
+    if initial { msg.ephemeral() }
+    msg.embed(card)?
+    if v.phase == Phase.Diving {
+        msg.button(v.reef.bytes(), "Reef", components.Style.Primary, emoji = "🪸")?
+        msg.button(v.trench.bytes(), "Trench", components.Style.Primary, emoji = "🦑")?
+        msg.button(v.scan.bytes(), "Sonar", components.Style.Secondary, disabled = v.sonar != Sonar.Ready, emoji = "📡")?
+        msg.button(v.surface.bytes(), "Surface", components.Style.Success, disabled = v.depth == 0, emoji = "⚓")?
+    } else {
+        msg.button(v.replay.bytes(), "Dive again", components.Style.Primary, emoji = "🤿")?
+    }
+    Ok(msg)
+}

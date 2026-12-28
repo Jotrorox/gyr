@@ -1,0 +1,243 @@
+use discord.gateway
+use std.encoding.json
+use std.str
+
+#[test]
+fn gateway_discovery() {
+    var nodes: [json.Node; 20] = [json.NODE; 20]
+    let text = "{\"url\":\"wss://gateway.discord.gg/\",\"shards\":9,\"session_start_limit\":{\"total\":5,\"remaining\":3,\"reset_after\":90000,\"max_concurrency\":2}}"
+    let d = gateway.discovery(json.parse(text, &mut nodes).unwrap()).unwrap()
+    assert(d.shards == 9 && str.eq(gateway.host(&d.url).unwrap(), "gateway.discord.gg"))
+    var l = gateway.limiter(&d, 1000).unwrap()
+    assert(l.remaining() == 3 && l.reset_at() == 91000)
+    assert(l.acquire(0, 1000).unwrap() == 0)
+    assert(l.acquire(1, 1000).unwrap() == 0)
+    assert(l.acquire(2, 1200).unwrap() == 4800)
+    assert(l.remaining() == 1)
+    assert(l.acquire(2, 6000).unwrap() == 0)
+    assert(l.acquire(3, 90000).is_err())
+    assert(l.acquire(3, 91000).unwrap() == 0 && l.remaining() == 4)
+    assert(gateway.shard_for(4 << 22, 3).unwrap() == 1)
+    assert(gateway.shard_for(4, 0).is_none())
+}
+
+#[test]
+fn gateway_orders_initial_shard_groups() {
+    let d = gateway.Discovery { url: [], shards: 5,
+        session_start_limit: gateway.StartLimit { total: 10, remaining: 10, reset_after: 86400000, max_concurrency: 2 } }
+    var l = gateway.limiter(&d, 0, ordered = true).unwrap()
+    // Shard 1 reached the Gateway first. Even when its key is free
+    // again, shard 3 must wait for shard 0 to start as well.
+    assert(l.acquire(1, 0).unwrap() == 0)
+    assert(l.acquire(3, 5000).unwrap() > 0 && l.remaining() == 9)
+    assert(l.acquire(0, 5100).unwrap() == 0)
+    assert(l.acquire(3, 5100).unwrap() == 0)
+    assert(l.identify_delay(2, 5100).unwrap() == 5000)
+    assert(l.acquire(2, 10100).unwrap() == 0)
+    assert(l.acquire(4, 10100).unwrap() == 5000)
+    assert(l.acquire(4, 15100).unwrap() == 0 && l.remaining() == 5)
+    assert(l.acquire(0, 20100).unwrap() == 0)
+}
+
+const HELLO: [u8] = "{\"op\":10,\"d\":{\"heartbeat_interval\":1000}}"
+const READY: [u8] = "{\"op\":0,\"s\":2,\"t\":\"READY\",\"d\":{\"session_id\":\"id\\\"test\",\"resume_gateway_url\":\"wss://gateway-us-east1-b.discord.gg\"}}"
+const RESUMED: [u8] = "{\"op\":0,\"s\":4,\"t\":\"RESUMED\",\"d\":{}}"
+
+fn recv(s: &mut gateway.Session, text: &[u8], now: u64, draw: u32 = 0) -> gateway.Action {
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    s.received(json.parse(text, &mut nodes).unwrap(), now, draw).unwrap()
+}
+
+fn online() -> gateway.Session {
+    var s = gateway.new()
+    s.begin()
+    assert(recv(&mut s, &HELLO, 1000, 0x80000000) == gateway.Action.Identify)
+    assert(recv(&mut s, &READY, 1001) == gateway.Action.Dispatch)
+    return s
+}
+
+#[test]
+fn gateway_cursor_and_resume() {
+    var s = online()
+    assert(s.phase() == gateway.Phase.Ready && s.resumable() && s.sequence().unwrap() == 2)
+    assert(str.eq(s.resume_url(), "wss://gateway-us-east1-b.discord.gg"))
+    assert(recv(&mut s, "{\"op\":7}", 1100) == gateway.Action.Reconnect)
+    assert(s.phase() == gateway.Phase.Disconnected && s.resumable())
+    s.begin()
+    assert(recv(&mut s, &HELLO, 1500) == gateway.Action.Resume)
+    let c = gateway.config("secret")
+    var buf: [u8; 256] = [0; 256]
+    let n = s.encode(&c, gateway.Action.Resume, &mut buf).unwrap()
+    assert(str.eq(&buf[0..n], "{\"op\":6,\"d\":{\"token\":\"secret\",\"session_id\":\"id\\\"test\",\"seq\":2}}"))
+    let replay = "{\"op\":0,\"s\":3,\"t\":\"MESSAGE_CREATE\",\"d\":{}}"
+    assert(recv(&mut s, replay, 1550) == gateway.Action.Dispatch)
+    assert(recv(&mut s, replay, 1551) == gateway.Action.None)
+    assert(s.sequence().unwrap() == 3 && s.phase() == gateway.Phase.Resuming)
+    assert(recv(&mut s, &RESUMED, 1600) == gateway.Action.Dispatch)
+    assert(s.phase() == gateway.Phase.Ready && s.sequence().unwrap() == 4)
+    assert(s.disconnect(4007) == gateway.Action.Reconnect && !s.resumable())
+    s.begin()
+    assert(recv(&mut s, &HELLO, 2000) == gateway.Action.Identify)
+    assert(s.sequence().is_none() && s.resume_url().len() == 0)
+}
+
+#[test]
+fn gateway_validates_discovery_and_hosts() {
+    let name = "wss://gateway.discord.gg"
+    for i in 0..name.len() { assert(gateway.host(&name[0..i]).is_err()) }
+    assert(str.eq(gateway.host("wss://gateway.discord.gg:443/").unwrap(), "gateway.discord.gg"))
+    assert(gateway.host("ws://gateway.discord.gg").is_err())
+    assert(gateway.host("wss://gateway.discord.gg@other.test/").is_err())
+    assert(gateway.host("wss://gateway.discord.gg.other.test").is_err())
+    assert(gateway.host("wss://gateway-evil/path.discord.gg/").is_err())
+    assert(gateway.host("wss://gateway-invalid-.discord.gg").is_err())
+    assert(gateway.host("wss://gateway.discord.gg:80").is_err())
+    assert(gateway.host("wss://gateway.discord.gg/?compress=zlib-stream").is_err())
+    var nodes: [json.Node; 24] = [json.NODE; 24]
+    let text = "{\"url\":\"wss://gateway.discord.gg/\",\"shards\":1,\"session_start_limit\":{\"total\":5,\"remaining\":6,\"reset_after\":90000,\"max_concurrency\":2}}"
+    assert(gateway.discovery(json.parse(text, &mut nodes).unwrap()).is_err())
+    assert(gateway.discovery(json.parse("{}", &mut nodes).unwrap()).is_err())
+    var d = gateway.Discovery { url: [], shards: 1, session_start_limit: gateway.StartLimit { total: 1, remaining: 1, reset_after: 3000, max_concurrency: 0 } }
+    assert(gateway.limiter(&d, 0).is_err())
+    d.session_start_limit.max_concurrency = gateway.CONCURRENCY_MAX as u32 + 1
+    match gateway.limiter(&d, 0) {
+        Err(gateway.Error.TooManyBuckets) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn gateway_jitter_ack_and_extra_beat() {
+    var s = online()
+    let c = gateway.config("secret")
+    assert(s.deadline().unwrap() == 1500)
+    assert(s.tick(1499) == gateway.Action.None)
+    assert(s.tick(1500) == gateway.Action.Heartbeat)
+    var buf: [u8; 64] = [0; 64]
+    let n = s.encode(&c, gateway.Action.Heartbeat, &mut buf).unwrap()
+    assert(str.eq(&buf[0..n], "{\"op\":1,\"d\":2}"))
+    assert(recv(&mut s, "{\"op\":11}", 1531) == gateway.Action.None)
+    assert(s.latency_ms().unwrap() == 31)
+    assert(recv(&mut s, "{\"op\":1}", 2499) == gateway.Action.Heartbeat)
+    assert(s.tick(2500) == gateway.Action.Heartbeat && s.deadline().unwrap() == 3499)
+    assert(s.tick(3498) == gateway.Action.None)
+    assert(s.tick(3499) == gateway.Action.Reconnect)
+    assert(s.resumable() && s.deadline().is_none())
+    assert(s.tick(3500) == gateway.Action.None)
+    s.begin()
+    assert(recv(&mut s, &HELLO, 3600, 0xffffffff) == gateway.Action.Resume)
+    assert(s.deadline().unwrap() == 4599)
+}
+
+#[test]
+fn gateway_identify_and_first_beat() {
+    var s = gateway.new()
+    s.begin()
+    assert(recv(&mut s, &HELLO, 0) == gateway.Action.Identify)
+    let intents = gateway.GUILDS | gateway.GUILD_MESSAGES | gateway.MESSAGE_CONTENT
+    assert(intents == 33281 && (intents & gateway.PRIVILEGED) == gateway.MESSAGE_CONTENT)
+    var c = gateway.config("quote\\\"", intents, 3, 5)
+    var buf: [u8; 256] = [0; 256]
+    let n = s.encode(&c, gateway.Action.Identify, &mut buf).unwrap()
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    let packet = json.parse(&buf[0..n], &mut nodes).unwrap()
+    assert(packet.get("op").as_u32().unwrap() == 2)
+    let d = packet.get("d")
+    assert(d.get("intents").as_u32().unwrap() == intents && d.get("token").eq("quote\\\""))
+    assert(d.get("properties").get("browser").eq("gyr"))
+    assert(d.get("shard").at(0).as_u32().unwrap() == 3 && d.get("shard").at(1).as_u32().unwrap() == 5)
+    assert(s.encode(&c, gateway.Action.Identify, &mut buf[0..n - 1]).is_err())
+    assert(s.encode(&c, gateway.Action.Resume, &mut buf).is_err())
+    assert(s.tick(0) == gateway.Action.Heartbeat)
+    let m = s.encode(&c, gateway.Action.Heartbeat, &mut buf).unwrap()
+    assert(str.eq(&buf[0..m], "{\"op\":1,\"d\":null}"))
+    c.shard_id = 5
+    assert(s.encode(&c, gateway.Action.Identify, &mut buf).is_err())
+    c.shard_id = 4
+    c.intents = 1 << 19
+    assert(s.encode(&c, gateway.Action.Identify, &mut buf).is_err())
+    assert(s.encode(&gateway.config(""), gateway.Action.Identify, &mut buf).is_err())
+}
+
+#[test]
+fn gateway_invalid_sessions_and_close_codes() {
+    var s = online()
+    assert(recv(&mut s, "{\"op\":9,\"d\":true}", 1190) == gateway.Action.Reconnect)
+    assert(s.resumable())
+    s.begin()
+    assert(recv(&mut s, &HELLO, 3100) == gateway.Action.Resume)
+    assert(recv(&mut s, "{\"op\":9,\"d\":false}", 3199) == gateway.Action.Reconnect)
+    assert(!s.resumable())
+    s.begin()
+    assert(recv(&mut s, &HELLO, 5100) == gateway.Action.Identify)
+    let fatal: [u16; 6] = [4004, 4010, 4011, 4012, 4013, 4014]
+    for code in fatal {
+        var t = online()
+        assert(t.disconnect(code) == gateway.Action.Stop)
+        assert(!t.resumable() && t.phase() == gateway.Phase.Stopped && t.close_code() == code)
+        assert(gateway.display_error(gateway.Error.Closed(code)).len() > 0)
+    }
+    let fresh: [u16; 5] = [1000, 1001, 4003, 4007, 4009]
+    for code in fresh {
+        var t = online()
+        assert(t.disconnect(code) == gateway.Action.Reconnect && !t.resumable())
+    }
+    let resume: [u16; 6] = [0, 4000, 4001, 4002, 4005, 4008]
+    for code in resume {
+        var t = online()
+        assert(t.disconnect(code) == gateway.Action.Reconnect && t.resumable())
+    }
+}
+
+#[test]
+fn gateway_rejects_bad_payloads_before_advancing() {
+    var s = gateway.new()
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    assert(s.received(json.parse(&HELLO, &mut nodes).unwrap(), 0).is_err())
+    s.begin()
+    let bad: [&[u8]; 6] = ["{}", "{\"op\":10}", "{\"op\":10,\"d\":{\"heartbeat_interval\":0}}", "{\"op\":9}", "{\"op\":1}", &READY]
+    for packet in bad {
+        assert(s.received(json.parse(packet, &mut nodes).unwrap(), 0).is_err())
+        assert(s.phase() == gateway.Phase.WaitingHello)
+    }
+    assert(recv(&mut s, &HELLO, 0) == gateway.Action.Identify)
+    assert(s.received(json.parse(&HELLO, &mut nodes).unwrap(), 0).is_err())
+    let forged = "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"id\",\"resume_gateway_url\":\"wss://other.test\"}}"
+    assert(s.received(json.parse(forged, &mut nodes).unwrap(), 0).is_err())
+    assert(!s.resumable() && s.sequence().is_none())
+    assert(recv(&mut s, &READY, 1) == gateway.Action.Dispatch)
+    assert(recv(&mut s, &READY, 1) == gateway.Action.None)
+    assert(recv(&mut s, "{\"op\":50}", 10) == gateway.Action.None)
+    assert(s.received(json.parse("{\"op\":0,\"s\":42,\"t\":\"MESSAGE_CREATE\"}", &mut nodes).unwrap(), 10).is_err())
+    assert(s.sequence().unwrap() == 2)
+}
+
+#[test]
+fn gateway_commands_are_bounded_and_never_replayed() {
+    var s = gateway.new()
+    assert(s.presence(gateway.Status.Idle).is_err())
+    s = online()
+    let voice = "{\"op\":4,\"d\":{\"channel_id\":null}}"
+    assert(!s.pending())
+    assert(s.try_send("{\"op\":1,\"d\":{}}").is_err())
+    assert(s.try_send("{\"op\":4,\"d\":{},\"op\":2}").is_err())
+    assert(s.try_send("bad").is_err())
+    let over: [u8; 4097] = [32; 4097]
+    assert(s.try_send(&over).is_err())
+    s.presence(gateway.Status.Online, "Gyr").unwrap()
+    assert(s.pending())
+    match s.try_send(voice) {
+        Err(gateway.Error.Busy) => {}
+        _ => assert(false),
+    }
+    assert(s.disconnect(0) == gateway.Action.Reconnect)
+    assert(!s.pending())
+    s.begin()
+    assert(!s.pending())
+    assert(recv(&mut s, &HELLO, 10) == gateway.Action.Resume)
+    assert(recv(&mut s, &RESUMED, 11) == gateway.Action.Dispatch)
+    s.try_send(voice).unwrap()
+    assert(s.pending())
+    s.stop()
+    assert(s.try_send(voice).is_err())
+}

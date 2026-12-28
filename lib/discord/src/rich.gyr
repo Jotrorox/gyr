@@ -1,0 +1,52 @@
+use discord.components
+use discord.embeds
+use discord.interactions.Callback
+use discord.messages
+use discord.model
+use std.http
+
+pub fn message(text: &[u8] = "") -> messages.Message { messages.message(text) }
+
+pub fn embed() -> embeds.Embed { embeds.embed() }
+
+pub fn modal(id: &[u8], title: &[u8]) -> components.Modal { components.modal(id, title) }
+
+// The convenience methods share the context's bounded output buffer.
+// For large uploads, pass caller-provided storage to respond_into or
+// serialize messages.payload directly and use discord.rest.
+pub async fn respond_into(ctx: &mut Context, msg: &messages.Message, out: &mut [u8], update: bool = false) -> Result<(), Error> {
+    idle(ctx)?
+    let kind = if update { Callback.Update } else { Callback.Message }
+    let payload = built(messages.callback(msg, out, kind as u8))?
+    await initial(ctx, kind, payload.body, payload.ctype)
+}
+
+pub async fn respond(ctx: &mut Context, msg: &messages.Message) -> Result<(), Error> {
+    await respond_into(ctx, msg, ctx.tx)
+}
+
+pub async fn update_message(ctx: &mut Context, msg: &messages.Message) -> Result<(), Error> {
+    await respond_into(ctx, msg, ctx.tx, true)
+}
+
+pub async fn edit_response(ctx: &mut Context, msg: &messages.Message, followup: Option<model.MessageId> = None) -> Result<(), Error> {
+    let payload = built(messages.payload(msg, output(ctx)?))?
+    await after_reply(ctx, http.Patch, payload.body, payload.ctype, followup)
+}
+
+pub async fn followup_message(ctx: &mut Context, msg: &messages.Message) -> Result<(), Error> {
+    let payload = built(messages.payload(msg, output(ctx)?))?
+    await after_reply(ctx, http.Post, payload.body, payload.ctype)
+}
+
+pub async fn send(ctx: &mut Context, channel: model.ChannelId, msg: &messages.Message) -> Result<(), Error> {
+    let payload = built(messages.payload(msg, output(ctx)?))?
+    await channel_send(ctx, channel, payload.body, payload.ctype)
+}
+
+pub async fn show_modal(ctx: &mut Context, form: &components.Modal) -> Result<(), Error> {
+    idle(ctx)?
+    ctx.io.received = 0
+    let n = built(components.encode_modal(form, ctx.rx))?
+    await callback(ctx, Callback.Modal, &ctx.rx[..n])
+}

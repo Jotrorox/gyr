@@ -1,0 +1,64 @@
+// Webhook events from Discord, distinct from interactions. Acknowledge
+// both Ping and Event with an empty HTTP 204 within three seconds after
+// successful delivery. Enqueue owned data before reusing the input. A
+// failed delivery can be retried, so handlers should be idempotent.
+use discord.interactions
+use discord.model
+use discord.wire
+use std.encoding.json
+use std.http
+
+pub struct Event {
+    pub name: &[u8],
+    pub timestamp: &[u8],
+    pub data: json.Value,
+}
+
+pub enum Delivery { Ping, Event(Event) }
+
+fn required(v: json.Value, s: &mut wire.Scratch) -> Result<&[u8], interactions.Error> {
+    match wire.text(v, s) {
+        Ok(value) => if value.len() > 0 { Ok(value) } else { Err(interactions.Error.Payload) },
+        Err(wire.Error.NoSpace) => Err(interactions.Error.NoSpace),
+        Err(_) => Err(interactions.Error.Payload),
+    }
+}
+
+// For streaming HTTP readers. Check the method and path in your router.
+// The body must contain the original bytes. Scratch holds at least the
+// signature timestamp and body, and is reused for JSON string escapes.
+pub fn receive_body(headers: &http.Headers, body: &[u8], key: &[u8; 32], app: model.ApplicationId,
+    unix_seconds: u64, scratch: &mut [u8], nodes: &mut [json.Node], max_skew: u64 = 300) -> Result<Delivery, interactions.Error> {
+    interactions.verify_body(headers, body, key, unix_seconds, scratch, max_skew)?
+    let v = match json.parse(body, nodes) {
+        Ok(v) => v,
+        Err(e) => match e.fault {
+            json.Fault.Full | json.Fault.Size => return Err(interactions.Error.NoSpace),
+            _ => return Err(interactions.Error.Payload),
+        },
+    }
+    if app.value == 0 || wire.id(v.get("application_id")).unwrap_or(0) != app.value || v.get("version").as_u8() != Some(1) {
+        return Err(interactions.Error.Payload)
+    }
+    match v.get("type").as_u8() {
+        Some(0) => Ok(Delivery.Ping),
+        Some(1) => {
+            let item = v.get("event")
+            let data = item.get("data")
+            if data.exists() && !data.is_object() { return Err(interactions.Error.Payload) }
+            var s = wire.scratch(scratch)
+            let name = required(item.get("type"), &mut s)?
+            let timestamp = required(item.get("timestamp"), &mut s)?
+            Ok(Delivery.Event(Event { name: name, timestamp: timestamp, data: data }))
+        }
+        _ => Err(interactions.Error.Payload),
+    }
+}
+
+// Authenticate the entire POST before parsing any field. For an error
+// send interactions.status(error) with an empty response body.
+pub fn receive(req: &http.Request, key: &[u8; 32], app: model.ApplicationId, unix_seconds: u64,
+    scratch: &mut [u8], nodes: &mut [json.Node], max_skew: u64 = 300) -> Result<Delivery, interactions.Error> {
+    if req.method != http.Post { return Err(interactions.Error.Method) }
+    receive_body(&req.headers, req.body, key, app, unix_seconds, scratch, nodes, max_skew)
+}

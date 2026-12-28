@@ -1,0 +1,42 @@
+use discord.components
+use discord.messages.validation
+use std.encoding.json.write
+
+pub struct Answer {
+    text: &[u8],
+    emoji: &[u8],
+}
+
+// Emoji accepts Unicode or the same custom emoji markup as buttons.
+pub fn answer(text: &[u8], emoji: &[u8] = "") -> Answer { Answer { text: text, emoji: emoji } }
+
+struct Poll {
+    question: &[u8],
+    answers: &[Answer],
+    hours: u16,
+    multiple: bool,
+}
+
+// Attach a poll to a new public message. Duration is in whole hours.
+pub fn poll(m: &mut Message, question: &[u8], answers: &[Answer], hours: u16 = 24, multiple: bool = false) -> Result<(), Error> {
+    validation.count(question, 300)?
+    if answers.len() > 10 { return Err(validation.Error.TooMany) }
+    if answers.len() < 2 || hours == 0 || hours > 32 * 24 { return Err(validation.Error.InvalidCombination) }
+    for a in answers {
+        validation.count(a.text, 55)?
+        components.check_emoji(a.emoji)?
+    }
+    m.vote = Some(Poll { question: question, answers: answers, hours: hours, multiple: multiple })
+    Ok(())
+}
+
+fn write_poll(w: &mut write.Writer, p: &Poll) {
+    w.key("poll").begin_object().key("question").begin_object().key("text").str(p.question).end()
+    w.key("answers").begin_array()
+    for a in p.answers {
+        w.begin_object().key("poll_media").begin_object().key("text").str(a.text)
+        components.write_emoji(w, a.emoji, id_only = true)
+        w.end().end()
+    }
+    w.end().key("duration").uint(p.hours as u64).key("allow_multiselect").boolean(p.multiple).end()
+}

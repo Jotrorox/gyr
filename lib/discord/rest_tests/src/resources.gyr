@@ -1,0 +1,74 @@
+use discord.model
+use discord.rest
+use os.socket
+use peer
+use std.http
+use std.str
+use tls
+
+async fn resource_client(port: u16, cert: &peer.Certificate) {
+    var c = rest.loopback("dummy", peer.anchors(cert), port)
+    var out = [0 as u8; 128]
+    let user = model.UserId { value: 11 }
+    let guild = model.GuildId { value: 7 }
+    let channel = model.ChannelId { value: 9 }
+    let msg = model.MessageId { value: 44 }
+    let n = (await c.get_gateway(&mut out)).unwrap()
+    assert(str.eq(&out[..n], "{\"url\":\"wss://gateway.discord.gg\"}"))
+    (await c.get_user(user, &mut out)).unwrap()
+    (await c.get_guild(guild, &mut out)).unwrap()
+    (await c.guild_channels(guild, &mut out)).unwrap()
+    (await c.guild_roles(guild, &mut out)).unwrap()
+    (await c.get_member(guild, user, &mut out)).unwrap()
+    (await c.modify_member(guild, user, "{\"nick\":null}", &mut out, "reset")).unwrap()
+    (await c.create_dm(user, &mut out)).unwrap()
+    (await c.typing(channel, &mut out)).unwrap()
+    (await c.list_messages(channel, &mut out, rest.Cursor.Before(msg), 15)).unwrap()
+    (await c.add_reaction(channel, msg, "✅", &mut out)).unwrap()
+    (await c.remove_reaction(channel, msg, "custom:91", &mut out, Some(user))).unwrap()
+}
+
+async fn resource_server(l: &mut socket.TcpListener, cert: &peer.Certificate) {
+    let id = peer.identity(cert)
+    for i in 0..12 {
+        let raw = (await socket.accept(l)).unwrap()
+        var conn = (await tls.accept_identity(raw, id, "http/1.1")).unwrap()
+        var buf: [u8; ..2048] = []
+        let r = await http.read_request(&mut conn, &mut buf)
+        assert(r.error == http.Error.None)
+        let auth = r.headers.get("authorization")
+        if i == 0 { assert(auth.is_none()) } else { assert(str.eq(auth.unwrap(), "Bot dummy")) }
+        if i < 6 { assert(r.method == http.Get) }
+        match i as u8 {
+            0 => assert(str.eq(r.path, "/api/v10/gateway")),
+            1 => assert(str.eq(r.path, "/api/v10/users/11")),
+            2 => assert(str.eq(r.path, "/api/v10/guilds/7")),
+            3 => assert(str.eq(r.path, "/api/v10/guilds/7/channels")),
+            4 => assert(str.eq(r.path, "/api/v10/guilds/7/roles")),
+            5 => assert(str.eq(r.path, "/api/v10/guilds/7/members/11")),
+            6 => {
+                assert(r.method == http.Patch && str.eq(r.path, "/api/v10/guilds/7/members/11"))
+                assert(str.eq(r.body, "{\"nick\":null}") && str.eq(r.headers.get("x-audit-log-reason").unwrap(), "reset"))
+            }
+            7 => {
+                assert(r.method == http.Post && str.eq(r.path, "/api/v10/users/@me/channels"))
+                assert(str.eq(r.body, "{\"recipient_id\":\"11\"}"))
+            }
+            8 => assert(r.method == http.Post && str.eq(r.path, "/api/v10/channels/9/typing")),
+            9 => {
+                assert(r.method == http.Get && str.eq(r.path, "/api/v10/channels/9/messages"))
+                assert(str.eq(r.query, "limit=15&before=44"))
+            }
+            10 => assert(r.method == http.Put && str.eq(r.path, "/api/v10/channels/9/messages/44/reactions/%E2%9C%85/@me")),
+            _ => assert(r.method == http.Delete && str.eq(r.path, "/api/v10/channels/9/messages/44/reactions/custom%3A91/11")),
+        }
+        if i == 0 {
+            await http.respond(&mut conn, 200, "application/json", "{\"url\":\"wss://gateway.discord.gg\"}")
+        } else if i == 8 || i >= 10 {
+            await http.respond(&mut conn, 204, "", "")
+        } else {
+            await http.respond(&mut conn, 200, "application/json", "{}")
+        }
+        conn.close()
+    }
+}

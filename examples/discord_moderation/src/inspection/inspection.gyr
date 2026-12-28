@@ -1,0 +1,90 @@
+// Inspect the snapshot Discord delivered with the command. No member
+// cache, extra API calls, server mutations or privileged intents.
+use discord.commands
+use discord.interactions
+use discord.model
+use discord.permissions
+use discord.wire
+use std.fmt
+use std.time
+
+pub enum Command { Inspect, Menu }
+struct Inspect { user: model.UserId }
+
+const OPTIONS: [commands.OptionDef; 1] = [
+    commands.option(commands.OptionKind.User, "user", "Server member to inspect", required = true),
+]
+
+pub const DEFS: [commands.Command<Command>; 2] = [
+    commands.Command {
+        permissions: Some(permissions.MODERATE_MEMBERS),
+        ..commands.slash(Command.Inspect, "inspect", "Privately inspect a server member", &OPTIONS),
+    },
+    commands.Command {
+        permissions: Some(permissions.MODERATE_MEMBERS),
+        ..commands.user(Command.Menu, "Inspect member"),
+    },
+]
+
+// A server can override the default command permissions. Check the caller's
+// effective permissions in this channel on every invocation. app_permissions
+// and the selected user's permission mask belong to other identities.
+fn authorized(i: &interactions.Interaction) -> bool {
+    let caller = i.raw.get("member")
+    if wire.id(caller.path("user.id")).unwrap_or(0) != i.user_id.value { return false }
+    let mask = wire.id(caller.get("permissions")).unwrap_or(0)
+    permissions.has(mask, permissions.MODERATE_MEMBERS) || permissions.has(mask, permissions.ADMINISTRATOR)
+}
+
+fn target(i: &interactions.Interaction) -> Option<model.UserId> {
+    if i.kind != interactions.Kind.Command { return None }
+    var empty: [u8; 0] = []
+    match commands.checked_route(&DEFS, i.data, &mut empty) {
+        Ok(Command.Inspect) => match commands.decode<Inspect>(i.data, &mut empty) {
+            Ok(args) => Some(args.user),
+            Err(_) => None,
+        },
+        Ok(Command.Menu) => match wire.id(i.data.get("target_id")) {
+            Ok(id) => Some(model.UserId { value: id }),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    }
+}
+
+fn timeout(m: &model.Member, supplied: bool, now: time.Timestamp) -> fmt.Text<64> {
+    if !supplied { return fmt.text(n = 64, "Not provided") }
+    if m.timed_out(now) {
+        return fmt.text(n = 64, "Ends <t:{}:R>", m.communication_disabled_until.unwrap().secs)
+    }
+    fmt.text(n = 64, "None active")
+}
+
+pub fn report(i: &interactions.Interaction, now: time.Timestamp) -> fmt.Text<512> {
+    if i.guild_id.is_none() { return fmt.text(n = 512, "Use this command in a server.") }
+    if !authorized(i) { return fmt.text(n = 512, "You need the Timeout Members permission to inspect a member.") }
+    let id = match target(i) {
+        Some(user) => user,
+        None => return fmt.text(n = 512, "Select a member with /inspect or the Inspect member menu command."),
+    }
+    var storage: [u8; 1024] = undefined
+    var scratch = wire.scratch(&mut storage)
+    let member = match model.resolved_member(i.data, id, &mut scratch) {
+        Ok(m) => m,
+        Err(_) => return fmt.text(n = 512, "Discord did not supply a matching server member. Try selecting them again."),
+    }
+    let user = member.user.unwrap()
+    let kind: &[u8] = if user.bot { "Bot" } else { "Member" }
+    let created = model.timestamp_ms(id.value) / 1000
+    let joined = match member.joined_at {
+        Some(t) => fmt.text(n = 64, "<t:{}:D> (<t:{}:R>)", t.secs, t.secs),
+        None => fmt.text(n = 64, "Not provided"),
+    }
+    let source = model.resolved(i.data, "members", id.value)
+    let status = timeout(&member, source.has("communication_disabled_until"), now)
+    let pending: &[u8] = if member.pending { "\n**Membership screening pending**" } else { "" }
+    // Interpolate only server-issued IDs, counts, timestamps and fixed text.
+    // A nickname containing Discord markup cannot change the report.
+    fmt.text(n = 512, "**{}** <@{}> · ID `{}`\n**Account created** <t:{}:D> (<t:{}:R>)\n**Joined server** {}\n**Assigned roles** {}\n**Timeout** {}{}",
+        kind, id.value, id.value, created, created, joined.bytes(), member.roles.len(), status.bytes(), pending)
+}

@@ -1,0 +1,150 @@
+// POST directly to Discord's token endpoints, never to the redirect URI.
+// The encoded form and response contain credentials. Do not log either.
+use discord.model
+use discord.rest
+use discord.webhook
+use discord.wire
+use std.encoding.json
+use std.encoding.url
+use std.http
+use std.str
+
+pub const FORM_MAX: usize = 8192
+
+pub struct Credentials {
+    pub id: model.ApplicationId,
+    secret: &[u8],
+}
+
+// Omit the client secret for public clients. A secret-free code exchange
+// always requires a verifier. Refresh without a secret also requires
+// enabling Public Client in the Discord Developer Portal.
+pub fn credentials(id: model.ApplicationId, secret: &[u8] = "") -> Credentials {
+    Credentials { id: id, secret: secret }
+}
+
+pub enum Grant {
+    Code { code: &[u8], redirect_uri: &[u8], verifier: &[u8] },
+    Refresh(&[u8]),
+    ClientCredentials(&[u8]),
+    Revoke(&[u8]),
+}
+
+pub fn display_grant(grant: Grant) -> &flash [u8] {
+    match grant {
+        Grant.Code { code: _, redirect_uri: _, verifier: _ } => "authorization_code",
+        Grant.Refresh(_) => "refresh_token",
+        Grant.ClientCredentials(_) => "client_credentials",
+        Grant.Revoke(_) => "revoke",
+    }
+}
+
+pub fn debug_grant(grant: Grant) -> &flash [u8] { display_grant(grant) }
+
+// Encode a form into buf and return a request borrowing it. Confidential
+// clients use client_secret_post, public clients use the "none" method.
+// A bot token in the shared REST client is never sent with these requests.
+pub fn token_request(creds: &Credentials, grant: Grant, buf: &mut [u8]) -> Result<rest.Request, rest.Error> {
+    if creds.id.value == 0 { return Err(rest.Error.InvalidRequest) }
+    var q = url.query_writer(buf)
+    number(&mut q, "client_id", creds.id.value)
+    if creds.secret.len() > 0 { q.pair("client_secret", creds.secret) }
+    var path: &[u8] = "/oauth2/token"
+    match grant {
+        Grant.Code { code: code, redirect_uri: redirect, verifier: verifier } => {
+            if code.len() == 0 || !valid_redirect(redirect) ||
+                (creds.secret.len() == 0 && verifier.len() == 0) { return Err(rest.Error.InvalidRequest) }
+            q.pair("grant_type", "authorization_code").pair("code", code).pair("redirect_uri", redirect)
+            if verifier.len() > 0 {
+                if !valid_verifier(verifier) { return Err(rest.Error.InvalidRequest) }
+                q.pair("code_verifier", verifier)
+            }
+        }
+        Grant.Refresh(token) => {
+            if token.len() == 0 { return Err(rest.Error.InvalidRequest) }
+            q.pair("grant_type", "refresh_token").pair("refresh_token", token)
+        }
+        Grant.ClientCredentials(scope) => {
+            if creds.secret.len() == 0 || !valid_scopes(scope) { return Err(rest.Error.InvalidRequest) }
+            q.pair("grant_type", "client_credentials").pair("scope", scope)
+        }
+        Grant.Revoke(token) => {
+            if token.len() == 0 { return Err(rest.Error.InvalidRequest) }
+            path = "/oauth2/token/revoke"
+            q.pair("token", token)
+        }
+    }
+    let n = match q.finish() {
+        Ok(n) => n,
+        Err(_) => return Err(rest.Error.TooLarge),
+    }
+    Ok(rest.route(http.Post, path, &buf[0..n], rest.Auth.None, "application/x-www-form-urlencoded"))
+}
+
+async fn send(client: &mut rest.Client, creds: &Credentials, grant: Grant, out: &mut [u8]) -> Result<usize, rest.Error> {
+    var form: [u8; FORM_MAX] = [0; FORM_MAX]
+    let req = token_request(creds, grant, &mut form)?
+    await rest.request(client, &req, out)
+}
+
+pub async fn exchange(client: &mut rest.Client, creds: &Credentials, code: &[u8], redirect_uri: &[u8],
+    out: &mut [u8], verifier: &[u8] = "") -> Result<usize, rest.Error> {
+    let grant = Grant.Code { code: code, redirect_uri: redirect_uri, verifier: verifier }
+    await send(client, creds, grant, out)
+}
+
+pub async fn refresh(client: &mut rest.Client, creds: &Credentials, refresh_token: &[u8], out: &mut [u8]) -> Result<usize, rest.Error> {
+    await send(client, creds, Grant.Refresh(refresh_token), out)
+}
+
+pub async fn client_credentials(client: &mut rest.Client, creds: &Credentials, scopes: &[u8], out: &mut [u8]) -> Result<usize, rest.Error> {
+    await send(client, creds, Grant.ClientCredentials(scopes), out)
+}
+
+// Either token revokes the authorization, including related tokens.
+pub async fn revoke(client: &mut rest.Client, creds: &Credentials, token: &[u8], out: &mut [u8]) -> Result<usize, rest.Error> {
+    await send(client, creds, Grant.Revoke(token), out)
+}
+
+pub async fn authorization(client: &mut rest.Client, access_token: &[u8], out: &mut [u8]) -> Result<usize, rest.Error> {
+    let req = rest.route(http.Get, "/oauth2/@me", auth = rest.Auth.Bearer(access_token))
+    await rest.request(client, &req, out)
+}
+
+pub async fn user(client: &mut rest.Client, access_token: &[u8], out: &mut [u8]) -> Result<usize, rest.Error> {
+    let req = rest.route(http.Get, "/users/@me", auth = rest.Auth.Bearer(access_token))
+    await rest.request(client, &req, out)
+}
+
+pub struct Token {
+    access: &[u8],
+    refresh: Option<&[u8]>,
+    pub expires_in: u64,
+    pub scope: &[u8],
+    pub webhook: Option<webhook.Endpoint>,
+}
+
+pub fn access_token(t: &Token) -> &[u8] { t.access }
+pub fn refresh_token(t: &Token) -> Option<&[u8]> { t.refresh }
+
+// Borrow the received JSON text and scratch. Copy any tokens that need to
+// outlive them before overwriting the response (including during refresh).
+pub fn token(v: json.Value, scratch: &mut [u8]) -> Result<Token, wire.Error> {
+    var s = wire.scratch(scratch)
+    if !str.eq_ignore_case(wire.text(v.get("token_type"), &mut s)?, "Bearer") { return Err(wire.Error.Type) }
+    let access = wire.text(v.get("access_token"), &mut s)?
+    if access.len() == 0 { return Err(wire.Error.Type) }
+    for ch in access { if ch <= 32 || ch >= 127 { return Err(wire.Error.Type) } }
+    let refresh_token = wire.optional_text(v.get("refresh_token"), &mut s)?
+    if let Some(t) = refresh_token { if t.len() == 0 { return Err(wire.Error.Type) } }
+    let seconds = match v.get("expires_in").as_u64() {
+        Some(n) => n,
+        None => return Err(wire.Error.Type),
+    }
+    let scope = wire.text(v.get("scope"), &mut s)?
+    var incoming: Option<webhook.Endpoint> = None
+    if !wire.absent(v.get("webhook")) {
+        incoming = Some(webhook.decode(v.get("webhook"), &mut s)?)
+    }
+    Ok(Token { access: access, refresh: refresh_token, expires_in: seconds, scope: scope, webhook: incoming })
+}

@@ -1,0 +1,21 @@
+// gyr: size --host linux-aarch64
+// A JSON tape can hold tens of thousands of nodes. Emit a bounded loop
+// for an aggregate fill, even across a conditional branch.
+struct Node { tag: u32, length: u32, end: u64 }
+
+#[noinline]
+fn tally(enabled: bool, tag: u32) -> u64 {
+    var total: u64 = 10
+    if enabled {
+        let nodes = [Node { tag: tag, length: 7, end: 9 }; 65536]
+        for node in &nodes {
+            total += node.tag as u64 + node.length as u64 + node.end
+        }
+    }
+    total + 1
+}
+
+fn main() {
+    assert(tally(true, 23) == 11 + 39 * 65536)
+    assert(tally(false, 23) == 11)
+}

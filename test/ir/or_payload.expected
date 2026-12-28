@@ -1,0 +1,4 @@
+test      or_payload.gyr (rp2040, 1 test, 592 bytes of flash)
+ok        shared_payload  10171 cycles
+result    1 passed, 0 failed
+--- exit 0

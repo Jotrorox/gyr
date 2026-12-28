@@ -1,0 +1,211 @@
+// Registration is explicit. encode_one produces a POST body for upsert,
+// encode produces a PUT body replacing all commands in the selected scope.
+use discord.wire
+use std.encoding.json
+use std.encoding.json.write
+use std.str
+use std.str.utf8
+
+fn numeric(w: &mut write.Writer, key: &[u8], kind: OptionKind, x: f64) -> Result<(), Error> {
+    if !valid_number(x) { return Err(Error.InvalidRange) }
+    if kind == OptionKind.Integer {
+        let n = x as i64
+        if n < -MAX_INTEGER || n > MAX_INTEGER || n as f64 != x { return Err(Error.InvalidRange) }
+        w.key(key).int(n)
+    } else if kind == OptionKind.Number {
+        w.key(key).float(x)
+    } else { return Err(Error.InvalidOption) }
+    Ok(())
+}
+
+fn constraints(w: &mut write.Writer, o: &OptionDef) -> Result<(), Error> {
+    if o.min_value.unwrap_or(-MAX_NUMBER) > o.max_value.unwrap_or(MAX_NUMBER) { return Err(Error.InvalidRange) }
+    if let Some(x) = o.min_value { numeric(w, "min_value", o.kind, x)? }
+    if let Some(x) = o.max_value { numeric(w, "max_value", o.kind, x)? }
+    if o.min_length.is_some() || o.max_length.is_some() {
+        if o.kind != OptionKind.String { return Err(Error.InvalidOption) }
+        let hi = o.max_length.unwrap_or(6000)
+        if hi == 0 || hi > 6000 || o.min_length.unwrap_or(0) > hi { return Err(Error.InvalidRange) }
+        if let Some(n) = o.min_length { w.key("min_length").uint(n as u64) }
+        if let Some(n) = o.max_length { w.key("max_length").uint(n as u64) }
+    }
+    if o.channel_types.len() > 0 {
+        if o.kind != OptionKind.Channel { return Err(Error.InvalidOption) }
+        w.key("channel_types").begin_array()
+        for n in o.channel_types { w.uint(n as u64) }
+        w.end()
+    }
+    if o.file_types.len() > 0 {
+        if o.kind != OptionKind.Attachment { return Err(Error.InvalidOption) }
+        if o.file_types.len() > 10 { return Err(Error.TooMany) }
+        w.key("file_types").begin_array()
+        for s in o.file_types {
+            if !str.eq(s, "image") && !str.eq(s, "video") && !str.eq(s, "audio") {
+                if s.len() < 2 || s[0] != b'.' || !utf8.valid(s) { return Err(Error.InvalidOption) }
+            }
+            w.str(s)
+        }
+        w.end()
+    }
+    if o.autocomplete {
+        if o.choices.len() > 0 || (o.kind != OptionKind.String && o.kind != OptionKind.Integer && o.kind != OptionKind.Number) {
+            return Err(Error.InvalidOption)
+        }
+        w.key("autocomplete").boolean(true)
+    }
+    Ok(())
+}
+
+// Each translated option name must also be distinct from all other
+// defaults and from its siblings in the same locale.
+fn collides(a: &OptionDef, b: &OptionDef) -> bool {
+    if str.eq(a.name, b.name) { return true }
+    for x in a.names {
+        if str.eq(x.text, b.name) { return true }
+        for y in b.names {
+            if str.eq(x.locale, y.locale) && str.eq(x.text, y.text) { return true }
+        }
+    }
+    for y in b.names {
+        if str.eq(y.text, a.name) { return true }
+    }
+    false
+}
+
+enum Parent { Root, Group, Subcommand }
+
+fn branch(kind: OptionKind) -> bool { kind == OptionKind.Group || kind == OptionKind.Subcommand }
+
+// The deepest legal path is command / group / subcommand / argument.
+// Validate the parent before recursing, even on a cyclic input graph.
+#[recursive(max_depth = 3)]
+fn option_array(w: &mut write.Writer, defs: &[OptionDef], parent: Parent) -> Result<usize, Error> {
+    if defs.len() > 25 { return Err(Error.TooMany) }
+    var count: usize = 0
+    var optional = false
+    w.begin_array()
+    for i in 0..defs.len() {
+        let o = &defs[i]
+        for j in 0..i {
+            if collides(o, &defs[j]) { return Err(Error.Duplicate) }
+        }
+        let child = branch(o.kind)
+        if parent == Parent.Group && o.kind != OptionKind.Subcommand { return Err(Error.InvalidNesting) }
+        if parent == Parent.Subcommand && child { return Err(Error.InvalidNesting) }
+        if child != branch(defs[0].kind) || (!child && o.options.len() > 0) || (o.kind == OptionKind.Group && o.options.len() == 0) {
+            return Err(Error.InvalidNesting)
+        }
+        w.begin_object().key("type").uint(o.kind as u64)
+        count += localized(w, Label.Identifier, o.name, o.names)?
+        count += localized(w, Label.Description, o.description, o.descriptions)?
+        if o.required {
+            if child { return Err(Error.InvalidOption) }
+            if optional { return Err(Error.RequiredAfterOptional) }
+            w.key("required").boolean(true)
+        } else { optional = true }
+        constraints(w, o)?
+        if o.choices.len() > 0 {
+            w.key("choices")
+            count += choices_array(w, o.choices, o.kind, Some(o))?
+        }
+        if o.options.len() > 0 {
+            w.key("options")
+            let next = if o.kind == OptionKind.Group { Parent.Group } else { Parent.Subcommand }
+            count += option_array(w, o.options, next)?
+        }
+        w.end()
+        if count > 8000 { return Err(Error.TooMany) }
+    }
+    w.end()
+    Ok(count)
+}
+
+fn write_command<T>(w: &mut write.Writer, def: &Command<T>, guild: bool) -> Result<(), Error> {
+    if guild && (def.installations.len() > 0 || def.contexts.len() > 0 || def.kind == Kind.EntryPoint) {
+        return Err(Error.InvalidCommand)
+    }
+    w.begin_object().key("type").uint(def.kind as u64)
+    let style = if def.kind == Kind.Slash { Label.Identifier } else { Label.ContextName }
+    var count = localized(w, style, def.name, def.names)?
+    if def.kind == Kind.Slash || def.kind == Kind.EntryPoint {
+        count += localized(w, Label.Description, def.description, def.descriptions)?
+    } else if def.description.len() > 0 || def.descriptions.len() > 0 {
+        return Err(Error.InvalidDescription)
+    }
+    if def.options.len() > 0 {
+        if def.kind != Kind.Slash { return Err(Error.InvalidCommand) }
+        w.key("options")
+        count += option_array(w, def.options, Parent.Root)?
+        if count > 8000 { return Err(Error.TooMany) }
+    }
+    if let Some(p) = def.permissions { wire.write_id(w.key("default_member_permissions"), p) }
+    if def.nsfw { w.key("nsfw").boolean(true) }
+    if def.installations.len() > 0 {
+        w.key("integration_types").begin_array()
+        for i in 0..def.installations.len() {
+            for j in 0..i {
+                if def.installations[i] == def.installations[j] { return Err(Error.Duplicate) }
+            }
+            w.uint(def.installations[i] as u64)
+        }
+        w.end()
+    }
+    if def.contexts.len() > 0 {
+        w.key("contexts").begin_array()
+        for i in 0..def.contexts.len() {
+            for j in 0..i {
+                if def.contexts[i] == def.contexts[j] { return Err(Error.Duplicate) }
+            }
+            w.uint(def.contexts[i] as u64)
+        }
+        w.end()
+    }
+    if let Some(h) = def.handler {
+        if def.kind != Kind.EntryPoint { return Err(Error.InvalidCommand) }
+        w.key("handler").uint(h as u64)
+    }
+    w.end()
+    Ok(())
+}
+
+fn finish(w: &mut write.Writer) -> Result<usize, Error> {
+    match w.finish() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(Error.Full(e.needed)),
+    }
+}
+
+pub fn encode_one<T>(definition: &Command<T>, out: &mut [u8], guild: bool = false) -> Result<usize, Error> {
+    var w = json.writer(out)
+    write_command(&mut w, definition, guild)?
+    finish(&mut w)
+}
+
+pub fn encode<T>(definitions: &[Command<T>], out: &mut [u8], guild: bool = false) -> Result<usize, Error> {
+    var w = json.writer(out)
+    var counts: [usize; 4] = [0; 4]
+    let limits: [usize; 4] = [100, 15, 15, 1]
+    w.begin_array()
+    for i in 0..definitions.len() {
+        let def = &definitions[i]
+        let index = (def.kind as usize) - 1
+        counts[index] += 1
+        if counts[index] > limits[index] { return Err(Error.TooMany) }
+        for j in 0..i {
+            if def.kind == definitions[j].kind && str.eq(def.name, definitions[j].name) { return Err(Error.Duplicate) }
+        }
+        write_command(&mut w, def, guild)?
+    }
+    w.end()
+    finish(&mut w)
+}
+
+// Validate a table without allocating an output buffer. Returns the exact
+// buffer size required for bulk registration.
+pub fn measure<T>(definitions: &[Command<T>], guild: bool = false) -> Result<usize, Error> {
+    var empty: [u8; 0] = []
+    match encode(definitions, &mut empty, guild) {
+        Err(Error.Full(n)) => Ok(n),
+        other => other,
+    }
+}

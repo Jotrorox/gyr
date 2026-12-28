@@ -1,0 +1,320 @@
+// Controls and option lists borrow caller data. The same menus can be
+// attached to an action row or wrapped in a modal label.
+use discord.messages.validation
+use discord.model
+use discord.wire
+use std.encoding.json.write
+use std.str
+
+pub type Error = validation.Error
+
+pub enum Style { Primary, Secondary, Success, Danger }
+
+pub struct Button {
+    id: &[u8],
+    label: &[u8],
+    style: u8,
+    url: &[u8],
+    sku: u64,
+    disabled: bool,
+    emoji: &[u8],
+}
+
+pub fn button(id: &[u8], label: &[u8], style: Style = Style.Primary, disabled: bool = false, emoji: &[u8] = "") -> Button {
+    let code: u8 = match style {
+        Style.Primary => 1,
+        Style.Secondary => 2,
+        Style.Success => 3,
+        Style.Danger => 4,
+    }
+    Button { id: id, label: label, style: code, url: "", sku: 0, disabled: disabled, emoji: emoji }
+}
+
+pub fn link(url: &[u8], label: &[u8], disabled: bool = false, emoji: &[u8] = "") -> Button {
+    Button { id: "", label: label, style: 5, url: url, sku: 0, disabled: disabled, emoji: emoji }
+}
+
+pub fn premium(sku: u64) -> Button {
+    Button { id: "", label: "", style: 6, url: "", sku: sku, disabled: false, emoji: "" }
+}
+
+fn check_button(b: &Button) -> Result<(), Error> {
+    if b.style == 6 {
+        if b.sku == 0 { return Err(validation.Error.InvalidComponent) }
+        return Ok(())
+    }
+    validation.count(b.label, 80, b.emoji.len() > 0)?
+    check_emoji(b.emoji)?
+    if b.style == 5 {
+        validation.count(b.url, 512)?
+        validation.url(b.url)?
+    } else {
+        validation.count(b.id, 100)?
+    }
+    Ok(())
+}
+
+struct CustomEmoji {
+    name: &[u8],
+    id: u64,
+    animated: bool,
+}
+
+// Accept either Unicode or Discord's <:name:id> and <a:name:id> spelling.
+fn custom_emoji(text: &[u8]) -> Option<CustomEmoji> {
+    let animated = str.starts_with(text, "<a:")
+    if !animated && !str.starts_with(text, "<:") { return None }
+    if !str.ends_with(text, ">") { return None }
+    let start: usize = if animated { 3 } else { 2 }
+    if let Some((name, decimal)) = str.split_once(&text[start..text.len() - 1], b':') {
+        if name.len() == 0 { return None }
+        let id = str.parse_u64(decimal).unwrap_or(0)
+        if id > 0 { return Some(CustomEmoji { name: name, id: id, animated: animated }) }
+    }
+    None
+}
+
+pub fn check_emoji(text: &[u8]) -> Result<(), Error> {
+    validation.count(text, 100, true)?
+    if str.starts_with(text, "<") && custom_emoji(text).is_none() { return Err(validation.Error.InvalidComponent) }
+    Ok(())
+}
+
+// Poll answers send only the ID for a custom emoji.
+pub fn write_emoji(w: &mut write.Writer, text: &[u8], id_only: bool = false) {
+    if text.len() == 0 { return }
+    w.key("emoji").begin_object()
+    if let Some(e) = custom_emoji(text) {
+        if !id_only { w.key("name").str(e.name) }
+        w.key("id")
+        wire.write_id(w, e.id)
+        if e.animated && !id_only { w.key("animated").boolean(true) }
+    } else {
+        w.key("name").str(text)
+    }
+    w.end()
+}
+
+fn write_button(w: &mut write.Writer, b: &Button, in_menu: bool = false, description: &[u8] = "") {
+    // Overflow actions have a separate set of style codes.
+    let style: u8 = if !in_menu { b.style } else if b.style == 5 { 3 } else if b.style == 4 { 2 } else { 1 }
+    w.begin_object().key("type").uint(if in_menu { 26 } else { 2 }).key("style").uint(style as u64)
+    if b.style == 6 {
+        w.key("sku_id")
+        wire.write_id(w, b.sku)
+    } else {
+        if b.style == 5 { w.key("url").str(b.url) } else { w.key("custom_id").str(b.id) }
+        if b.label.len() > 0 { w.key("label").str(b.label) }
+        if description.len() > 0 { w.key("description").str(description) }
+        if b.disabled { w.key("disabled").boolean(true) }
+        write_emoji(w, b.emoji)
+    }
+    w.end()
+}
+
+pub struct Action {
+    button: Button,
+    description: &[u8],
+}
+
+pub fn action(id: &[u8], label: &[u8], description: &[u8] = "", danger: bool = false, disabled: bool = false, emoji: &[u8] = "") -> Action {
+    let style = if danger { Style.Danger } else { Style.Primary }
+    Action { button: button(id, label, style, disabled, emoji), description: description }
+}
+
+pub fn action_link(url: &[u8], label: &[u8], description: &[u8] = "", disabled: bool = false, emoji: &[u8] = "") -> Action {
+    Action { button: link(url, label, disabled, emoji), description: description }
+}
+
+pub struct Group {
+    label: &[u8],
+    actions: &[Action],
+}
+
+pub fn group(actions: &[Action], label: &[u8] = "") -> Group {
+    Group { label: label, actions: actions }
+}
+
+fn check_groups(l: &Layout, groups: &[Group]) -> Result<usize, Error> {
+    if groups.len() == 0 || groups.len() > 8 { return Err(validation.Error.InvalidComponent) }
+    var ids: [&[u8]; ..8] = []
+    var count: usize = 0
+    for g in groups {
+        validation.count(g.label, 80, true)?
+        if g.actions.len() == 0 || g.actions.len() > 8 - count { return Err(validation.Error.InvalidComponent) }
+        for a in g.actions {
+            count += 1
+            check_button(&a.button)?
+            if a.button.label.len() == 0 { return Err(validation.Error.Empty) }
+            validation.count(a.description, 100, true)?
+            let id = a.button.id
+            if id.len() > 0 {
+                unique(l, id)?
+                for other in ids { if str.eq(other, id) { return Err(validation.Error.DuplicateId) } }
+                ids.push(id)
+            }
+        }
+    }
+    Ok(count + 1)
+}
+
+fn write_overflow(w: &mut write.Writer, groups: &[Group]) {
+    w.begin_object().key("type").uint(25).key("groups").begin_array()
+    for g in groups {
+        w.begin_object()
+        if g.label.len() > 0 { w.key("label").str(g.label) }
+        w.key("components").begin_array()
+        for a in g.actions { write_button(w, &a.button, true, a.description) }
+        w.end().end()
+    }
+    w.end().end()
+}
+
+pub struct Choice {
+    label: &[u8],
+    value: &[u8],
+    description: &[u8],
+    selected: bool,
+    emoji: &[u8],
+}
+
+pub fn choice(label: &[u8], value: &[u8], description: &[u8] = "", selected: bool = false, emoji: &[u8] = "") -> Choice {
+    Choice { label: label, value: value, description: description, selected: selected, emoji: emoji }
+}
+
+pub enum Entity { User, Role, Mentionable, Channel }
+pub enum DefaultValue { User(model.UserId), Role(model.RoleId), Channel(model.ChannelId) }
+static EMPTY_OPTIONS: [Choice; 0] = []
+static NO_DEFAULTS: [DefaultValue; 0] = []
+
+pub struct Menu {
+    kind: u8,
+    id: &[u8],
+    options: &[Choice],
+    defaults: &[DefaultValue],
+    channel_types: &[u8],
+    placeholder: &[u8],
+    min: u8,
+    max: u8,
+    disabled: bool,
+}
+
+pub fn menu(id: &[u8], options: &[Choice], placeholder: &[u8] = "", min: u8 = 1, max: u8 = 1, disabled: bool = false) -> Menu {
+    Menu { kind: 3, id: id, options: options, defaults: &NO_DEFAULTS, channel_types: "", placeholder: placeholder, min: min, max: max, disabled: disabled }
+}
+
+pub fn entities(id: &[u8], kind: Entity, placeholder: &[u8] = "", min: u8 = 1, max: u8 = 1, disabled: bool = false,
+    defaults: &[DefaultValue] = &NO_DEFAULTS, channel_types: &[u8] = "") -> Menu {
+    let code: u8 = match kind {
+        Entity.User => 5,
+        Entity.Role => 6,
+        Entity.Mentionable => 7,
+        Entity.Channel => 8,
+    }
+    Menu {
+        kind: code, id: id, options: &EMPTY_OPTIONS, defaults: defaults, channel_types: channel_types,
+        placeholder: placeholder, min: min, max: max, disabled: disabled,
+    }
+}
+
+fn default_id(d: DefaultValue) -> u64 {
+    match d {
+        DefaultValue.User(id) => id.value,
+        DefaultValue.Role(id) => id.value,
+        DefaultValue.Channel(id) => id.value,
+    }
+}
+
+fn check_entities(m: &Menu) -> Result<(), Error> {
+    if m.channel_types.len() > 0 && m.kind != 8 { return Err(validation.Error.InvalidComponent) }
+    for i, t in m.channel_types {
+        if str.find(&m.channel_types[0..i], t).is_some() { return Err(validation.Error.DuplicateId) }
+    }
+    let n = m.defaults.len()
+    if n > 0 && (n < m.min as usize || n > m.max as usize) { return Err(validation.Error.InvalidComponent) }
+    for i, d in m.defaults {
+        let ok = match d {
+            DefaultValue.User(_) => m.kind == 5 || m.kind == 7,
+            DefaultValue.Role(_) => m.kind == 6 || m.kind == 7,
+            DefaultValue.Channel(_) => m.kind == 8,
+        }
+        let id = default_id(d)
+        if !ok || id == 0 { return Err(validation.Error.InvalidComponent) }
+        for j in 0..i { if default_id(m.defaults[j]) == id { return Err(validation.Error.DuplicateId) } }
+    }
+    Ok(())
+}
+
+fn check_choices(opts: &[Choice], max: u8, string_menu: bool) -> Result<(), Error> {
+    let limit: usize = if string_menu { 25 } else { 10 }
+    if opts.len() > limit { return Err(validation.Error.TooMany) }
+    if opts.len() < max as usize { return Err(validation.Error.InvalidComponent) }
+    var selected: usize = 0
+    for i, o in opts {
+        validation.count(o.label, 100)?
+        validation.count(o.value, 100)?
+        validation.count(o.description, 100, true)?
+        check_emoji(o.emoji)?
+        if !string_menu && o.emoji.len() > 0 { return Err(validation.Error.InvalidComponent) }
+        if o.selected { selected += 1 }
+        for j in 0..i {
+            if str.eq(o.value, opts[j].value) { return Err(validation.Error.DuplicateId) }
+        }
+    }
+    if selected > max as usize { return Err(validation.Error.InvalidComponent) }
+    Ok(())
+}
+
+fn check_menu(m: &Menu, in_modal: bool) -> Result<(), Error> {
+    validation.count(m.id, 100)?
+    validation.count(m.placeholder, 150, true)?
+    if m.max > 25 || m.min > m.max || m.max == 0 || (in_modal && m.disabled) {
+        return Err(validation.Error.InvalidComponent)
+    }
+    if m.kind == 3 { check_choices(m.options, m.max, true) } else { check_entities(m) }
+}
+
+fn write_choices(w: &mut write.Writer, options: &[Choice]) {
+    w.key("options").begin_array()
+    for o in options {
+        w.begin_object().key("label").str(o.label).key("value").str(o.value)
+        if o.description.len() > 0 { w.key("description").str(o.description) }
+        if o.selected { w.key("default").boolean(true) }
+        write_emoji(w, o.emoji)
+        w.end()
+    }
+    w.end()
+}
+
+fn write_range(w: &mut write.Writer, min: u8, max: u8) {
+    w.key("min_values").uint(min as u64).key("max_values").uint(max as u64)
+}
+
+fn write_menu(w: &mut write.Writer, m: &Menu, in_modal: bool) {
+    w.begin_object().key("type").uint(m.kind as u64).key("custom_id").str(m.id)
+    if m.kind == 3 { write_choices(w, m.options) }
+    if m.channel_types.len() > 0 {
+        w.key("channel_types").begin_array()
+        for t in m.channel_types { w.uint(t as u64) }
+        w.end()
+    }
+    if m.defaults.len() > 0 {
+        w.key("default_values").begin_array()
+        for d in m.defaults {
+            let kind: &[u8] = match d {
+                DefaultValue.User(_) => "user",
+                DefaultValue.Role(_) => "role",
+                DefaultValue.Channel(_) => "channel",
+            }
+            w.begin_object().key("type").str(kind).key("id")
+            wire.write_id(w, default_id(d))
+            w.end()
+        }
+        w.end()
+    }
+    if m.placeholder.len() > 0 { w.key("placeholder").str(m.placeholder) }
+    write_range(w, m.min, m.max)
+    if in_modal { w.key("required").boolean(m.min > 0) }
+    if m.disabled { w.key("disabled").boolean(true) }
+    w.end()
+}

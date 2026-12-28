@@ -1,0 +1,246 @@
+use exec.event
+use exec.full.with_timeout
+use hal.timer
+use net
+use os.clock
+use os.socket
+use std.encoding.json
+use std.stream.Stream
+use std.ws
+use std.ws.reconnect
+use std.ws.reconnect.secure
+use tls
+
+// Fill one 20 ms frame of 48 kHz stereo Opus in the OPUS_MAX-byte
+// buffer. Return zero at EOF. Keep this cooperative callback short.
+pub trait Source {
+    fn opus(&mut self, out: &mut [u8]) -> Result<usize, Error>
+}
+
+fn now_ms() -> u64 { clock.monotonic_us() / 1000 }
+
+async fn discover(s: &mut Session, tx: &mut [u8]) -> Result<Action, Error> {
+    var request: [u8; 74] = [0; 74]
+    let peer = discovery(s, &mut request)?
+    let local = match peer.ip { net.IpAddr.V4(_) => socket.any(0), net.IpAddr.V6(_) => socket.any6(0) }
+    var sock = match net.udp_addr(local) { Ok(u) => u, Err(_) => return Err(Error.Io) }
+    // The affine Session unbinds the socket on every exit, including
+    // cancellation. This exact binding survives a WebSocket reconnect.
+    s.state.socket = Some(sock)
+    // The blocking UDP APIs borrow a raw fd across await. Only the
+    // nonblocking calls may be cancelled safely inside this deadline.
+    var retry: u64 = 0
+    var response: [u8; 75] = [0; 75]
+    loop {
+        let now = now_ms()
+        if now >= retry {
+            match net.try_send_addr(&mut sock, peer, &request) {
+                Ok(_) => { retry = now + 1000 }
+                Err(net.Error.Again) => {}
+                Err(_) => return Err(Error.Io),
+            }
+        }
+        let reply = match net.try_recv_from(&mut sock, &mut response) {
+            Ok(r) => r,
+            Err(net.Error.Again) => { await timer.after(2.ms()); continue }
+            Err(_) => return Err(Error.Io),
+        }
+        if !same_peer(reply.peer, peer) { await timer.after(2.ms()); continue }
+        return Ok(Action.Text(select_protocol(s, peer, &response[..reply.len], tx)?))
+    }
+}
+
+// One writer owns all outgoing data frames. The reader lends it the
+// caller's tx buffer until the response is sent.
+struct Outbox {
+    action: Action,
+    pending: bool,
+    version: u32,
+    waker: u32,
+}
+
+async fn read_loop<T: Stream, P: Provider>(s: &mut Session, conn: &mut T, sock: &mut ws.Session,
+    p: &mut P, rx: &mut [u8], tx: &mut [u8], nodes: &mut [json.Node], b: &mut Outbox) -> Result<(), Error> {
+    loop {
+        let msg = match await ws.receive(conn, sock, rx) {
+            Ok(m) => m,
+            Err(e) => return Err(Error.Transport(e)),
+        }
+        let data = &rx[..msg.len]
+        var action = match msg.kind {
+            ws.Kind.Close => return Err(Error.Closed(msg.code)),
+            ws.Kind.Pong => Action.None,
+            ws.Kind.Text => {
+                let v = match json.parse(data, nodes) { Ok(v) => v, Err(_) => return Err(Error.Protocol) }
+                incoming(s, p, v, now_ms(), tx)?
+            }
+            ws.Kind.Binary => binary(s, p, data, tx)?,
+        }
+        if let Action.Discover = action {
+            action = match await with_timeout(5.s(), discover(s, tx)) {
+                Ok(a) => a?,
+                Err(_) => return Err(Error.Timeout),
+            }
+        }
+        if let Action.None = action {} else {
+            b.action = action
+            b.pending = true
+        }
+        b.version +%= 1
+        event.wake_set(b.waker)
+        while b.pending { await event.pending() }
+        // Keep the heartbeat runnable even during a coalesced burst.
+        event.wake_set(event.me())
+        await event.pending()
+    }
+}
+
+async fn send<T: Stream>(conn: &mut T, sock: &mut ws.Session, data: &[u8], raw: bool = false) -> Result<(), Error> {
+    let result = if raw {
+        await with_timeout(5.s(), ws.send_binary(conn, sock, data))
+    } else {
+        await with_timeout(5.s(), ws.send_text(conn, sock, data))
+    }
+    match result {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(Error.Transport(e)),
+        Err(_) => Err(Error.Timeout),
+    }
+}
+
+async fn response<T: Stream>(conn: &mut T, sock: &mut ws.Session, action: Action, tx: &[u8]) -> Result<(), Error> {
+    match action {
+        Action.Text(n) => await send(conn, sock, &tx[..n]),
+        Action.Binary(n) => await send(conn, sock, &tx[..n], true),
+        Action.Recover(id, n) => {
+            var buf: [u8; 64] = [0; 64]
+            let count = invalid(id, &mut buf)?
+            (await send(conn, sock, &buf[..count]))?
+            await send(conn, sock, &tx[..n], true)
+        }
+        _ => Err(Error.Protocol),
+    }
+}
+
+async fn changed(b: &Outbox, version: u32) {
+    while b.version == version { await event.pending() }
+}
+
+async fn write_loop<T: Stream, P: Provider, S: Source>(s: &mut Session, conn: &mut T, sock: &mut ws.Session,
+    p: &mut P, source: &mut S, tx: &[u8], b: &mut Outbox) -> Result<(), Error> {
+    let deadline = now_ms() + 15000
+    var next: u64 = 0
+    var silence: u8 = 0
+    var control: [u8; 128] = [0; 128]
+    var audio: [u8; OPUS_MAX] = [0; OPUS_MAX]
+    var datagram: [u8; 1500] = [0; 1500]
+    loop {
+        let now = now_ms()
+        let st = &mut s.state
+        let established = st.interval != 0 && st.phase == Phase.Connected
+        if !established && now >= deadline { return Err(Error.Timeout) }
+        let n = heartbeat(s, now, &mut control)?
+        if n != 0 {
+            (await send(conn, sock, &control[..n]))?
+            continue
+        }
+        if b.pending {
+            (await response(conn, sock, b.action, tx))?
+            b.pending = false
+            event.wake_set(b.waker)
+            continue
+        }
+        let playable = established && p.active()
+        if playable && now >= next {
+            if !st.speaking || silence == 5 {
+                let k = speaking(s, silence != 5, &mut control)?
+                (await send(conn, sock, &control[..k]))?
+                if silence == 5 {
+                    let _ = await with_timeout(1.s(), ws.close(conn, sock))
+                    return Ok(())
+                }
+                continue
+            }
+            let count = if silence == 0 { source.opus(&mut audio)? } else { 0 }
+            if count > audio.len() { return Err(Error.Source) }
+            let size = if count == 0 {
+                silence += 1
+                packet(s, p, &SILENCE, &mut datagram)?
+            } else {
+                packet(s, p, &audio[..count], &mut datagram)?
+            }
+            var udp = match st.socket { Some(u) => u, None => return Err(Error.NotReady) }
+            if net.try_send_addr(&mut udp, st.remote, &datagram[..size]).is_err() { return Err(Error.Io) }
+            // Keep normal jitter out of the pacing clock. After a stall,
+            // resume at real time instead of sending a catch-up burst.
+            let step = FRAME_MS as u64
+            next = if next + step <= now { now + step } else { next + step }
+            continue
+        }
+        var at = if established { now + 30000 } else { deadline }
+        if st.interval != 0 { at = at.min(st.last + st.interval as u64) }
+        if playable { at = at.min(next) }
+        let ms = (at - now) as u32
+        let _ = select {
+            _ = changed(b, b.version) => false,
+            _ = timer.after(ms.ms()) => true,
+        }
+    }
+}
+
+// One already-upgraded WebSocket. A finished or cancelled exchange
+// always consumes the stream's framing state. Discard the transport.
+pub async fn exchange<T: Stream, P: Provider, S: Source>(s: &mut Session, conn: &mut T, sock: &mut ws.Session,
+    p: &mut P, source: &mut S, rx: &mut [u8], tx: &mut [u8], nodes: &mut [json.Node]) -> Result<(), Error> {
+    if rx.len() < 125 || nodes.len() == 0 { return Err(Error.TooLarge) }
+    let n = authenticate(s, p, tx)?
+    (await send(conn, sock, &tx[..n]))?
+    var b = Outbox { action: Action.None, pending: false, version: 0, waker: event.me() }
+    select {
+        r = read_loop(s, conn, sock, p, rx, tx, nodes, &mut b) => r,
+        r = write_loop(s, conn, sock, p, source, tx, &mut b) => r,
+    }
+}
+
+struct Player<P, S> {
+    session: &mut Session,
+    provider: &mut P,
+    source: &mut S,
+    rx: &mut [u8],
+    tx: &mut [u8],
+    nodes: &mut [json.Node],
+    failed: Option<Error>,
+}
+
+async fn opened<P: Provider, S: Source>(player: &mut Player<P, S>, conn: &mut tls.Conn<net.TcpStream>, sock: &mut ws.Session) -> Result<(), ws.Error> {
+    let cause = match await exchange(player.session, conn, sock, player.provider, player.source, player.rx, player.tx, player.nodes) {
+        Ok(_) => return Ok(()),
+        Err(Error.Closed(code)) => disconnected(player.session, code),
+        Err(Error.Transport(ws.Error.Io)) | Err(Error.Timeout) => disconnected(player.session, 0),
+        Err(e) => Err(e),
+    }
+    if let Err(e) = cause {
+        player.failed = Some(e)
+        return Err(ws.Error.Protocol)
+    }
+    Err(ws.Error.Io)
+}
+
+// Plays a finite source. WSS verifies the server using DER trust anchors.
+// Only transient failures resume. Rejoin means collect fresh main Gateway
+// credentials. Send an explicit update_state(..., None, ...) when done.
+pub async fn play<P: Provider, S: Source>(j: &Join, p: &mut P, source: &mut S, anchors: &[u8],
+    rx: &mut [u8], tx: &mut [u8], nodes: &mut [json.Node]) -> Result<(), Error> {
+    if p.dave_version() == 0 { return Err(Error.Dave) }
+    let ep = endpoint(j)?
+    var session = session(j)?
+    var player = Player { session: &mut session, provider: p, source: source, rx: rx, tx: tx, nodes: nodes, failed: None }
+    var head: [u8; 4096] = [0; 4096]
+    let result = await secure.run(&mut player, &ep, &mut head, reconnect.policy(), anchors)
+    let cause = player.failed
+    close(session)
+    match result {
+        Ok(_) => Ok(()),
+        Err(e) => Err(cause.unwrap_or(Error.Transport(e))),
+    }
+}

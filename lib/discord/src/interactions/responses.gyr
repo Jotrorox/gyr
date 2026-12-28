@@ -1,0 +1,141 @@
+// Initial callbacks include a type tag and (usually) a data object. Editing
+// the original or posting a followup uses the bare message data instead.
+use discord.commands
+use std.encoding.json
+use std.encoding.json.write
+use std.str.utf8
+
+fn finish(w: &mut write.Writer) -> Result<usize, Error> {
+    match w.finish() {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.NoSpace),
+    }
+}
+
+fn start(out: &mut [u8], c: Callback) -> write.Writer {
+    var w = json.writer(out)
+    w.begin_object().key("type").uint(code(c) as u64)
+    w
+}
+
+// Echoing user-provided text must never trigger mentions by accident.
+// For explicit mention policies use a rich message with allowed_mentions.
+fn content(w: &mut write.Writer, text: &[u8], ephemeral: bool) -> Result<usize, Error> {
+    if utf8.count(text).unwrap_or(2001) > 2000 { return Err(Error.Payload) }
+    w.begin_object().key("content").str(text)
+    if ephemeral { w.key("flags").uint(64) }
+    w.key("allowed_mentions").begin_object().key("parse").begin_array().end().end()
+    finish(w)
+}
+
+pub fn message(out: &mut [u8], text: &[u8], ephemeral: bool = false) -> Result<usize, Error> {
+    var w = json.writer(out)
+    content(&mut w, text, ephemeral)
+}
+
+pub fn reply(out: &mut [u8], text: &[u8], ephemeral: bool = false) -> Result<usize, Error> {
+    if text.len() == 0 { return Err(Error.Payload) }
+    var w = start(out, Callback.Message)
+    w.key("data")
+    content(&mut w, text, ephemeral)
+}
+
+pub fn update(out: &mut [u8], text: &[u8]) -> Result<usize, Error> {
+    var w = start(out, Callback.Update)
+    w.key("data")
+    content(&mut w, text, false)
+}
+
+pub fn defer_reply(out: &mut [u8], ephemeral: bool = false) -> Result<usize, Error> {
+    var w = start(out, Callback.Defer)
+    if ephemeral { w.key("data").begin_object().key("flags").uint(64) }
+    finish(&mut w)
+}
+
+pub type Choice = commands.Choice
+
+pub fn choice(name: &[u8], value: &[u8]) -> Choice {
+    commands.choice(name, commands.Value.Text(value))
+}
+
+pub fn integer_choice(name: &[u8], value: i64) -> Choice {
+    commands.choice(name, commands.Value.Integer(value))
+}
+
+pub fn number_choice(name: &[u8], value: f64) -> Choice {
+    commands.choice(name, commands.Value.Number(value))
+}
+
+pub fn autocomplete(out: &mut [u8], choices: &[Choice]) -> Result<usize, Error> {
+    var w = start(out, Callback.Autocomplete)
+    w.key("data").begin_object().key("choices")
+    if commands.write_choices(&mut w, choices).is_err() { return Err(Error.Callback) }
+    finish(&mut w)
+}
+
+// Neither quotes nor JSON escape characters count toward the modal limits.
+fn modal_text(v: json.Value, max: usize) -> bool {
+    var scratch: [u8; 400] = undefined
+    let text = match v.text(&mut scratch) {
+        Some(s) => s,
+        None => return false,
+    }
+    text.len() != 0 && text.len() <= max * 4 && utf8.count(text).unwrap_or(max + 1) <= max
+}
+
+fn allowed_data(c: Callback, data: json.Value) -> bool {
+    if !data.is_object() { return false }
+    match c {
+        Callback.Message | Callback.Update => true,
+        Callback.Defer => {
+            if data.len() == 0 { return true }
+            if data.len() > 1 { return false }
+            let flags = data.get("flags").as_u32().unwrap_or(1)
+            flags == 0 || flags == 64
+        }
+        Callback.Autocomplete => {
+            let choices = data.get("choices")
+            choices.is_array() && choices.len() <= 25
+        }
+        Callback.Modal => {
+            let rows = data.get("components")
+            modal_text(data.get("custom_id"), 100) && modal_text(data.get("title"), 45) &&
+                rows.is_array() && rows.len() >= 1 && rows.len() <= 5
+        }
+        _ => false,
+    }
+}
+
+// Wrap a parsed JSON data object. Use messages and components for detailed
+// validation of rich payloads. Raw message objects set their own mentions.
+pub fn callback_value(out: &mut [u8], c: Callback, data: json.Value) -> Result<usize, Error> {
+    if !allowed_data(c, data) { return Err(Error.Callback) }
+    var w = start(out, c)
+    w.key("data").raw(data.raw())
+    finish(&mut w)
+}
+
+// Parse before embedding a raw object so the bytes cannot inject siblings
+// into the response envelope. Use callback_value with a larger node tape
+// for complex payloads.
+pub const CALLBACK_NODES: usize = 1024
+
+pub fn callback(out: &mut [u8], c: Callback, data: &[u8] = "") -> Result<usize, Error> {
+    if data.len() == 0 {
+        match c {
+            Callback.Pong | Callback.Defer | Callback.DeferUpdate | Callback.Launch => {
+                var w = start(out, c)
+                return finish(&mut w)
+            }
+            _ => return Err(Error.Callback),
+        }
+    }
+    var nodes: [json.Node; CALLBACK_NODES] = [json.NODE; CALLBACK_NODES]
+    match json.parse(data, &mut nodes) {
+        Ok(v) => callback_value(out, c, v),
+        Err(e) => match e.fault {
+            json.Fault.Full => Err(Error.NoSpace),
+            _ => Err(Error.Payload),
+        },
+    }
+}

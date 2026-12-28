@@ -1,0 +1,8 @@
+[package]
+name = "song"
+version = "0.1.0"
+description = "Music bot command policy and bounded PCM16 WAV reader"
+tier = 3
+
+[deps]
+discord = { lib = "discord" }

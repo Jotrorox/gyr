@@ -1,0 +1,128 @@
+// Signed HTTP delivery. The same Handler can run on a Gateway or here.
+// The writer runs alongside the application so a deferred response is
+// flushed immediately, before the handler starts its longer operation.
+use discord.client
+use discord.interactions
+use discord.model
+use discord.rest
+use exec.event
+use exec.full.join
+use exec.full.with_timeout
+use os.clock
+use std.encoding.json
+use std.http
+use std.stream.Stream
+
+pub struct Endpoint {
+    key: [u8; 32],
+    application: model.ApplicationId,
+    recent: client.Recent,
+}
+
+pub fn endpoint(application_id: model.ApplicationId, public_key: &[u8]) -> Result<Endpoint, Error> {
+    if application_id.value == 0 { return Err(Error.ApplicationId) }
+    let key = interaction_result(interactions.public_key(public_key))?
+    Ok(Endpoint { key: key, application: application_id, recent: client.recent() })
+}
+
+enum Delivery { Empty, Ready, Written, Failed, Unanswered }
+
+const CONTENT_TYPE_MAX: usize = 192
+
+struct Inline {
+    phase: Delivery,
+    reader: u32,
+    writer: u32,
+    ctype: [u8; ..CONTENT_TYPE_MAX],
+    body: [u8; ..RESPONSE_MAX],
+}
+
+// The response and Content-Type may point into the message builder. Copy
+// both before waking the writer. Do not retain references across handlers.
+async fn deliver(r: &mut Inline, body: &[u8], ctype: &[u8]) -> Result<(), Error> {
+    if r.phase != Delivery.Empty { return Err(Error.Interaction(interactions.Error.Acknowledged)) }
+    r.body.extend(body)
+    r.ctype.extend(ctype)
+    r.reader = event.me()
+    r.phase = Delivery.Ready
+    if r.writer != 0 { event.wake_set(r.writer) }
+    while r.phase == Delivery.Ready { await event.pending() }
+    if r.phase == Delivery.Written { Ok(()) } else { Err(Error.Http(http.Error.Closed)) }
+}
+
+async fn answer<S: Stream>(s: &mut S, status: u16, body: &[u8] = "", ctype: &[u8] = "application/json") -> Result<(), Error> {
+    if let Err(e) = await http.response_head(s, status, ctype, "", Some(body.len())) {
+        return Err(Error.Http(e))
+    }
+    if body.len() != 0 && (await s.write(body)).is_err() { return Err(Error.Http(http.Error.Closed)) }
+    Ok(())
+}
+
+async fn write_inline<S: Stream>(s: &mut S, r: &mut Inline) -> Result<(), Error> {
+    r.writer = event.me()
+    while r.phase == Delivery.Empty { await event.pending() }
+    if r.phase == Delivery.Unanswered { return await answer(s, 500) }
+    await answer(s, 200, &r.body, &r.ctype)
+}
+
+async fn flush<S: Stream>(s: &mut S, r: &mut Inline, at: u64) -> Result<(), Error> {
+    let elapsed = now_ms() - at
+    let result: Result<(), Error> = if elapsed >= interactions.INITIAL_MS {
+        Err(Error.Interaction(interactions.Error.Expired))
+    } else {
+        let left = interactions.INITIAL_MS - elapsed
+        match await with_timeout(left.ms(), write_inline(s, r)) {
+            Ok(answer) => answer,
+            Err(_) => Err(Error.Interaction(interactions.Error.Expired)),
+        }
+    }
+    r.phase = if result.is_ok() { Delivery.Written } else { Delivery.Failed }
+    if r.reader != 0 { event.wake_set(r.reader) }
+    result
+}
+
+async fn inline_handler<H: Handler>(handler: &mut H, ctx: &mut Context, r: &mut Inline) -> Result<(), Error> {
+    let result = await handler.handle(ctx)
+    if r.phase == Delivery.Empty {
+        r.phase = Delivery.Unanswered
+        if r.writer != 0 { event.wake_set(r.writer) }
+        if result.is_ok() { return Err(Error.NoResponse) }
+    }
+    result
+}
+
+// Call after routing a complete HTTP request to your interaction path.
+// All outcomes, including verification failure, write the HTTP response.
+// An error after a successful deferral is for the application to report,
+// never a reason to send a second response on the same connection.
+pub async fn handle_http<H: Handler, S: Stream>(ep: &mut Endpoint, handler: &mut H,
+    api: &mut rest.Client, stream: &mut S, req: &http.Request) -> Result<(), Error> {
+    let at = now_ms()
+    var nodes = [json.NODE; 16384]
+    var scratch: [u8; 131092] = [0; 131092]
+    let i = match interactions.receive(req, &ep.key, clock.realtime_ns() / 1000000000, &mut scratch, &mut nodes) {
+        Ok(i) => i,
+        Err(e) => {
+            (await answer(stream, interactions.status(e)))?
+            return Err(Error.Interaction(e))
+        }
+    }
+    if i.kind == interactions.Kind.Ping { return await answer(stream, 200, interactions.PONG) }
+    if i.application_id.value != ep.application.value {
+        (await answer(stream, 401))?
+        return Err(Error.WrongApplication)
+    }
+    if ep.recent.seen(i.id.value) {
+        (await answer(stream, 409))?
+        return Err(Error.Duplicate)
+    }
+    ep.recent.remember(i.id.value)
+    var reply = Inline { phase: Delivery.Empty, reader: 0, writer: 0, ctype: [], body: [] }
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    var buf: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    var io = exchange(Some(i), at)
+    var ctx = context(&client.INTERACTION, i.raw, &mut io, api, None, Some(&mut reply), &mut out, &mut buf)
+    let (handled, sent) = await join(inline_handler(handler, &mut ctx, &mut reply), flush(stream, &mut reply, at))
+    sent?
+    handled
+}

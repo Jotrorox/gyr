@@ -1,0 +1,161 @@
+// The host API. Use discord.rest, discord.gateway or discord.interactions
+// directly when the application already manages its own transport.
+use discord.client
+use discord.commands
+use discord.gateway
+use discord.interactions
+use discord.messages.validation
+use discord.model
+use discord.rest
+use discord.wire
+use os.env
+use os.roots
+use std.http
+use std.str
+use std.ws.reconnect
+
+pub type UserId = model.UserId
+pub type GuildId = model.GuildId
+pub type ChannelId = model.ChannelId
+pub type MessageId = model.MessageId
+pub type RoleId = model.RoleId
+pub type ApplicationId = model.ApplicationId
+pub type Interaction = interactions.Interaction
+
+pub enum Error {
+    MissingToken,
+    InvalidToken,
+    ApplicationId,
+    WrongApplication,
+    Duplicate,
+    NoInteraction,
+    NoGateway,
+    NoResponse,
+    Busy,
+    Payload,
+    TooLarge,
+    Roots(roots.Error),
+    Http(http.Error),
+    Gateway(gateway.Error),
+    Rest(rest.Error),
+    Wire(wire.Error),
+    Command(commands.Error),
+    Interaction(interactions.Error),
+    Message(validation.Error),
+}
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.MissingToken => "set DISCORD_TOKEN to a bot token",
+        Error.InvalidToken => "invalid Discord bot token",
+        Error.ApplicationId => "expected a nonzero decimal DISCORD_APPLICATION_ID",
+        Error.WrongApplication => "interaction belongs to a different application",
+        Error.Duplicate => "duplicate Discord interaction",
+        Error.NoInteraction => "expected an interaction",
+        Error.NoGateway => "expected a Gateway connection",
+        Error.Busy => "another request is using this Discord context",
+        Error.NoResponse => "handler returned without an interaction response",
+        Error.Payload => "invalid Discord JSON",
+        Error.TooLarge => "Discord buffer too small",
+        Error.Roots(_) => "could not load the system trust store",
+        Error.Http(_) => "interaction HTTP connection failed",
+        Error.Gateway(cause) => gateway.display_error(cause),
+        Error.Rest(cause) => rest.display_error(cause),
+        Error.Wire(cause) => wire.display_error(cause),
+        Error.Command(cause) => commands.display_error(cause),
+        Error.Interaction(cause) => interactions.display_error(cause),
+        Error.Message(cause) => validation.display_error(cause),
+    }
+}
+
+// These adapters make ? convenient in application handlers. Preserve the
+// underlying error, including Discord's numeric HTTP status and API code.
+pub fn request<T>(r: Result<T, rest.Error>) -> Result<T, Error> {
+    match r { Ok(_) => Ok(r.unwrap()), Err(e) => Err(Error.Rest(e)) }
+}
+
+pub fn built<T>(r: Result<T, validation.Error>) -> Result<T, Error> {
+    match r { Ok(_) => Ok(r.unwrap()), Err(e) => Err(Error.Message(e)) }
+}
+
+pub fn decoded<T>(r: Result<T, wire.Error>) -> Result<T, Error> {
+    match r { Ok(_) => Ok(r.unwrap()), Err(e) => Err(Error.Wire(e)) }
+}
+
+pub fn command_result<T>(r: Result<T, commands.Error>) -> Result<T, Error> {
+    match r { Ok(_) => Ok(r.unwrap()), Err(e) => Err(Error.Command(e)) }
+}
+
+fn interaction_result<T>(r: Result<T, interactions.Error>) -> Result<T, Error> {
+    match r { Ok(_) => Ok(r.unwrap()), Err(e) => Err(Error.Interaction(e)) }
+}
+
+fn gateway_result<T>(r: Result<T, gateway.Error>) -> Result<T, Error> {
+    match r { Ok(_) => Ok(r.unwrap()), Err(e) => Err(Error.Gateway(e)) }
+}
+
+pub const TOKEN_MAX: usize = 1024
+pub const ROOTS_MAX: usize = 524288
+
+// One bot drives one shard. The default subscribes to interactions only.
+// Enable events to receive other dispatches, then set the required intents.
+// No writes to the application's registered commands happen on startup.
+pub struct Bot {
+    token: [u8; ..TOKEN_MAX],
+    pub application_id: model.ApplicationId,
+    pub intents: u32,
+    pub events: bool,
+    pub log_errors: bool,
+    pub shard_id: u32,
+    pub shard_count: u32,
+    pub policy: reconnect.Policy,
+    pub stats: client.Stats,
+    pub last_error: Option<Error>,
+}
+
+pub fn bot(token: &[u8], application_id: model.ApplicationId) -> Result<Bot, Error> {
+    if token.len() == 0 { return Err(Error.MissingToken) }
+    if token.len() > TOKEN_MAX { return Err(Error.InvalidToken) }
+    for ch in token {
+        if ch < 33 || ch > 126 { return Err(Error.InvalidToken) }
+    }
+    if application_id.value == 0 { return Err(Error.ApplicationId) }
+    var secret: [u8; ..TOKEN_MAX] = []
+    secret.extend(token)
+    Ok(Bot {
+        token: secret, application_id: application_id, intents: 0, events: false, log_errors: false,
+        shard_id: 0, shard_count: 1, policy: reconnect.policy(), stats: client.stats(), last_error: None,
+    })
+}
+
+pub fn application_from_env() -> Result<model.ApplicationId, Error> {
+    var digits: [u8; 21] = [0; 21]
+    let n = env.get("DISCORD_APPLICATION_ID", &mut digits).unwrap_or(0)
+    if n > 20 { return Err(Error.ApplicationId) }
+    let id = str.parse_u64(&digits[0..n]).unwrap_or(0)
+    if id == 0 { return Err(Error.ApplicationId) }
+    Ok(model.ApplicationId { value: id })
+}
+
+// env.get truncates, so reserve an extra byte and reject oversized input.
+pub fn bot_from_env() -> Result<Bot, Error> {
+    var token: [u8; TOKEN_MAX + 1] = [0; TOKEN_MAX + 1]
+    let n = env.get("DISCORD_TOKEN", &mut token).unwrap_or(0)
+    if n == 0 { return Err(Error.MissingToken) }
+    bot(&token[0..n], application_from_env()?)
+}
+
+pub fn api(b: &Bot, anchors: &[u8]) -> rest.Client { rest.client(&b.token, anchors) }
+
+pub fn config(b: &Bot) -> gateway.Config {
+    var c = gateway.config(&b.token, b.intents, b.shard_id, b.shard_count)
+    c.policy = b.policy
+    c
+}
+
+pub fn system_roots(buf: &mut [u8]) -> Result<usize, Error> {
+    match roots.system_roots(buf) {
+        Ok(n) => Ok(n),
+        Err(e) => Err(Error.Roots(e)),
+    }
+}

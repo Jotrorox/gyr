@@ -1,0 +1,84 @@
+// Optional command-line entry point for Gateway applications. Keep
+// deployment separate from login so a restart never modifies commands.
+use discord
+use discord.commands
+use discord.model
+use os
+use os.env
+use os.stdio
+use std.fmt
+use std.str
+
+fn usage() {
+    fmt.println("Usage: bot [--dry-run | --register-guild ID | --register-global | --sync-guild ID | --sync-global]")
+    fmt.println("With no arguments, connect using DISCORD_TOKEN and DISCORD_APPLICATION_ID.")
+    fmt.println("--dry-run prints command JSON offline. Register creates or updates the listed commands.")
+    fmt.println("Sync replaces every command in the selected scope, including removal of omitted commands.")
+}
+
+fn fail(e: discord.Error) -> never {
+    discord.log_error(e)
+    os.exit(1)
+}
+
+// Hosts with their own argument parser can call discord.bot_from_env,
+// discord.register, discord.sync or Bot.run directly.
+pub async fn run<H: discord.Handler, T>(app: &mut H, definitions: &[commands.Command<T>],
+    intents: u32 = 0, events: bool = false) {
+    let argc = env.count()
+    var buf = [0 as u8; 32]
+    let n = env.arg(1, &mut buf).unwrap_or(0)
+    let flag = &buf[0..n]
+    if argc == 2 && (str.eq(flag, "--help") || str.eq(flag, "-h")) {
+        usage()
+        return
+    }
+    if argc == 2 && str.eq(flag, "--dry-run") {
+        var json = [0 as u8; 524288]
+        match commands.encode(definitions, &mut json) {
+            Ok(len) => {
+                if stdio.write_out(&json[..len]).is_err() || stdio.write_out("\n").is_err() { os.exit(1) }
+            }
+            Err(e) => fail(discord.Error.Command(e)),
+        }
+        return
+    }
+
+    var guild: Option<model.GuildId> = None
+    let register = str.eq(flag, "--register-guild") || str.eq(flag, "--register-global")
+    if argc == 3 && (str.eq(flag, "--sync-guild") || str.eq(flag, "--register-guild")) {
+        var digits = [0 as u8; 21]
+        let len = env.arg(2, &mut digits).unwrap_or(0)
+        let id = str.parse_u64(&digits[..len]).unwrap_or(0)
+        if id == 0 || len > 20 {
+            fmt.eprintln("Expected a nonzero decimal guild ID.")
+            os.exit(2)
+        }
+        guild = Some(model.GuildId { value: id })
+    } else if argc != 1 && !(argc == 2 && (str.eq(flag, "--sync-global") || str.eq(flag, "--register-global"))) {
+        usage()
+        os.exit(2)
+    }
+
+    var bot = match discord.bot_from_env() {
+        Ok(b) => b,
+        Err(e) => fail(e),
+    }
+    if argc != 1 {
+        let result = if register {
+            await bot.register_commands(definitions, guild)
+        } else {
+            await bot.sync_commands(definitions, guild)
+        }
+        match result {
+            Ok(_) => fmt.println("Registered {} commands.", definitions.len()),
+            Err(e) => fail(e),
+        }
+        return
+    }
+
+    bot.intents = intents
+    bot.events = events
+    bot.log_errors = true
+    match await bot.run(app) { Ok(_) => {}, Err(e) => fail(e) }
+}

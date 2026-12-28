@@ -1,0 +1,149 @@
+use discord.interactions
+use std.encoding.json
+use std.str
+
+#[test]
+fn interaction_ping() {
+    var nodes: [json.Node; 3] = [json.NODE; 3]
+    var scratch: [u8; 1] = [0]
+    let v = json.parse("{\"type\":1}", &mut nodes).unwrap()
+    let ping = interactions.decode(v, &mut scratch).unwrap()
+    if let interactions.Kind.Ping = ping.kind {} else { assert(false) }
+    assert(str.eq(interactions.PONG, "{\"type\":1}"))
+    var s = interactions.state(&ping, 1000)
+    assert(interactions.ack(&mut s, interactions.Callback.Message, 1000).is_err())
+    assert(interactions.ack(&mut s, interactions.Callback.Pong, 1000).is_ok())
+    assert(interactions.check_followup(&s, 1001).is_err())
+}
+
+// Construct a full Gateway "d" / signed HTTP body for each payload kind.
+// The caller owns text, nodes and scratch for the lifetime of the view.
+fn fixture(out: &mut [u8], kind: u8, data: &[u8], guild: bool = false, source: bool = false) -> &[u8] {
+    var w = json.writer(out)
+    w.begin_object().key("type").uint(kind as u64)
+    w.key("id").str("112233445566778899").key("application_id").str("998877665544332211")
+    w.key("version").uint(1).key("token").str("token").key("data").raw(data)
+    if guild {
+        w.key("guild_id").str("100").key("channel_id").str("101")
+        w.key("member").begin_object().key("user").begin_object().key("id").str("102").end().end()
+    } else {
+        w.key("channel").begin_object().key("id").str("201").end()
+        w.key("user").begin_object().key("id").str("202").end()
+    }
+    if source { w.key("message").begin_object().key("id").str("300").end() }
+    let n = w.finish().unwrap()
+    &out[..n]
+}
+
+#[test]
+fn interaction_command() {
+    var text = [0 as u8; 1024]
+    var nodes = [json.NODE; 64]
+    var scratch = [0 as u8; 8]
+    let body = fixture(&mut text, 2, "{\"type\":1,\"id\":\"123\",\"name\":\"\\u0065cho\",\"options\":[{\"type\":3,\"name\":\"text\",\"value\":\"quoted \\\"word\\\"\"}]}", guild = true)
+    let v = json.parse(body, &mut nodes).unwrap()
+    let i = interactions.decode(v, &mut scratch).unwrap()
+    assert(i.kind == interactions.Kind.Command && str.eq(i.name, "echo"))
+    assert(i.id.value == 112233445566778899 && i.application_id.value == 998877665544332211)
+    assert(i.user_id.value == 102 && i.guild_id.unwrap().value == 100 && i.channel_id.unwrap().value == 101)
+    assert(str.eq(interactions.token(&i), "token"))
+    assert(interactions.options(&i).len() == 1)
+    assert(interactions.option(&i, "text").eq("quoted \"word\""))
+    assert(!interactions.option(&i, "missing").exists() && !interactions.focused(&i).exists())
+    assert(interactions.decode(v, &mut scratch[..3]).is_err())
+}
+
+#[test]
+fn interaction_autocomplete_and_components() {
+    var text = [0 as u8; 1024]
+    var nodes = [json.NODE; 64]
+    var scratch = [0 as u8; 16]
+    let body = fixture(&mut text, 4, "{\"type\":1,\"name\":\"lookup\",\"options\":[{\"name\":\"user\",\"type\":1,\"options\":[{\"name\":\"query\",\"type\":3,\"value\":\"Gyr\",\"focused\":true}]}]}")
+    let i = interactions.decode(json.parse(body, &mut nodes).unwrap(), &mut scratch).unwrap()
+    assert(i.kind == interactions.Kind.Autocomplete && i.guild_id.is_none())
+    assert(i.user_id.value == 202 && i.channel_id.unwrap().value == 201)
+    assert(interactions.focused(&i).get("name").eq("query"))
+    assert(interactions.option(&i, "query").eq("Gyr"))
+    var a = interactions.state(&i, 900)
+    assert(interactions.check(&a, interactions.Callback.Defer, 900).is_err())
+    interactions.ack(&mut a, interactions.Callback.Autocomplete, 900).unwrap()
+    assert(interactions.check_followup(&a, 901).is_err())
+
+    let click = fixture(&mut text, 3, "{\"custom_id\":\"select\\u003a42\",\"component_type\":3,\"values\":[\"blue\"]}", source = true)
+    let c = interactions.decode(json.parse(click, &mut nodes).unwrap(), &mut scratch).unwrap()
+    assert(c.kind == interactions.Kind.Component && str.eq(c.custom_id, "select:42"))
+    assert(c.data.get("values").at(0).eq("blue"))
+    var s = interactions.state(&c, 500)
+    interactions.check(&s, interactions.Callback.DeferUpdate, 501).unwrap()
+    interactions.ack(&mut s, interactions.Callback.Update, 502).unwrap()
+    interactions.check_edit(&s, 503).unwrap()
+    assert(interactions.check(&s, interactions.Callback.Modal, 504).is_err())
+}
+
+#[test]
+fn interaction_modal_inputs() {
+    var text = [0 as u8; 1024]
+    var nodes = [json.NODE; 96]
+    var scratch = [0 as u8; 16]
+    let data: &[u8] = "{\"custom_id\":\"feedback\",\"components\":[{\"type\":18,\"component\":{\"type\":4,\"custom_id\":\"notes\",\"value\":\"Great!\\nThanks\"}},{\"type\":18,\"component\":{\"custom_id\":\"tags\",\"type\":3,\"values\":[\"a\",\"b\"]}},{\"type\":1,\"components\":[{\"type\":4,\"custom_id\":\"email\",\"value\":\"u@example.com\"}]}]}"
+    let body = fixture(&mut text, 5, data, source = true)
+    let i = interactions.decode(json.parse(body, &mut nodes).unwrap(), &mut scratch).unwrap()
+    assert(i.kind == interactions.Kind.Modal && str.eq(i.custom_id, "feedback"))
+    assert(interactions.modal_value(&i, "notes").eq("Great!\nThanks"))
+    assert(interactions.modal_value(&i, "tags").at(1).eq("b"))
+    assert(interactions.modal_value(&i, "email").eq("u@example.com"))
+    assert(!interactions.modal_value(&i, "missing").exists())
+    var s = interactions.state(&i, 0)
+    assert(interactions.check(&s, interactions.Callback.Modal, 0).is_err())
+    interactions.ack(&mut s, interactions.Callback.DeferUpdate, 0).unwrap()
+    let direct = fixture(&mut text, 5, data)
+    let m = interactions.decode(json.parse(direct, &mut nodes).unwrap(), &mut scratch).unwrap()
+    let fresh = interactions.state(&m, 0)
+    assert(interactions.check(&fresh, interactions.Callback.Update, 0).is_err())
+    assert(interactions.check(&fresh, interactions.Callback.Message, 0).is_ok())
+}
+
+#[test]
+fn interaction_deadlines() {
+    var text = [0 as u8; 512]
+    var nodes = [json.NODE; 32]
+    var scratch = [0 as u8; 4]
+    let body = fixture(&mut text, 2, "{\"name\":\"report\",\"type\":1}")
+    let i = interactions.decode(json.parse(body, &mut nodes).unwrap(), &mut scratch).unwrap()
+    var s = interactions.state(&i, 1000)
+    assert(!interactions.acknowledged(&s))
+    assert(interactions.check_followup(&s, 1000).is_err())
+    assert(interactions.check(&s, interactions.Callback.DeferUpdate, 1000).is_err())
+    assert(interactions.check(&s, interactions.Callback.Message, 999).is_err())
+    assert(interactions.ack(&mut s, interactions.Callback.Defer, 4000).is_err())
+    assert(!interactions.acknowledged(&s))
+    interactions.ack(&mut s, interactions.Callback.Defer, 3999).unwrap()
+    assert(interactions.acknowledged(&s))
+    assert(interactions.ack(&mut s, interactions.Callback.Message, 3999).is_err())
+    assert(interactions.initial_response(&s).unwrap() == interactions.Callback.Defer)
+    assert(interactions.check_followup(&s, 999).is_err())
+    interactions.check_followup(&s, 900999).unwrap()
+    assert(interactions.check_followup(&s, 901000).is_err())
+    var modal = interactions.state(&i, 18446744073709551614)
+    interactions.ack(&mut modal, interactions.Callback.Modal, 18446744073709551615).unwrap()
+    assert(interactions.check_edit(&modal, 18446744073709551615).is_err())
+}
+
+#[test]
+fn interaction_rejects_malformed_envelopes() {
+    var text = [0 as u8; 512]
+    var nodes = [json.NODE; 32]
+    var scratch = [0 as u8; 4]
+    let invalid: [&[u8]; 6] = ["null", "{\"type\":0}", "{\"type\":\"2\"}", "{\"type\":2,\"data\":{\"name\":\"x\"}}", "{\"type\":300}", "{\"type\":4}"]
+    for body in invalid {
+        assert(interactions.decode(json.parse(body, &mut nodes).unwrap(), &mut scratch).is_err())
+    }
+    let wrong = fixture(&mut text, 2, "{\"name\":\"x\",\"options\":{}}")
+    assert(interactions.decode(json.parse(wrong, &mut nodes).unwrap(), &mut scratch).is_err())
+    let nested = fixture(&mut text, 2, "{\"name\":\"x\",\"options\":[{\"name\":\"a\",\"type\":1,\"value\":1}]}")
+    assert(interactions.decode(json.parse(nested, &mut nodes).unwrap(), &mut scratch).is_err())
+    let missing = fixture(&mut text, 3, "{\"component_type\":2}")
+    assert(interactions.decode(json.parse(missing, &mut nodes).unwrap(), &mut scratch).is_err())
+    let modal = fixture(&mut text, 5, "{\"custom_id\":\"x\",\"components\":null}")
+    assert(interactions.decode(json.parse(modal, &mut nodes).unwrap(), &mut scratch).is_err())
+}

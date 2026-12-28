@@ -1,0 +1,115 @@
+// Exercise the complete signature + handler + inline writer path on one
+// cooperative executor. Force a suspend in the writer before every write.
+use discord
+use discord.commands
+use discord.interactions
+use discord.messages
+use discord.model
+use discord.rest
+use hal.timer
+use os.clock
+use std.encoding.hex
+use std.fmt
+use std.http
+use std.str
+use std.stream
+use tls
+
+struct Sink {
+    buf: [u8; ..4096],
+    failed: bool,
+}
+
+async fn read(s: &mut Sink, buf: &mut [u8]) -> Result<usize, stream.Error> { Ok(0) }
+
+async fn write(s: &mut Sink, buf: &[u8]) -> Result<(), stream.Error> {
+    await timer.after(1.ms())
+    if s.failed { return Err(stream.Error.Reset) }
+    s.buf.extend(buf)
+    Ok(())
+}
+
+fn close(s: Sink) {}
+
+enum Route { Test }
+const COMMANDS: [commands.Command<Route>; 1] = [commands.slash(Route.Test, "test", "Test the bot")]
+
+struct HttpApp { sink: &Sink, calls: u32 }
+
+async fn handle(app: &mut HttpApp, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    app.calls += 1
+    assert(ctx.session().is_err() && !ctx.acknowledged())
+    let i = ctx.input()?
+    assert(ctx.command(&COMMANDS)? == Route.Test)
+    assert(i.kind == interactions.Kind.Command && i.user_id.value == 6)
+    if i.id.value == 3 { return Ok(()) }
+    if i.id.value == 4 {
+        // A body that cannot fit is rejected before the first byte is
+        // committed. The handler may still send a smaller reply.
+        var msg = discord.message("File")
+        let file = [1 as u8; discord.RESPONSE_MAX]
+        discord.built(msg.attach(messages.file("data.bin", &file)))?
+        var output = [0 as u8; discord.RESPONSE_MAX + 2048]
+        if let Err(discord.Error.TooLarge) = await ctx.respond_into(&msg, &mut output) {} else { assert(false) }
+        assert(!ctx.acknowledged())
+        return await ctx.reply_fmt("Hello {}", i.user_id.value)
+    }
+    let copy: discord.Context = ctx
+    (await ctx.defer_ephemeral())?
+    assert(ctx.acknowledged() && copy.acknowledged())
+    // The actual bytes must already have been written when defer returns.
+    assert(str.ends_with(&app.sink.buf, "{\"type\":5,\"data\":{\"flags\":64}}"))
+    if let Err(discord.Error.Interaction(interactions.Error.Acknowledged)) = await ctx.reply("again") {
+        return Ok(())
+    }
+    assert(false)
+    Ok(())
+}
+
+const SEED: [u8; 32] = [37; 32]
+
+fn signed(body: &[u8], lines: &mut [u8]) -> http.Request {
+    let now = clock.realtime_ns() / 1000000000
+    var msg: [u8; 512] = [0; 512]
+    let n = fmt.write(&mut msg, "{}{}", now, body).unwrap()
+    let sig = tls.ed25519_sign(&SEED, &msg[0..n])
+    var encoded: [u8; 128] = [0; 128]
+    hex.encode(&sig, &mut encoded).unwrap()
+    let size = fmt.write(lines, "X-Signature-Ed25519: {}\r\nX-Signature-Timestamp: {}\r\n", &encoded, now).unwrap()
+    http.Request { method: http.Post, path: "/interactions", query: "", headers: http.parse_fields(&lines[0..size]).unwrap(),
+        body: body, content_length: body.len(), keep_alive: false, minor: 1, error: http.Error.None }
+}
+
+async fn endpoint_test() {
+    var api = rest.client("", "")
+    var encoded = [0 as u8; 64]
+    let key = tls.ed25519_public_key(&SEED)
+    hex.encode(&key, &mut encoded).unwrap()
+    var ep = discord.endpoint(model.ApplicationId { value: 7 }, &encoded).unwrap()
+    var s = Sink { buf: [], failed: false }
+    var app = HttpApp { sink: &s, calls: 0 }
+    for j in 0..(8 as usize) {
+        s.buf.clear()
+        s.failed = j == 7
+        var json = [0 as u8; 256]
+        let id: u32 = match j { 2 | 3 => 1, 4 => 3, 5 => 4, _ => 9 }
+        let app_id: u32 = if j == 6 { 27 } else { 7 }
+        let size = fmt.write(&mut json, "{{\"id\":\"{}\",\"type\":2,\"application_id\":\"{}\",\"user\":{{\"id\":\"6\"}},\"token\":\"test\",\"data\":{{\"type\":1,\"name\":\"test\"}}}}", id, app_id).unwrap()
+        let ping: [u8; 10] = "{\"type\":1}"
+        let body: &[u8] = if j == 0 { &ping[0..10] } else { &json[0..size] }
+        var lines = [0 as u8; 256]
+        let req = signed(body, &mut lines)
+        if j == 1 { json[0] = b'[' }
+        let result = await discord.handle_http(&mut ep, &mut app, &mut api, &mut s, &req)
+        match j {
+            0 => assert(result.is_ok() && str.ends_with(&s.buf, "\r\n\r\n{\"type\":1}")),
+            1 | 6 => assert(result.is_err() && str.starts_with(&s.buf, "HTTP/1.1 401 ")),
+            2 => assert(result.is_ok() && str.starts_with(&s.buf, "HTTP/1.1 200 ")),
+            3 => assert(result.is_err() && str.starts_with(&s.buf, "HTTP/1.1 409 ")),
+            4 => assert(result.is_err() && str.starts_with(&s.buf, "HTTP/1.1 500 ")),
+            5 => assert(result.is_ok() && str.contains(&s.buf, "\"content\":\"Hello 6\"")),
+            _ => assert(result.is_err() && s.buf.len() == 0),
+        }
+    }
+    assert(app.calls == 4)
+}

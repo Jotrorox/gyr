@@ -1,0 +1,106 @@
+use discord.commands
+use discord.interactions
+use discord.model
+use discord.voice
+use song
+use std.bytes
+use std.encoding.json
+
+#[test]
+fn music_registration() {
+    var out = [0 as u8; 512]
+    let n = commands.encode(&song.COMMANDS, &mut out, true).unwrap()
+    var nodes = [json.NODE; 40]
+    let defs = json.parse(&out[..n], &mut nodes).unwrap()
+    assert(defs.len() == 2 && defs.path("0.name").eq("play") && defs.path("1.name").eq("stop"))
+    assert(!defs.path("0.options").exists() && !defs.path("1.options").exists())
+    var scratch = [0 as u8; 128]
+    let input: &[u8] = "{\"type\":1,\"name\":\"play\",\"options\":[{\"name\":\"file\",\"type\":3,\"value\":\"other.wav\"}]}"
+    let data = json.parse(input, &mut nodes).unwrap()
+    assert(commands.checked_route(&song.COMMANDS, data, &mut scratch).is_err())
+}
+
+#[test]
+fn music_authorization() {
+    let input: &[u8] = "{\"type\":2,\"id\":\"4\",\"application_id\":\"5\",\"guild_id\":\"1\",\"member\":{\"user\":{\"id\":\"3\"}},\"data\":{\"type\":1,\"name\":\"stop\"},\"token\":\"local\"}"
+    var nodes = [json.NODE; 32]
+    var scratch = [0 as u8; 128]
+    var i = interactions.decode(json.parse(input, &mut nodes).unwrap(), &mut scratch).unwrap()
+    let guild = model.GuildId { value: 1 }
+    let operator = model.UserId { value: 3 }
+    assert(song.allowed(&i, guild, operator))
+    assert(!song.allowed(&i, guild, model.UserId { value: 33 }))
+    assert(!song.allowed(&i, model.GuildId { value: 11 }, operator))
+    i.kind = interactions.Kind.Component
+    assert(!song.allowed(&i, guild, operator))
+    i.kind = interactions.Kind.Command
+    i.guild_id = None
+    assert(!song.allowed(&i, guild, operator))
+}
+
+struct Memory { data: &[u8], reported: u64 }
+
+fn size(m: &Memory) -> u64 { m.reported }
+
+fn read(m: &Memory, buf: &mut [u8], at: u64) -> bool {
+    if at + buf.len() as u64 > m.data.len() as u64 { return false }
+    for i in 0..buf.len() { buf[i] = m.data[at as usize + i] }
+    true
+}
+
+// One stereo pair and an odd-sized metadata chunk with a padding byte.
+fn tiny() -> [u8; 58] {
+    var b = [0 as u8; 58]
+    for i, v in "RIFF" { b[i] = v }
+    bytes.set_u32le(&mut b, 4, 50)
+    for i, v in "WAVEJUNK" { b[8 + i] = v }
+    bytes.set_u32le(&mut b, 16, 1)
+    for i, v in "fmt " { b[22 + i] = v }
+    bytes.set_u32le(&mut b, 26, 16)
+    bytes.set_u16le(&mut b, 30, 1)
+    bytes.set_u16le(&mut b, 32, 2)
+    bytes.set_u32le(&mut b, 34, 48000)
+    bytes.set_u32le(&mut b, 38, 192000)
+    bytes.set_u16le(&mut b, 42, 4)
+    bytes.set_u16le(&mut b, 44, 16)
+    for i, v in "data" { b[46 + i] = v }
+    bytes.set_u32le(&mut b, 50, 4)
+    bytes.set_u16le(&mut b, 54, 0x8000)
+    bytes.set_u16le(&mut b, 56, 0x7ffe)
+    b
+}
+
+#[test]
+fn music_final_pcm_frame() {
+    let b = tiny()
+    let f = Memory { data: &b, reported: 58 }
+    let t = song.wav(&f).unwrap()
+    var pcm: [i16; voice.FRAME_SAMPLES * 2] = [9; voice.FRAME_SAMPLES * 2]
+    assert(song.pcm(&t, 0, &mut pcm).unwrap() == 4)
+    assert(pcm[0] == -16384 && pcm[1] == 16383)
+    for i in 2..pcm.len() { assert(pcm[i] == 0) }
+    assert(song.pcm(&t, 4, &mut pcm).unwrap() == 0)
+    assert(song.pcm(&t, 2, &mut pcm).is_err())
+    let short = Memory { data: &b[..56], reported: 58 }
+    let truncated = song.wav(&short).unwrap()
+    assert(song.pcm(&truncated, 0, &mut pcm).is_err())
+}
+
+#[test]
+fn music_rejects_bad_wav() {
+    let offsets: [usize; 11] = [0, 8, 26, 30, 32, 34, 38, 42, 44, 46, 50]
+    for offset in &offsets {
+        var b = tiny()
+        b[offset] ^= 1
+        let f = Memory { data: &b, reported: 58 }
+        assert(song.wav(&f).is_none())
+    }
+    var b = tiny()
+    let f = Memory { data: &b, reported: 57 }
+    assert(song.wav(&f).is_none())
+    let length = (song.MAX_SECONDS * song.BYTES_PER_SECOND + 4) as u32
+    bytes.set_u32le(&mut b, 4, 46 + length)
+    bytes.set_u32le(&mut b, 50, length)
+    let large = Memory { data: &b, reported: length as u64 + 54 }
+    assert(song.wav(&large).is_none())
+}

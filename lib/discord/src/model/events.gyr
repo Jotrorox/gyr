@@ -1,0 +1,174 @@
+// Feed the Gateway dispatch name (t) and data (d) separately. Unknown
+// events remain accessible as JSON. INTERACTION_CREATE has its own decoder
+// in discord.interactions and can also be handled via Other.
+use discord.wire
+use std.encoding.json
+use std.str
+use std.time
+
+pub enum Event {
+    MessageCreate(Message),
+    MessageUpdate(MessageUpdate),
+    MessageDelete(MessageDelete),
+    MessageDeleteBulk(BulkDelete),
+    ReactionAdd(Reaction),
+    ReactionRemove(Reaction),
+    ChannelCreate(Channel),
+    ChannelUpdate(Channel),
+    ChannelDelete(Channel),
+    ThreadCreate(Channel),
+    ThreadUpdate(Channel),
+    ThreadDelete(Channel),
+    GuildCreate(Guild),
+    GuildUpdate(Guild),
+    GuildUnavailable(GuildId),
+    GuildDelete(GuildId),
+    MemberAdd(GuildId, Member),
+    MemberUpdate(GuildId, Member),
+    MemberRemove(GuildId, User),
+    RoleCreate(GuildId, Role),
+    RoleUpdate(GuildId, Role),
+    RoleDelete(GuildId, RoleId),
+    UserUpdate(User),
+    Other(json.Value),
+}
+
+// A MESSAGE_UPDATE can contain only the fields that changed. In particular
+// an absent content field must never clear a previously cached message.
+pub struct MessageUpdate {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub content: Field<&[u8]>,
+    pub edited_timestamp: Field<time.Timestamp>,
+    pub raw: json.Value,
+}
+
+pub struct MessageDelete {
+    pub id: MessageId,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+}
+
+pub struct BulkDelete {
+    pub ids: json.Value,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+}
+
+pub struct Emoji {
+    // Unicode emoji have only a name. Deleted custom emoji may lack one.
+    pub id: Option<EmojiId>,
+    pub name: Option<&[u8]>,
+    pub animated: bool,
+}
+
+pub struct Reaction {
+    pub user_id: UserId,
+    pub message_id: MessageId,
+    pub channel_id: ChannelId,
+    pub guild_id: Option<GuildId>,
+    pub emoji: Emoji,
+    pub burst: bool,
+}
+
+pub fn message_update(v: json.Value, s: &mut wire.Scratch) -> Result<MessageUpdate, wire.Error> {
+    let ids = message_delete(v)?
+    let content = v.get("content")
+    var body: Field<&[u8]> = Field.Omit
+    if content.is_null() { body = Field.Null } else if content.exists() { body = Field.Set(wire.text(content, s)?) }
+    let edited = v.get("edited_timestamp")
+    var when: Field<time.Timestamp> = Field.Omit
+    if edited.is_null() { when = Field.Null } else if edited.exists() { when = Field.Set(wire.timestamp(edited)?) }
+    Ok(MessageUpdate {
+        id: ids.id,
+        channel_id: ids.channel_id,
+        guild_id: ids.guild_id,
+        content: body,
+        edited_timestamp: when,
+        raw: v,
+    })
+}
+
+pub fn message_delete(v: json.Value) -> Result<MessageDelete, wire.Error> {
+    object(v)?
+    Ok(MessageDelete {
+        id: MessageId { value: wire.id(v.get("id"))? },
+        channel_id: ChannelId { value: wire.id(v.get("channel_id"))? },
+        guild_id: optional_guild(v.get("guild_id"))?,
+    })
+}
+
+pub fn bulk_delete(v: json.Value) -> Result<BulkDelete, wire.Error> {
+    object(v)?
+    let ids = list(v.get("ids"), true)?
+    var it = ids.iter()
+    while let Some(value) = it.next() { _ = wire.id(value)? }
+    Ok(BulkDelete {
+        ids: ids,
+        channel_id: ChannelId { value: wire.id(v.get("channel_id"))? },
+        guild_id: optional_guild(v.get("guild_id"))?,
+    })
+}
+
+pub fn emoji(v: json.Value, s: &mut wire.Scratch) -> Result<Emoji, wire.Error> {
+    object(v)?
+    var id: Option<EmojiId> = None
+    if let Some(value) = wire.optional_id(v.get("id"))? { id = Some(EmojiId { value: value }) }
+    let name = wire.optional_text(v.get("name"), s)?
+    if id.is_none() && name.is_none() { return Err(wire.Error.Missing) }
+    Ok(Emoji { id: id, name: name, animated: bool_or_false(v.get("animated"))? })
+}
+
+pub fn reaction(v: json.Value, s: &mut wire.Scratch) -> Result<Reaction, wire.Error> {
+    object(v)?
+    Ok(Reaction {
+        user_id: UserId { value: wire.id(v.get("user_id"))? },
+        message_id: MessageId { value: wire.id(v.get("message_id"))? },
+        channel_id: ChannelId { value: wire.id(v.get("channel_id"))? },
+        guild_id: optional_guild(v.get("guild_id"))?,
+        emoji: emoji(v.get("emoji"), s)?,
+        burst: bool_or_false(v.get("burst"))?,
+    })
+}
+
+fn guild_id(v: json.Value) -> Result<GuildId, wire.Error> {
+    Ok(GuildId { value: wire.id(v.get("guild_id"))? })
+}
+
+fn member_event(v: json.Value, s: &mut wire.Scratch) -> Result<Member, wire.Error> {
+    if !v.has("user") { return Err(wire.Error.Missing) }
+    member(v, s)
+}
+
+pub fn event(name: &[u8], data: json.Value, s: &mut wire.Scratch) -> Result<Event, wire.Error> {
+    if str.eq(name, "MESSAGE_CREATE") { return Ok(Event.MessageCreate(message(data, s)?)) }
+    if str.eq(name, "MESSAGE_UPDATE") { return Ok(Event.MessageUpdate(message_update(data, s)?)) }
+    if str.eq(name, "MESSAGE_DELETE") { return Ok(Event.MessageDelete(message_delete(data)?)) }
+    if str.eq(name, "MESSAGE_DELETE_BULK") { return Ok(Event.MessageDeleteBulk(bulk_delete(data)?)) }
+    if str.eq(name, "MESSAGE_REACTION_ADD") { return Ok(Event.ReactionAdd(reaction(data, s)?)) }
+    if str.eq(name, "MESSAGE_REACTION_REMOVE") { return Ok(Event.ReactionRemove(reaction(data, s)?)) }
+    if str.eq(name, "CHANNEL_CREATE") { return Ok(Event.ChannelCreate(channel(data, s)?)) }
+    if str.eq(name, "CHANNEL_UPDATE") { return Ok(Event.ChannelUpdate(channel(data, s)?)) }
+    if str.eq(name, "CHANNEL_DELETE") { return Ok(Event.ChannelDelete(channel(data, s)?)) }
+    if str.eq(name, "THREAD_CREATE") { return Ok(Event.ThreadCreate(channel(data, s)?)) }
+    if str.eq(name, "THREAD_UPDATE") { return Ok(Event.ThreadUpdate(channel(data, s)?)) }
+    if str.eq(name, "THREAD_DELETE") { return Ok(Event.ThreadDelete(channel(data, s)?)) }
+    if str.eq(name, "GUILD_CREATE") || str.eq(name, "GUILD_DELETE") {
+        let id = GuildId { value: wire.id(data.get("id"))? }
+        if bool_or_false(data.get("unavailable"))? { return Ok(Event.GuildUnavailable(id)) }
+        if str.eq(name, "GUILD_DELETE") { return Ok(Event.GuildDelete(id)) }
+        return Ok(Event.GuildCreate(guild(data, s)?))
+    }
+    if str.eq(name, "GUILD_UPDATE") { return Ok(Event.GuildUpdate(guild(data, s)?)) }
+    if str.eq(name, "GUILD_MEMBER_ADD") { return Ok(Event.MemberAdd(guild_id(data)?, member_event(data, s)?)) }
+    if str.eq(name, "GUILD_MEMBER_UPDATE") { return Ok(Event.MemberUpdate(guild_id(data)?, member_event(data, s)?)) }
+    if str.eq(name, "GUILD_MEMBER_REMOVE") { return Ok(Event.MemberRemove(guild_id(data)?, user(data.get("user"), s)?)) }
+    if str.eq(name, "GUILD_ROLE_CREATE") { return Ok(Event.RoleCreate(guild_id(data)?, role(data.get("role"), s)?)) }
+    if str.eq(name, "GUILD_ROLE_UPDATE") { return Ok(Event.RoleUpdate(guild_id(data)?, role(data.get("role"), s)?)) }
+    if str.eq(name, "GUILD_ROLE_DELETE") {
+        return Ok(Event.RoleDelete(guild_id(data)?, RoleId { value: wire.id(data.get("role_id"))? }))
+    }
+    if str.eq(name, "USER_UPDATE") { return Ok(Event.UserUpdate(user(data, s)?)) }
+    Ok(Event.Other(data))
+}

@@ -1,0 +1,153 @@
+// Discord voice v8. Request a channel on the main Gateway, collect the two
+// dispatches for this join, then open a separate authenticated WSS session.
+// https://docs.discord.com/developers/topics/voice-connections
+use discord.model
+use discord.wire
+use std.encoding.json
+use std.encoding.json.write
+use std.str
+use std.ws
+use std.ws.reconnect
+
+pub enum Error {
+    Invalid,
+    NotReady,
+    TooLarge,
+    Protocol,
+    Rejoin,
+    Closed(u16),
+    Timeout,
+    Io,
+    Transport(ws.Error),
+    Dave,
+    Encryption,
+    Source,
+}
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.Invalid => "invalid voice parameter",
+        Error.NotReady => "voice session not ready",
+        Error.TooLarge => "voice buffer too small",
+        Error.Protocol => "unexpected voice message",
+        Error.Rejoin => "request fresh voice credentials from the Gateway",
+        Error.Closed(_) => "voice server closed the session",
+        Error.Timeout => "voice handshake or heartbeat timed out",
+        Error.Io => "voice I/O failed",
+        Error.Transport(cause) => ws.describe(cause),
+        Error.Dave => "voice end-to-end encryption unavailable",
+        Error.Encryption => "voice transport encryption failed",
+        Error.Source => "invalid 20 ms Opus source frame",
+    }
+}
+
+fn envelope(op: u8, out: &mut [u8]) -> write.Writer {
+    var w = json.writer(out)
+    w.begin_object().key("op").uint(op as u64).key("d").begin_object()
+    w
+}
+
+fn finish(w: &mut write.Writer) -> Result<usize, Error> {
+    match w.finish() { Ok(n) => Ok(n), Err(_) => Err(Error.TooLarge) }
+}
+
+// Submit the JSON via gateway.send_command or gateway.try_send. None
+// leaves voice. A sender normally deafens itself to opt out of receiving.
+pub fn update_state(guild: model.GuildId, channel: Option<model.ChannelId>, out: &mut [u8],
+    mute: bool = false, deaf: bool = true) -> Result<usize, Error> {
+    if guild.value == 0 { return Err(Error.Invalid) }
+    var w = envelope(4, out)
+    wire.write_id(w.key("guild_id"), guild.value)
+    w.key("channel_id")
+    match channel {
+        Some(id) => {
+            if id.value == 0 { return Err(Error.Invalid) }
+            wire.write_id(&mut w, id.value)
+        }
+        None => { w.null() }
+    }
+    w.key("self_mute").boolean(mute).key("self_deaf").boolean(deaf)
+    finish(&mut w)
+}
+
+// Keep no references to the Gateway input buffer. Construct a fresh Join
+// for every move, even if Discord assigns the same voice server again.
+pub struct Join {
+    guild: model.GuildId,
+    channel: model.ChannelId,
+    user: model.UserId,
+    host: [u8; ..253],
+    port: u16,
+    session_id: [u8; ..256],
+    token: [u8; ..1024],
+}
+
+pub fn join(guild: model.GuildId, channel: model.ChannelId, user: model.UserId) -> Join {
+    Join { guild: guild, channel: channel, user: user, host: [], port: 0, session_id: [], token: [] }
+}
+
+fn id(v: json.Value) -> Result<u64, Error> {
+    if let Ok(n) = wire.id(v) {
+        if n != 0 { return Ok(n) }
+    }
+    Err(Error.Protocol)
+}
+
+#[reflect]
+fn owned<n: usize>(v: json.Value) -> Result<[u8; ..n], Error> {
+    if !v.is_string() || v.text_len() == 0 { return Err(Error.Protocol) }
+    match json.decode<[u8; ..n]>(v) { Ok(b) => Ok(b), Err(_) => Err(Error.TooLarge) }
+}
+
+fn server(j: &mut Join, address: &[u8]) -> Result<(), Error> {
+    let (name, port) = match str.split_once(address, b':') {
+        Some((host, digits)) => (host, str.parse_u32(digits).unwrap_or(0)),
+        None => (address, 443 as u32),
+    }
+    if port == 0 || port > 65535 || name.len() == 0 || name.len() > 253 { return Err(Error.Protocol) }
+    var labels = str.split(name, b'.')
+    while let Some(label) = str.next(&mut labels) {
+        if label.len() == 0 || label.len() > 63 || label[0] == b'-' || label[label.len() - 1] == b'-' {
+            return Err(Error.Protocol)
+        }
+        for b in label { if !str.is_alnum(b) && b != b'-' { return Err(Error.Protocol) } }
+    }
+    for b in name { j.host.push(b) }
+    j.port = port as u16
+    Ok(())
+}
+
+// Feed only dispatches from the authenticated Gateway. Unrelated guilds,
+// other users and unrelated dispatch types cannot complete this join.
+pub fn observe(j: &mut Join, event: &[u8], data: json.Value) -> Result<bool, Error> {
+    let state = str.eq(event, "VOICE_STATE_UPDATE")
+    if !state && !str.eq(event, "VOICE_SERVER_UPDATE") { return Ok(false) }
+    if id(data.get("guild_id"))? != j.guild.value { return Ok(false) }
+    if state {
+        if id(data.get("user_id"))? != j.user.value { return Ok(false) }
+        j.session_id.clear()
+        if data.get("channel_id").is_null() || id(data.get("channel_id"))? != j.channel.value {
+            j.token.clear()
+            return Err(Error.Rejoin)
+        }
+        j.session_id = owned<256>(data.get("session_id"))?
+    } else {
+        j.host.clear()
+        j.token.clear()
+        if data.get("endpoint").is_null() { return Ok(false) }
+        let address = owned<259>(data.get("endpoint"))?
+        server(j, &address)?
+        j.token = owned<1024>(data.get("token"))?
+    }
+    Ok(complete(j))
+}
+
+pub fn complete(j: &Join) -> bool {
+    j.guild.value != 0 && j.channel.value != 0 && j.user.value != 0 &&
+        j.host.len() > 0 && j.token.len() > 0 && j.session_id.len() > 0
+}
+
+pub fn endpoint(j: &Join) -> Result<reconnect.Endpoint, Error> {
+    if !complete(j) { return Err(Error.NotReady) }
+    Ok(reconnect.endpoint(&j.host, j.port, "/?v=8"))
+}

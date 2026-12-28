@@ -1,0 +1,133 @@
+// Discord HTTP API v10. A Client owns the rate-limit state, and borrows
+// the credentials and trust store. Keep one per bot, including when a
+// transport reconnects. Requests and error reports never log a URL or
+// Authorization header: webhook and interaction tokens live in paths.
+use discord.ratelimit
+use net
+use std.http
+use tls
+
+pub const JSON: [u8] = "application/json"
+
+pub enum Auth {
+    Bot,
+    None,
+    Interaction,
+    Bearer(&[u8]),
+    Basic(&[u8]),
+}
+
+pub fn display_auth(a: Auth) -> &flash [u8] {
+    match a {
+        Auth.Bot => "Bot",
+        Auth.None => "None",
+        Auth.Interaction => "Interaction",
+        Auth.Bearer(_) => "Bearer",
+        Auth.Basic(_) => "Basic",
+    }
+}
+
+pub fn debug_auth(a: Auth) -> &flash [u8] { display_auth(a) }
+
+// The first len bytes of the caller's response buffer hold as much of the
+// error document as fit. The numeric code is zero if unavailable. Treat
+// the raw response as sensitive, as Discord may echo user data there.
+pub struct ApiError {
+    pub status: u16,
+    pub code: u32,
+    pub len: usize,
+}
+
+pub enum Error {
+    InvalidRequest,
+    MissingToken,
+    TooLarge,
+    Closed,
+    Busy,
+    Timeout,
+    Network(net.Error),
+    Tls(tls.Error),
+    Http(http.Error),
+    Api(ApiError),
+    RateLimited { retry_ms: u64, global: bool },
+}
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.InvalidRequest => "invalid Discord request",
+        Error.MissingToken => "missing Discord credentials",
+        Error.TooLarge => "Discord request or response exceeds buffer capacity",
+        Error.Busy => "Discord REST queue full (32 pending requests)",
+        Error.Closed => "Discord HTTP connection closed",
+        Error.Timeout => "Discord request deadline expired",
+        Error.Network(_) => "Discord connection failed",
+        Error.Tls(cause) => match cause {
+            tls.Error.Busy => "no free TLS connection slot for Discord",
+            tls.Error.Certificate => "Discord TLS certificate verification failed",
+            _ => "Discord TLS negotiation failed",
+        },
+        Error.Http(_) => "invalid or incomplete Discord HTTP response",
+        Error.Api(a) => match a.status {
+            401 => "Discord rejected the credentials",
+            403 => "Discord denied access",
+            404 => "Discord resource not found",
+            _ => "Discord API returned an error",
+        },
+        Error.RateLimited { retry_ms: _, global: _ } => "Discord rate limit exceeded",
+    }
+}
+
+pub struct Client {
+    token: &[u8],
+    cfg: tls.ClientConfig,
+    loopback_port: Option<u16>,
+    limits: ratelimit.Scheduler,
+    queue: Queue,
+    pub timeout_ms: u32, // Entire operation, including the queue and any rate-limit waits.
+    pub max_retries: u32, // Extra attempts on explicit 429s with a usable retry interval.
+}
+
+// No I/O. Pass an empty bot token for OAuth and token-only webhooks.
+// Anchors are concatenated DER certificates, e.g. from tls.system_roots.
+pub fn client(token: &[u8], anchors: &[u8]) -> Client {
+    Client { token: token, cfg: tls.ClientConfig { host: "discord.com", anchors: anchors, verify: true }, loopback_port: None,
+        limits: ratelimit.scheduler(), queue: queue(), timeout_ms: 15000, max_retries: 2 }
+}
+
+// For integration tests with dummy credentials. Only connects to IPv4
+// loopback, and still verifies the certificate and the name localhost.
+pub fn loopback(token: &[u8], anchors: &[u8], port: u16) -> Client {
+    var c = client(token, anchors)
+    c.cfg.host = "localhost"
+    c.loopback_port = Some(port)
+    c
+}
+
+pub struct Request {
+    pub method: http.Method,
+    path: &[u8],
+    body: &[u8],
+    auth: Auth,
+    ctype: &[u8],
+    lines: &[u8],
+}
+
+// Use a relative API route starting with "/", e.g. "/users/@me".
+// The prefix /api/v10 is supplied once by the sender. Basic accepts
+// the already base64-encoded value. Additional fields must be complete
+// CRLF-terminated header lines and cannot override reserved headers.
+pub fn route(method: http.Method, path: &[u8], body: &[u8] = "", auth: Auth = Auth.Bot,
+    ctype: &[u8] = "application/json", lines: &[u8] = "") -> Request {
+    Request { method: method, path: path, body: body, auth: auth, ctype: ctype, lines: lines }
+}
+
+pub struct Session {
+    reader: http.Reader,
+    open: bool,
+}
+
+// Use a new Session for each connection. exchange retains read-ahead
+// across messages. When reusable returns false, discard the pair. A
+// timeout before any send leaves the connection usable.
+pub fn session() -> Session { Session { reader: http.reader(), open: true } }
+pub fn reusable(s: &Session) -> bool { s.open }

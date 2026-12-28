@@ -1,0 +1,5 @@
+extern "C" {
+    fn opus_encoder_create(rate: i32, channels: i32, application: i32, status: &mut i32) -> usize
+    fn opus_encoder_destroy(handle: usize)
+    fn opus_encode(handle: usize, pcm: &i16, samples: i32, out: &mut u8, capacity: i32) -> i32
+}

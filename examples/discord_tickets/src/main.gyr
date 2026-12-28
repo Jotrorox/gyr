@@ -1,0 +1,82 @@
+use desk
+use discord
+use discord.cli
+use discord.commands
+use discord.components
+use discord.interactions
+use discord.permissions
+use std.fmt
+use std.str
+
+enum Route { Mine, Queue }
+struct App { queue: desk.Queue }
+
+const DEFS: [commands.Command<Route>; 2] = [
+    commands.slash(Route.Mine, "ticket", "Open a private support request or view your current one"),
+    commands.Command {
+        permissions: Some(permissions.MANAGE_GUILD),
+        ..commands.slash(Route.Queue, "tickets", "Review the oldest open request in this server"),
+    },
+]
+
+async fn show(ctx: &mut discord.Context, t: &desk.Ticket) -> Result<(), discord.Error> {
+    let text = fmt.text(n = 1400, "**Open request from <@{}>**\n```\n{}\n```", t.owner.value, &t.details)
+    let id = fmt.text(n = 48, "ticket:close:{}", t.id.value)
+    var msg = discord.message(text.bytes())
+    msg.ephemeral()
+    discord.built(msg.button(id.bytes(), "Close ticket", components.Style.Danger))?
+    await ctx.respond(&msg)
+}
+
+async fn start(ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    var msg = discord.message("Only you and this server’s managers can review your ticket. Leave out passwords and other secrets.")
+    msg.ephemeral()
+    discord.built(msg.button("ticket:open", "Open a ticket"))?
+    await ctx.respond(&msg)
+}
+
+pub async fn handle(app: &mut App, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    let i = ctx.input()?
+    let who = match desk.member(&i) {
+        Some(m) => m,
+        None => return await ctx.reply_ephemeral("Use this command in a server."),
+    }
+    if i.kind == interactions.Kind.Command {
+        let staff_view = ctx.command(&DEFS)? == Route.Queue
+        if staff_view && !who.staff { return await ctx.reply_ephemeral("This command requires Manage Server.") }
+        if let Some(t) = app.queue.current(who, staff_view) { return await show(ctx, t) }
+        if staff_view { return await ctx.reply_ephemeral("No open tickets in this server.") }
+        return await start(ctx)
+    }
+    if i.kind == interactions.Kind.Component {
+        if str.eq(i.custom_id, "ticket:open") {
+            if let Some(t) = app.queue.current(who) { return await show(ctx, t) }
+            var form = discord.modal("ticket:new", "Ask for help")
+            discord.built(form.input("details", "What happened?", paragraph = true, max = desk.CHARACTERS))?
+            return await ctx.show_modal(&form)
+        }
+        if let Some(raw) = str.strip_prefix(i.custom_id, "ticket:close:") {
+            if app.queue.resolve(who, str.parse_u64(raw).unwrap_or(0)) {
+                var done = discord.message("Ticket closed.")
+                done.clear_components()
+                return await ctx.update_message(&done)
+            }
+        }
+    }
+    if i.kind == interactions.Kind.Modal && str.eq(i.custom_id, "ticket:new") {
+        var scratch = [0 as u8; desk.BYTES]
+        let text = i.modal_value("details").text(&mut scratch).unwrap_or("")
+        return match app.queue.open(who, i.id, text) {
+            Ok(t) => await show(ctx, t),
+            Err(desk.Error.Full) => await ctx.reply_ephemeral("The support queue is full. Try again later."),
+            Err(desk.Error.Duplicate) => await ctx.reply_ephemeral("You have an open request. View it with /ticket."),
+            Err(desk.Error.Invalid) => await ctx.reply_ephemeral("Provide a short description of the problem."),
+        }
+    }
+    await ctx.reply_ephemeral("That ticket is unavailable. Use /ticket to check your request.")
+}
+
+async fn main() {
+    var app = App { queue: desk.new() }
+    await cli.run(&mut app, &DEFS)
+}

@@ -1,0 +1,64 @@
+// Read one interleaved stereo frame at a time from the file opened by
+// the operator. File positions are byte offsets, independent of playback.
+use discord.voice
+use std.bytes
+use std.str
+
+pub const BYTES_PER_SECOND: usize = voice.SAMPLE_RATE * 4
+const FRAME_BYTES: usize = voice.FRAME_SAMPLES * 4
+pub const MAX_SECONDS: usize = 600
+
+pub trait Input {
+    fn size(&self) -> u64
+    fn read(&self, buf: &mut [u8], at: u64) -> bool
+}
+
+pub struct Track<T> {
+    input: &T,
+    start: u64,
+    pub len: usize,
+}
+
+// Scan RIFF chunk headers without loading metadata or samples. Each chunk
+// has a little-endian length and is padded to the next even byte.
+pub fn wav<T: Input>(f: &T) -> Option<Track<T>> {
+    var buf: [u8; 16] = [0; 16]
+    if !f.read(&mut buf[..12], 0) ||
+        !str.eq(&buf[..4], "RIFF") || !str.eq(&buf[8..12], "WAVE") { return None }
+    let end = 8 + bytes.get_u32le(&buf, 4) as u64
+    if end > f.size() { return None }
+    var at: u64 = 12
+    var format = false
+    for _ in 0..128 {
+        if at + 8 > end || !f.read(&mut buf[..8], at) { return None }
+        let length = bytes.get_u32le(&buf, 4) as u64
+        at += 8
+        if length > end - at { return None }
+        if str.eq(&buf[..4], "fmt ") {
+            if format || length < 16 || !f.read(&mut buf, at) { return None }
+            if bytes.get_u16le(&buf, 0) != 1 || bytes.get_u16le(&buf, 2) != 2 ||
+                bytes.get_u32le(&buf, 4) != voice.SAMPLE_RATE as u32 ||
+                bytes.get_u32le(&buf, 8) != BYTES_PER_SECOND as u32 ||
+                bytes.get_u16le(&buf, 12) != 4 || bytes.get_u16le(&buf, 14) != 16 { return None }
+            format = true
+        } else if str.eq(&buf[..4], "data") {
+            if !format || length == 0 || length % 4 != 0 ||
+                length > (MAX_SECONDS * BYTES_PER_SECOND) as u64 { return None }
+            return Some(Track { input: f, start: at, len: length as usize })
+        }
+        at += length + length % 2
+    }
+    None
+}
+
+// Return the number of source bytes consumed. A short final frame is
+// padded with silence. Halve the amplitude to leave headroom.
+pub fn pcm<T: Input>(t: &Track<T>, pos: usize, out: &mut [i16; voice.FRAME_SAMPLES * 2]) -> Result<usize, voice.Error> {
+    if pos > t.len || pos % 4 != 0 { return Err(voice.Error.Source) }
+    if pos == t.len { return Ok(0) }
+    let n = FRAME_BYTES.min(t.len - pos)
+    var raw: [u8; FRAME_BYTES] = [0; FRAME_BYTES]
+    if !t.input.read(&mut raw[..n], t.start + pos as u64) { return Err(voice.Error.Source) }
+    for i in 0..out.len() { out[i] = (bytes.get_u16le(&raw, i * 2) as i16) / 2 }
+    Ok(n)
+}

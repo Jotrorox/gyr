@@ -593,6 +593,14 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# loopback + CLI integration tests for examples/mqtt_server and mqtt_client.
 	run gyr_test:mqtt "$OUT/gyr" test "$root/lib/mqtt/tests"
 	run mqtt sh "$root/test/mqtt/run.sh" "$OUT/gyr" "$root"
+	# Discord protocol tests, local HTTPS/WSS/UDP peers and offline example CLIs.
+	run gyr_test:discord "$OUT/gyr" test --locked "$root/lib/discord/tests"
+	run dive:discord "$OUT/gyr" test --locked "$root/examples/discord_dive/tests"
+	run moderation:discord "$OUT/gyr" test --locked "$root/examples/discord_moderation/tests"
+	run tickets:discord "$OUT/gyr" test --locked "$root/examples/discord_tickets/tests"
+	run music:discord "$OUT/gyr" test --locked "$root/examples/discord_music/tests"
+	run discord sh "$root/test/discord/run.sh" "$OUT/gyr" "$root" peers
+	run examples:discord sh "$root/test/discord/run.sh" "$OUT/gyr" "$root" examples
 	# Cross-build desktop programs and optionally run native smoke tests.
 	run desktop sh "$root/test/desktop/run.sh" "$OUT/gyr" "$root"
 	# Native iOS objects, UIKit callbacks and app tooling. Only the optional

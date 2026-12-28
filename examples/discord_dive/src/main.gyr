@@ -1,0 +1,71 @@
+use discord
+use discord.cli
+use discord.commands
+use discord.gateway
+use discord.interactions
+use dive
+use os.sys
+use std.fmt
+use std.str
+
+enum Route { Dive }
+// Registration owns only /dive. Keep responding to an existing /ping.
+const DEFS: [commands.Command<Route>; 1] = [
+    commands.slash(Route.Dive, "dive", "Pilot a tiny submarine. Collect pearls, dodge wrecks and bank your haul."),
+]
+
+struct App { fleet: dive.Fleet }
+
+async fn ping(ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    let latency = gateway.latency_ms(ctx.session()?)
+    let text = fmt.text(n = 96, "**Pong!**\nGateway latency  ·  {} ms", latency.unwrap_or(0))
+    var msg = discord.message(if latency.is_some() { text.bytes() } else { "**Pong!**\nWaiting for the first heartbeat." })
+    msg.ephemeral()
+    discord.built(msg.button("gyr:ping:again", "Ping again"))?
+    await ctx.respond(&msg)
+}
+
+pub async fn handle(app: &mut App, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    if ctx.interaction().is_none() {
+        if str.eq(ctx.name, "READY") || str.eq(ctx.name, "RESUMED") { fmt.println("Abyss Run connected") }
+        return Ok(())
+    }
+    let i = ctx.input()?
+    let guild = match i.guild_id {
+        Some(g) => g,
+        None => return await ctx.reply_ephemeral("Use /dive in a server."),
+    }
+    let initial = i.kind == interactions.Kind.Command
+    let choice = if initial {
+        if str.eq(i.name, "ping") { return await ping(ctx) }
+        let _ = ctx.command(&DEFS)?
+        dive.start()
+    } else if i.kind == interactions.Kind.Component {
+        if str.eq(i.custom_id, "gyr:ping:again") { return await ctx.reply_ephemeral("Still here!") }
+        match dive.parse(i.custom_id) {
+            Ok(m) => m,
+            Err(_) => return await ctx.reply_ephemeral("Open your current board with /dive."),
+        }
+    } else { return Ok(()) }
+    var rolls = [0 as u8; 12]
+    if initial || choice.action == dive.Action.Replay {
+        if sys.try_random(&mut rolls).is_err() { return await ctx.reply_ephemeral("Unable to start a dive. Try again.") }
+    }
+    let who = dive.Player { guild: guild.value, user: i.user_id.value }
+    let r = match app.fleet.play(who, choice, i.id.value, gateway.now_ms(), rolls) {
+        Ok(r) => r,
+        Err(dive.Error.Full) => return await ctx.reply_ephemeral("All subs are out at sea. Try again shortly."),
+        Err(_) => return await ctx.reply_ephemeral("This control is out of date. Use /dive to reopen your current board."),
+    }
+    let view = dive.panel(&r)
+    var card = discord.embed()
+    let msg = discord.built(view.message(&mut card, initial))?
+    if initial { (await ctx.respond(&msg))? } else { (await ctx.update_message(&msg))? }
+    fmt.println("Dive turn acknowledged")
+    Ok(())
+}
+
+async fn main() {
+    var app = App { fleet: dive.new() }
+    await cli.run(&mut app, &DEFS, events = true)
+}

@@ -1,0 +1,83 @@
+use discord.model
+use discord.oauth
+use std.encoding.url
+use std.str
+
+const APP: model.ApplicationId = model.ApplicationId { value: 1701123456789012345 }
+const REDIRECT: [u8] = "https://example.net/return?q=%2B&ui=small"
+// RFC 7636, appendix B.
+const VERIFIER: [u8] = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+const CHALLENGE: [u8] = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+fn field(query: &[u8], key: &[u8], value: &[u8]) -> bool {
+    if let Some(p) = url.find(query, key) { return url.eq_decoded(p.value, value) }
+    false
+}
+
+#[test]
+fn oauth_installs() {
+    var buf: [u8; 256] = [0; 256]
+    let n = oauth.install_url(APP, oauth.Install.Default, &mut buf).unwrap()
+    assert(str.eq(&buf[0..n], "https://discord.com/oauth2/authorize?client_id=1701123456789012345"))
+    let g = Some(model.GuildId { value: 1234 })
+    let guild = oauth.install_url(APP, oauth.Install.Guild, &mut buf, 9007199254740993, g, true).unwrap()
+    let q = url.parse(&buf[0..guild]).unwrap().query
+    assert(field(q, "scope", "bot applications.commands"))
+    assert(field(q, "integration_type", "0") && field(q, "permissions", "9007199254740993"))
+    assert(field(q, "guild_id", "1234") && field(q, "disable_guild_select", "true"))
+    assert(url.find(q, "response_type").is_none())
+    let user = oauth.install_url(APP, oauth.Install.User, &mut buf).unwrap()
+    let u = url.parse(&buf[0..user]).unwrap().query
+    assert(field(u, "scope", "applications.commands") && field(u, "integration_type", "1"))
+    assert(url.find(u, "permissions").is_none())
+    assert(oauth.install_url(APP, oauth.Install.User, &mut buf, guild = g).is_err())
+    assert(oauth.install_url(APP, oauth.Install.GuildCommands, &mut buf, 8).is_err())
+    assert(oauth.install_url(APP, oauth.Install.Guild, &mut buf, lock_guild = true).is_err())
+    assert(oauth.install_url(APP, oauth.Install.Default, &mut buf[0..n - 1]) == Err(oauth.Error.TooLarge))
+    assert(oauth.install_url(APP, oauth.Install.Default, &mut buf[0..0]) == Err(oauth.Error.TooLarge))
+}
+
+#[test]
+fn oauth_code_with_pkce() {
+    let nonce = oauth.nonce().unwrap()
+    assert(oauth.challenge(&nonce).is_ok())
+    let encoded = oauth.challenge(&VERIFIER).unwrap()
+    assert(str.eq(&encoded, &CHALLENGE))
+    assert(oauth.challenge("bad").is_err())
+    assert(oauth.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjX+").is_err())
+    var out: [u8; 512] = [0; 512]
+    let n = oauth.authorize_url(APP, "identify applications.commands", &REDIRECT, "state&+ =%", &mut out,
+        &VERIFIER, oauth.Prompt.Consent, oauth.Install.User).unwrap()
+    let q = url.parse(&out[0..n]).unwrap().query
+    assert(field(q, "scope", "identify applications.commands") && field(q, "response_type", "code"))
+    assert(field(q, "code_challenge", &CHALLENGE) && field(q, "code_challenge_method", "S256"))
+    assert(url.find(q, "code_verifier").is_none() && url.find(q, "client_secret").is_none())
+    assert(field(q, "redirect_uri", &REDIRECT) && field(q, "state", "state&+ =%"))
+    assert(field(q, "prompt", "consent") && field(q, "integration_type", "1"))
+    assert(oauth.authorize_url(APP, "role_connections.write", &REDIRECT, "ok", &mut out, &VERIFIER).is_err())
+    assert(oauth.authorize_url(APP, "identify", &REDIRECT, "", &mut out).is_err())
+    assert(oauth.authorize_url(APP, "identify", "https://example.net/#frag", "ok", &mut out).is_err())
+    assert(oauth.authorize_url(APP, "identify", "https:///return", "ok", &mut out).is_err())
+    assert(oauth.authorize_url(APP, "identify", "https://example.net:100000/return", "ok", &mut out).is_err())
+    assert(oauth.authorize_url(APP, "identify", "app.example:/cb", "ok", &mut out, &VERIFIER).is_ok())
+    assert(oauth.authorize_url(APP, "identify\nguilds", &REDIRECT, "ok", &mut out).is_err())
+    assert(!oauth.has_scope("identify.premium guilds", "identify"))
+}
+
+#[test]
+fn oauth_callback_is_bound_to_session_and_issuer() {
+    var out: [u8; 32] = [0; 32]
+    let n = oauth.callback("?code=a%2Bb%2Fc&state=b%26c%2B+&iss=https%3A%2F%2Fdiscord.com", "b&c+ ", &mut out).unwrap()
+    assert(str.eq(&out[0..n], "a+b/c"))
+    assert(oauth.callback("code=x&state=b&iss=https://discord.com", "c", &mut out) == Err(oauth.Error.StateMismatch))
+    assert(oauth.callback("code=x&iss=https://discord.com", "b", &mut out) == Err(oauth.Error.StateMismatch))
+    assert(oauth.callback("code=x&state=b", "b", &mut out) == Err(oauth.Error.WrongIssuer))
+    assert(oauth.callback("code=x&state=b&iss=https://discord.com.example", "b", &mut out) == Err(oauth.Error.WrongIssuer))
+    assert(oauth.callback("error=access_denied&state=b&iss=https://discord.com", "b", &mut out) == Err(oauth.Error.Denied))
+    assert(oauth.callback("code=x&%63ode=y&state=b&iss=https://discord.com", "b", &mut out).is_err())
+    assert(oauth.callback("code=x&state=b&state=b&iss=https://discord.com", "b", &mut out).is_err())
+    assert(oauth.callback("code=x&state=b&iss=https://discord.com&iss=https://discord.com", "b", &mut out).is_err())
+    assert(oauth.callback("code=x&error=denied&state=b&iss=https://discord.com", "b", &mut out).is_err())
+    assert(oauth.callback("code=%&state=b&iss=https://discord.com", "b", &mut out).is_err())
+    assert(oauth.callback("code=ab&state=b&iss=https://discord.com", "b", &mut out[0..1]) == Err(oauth.Error.TooLarge))
+}

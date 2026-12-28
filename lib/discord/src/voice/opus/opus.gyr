@@ -1,0 +1,31 @@
+// Optional libopus encoder. Importing discord.voice alone only requires
+// pre-encoded frames and does not link the codec.
+use discord.voice.{Error, FRAME_SAMPLES, OPUS_MAX, SAMPLE_RATE}
+
+pub affine struct Encoder { handle: usize }
+
+pub fn new() -> Result<Encoder, Error> {
+    var status: i32 = 0
+    // OPUS_APPLICATION_AUDIO with 48 kHz stereo input.
+    let handle = opus_encoder_create(SAMPLE_RATE as i32, 2, 2049, &mut status)
+    if handle == 0 { return Err(Error.Source) }
+    if status != 0 {
+        opus_encoder_destroy(handle)
+        return Err(Error.Source)
+    }
+    Ok(Encoder { handle: handle })
+}
+
+pub fn close(e: Encoder) {
+    let Encoder { handle } = e
+    opus_encoder_destroy(handle)
+}
+
+// Encode one 20 ms frame of interleaved, signed PCM (960 stereo pairs).
+// Reuse this encoder across consecutive calls to preserve codec state.
+pub fn encode(e: &mut Encoder, pcm: &[i16; FRAME_SAMPLES * 2], out: &mut [u8]) -> Result<usize, Error> {
+    if out.len() < OPUS_MAX { return Err(Error.TooLarge) }
+    let n = opus_encode(e.handle, &pcm[0], FRAME_SAMPLES as i32, &mut out[0], OPUS_MAX as i32)
+    if n <= 0 || n > OPUS_MAX as i32 { return Err(Error.Source) }
+    Ok(n as usize)
+}

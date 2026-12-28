@@ -1,0 +1,76 @@
+use discord.voice
+use discord.voice.dave
+use discord.voice.opus as codec
+use exec.event
+use exec.full.with_timeout
+use hal.timer
+use std.encoding.json
+use std.fmt
+use song.BYTES_PER_SECOND
+
+// A new DAVE group and Opus encoder belong to each separate join.
+async fn play(a: &mut App, j: &voice.Join, track: &Track, roots: &[u8]) -> Result<(), voice.Error> {
+    var provider = dave.new()?
+    var encoder = match codec.new() {
+        Ok(e) => e,
+        Err(e) => { dave.close(provider); return Err(e) }
+    }
+    var source = Source { app: a, encoder: &mut encoder, track: track, pos: 0 }
+    var rx = [0 as u8; 65536]
+    var tx = [0 as u8; 65536]
+    var nodes = [json.NODE; 2048]
+    let result = await voice.play(j, &mut provider, &mut source, roots, &mut rx, &mut tx, &mut nodes)
+    codec.close(encoder)
+    dave.close(provider)
+    result
+}
+
+async fn deadline(a: &App, track: &Track) {
+    let _ = await with_timeout(25.s(), changed(a, Phase.Connecting))
+    if a.phase == Phase.Playing && a.abort == Abort.None {
+        let seconds = (track.len / BYTES_PER_SECOND) as u32 + 30
+        let _ = await with_timeout(seconds.s(), changed(a, Phase.Playing))
+    }
+    // If already playing, the source reports EOF at the next frame and
+    // voice.play sends trailing silence. Bound the wait for stalled links.
+    if a.abort == Abort.Operator && a.phase == Phase.Playing { await timer.after(250.ms()) }
+}
+
+// The Gateway and voice WebSockets each have their own reader and writer.
+// Only owned join data crosses over from the Gateway dispatch handler.
+async fn player(a: &mut App, track: &Track, roots: &[u8]) {
+    loop {
+        while a.phase != Phase.Connecting { await event.pending() }
+        let j = match a.pending { Some(v) => v, None => { set_phase(a, Phase.Failed); continue } }
+        let result = select {
+            r = play(a, &j, track, roots) => r,
+            _ = deadline(a, track) => Err(voice.Error.Timeout),
+        }
+        if let Err(e) = result {
+            if a.abort == Abort.None { fmt.eprintln("{}", voice.display_error(e)) }
+            set_phase(a, Phase.Failed)
+        } else { set_phase(a, Phase.Done) }
+    }
+}
+
+// No Discord calls. Validate the native libraries and encode the entire
+// configured track with the same frame reader and encoder used on a call.
+fn check_track(track: &Track) -> Result<(), voice.Error> {
+    let provider = dave.new()?
+    dave.close(provider)
+    var a = app(1, 2, 3)
+    var encoder = codec.new()?
+    var s = Source { app: &mut a, encoder: &mut encoder, track: track, pos: 0 }
+    var out = [0 as u8; voice.OPUS_MAX]
+    var count: usize = 0
+    loop {
+        match opus(&mut s, &mut out) {
+            Ok(0) => break,
+            Ok(_) => { count += 1 }
+            Err(e) => { codec.close(encoder); return Err(e) }
+        }
+    }
+    codec.close(encoder)
+    fmt.println("Encoded {} Opus frames offline.", count)
+    Ok(())
+}

@@ -1,0 +1,54 @@
+// The same table provides the registration JSON and typed dispatch.
+use discord
+use discord.cli
+use discord.commands
+use discord.gateway
+use discord.interactions
+use std.fmt
+use std.str
+
+enum Route { Ping, Echo, Status }
+struct Echo { text: &[u8] }
+struct App { count: u64 }
+const ECHO: [commands.OptionDef; 1] = [
+    commands.OptionDef { max_length: Some(2000), ..commands.string("text", "What to say", required = true) },
+]
+const COMMANDS: [commands.Command<Route>; 3] = [
+    commands.slash(Route.Ping, "ping", "Check whether the bot is awake"),
+    commands.slash(Route.Echo, "echo", "Repeat a message without notifying mentions", &ECHO),
+    commands.slash(Route.Status, "status", "Show the Gateway heartbeat and command count"),
+]
+
+pub async fn handle(app: &mut App, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    let i = ctx.input()?
+    if i.kind == interactions.Kind.Component && str.eq(i.custom_id, "again") {
+        return await ctx.reply_ephemeral("Still here!")
+    }
+    app.count +%= 1
+    match ctx.command(&COMMANDS)? {
+        Route.Ping => {
+            var msg = discord.message("Pong!")
+            discord.built(msg.button("again", "Ping again"))?
+            await ctx.respond(&msg)
+        }
+        Route.Echo => {
+            var scratch = [0 as u8; 8000]
+            let args = discord.args<Echo>(ctx, &mut scratch)?
+            await ctx.reply(args.text)
+        }
+        Route.Status => {
+            (await ctx.defer_ephemeral())?
+            let latency = gateway.latency_ms(ctx.session()?)
+            if let Some(ms) = latency {
+                let status = fmt.text(n = 128, "Gateway heartbeat {} ms · {} commands handled", ms, app.count)
+                return await ctx.edit_reply(status.bytes())
+            }
+            await ctx.edit_reply("Connected. Waiting for the first heartbeat.")
+        }
+    }
+}
+
+async fn main() {
+    var app = App { count: 0 }
+    await cli.run(&mut app, &COMMANDS)
+}

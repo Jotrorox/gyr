@@ -1,0 +1,73 @@
+use discord.model
+use discord.voice
+use discord.voice.dave
+use discord.voice.opus as codec
+use math
+use std.encoding.json
+
+// An original four-note chime. In a music bot this source might instead
+// pull complete Opus frames from an already populated queue.
+struct Chime {
+    encoder: &mut codec.Encoder,
+    frame: usize,
+}
+
+pub fn opus(s: &mut Chime, out: &mut [u8]) -> Result<usize, voice.Error> {
+    let notes: [f32; 4] = [392.0, 493.88, 587.33, 783.99]
+    if s.frame == notes.len() * 12 { return Ok(0) }
+    let frequency = notes[s.frame / 12]
+    var pcm: [i16; voice.FRAME_SAMPLES * 2] = [0; voice.FRAME_SAMPLES * 2]
+    for i in 0..voice.FRAME_SAMPLES {
+        let t = ((s.frame % 12) * voice.FRAME_SAMPLES + i) as f32 / voice.SAMPLE_RATE as f32
+        let envelope = math.sin(math.PI * t / 0.24)
+        let sample = (math.sin(math.TAU * frequency * t) * envelope * 2800.0) as i16
+        pcm[2 * i] = sample
+        pcm[2 * i + 1] = sample
+    }
+    s.frame += 1
+    codec.encode(s.encoder, &pcm, out)
+}
+
+async fn play(j: &voice.Join, anchors: &[u8]) -> Result<(), voice.Error> {
+    var provider = dave.new()?
+    var encoder = match codec.new() {
+        Ok(e) => e,
+        Err(e) => { dave.close(provider); return Err(e) }
+    }
+    var source = Chime { encoder: &mut encoder, frame: 0 }
+    var rx: [u8; 65536] = [0; 65536]
+    var tx: [u8; 65536] = [0; 65536]
+    var nodes = [json.NODE; 2048]
+    let result = await voice.play(j, &mut provider, &mut source, anchors, &mut rx, &mut tx, &mut nodes)
+    codec.close(encoder)
+    dave.close(provider)
+    result
+}
+
+// Exercise the actual native libraries offline. There is no unencrypted
+// playback path while a DAVE group is waiting for another participant.
+fn self_test() {
+    var encoder = codec.new().unwrap()
+    var source = Chime { encoder: &mut encoder, frame: 0 }
+    var buf: [u8; 4096] = [0; 4096]
+    for _ in 0..48 { assert(opus(&mut source, &mut buf).unwrap() > 0) }
+    assert(opus(&mut source, &mut buf).unwrap() == 0)
+    codec.close(encoder)
+    var p = dave.new().unwrap()
+    let begin = voice.Signal.Begin {
+        version: 1, channel: model.ChannelId { value: 1 }, user: model.UserId { value: 2 }, ssrc: 3,
+    }
+    if let voice.Response.KeyPackage(n) = dave.signal(&mut p, begin, &mut buf).unwrap() {
+        assert(n > 0)
+    } else { assert(false) }
+    assert(!p.active() && dave.protect(&mut p, 3, &voice.SILENCE, &mut buf).is_err())
+    let key: [u8; 32] = [6; 32]
+    let nonce: [u8; 24] = [7; 24]
+    let header: [u8; 12] = [9; 12]
+    var data: [u8; 20] = [8; 20]
+    dave.seal(&mut p, &key, &nonce, &header, &mut data).unwrap()
+    let expected: [u8; 20] = [0xc3, 0x8f, 0x1c, 0x6c, 0x15, 0x91, 0x38, 0xf3, 0x14, 0xf2,
+        0x13, 0xc2, 0x86, 0x31, 0xf8, 0x0b, 0x59, 0x7a, 0x7b, 0x24]
+    for i in 0..data.len() { assert(data[i] == expected[i]) }
+    dave.close(p)
+}

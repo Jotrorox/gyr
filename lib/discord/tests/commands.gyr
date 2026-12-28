@@ -1,0 +1,162 @@
+use discord.commands
+use discord.commands.{Command, OptionKind, OptionDef, Value}
+use std.encoding.json
+use std.encoding.num
+use std.str
+
+enum Action { Echo, Inspect, Quote, Launch }
+const ECHO_OPTIONS: [OptionDef; 1] = [commands.string("text", "What to echo", required = true)]
+const ACTIONS: [Command<Action>; 3] = [
+    commands.slash(Action.Echo, "echo", "Echo text", &ECHO_OPTIONS),
+    commands.user(Action.Inspect, "echo"),
+    commands.message(Action.Quote, "Quote this"),
+]
+
+#[test]
+fn commands_registration_and_routing() {
+    var out: [u8; 512] = undefined
+    let needed = commands.measure(&ACTIONS).unwrap()
+    let n = commands.encode(&ACTIONS, &mut out[..needed]).unwrap()
+    assert(n == needed)
+    assert(str.eq(&out[..n], "[{\"type\":1,\"name\":\"echo\",\"description\":\"Echo text\",\"options\":[{\"type\":3,\"name\":\"text\",\"description\":\"What to echo\",\"required\":true}]},{\"type\":2,\"name\":\"echo\"},{\"type\":3,\"name\":\"Quote this\"}]"))
+    match commands.encode(&ACTIONS, &mut out[..n - 1]) {
+        Err(commands.Error.Full(size)) => assert(size == needed),
+        _ => assert(false),
+    }
+    let one = commands.encode_one(&ACTIONS[1], &mut out, guild = true).unwrap()
+    assert(str.eq(&out[..one], "{\"type\":2,\"name\":\"echo\"}"))
+    assert(commands.measure(&ACTIONS[..0]).unwrap() == 2)
+    var nodes = [json.NODE; 40]
+    let data = json.parse("[{\"type\":1,\"name\":\"\\u0065cho\"},{\"type\":2,\"name\":\"echo\"},{\"type\":3,\"name\":\"Quote this\"},{\"type\":1,\"name\":\"missing\"},{}]", &mut nodes).unwrap()
+    assert(commands.route(&ACTIONS, data.at(0)).unwrap() == Action.Echo)
+    assert(commands.route(&ACTIONS, data.at(1)).unwrap() == Action.Inspect)
+    assert(commands.route(&ACTIONS, data.at(2)).unwrap() == Action.Quote)
+    assert(commands.route(&ACTIONS, data.at(3)).is_err())
+    assert(commands.route(&ACTIONS, data.at(4)).is_err())
+}
+
+#[test]
+fn commands_localization_and_constraints() {
+    let aliases = [commands.Translation { locale: "es-419", text: "rápido" }]
+    let descriptions = [commands.Translation { locale: "de", text: "Wähle \"schnell\"" }]
+    let choices = [commands.choice("Fast", Value.Text("quick"), &aliases)]
+    let channels: [u8; 2] = [0, 5]
+    let files: [&[u8]; 2] = [".pdf", "image"]
+    var args = [
+        commands.string("mode", "Choose", choices = &choices),
+        commands.option(OptionKind.Channel, "where", "Channel"),
+        commands.option(OptionKind.Attachment, "document", "Source"),
+        commands.option(OptionKind.Number, "speed", "Adjust", autocomplete = true),
+    ]
+    args[0].min_length = Some(0)
+    args[0].max_length = Some(6000)
+    args[1].channel_types = &channels
+    args[2].file_types = &files
+    args[3].min_value = Some(-2.5)
+    args[3].max_value = Some(3.0)
+    let subs = [commands.subcommand("set", "Set preferences", &args)]
+    let groups = [commands.group("settings", "Preferences", &subs)]
+    let installs = [commands.Installation.User, commands.Installation.Guild]
+    let contexts = [commands.Context.Guild, commands.Context.Private]
+    var def = commands.slash(Action.Echo, "echo", "Configure", &groups)
+    def.names = &aliases
+    def.descriptions = &descriptions
+    def.permissions = Some(0xFFFFFFFFFFFFFFFF)
+    def.nsfw = true
+    def.installations = &installs
+    def.contexts = &contexts
+    var out: [u8; 2048] = undefined
+    assert(commands.encode_one(&def, &mut out, guild = true).is_err())
+    let n = commands.encode_one(&def, &mut out).unwrap()
+    var nodes = [json.NODE; 128]
+    let data = json.parse(&out[..n], &mut nodes).unwrap()
+    assert(data.path("name_localizations.es-419").eq("rápido"))
+    assert(data.path("description_localizations.de").eq("Wähle \"schnell\""))
+    assert(data.get("default_member_permissions").eq("18446744073709551615"))
+    assert(data.get("nsfw").as_bool().unwrap())
+    assert(str.eq(data.get("integration_types").raw(), "[1,0]"))
+    assert(str.eq(data.get("contexts").raw(), "[0,2]"))
+    let options = data.path("options.0.options.0.options")
+    assert(options.path("0.choices.0.name_localizations.es-419").eq("rápido"))
+    assert(options.path("0.choices.0.value").eq("quick"))
+    assert(options.path("0.max_length").as_u16().unwrap() == 6000)
+    assert(str.eq(options.path("1.channel_types").raw(), "[0,5]"))
+    assert(options.path("2.file_types.0").eq(".pdf"))
+    assert(options.path("3.autocomplete").as_bool().unwrap())
+    assert(options.path("3.min_value").as_f64().unwrap() == -2.5)
+    let launch = commands.entry_point(Action.Launch, "Launch", "Play", commands.Handler.Launch)
+    assert(commands.encode_one(&launch, &mut out, guild = true).is_err())
+    let size = commands.encode_one(&launch, &mut out).unwrap()
+    let entry = json.parse(&out[..size], &mut nodes).unwrap()
+    assert(entry.get("handler").as_u8().unwrap() == 2)
+}
+
+fn valid_options(options: &[OptionDef]) -> bool {
+    let defs = [commands.slash(Action.Echo, "test", "Check options", options)]
+    commands.measure(&defs).is_ok()
+}
+
+#[test]
+fn commands_validation() {
+    var out: [u8; 256] = undefined
+    let invalid: [&[u8]; 6] = ["", "UPPER", "no spaces", "bad!", "123456789012345678901234567890123", b"\xFF"]
+    for name in invalid {
+        let cmd = commands.slash(Action.Echo, name, "Example")
+        assert(commands.encode_one(&cmd, &mut out).is_err())
+    }
+    let duplicated = [ACTIONS[0], ACTIONS[0]]
+    assert(commands.measure(&duplicated).is_err())
+    let optional = commands.string("extra", "Bonus")
+    let required = ECHO_OPTIONS[0]
+    assert(!valid_options(&[optional, required]))
+    assert(!valid_options(&[required, required]))
+    let excessive = [optional; 26]
+    assert(!valid_options(&excessive))
+    let sub = commands.subcommand("go", "Launch")
+    assert(!valid_options(&[sub, optional]))
+    assert(!valid_options(&[commands.subcommand("nested", "Nested", &[sub])]))
+    assert(!valid_options(&[commands.group("nested", "Nested", &[optional])]))
+    assert(!valid_options(&[commands.group("empty", "Empty", &[])]))
+    let labels = [commands.Translation { locale: "fr", text: "text" }]
+    assert(!valid_options(&[required, OptionDef { names: &labels, ..optional }]))
+    let choices = [commands.choice("Option", Value.Text("ok"))]
+    assert(!valid_options(&[OptionDef { choices: &choices, autocomplete: true, ..optional }]))
+    assert(!valid_options(&[OptionDef { choices: &choices, min_length: Some(3), ..optional }]))
+    assert(!valid_options(&[OptionDef { min_length: Some(5), max_length: Some(3), ..optional }]))
+    var i = commands.option(OptionKind.Integer, "days", "Days")
+    i.min_value = Some(3.5)
+    assert(!valid_options(&[i]))
+    i.min_value = Some(0.0)
+    i.max_value = Some(9007199254740991.0)
+    assert(valid_options(&[i]))
+    i.choices = &choices
+    assert(!valid_options(&[i]))
+    let negative = [commands.choice("Negative", Value.Integer(-1))]
+    i.choices = &negative
+    assert(!valid_options(&[i]))
+    var rate = commands.option(OptionKind.Number, "rate", "Rate")
+    let nan = num.from_bits(0x7FF8000000000000)
+    rate.min_value = Some(nan)
+    assert(!valid_options(&[rate]))
+    rate.min_value = Some(0.0)
+    rate.max_value = Some(1.0)
+    let outside = [commands.choice("Fast", Value.Number(2.0))]
+    rate.choices = &outside
+    assert(!valid_options(&[rate]))
+}
+
+#[test]
+fn commands_combined_text_budget() {
+    // Two labels on the command and each option, then 39 full choices
+    // and a last choice whose value brings the sum to exactly 8000.
+    let s = [b'x'; 100]
+    var items = [commands.choice(&s, Value.Text(&s)); 25]
+    let a = commands.string("a", "A", choices = &items)
+    var more = [items[0]; 15]
+    more[14].value = Value.Text(&s[..94])
+    let b = commands.string("b", "B", choices = &more)
+    let defs = [commands.slash(Action.Echo, "x", "X", &[a, b])]
+    assert(commands.measure(&defs).is_ok())
+    more[14].value = Value.Text(&s[..95])
+    assert(commands.measure(&defs).is_err())
+}

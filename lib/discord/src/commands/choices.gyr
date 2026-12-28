@@ -1,0 +1,124 @@
+use std.encoding.json.write
+use std.str
+use std.str.utf8
+
+// https://docs.discord.com/developers/interactions/application-commands
+const MAX_INTEGER: i64 = 9007199254740991
+const MAX_NUMBER: f64 = 9007199254740992.0
+const LOCALES: [u8] = "id da de en-GB en-US es-ES es-419 fr hr it lt hu nl no pl pt-BR ro fi sv-SE vi tr cs el bg ru uk hi th zh-CN ja zh-TW ko"
+
+enum Label { Identifier, ContextName, Description, ChoiceName }
+
+fn label(s: &[u8], kind: Label) -> Result<usize, Error> {
+    let n = utf8.count(s).unwrap_or(0)
+    if kind == Label.Description {
+        if n == 0 || n > 100 { return Err(Error.InvalidDescription) }
+    } else if kind == Label.ChoiceName {
+        if n == 0 || n > 100 { return Err(Error.InvalidChoice) }
+    } else {
+        if n == 0 || n > 32 { return Err(Error.InvalidName) }
+        // Check the ASCII grammar locally. Discord validates the remaining
+        // Unicode letter, number, lowercase and script properties.
+        if kind == Label.Identifier {
+            for b in s {
+                if b < 128 && b != b'-' && b != b'_' && !(b >= b'a' && b <= b'z') && !(b >= b'0' && b <= b'9') {
+                    return Err(Error.InvalidName)
+                }
+            }
+        }
+    }
+    Ok(n)
+}
+
+fn locale(s: &[u8]) -> bool {
+    var it = str.fields(&LOCALES)
+    while let Some(code) = it.next() {
+        if str.eq(code, s) { return true }
+    }
+    false
+}
+
+// The command's 8000-character budget charges the longest translation of
+// each label, including its default text. JSON escaping does not count.
+fn localized(w: &mut write.Writer, kind: Label, text: &[u8], items: &[Translation]) -> Result<usize, Error> {
+    var count = label(text, kind)?
+    let desc = kind == Label.Description
+    w.key(if desc { "description" } else { "name" }).str(text)
+    if items.len() > 0 {
+        w.key(if desc { "description_localizations" } else { "name_localizations" }).begin_object()
+        for i in 0..items.len() {
+            if !locale(items[i].locale) { return Err(Error.InvalidLocalization) }
+            for j in 0..i {
+                if str.eq(items[j].locale, items[i].locale) { return Err(Error.Duplicate) }
+            }
+            let n = label(items[i].text, kind)?
+            if n > count { count = n }
+            w.key(items[i].locale).str(items[i].text)
+        }
+        w.end()
+    }
+    Ok(count)
+}
+
+fn choice_kind(v: Value) -> OptionKind {
+    match v {
+        Value.Text(_) => OptionKind.String,
+        Value.Integer(_) => OptionKind.Integer,
+        Value.Number(_) => OptionKind.Number,
+    }
+}
+
+fn valid_number(x: f64) -> bool { x >= -MAX_NUMBER && x <= MAX_NUMBER }
+
+fn choices_array(w: &mut write.Writer, choices: &[Choice], kind: OptionKind,
+    bounds: Option<&OptionDef> = None) -> Result<usize, Error> {
+    if choices.len() > 25 { return Err(Error.TooMany) }
+    var count: usize = 0
+    w.begin_array()
+    for i in 0..choices.len() {
+        let c = &choices[i]
+        if choice_kind(c.value) != kind { return Err(Error.InvalidChoice) }
+        w.begin_object()
+        count += localized(w, Label.ChoiceName, c.name, c.names)?
+        w.key("value")
+        let start = w.written()
+        match c.value {
+            Value.Text(s) => {
+                let n = utf8.count(s).unwrap_or(101)
+                if n > 100 { return Err(Error.InvalidChoice) }
+                if let Some(o) = bounds {
+                    if !valid_length(o, n) { return Err(Error.InvalidRange) }
+                }
+                count += n
+                w.str(s)
+            }
+            Value.Integer(x) => {
+                if x < -MAX_INTEGER || x > MAX_INTEGER { return Err(Error.InvalidRange) }
+                if let Some(o) = bounds {
+                    if !in_range(o, x as f64) { return Err(Error.InvalidRange) }
+                }
+                w.int(x)
+                count += w.written() - start
+            }
+            Value.Number(x) => {
+                if !valid_number(x) { return Err(Error.InvalidRange) }
+                if let Some(o) = bounds {
+                    if !in_range(o, x) { return Err(Error.InvalidRange) }
+                }
+                w.float(x)
+                count += w.written() - start
+            }
+        }
+        w.end()
+    }
+    w.end()
+    Ok(count)
+}
+
+// For autocomplete responses. There can be no matches. When present, all
+// choices must have the same type.
+pub fn write_choices(w: &mut write.Writer, choices: &[Choice]) -> Result<(), Error> {
+    let kind = if choices.len() == 0 { OptionKind.String } else { choice_kind(choices[0].value) }
+    choices_array(w, choices, kind)?
+    Ok(())
+}

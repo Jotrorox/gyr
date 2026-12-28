@@ -1,0 +1,23 @@
+[project]
+name = "discord_voice"
+
+[target]
+host = "native"
+
+[deps]
+discord = { lib = "discord" }
+
+[std]
+features = { net = ["tls"] }
+
+[memory]
+tls = { connections = 4 }
+
+[c.macos]
+shared = ["@executable_path/libdave.dylib", "@executable_path/libsodium.dylib", "@executable_path/libopus.dylib"]
+
+[c.linux]
+shared = ["libdave.so", "libsodium.so", "libopus.so.0"]
+
+[c.windows]
+shared = ["libdave.dll", "libsodium.dll", "opus.dll"]

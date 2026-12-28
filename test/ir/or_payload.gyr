@@ -1,0 +1,26 @@
+// gyr: test --target rp2040
+// Both paths bind the same aggregate. The arm needs a valid address
+// even when the second pattern is never visited.
+struct Item { id: u32, text: [u8; 16] }
+enum Event { Add(Item), Edit(u32, Item), Remove(Item), Missing }
+
+#[noinline]
+fn extract(item: &Item) -> u32 { item.id + item.text[15] as u32 }
+
+#[noinline]
+fn observed(e: &Event) -> u32 {
+    match e {
+        Event.Add(item) | Event.Edit(_, item) | Event.Remove(item) => extract(&item),
+        Event.Missing => 0,
+    }
+}
+
+#[test]
+fn shared_payload() {
+    let a = Event.Add(Item { id: 1, text: [3; 16] })
+    let b = Event.Edit(15, Item { id: 2, text: [4; 16] })
+    let c = Event.Remove(Item { id: 5, text: [8; 16] })
+    assert(observed(&a) == 4)
+    assert(observed(&b) == 6)
+    assert(observed(&c) == 13)
+}

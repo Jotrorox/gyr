@@ -1,0 +1,49 @@
+// Bot-authorized management. For applications holding a webhook token
+// instead, use request/execute on an Endpoint.
+use discord.model
+use discord.rest
+use std.fmt
+use std.http
+
+pub enum Management {
+    Create(model.ChannelId),
+    ListChannel(model.ChannelId),
+    ListGuild(model.GuildId),
+    Get(model.WebhookId),
+    Edit(model.WebhookId),
+    Delete(model.WebhookId),
+}
+
+// Create and Edit accept JSON bodies. Discord returns a webhook object
+// (decode its ID and token with webhook.decode), or a list for List*.
+pub fn bot_request(action: Management, path: &mut [u8], body: &[u8] = "",
+    lines: &[u8] = "") -> Result<rest.Request, rest.Error> {
+    let (method, id) = match action {
+        Management.Create(c) => (http.Post, c.value),
+        Management.ListChannel(c) => (http.Get, c.value),
+        Management.ListGuild(g) => (http.Get, g.value),
+        Management.Get(h) => (http.Get, h.value),
+        Management.Edit(h) => (http.Patch, h.value),
+        Management.Delete(h) => (http.Delete, h.value),
+    }
+    if (method == http.Post || method == http.Patch) != (body.len() > 0) { return Err(rest.Error.InvalidRequest) }
+    if id == 0 { return Err(rest.Error.InvalidRequest) }
+    let made = match action {
+        Management.Create(_) | Management.ListChannel(_) => fmt.write(path, "/channels/{}/webhooks", id),
+        Management.ListGuild(_) => fmt.write(path, "/guilds/{}/webhooks", id),
+        _ => fmt.write(path, "/webhooks/{}", id),
+    }
+    match made {
+        Ok(n) => Ok(rest.route(method, &path[0..n], body, lines = lines)),
+        Err(_) => Err(rest.Error.TooLarge),
+    }
+}
+
+pub async fn manage(client: &mut rest.Client, action: Management, out: &mut [u8],
+    body: &[u8] = "", reason: &[u8] = "") -> Result<usize, rest.Error> {
+    var path: [u8; 64] = [0; 64]
+    var lines: [u8; 544] = [0; 544]
+    let n = rest.audit_reason(reason, &mut lines)?
+    let req = bot_request(action, &mut path, body, &lines[0..n])?
+    await rest.request(client, &req, out)
+}

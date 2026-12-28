@@ -1,0 +1,183 @@
+// Application command definitions are plain data. Keep the slices used to
+// make one alive through registration and dispatch. The caller chooses T,
+// usually a small enum identifying the handler.
+use std.encoding.json
+
+pub enum Kind { Slash = 1, User = 2, Message = 3, EntryPoint = 4 }
+pub enum OptionKind {
+    Subcommand = 1,
+    Group = 2,
+    String = 3,
+    Integer = 4,
+    Boolean = 5,
+    User = 6,
+    Channel = 7,
+    Role = 8,
+    Mentionable = 9,
+    Number = 10,
+    Attachment = 11,
+}
+
+pub enum Error {
+    InvalidName,
+    InvalidDescription,
+    InvalidLocalization,
+    InvalidCommand,
+    InvalidOption,
+    InvalidChoice,
+    InvalidRange,
+    InvalidNesting,
+    RequiredAfterOptional,
+    Duplicate,
+    TooMany,
+    NoSpace,
+    Full(usize),
+    UnknownCommand,
+    UnknownOption,
+    RequiredOption,
+    Malformed,
+    Missing(&flash [u8]),
+    BadValue(&flash [u8]),
+}
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.InvalidName => "invalid Discord command or option name",
+        Error.InvalidDescription => "invalid Discord command or option description",
+        Error.InvalidLocalization => "unsupported Discord locale",
+        Error.InvalidCommand => "invalid Discord command or registration scope",
+        Error.InvalidOption => "invalid Discord option or constraint",
+        Error.InvalidChoice => "invalid Discord option choice",
+        Error.InvalidRange => "invalid Discord option range",
+        Error.InvalidNesting => "invalid Discord subcommand hierarchy",
+        Error.RequiredAfterOptional => "required Discord options must precede optional ones",
+        Error.Duplicate => "duplicate Discord command, option or metadata",
+        Error.TooMany => "Discord command exceeds a registration limit",
+        Error.NoSpace => "Discord option storage is full",
+        Error.Full(_) => "Discord registration buffer too small",
+        Error.UnknownCommand => "unrecognized Discord command",
+        Error.UnknownOption => "unrecognized Discord command option",
+        Error.RequiredOption => "missing required Discord command option",
+        Error.Malformed => "malformed Discord command data",
+        Error.Missing(_) => "missing required Discord argument",
+        Error.BadValue(_) => "invalid Discord argument value",
+    }
+}
+
+pub enum Context { Guild = 0, BotDm = 1, Private = 2 }
+pub enum Installation { Guild = 0, User = 1 }
+pub enum Handler { App = 1, Launch = 2 }
+pub struct Translation { pub locale: &[u8], pub text: &[u8] }
+pub enum Value { Text(&[u8]), Integer(i64), Number(f64) }
+pub struct Choice {
+    pub name: &[u8],
+    pub value: Value,
+    pub names: &[Translation],
+}
+
+// Build with option(), string(), subcommand(), group() or derive().
+// Extra constraints and translations may be set directly. Validation is
+// done by measure(), encode() and encode_one() before registration.
+pub struct OptionDef {
+    pub kind: OptionKind,
+    pub name: &[u8],
+    pub description: &[u8],
+    pub required: bool,
+    pub options: &[OptionDef],
+    pub choices: &[Choice],
+    pub autocomplete: bool,
+    pub min_value: Option<f64>, // Every permitted Discord integer fits exactly.
+    pub max_value: Option<f64>,
+    pub min_length: Option<u16>,
+    pub max_length: Option<u16>,
+    pub channel_types: &[u8],
+    pub file_types: &[&[u8]],
+    pub names: &[Translation],
+    pub descriptions: &[Translation],
+}
+
+pub struct Command<T> {
+    pub route: T,
+    pub kind: Kind,
+    pub name: &[u8],
+    pub description: &[u8],
+    pub options: &[OptionDef],
+    pub names: &[Translation],
+    pub descriptions: &[Translation],
+    pub permissions: Option<u64>, // default_member_permissions. Some(0) selects admins.
+    pub nsfw: bool,
+    pub installations: &[Installation], // Global registration only.
+    pub contexts: &[Context],           // Global registration only.
+    pub handler: Option<Handler>,
+}
+
+const NO_OPTIONS: [OptionDef; 0] = []
+const NO_CHOICES: [Choice; 0] = []
+const NO_TRANSLATIONS: [Translation; 0] = []
+const NO_CHANNELS: [u8; 0] = []
+const NO_STRINGS: [&[u8]; 0] = []
+const NO_INSTALLS: [Installation; 0] = []
+const NO_CONTEXTS: [Context; 0] = []
+
+pub fn slash<T>(route: T, name: &[u8], description: &[u8], options: &[OptionDef] = &NO_OPTIONS) -> Command<T> {
+    Command {
+        route: route, kind: Kind.Slash, name: name, description: description, options: options,
+        names: &NO_TRANSLATIONS, descriptions: &NO_TRANSLATIONS, permissions: None, nsfw: false,
+        installations: &NO_INSTALLS, contexts: &NO_CONTEXTS, handler: None,
+    }
+}
+
+pub fn user<T>(route: T, name: &[u8]) -> Command<T> { Command { kind: Kind.User, ..slash(route, name, "") } }
+pub fn message<T>(route: T, name: &[u8]) -> Command<T> { Command { kind: Kind.Message, ..slash(route, name, "") } }
+
+pub fn entry_point<T>(route: T, name: &[u8], description: &[u8], handler: Handler) -> Command<T> {
+    Command { kind: Kind.EntryPoint, handler: Some(handler), ..slash(route, name, description) }
+}
+
+pub fn choice(name: &[u8], value: Value, names: &[Translation] = &NO_TRANSLATIONS) -> Choice {
+    Choice { name: name, value: value, names: names }
+}
+
+pub fn option(kind: OptionKind, name: &[u8], description: &[u8], required: bool = false,
+    choices: &[Choice] = &NO_CHOICES, autocomplete: bool = false) -> OptionDef {
+    OptionDef {
+        kind: kind, name: name, description: description, required: required,
+        options: &NO_OPTIONS, choices: choices, autocomplete: autocomplete,
+        min_value: None, max_value: None, min_length: None, max_length: None,
+        channel_types: &NO_CHANNELS, file_types: &NO_STRINGS,
+        names: &NO_TRANSLATIONS, descriptions: &NO_TRANSLATIONS,
+    }
+}
+
+pub fn string(name: &[u8], description: &[u8], required: bool = false,
+    choices: &[Choice] = &NO_CHOICES, autocomplete: bool = false) -> OptionDef {
+    option(OptionKind.String, name, description, required, choices, autocomplete)
+}
+
+pub fn subcommand(name: &[u8], description: &[u8], options: &[OptionDef] = &NO_OPTIONS) -> OptionDef {
+    OptionDef { options: options, ..option(OptionKind.Subcommand, name, description) }
+}
+
+pub fn group(name: &[u8], description: &[u8], children: &[OptionDef]) -> OptionDef {
+    OptionDef { options: children, ..option(OptionKind.Group, name, description) }
+}
+
+fn lookup<T>(definitions: &[Command<T>], data: json.Value) -> Result<&Command<T>, Error> {
+    let name = data.get("name")
+    let kind = data.get("type").as_u8().unwrap_or(0)
+    if kind == 0 || !name.is_string() { return Err(Error.Malformed) }
+    for i in 0..definitions.len() {
+        if definitions[i].kind as u8 == kind && name.eq(definitions[i].name) {
+            return Ok(&definitions[i])
+        }
+    }
+    Err(Error.UnknownCommand)
+}
+
+// Discord sends the default name, including to users with localized clients.
+// The same name can identify different kinds of command in the same scope.
+// Match only these two keys. Use checked_route to validate the arguments.
+pub fn route<T>(definitions: &[Command<T>], data: json.Value) -> Result<T, Error> {
+    let def = lookup(definitions, data)?
+    Ok(def.route)
+}

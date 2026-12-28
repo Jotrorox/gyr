@@ -1,0 +1,139 @@
+use exec.event
+use std.encoding.json
+
+// One outstanding application command per connection. Keep a rolling
+// minute of sends, reserving room for protocol messages even if the
+// application is submitting traffic continuously.
+const SENDS: usize = 120
+const RESERVED: usize = 10
+
+struct Outbox {
+    command: [u8; ..OUTBOUND_MAX],
+    presence: bool,
+    budget: [u64; SENDS],
+    cursor: usize,
+    updates: [u64; 5],
+    update: usize,
+}
+
+fn empty_outbox() -> Outbox {
+    Outbox { command: [], presence: false, budget: [0; SENDS], cursor: 0, updates: [0; 5], update: 0 }
+}
+
+fn next_command(o: &Outbox) -> u64 {
+    let allowed = o.budget[(o.cursor + RESERVED) % SENDS]
+    if o.presence { allowed.max(o.updates[o.update]) } else { allowed }
+}
+
+fn sent(o: &mut Outbox, now: u64, presence: bool) -> Result<(), Error> {
+    if o.budget[o.cursor] > now { return Err(Error.RateLimited) }
+    o.budget[o.cursor] = after_ms(now, 60000)
+    o.cursor = (o.cursor + 1) % SENDS
+    if presence {
+        o.updates[o.update] = after_ms(now, 20000)
+        o.update = (o.update + 1) % o.updates.len()
+    }
+    Ok(())
+}
+
+fn notify(s: &mut Session) {
+    s.revision +%= 1
+    if s.waker != 0 { event.wake_set(s.waker) }
+}
+
+// A complete Gateway application command as JSON, e.g. a voice-state
+// update. Control opcodes belong exclusively to the protocol driver.
+// Ok means queued, not delivered. A disconnect discards pending data.
+pub fn try_send(s: &mut Session, command: &[u8]) -> Result<(), Error> {
+    if s.phase != Phase.Ready || s.stopping { return Err(Error.NotReady) }
+    if s.outbox.command.len() != 0 { return Err(Error.Busy) }
+    if command.len() > OUTBOUND_MAX { return Err(Error.TooLarge) }
+    var nodes: [json.Node; 256] = [json.NODE; 256]
+    let packet = parse(command, &mut nodes)?
+    if packet.len() != 2 || !packet.get("d").is_object() { return Err(Error.Protocol) }
+    let op = match packet.get("op").as_u32() {
+        Some(n) => n,
+        None => return Err(Error.Protocol),
+    }
+    match op {
+        3 | 4 | 8 | 31 | 43 => {}
+        _ => return Err(Error.Protocol),
+    }
+    s.outbox.command.extend(command)
+    s.outbox.presence = op == 3
+    notify(s)
+    Ok(())
+}
+
+pub fn pending(s: &Session) -> bool {
+    s.phase == Phase.Ready && !s.stopping && s.outbox.command.len() != 0
+}
+
+fn wake_senders(s: &mut Session) {
+    if s.waiters != 0 {
+        event.wake_set(s.waiters)
+        s.waiters = 0
+    }
+}
+
+// Wait only for the command outstanding at entry. A subsequent command
+// may already occupy the slot by the time the waiter runs.
+pub async fn flush(s: &mut Session) -> Result<(), Error> {
+    let connection = s.connection
+    let before = s.flushed
+    while connection == s.connection && before == s.flushed && pending(s) {
+        s.waiters |= event.me()
+        await event.pending()
+    }
+    if connection != s.connection || s.phase != Phase.Ready || s.stopping { return Err(Error.NotReady) }
+    Ok(())
+}
+
+// Wait for space, enqueue and wait for the local WebSocket write.
+// Cancellation does not retract a queued command. On disconnect an
+// interrupted write may have reached Discord. Do not retry blindly.
+pub async fn send_command(s: &mut Session, command: &[u8]) -> Result<(), Error> {
+    while pending(s) { (await flush(s))? }
+    try_send(s, command)?
+    await flush(s)
+}
+
+// Request a clean close from another cooperative task. Stop takes
+// priority over a pending application command.
+pub fn stop(s: &mut Session) {
+    s.stopping = true
+    wake_senders(s)
+    notify(s)
+}
+
+pub enum Status { Online, Idle, DoNotDisturb, Invisible, Offline }
+
+// Set availability and optionally a Playing activity. Use try_send to
+// send a richer presence object.
+pub fn presence(s: &mut Session, status: Status, playing: &[u8] = "") -> Result<(), Error> {
+    let label = match status {
+        Status.Online => "online",
+        Status.Idle => "idle",
+        Status.DoNotDisturb => "dnd",
+        Status.Invisible => "invisible",
+        Status.Offline => "offline",
+    }
+    if playing.len() > OUTBOUND_MAX { return Err(Error.TooLarge) }
+    var buf: [u8; OUTBOUND_MAX] = [0; OUTBOUND_MAX]
+    var w = json.writer(&mut buf)
+    w.begin_object().key("op").uint(3).key("d").begin_object()
+    w.key("since").null().key("activities").begin_array()
+    if playing.len() > 0 { w.begin_object().key("type").uint(0).key("name").str(playing).end() }
+    w.end().key("status").str(label).key("afk").boolean(false)
+    match w.finish() {
+        Ok(n) => try_send(s, &buf[0..n]),
+        Err(_) => Err(Error.TooLarge),
+    }
+}
+
+fn parse(text: &[u8], nodes: &mut [json.Node]) -> Result<json.Value, Error> {
+    match json.parse(text, nodes) {
+        Ok(data) => Ok(data),
+        Err(e) => if e.fault == json.Fault.Full { Err(Error.TooLarge) } else { Err(Error.Protocol) },
+    }
+}

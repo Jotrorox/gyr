@@ -1,0 +1,79 @@
+// Supply monotonic milliseconds from the same clock, starting when the
+// interaction arrived. Queuing time counts towards both deadlines.
+pub const INITIAL_MS: u64 = 3000
+pub const TOKEN_MS: u64 = 900000
+
+pub enum Callback {
+    Pong = 1,
+    Message = 4,
+    Defer = 5,
+    DeferUpdate = 6,
+    Update = 7,
+    Autocomplete = 8,
+    Modal = 9,
+    Launch = 12,
+}
+
+pub fn code(c: Callback) -> u8 { c as u8 }
+
+pub struct State {
+    kind: Kind,
+    received: u64,
+    source: bool,
+    response: Option<Callback>,
+}
+
+pub fn state(i: &Interaction, received_ms: u64) -> State {
+    State { kind: i.kind, received: received_ms, source: i.raw.get("message").is_object(), response: None }
+}
+
+pub fn acknowledged(s: &State) -> bool { s.response.is_some() }
+
+pub fn initial_response(s: &State) -> Option<Callback> { s.response }
+
+fn allowed(s: &State, c: Callback) -> bool {
+    match s.kind {
+        Kind.Ping => c == Callback.Pong,
+        Kind.Autocomplete => c == Callback.Autocomplete,
+        Kind.Command | Kind.Component | Kind.Modal => match c {
+            Callback.Pong | Callback.Autocomplete => false,
+            Callback.Update | Callback.DeferUpdate => s.kind == Kind.Component || (s.kind == Kind.Modal && s.source),
+            Callback.Modal => s.kind != Kind.Modal,
+            _ => true,
+        },
+    }
+}
+
+pub fn check(s: &State, c: Callback, now_ms: u64) -> Result<(), Error> {
+    if acknowledged(s) { return Err(Error.Acknowledged) }
+    if now_ms < s.received { return Err(Error.Clock) }
+    if now_ms - s.received >= INITIAL_MS { return Err(Error.Expired) }
+    if !allowed(s, c) { return Err(Error.Callback) }
+    Ok(())
+}
+
+// Commit once the response is ready to send. A failed write may have
+// reached Discord, so a connection failure must never reset this state.
+pub fn ack(s: &mut State, c: Callback, now_ms: u64) -> Result<(), Error> {
+    check(s, c, now_ms)?
+    s.response = Some(c)
+    Ok(())
+}
+
+pub fn check_followup(s: &State, now_ms: u64) -> Result<(), Error> {
+    if !acknowledged(s) { return Err(Error.Unacknowledged) }
+    if now_ms < s.received { return Err(Error.Clock) }
+    if now_ms - s.received >= TOKEN_MS { return Err(Error.Expired) }
+    match s.kind {
+        Kind.Ping | Kind.Autocomplete => Err(Error.Callback),
+        _ => Ok(()),
+    }
+}
+
+pub fn check_edit(s: &State, now_ms: u64) -> Result<(), Error> {
+    check_followup(s, now_ms)?
+    match s.response.unwrap() {
+        Callback.Message | Callback.Defer | Callback.Update | Callback.DeferUpdate => Ok(()),
+        _ => Err(Error.Callback),
+    }
+}

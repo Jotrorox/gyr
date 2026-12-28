@@ -1,0 +1,97 @@
+// Verify signed Discord POSTs against the application's public key. Collect
+// the request body verbatim before parsing any JSON or dispatching a PING.
+use std.encoding.hex
+use std.encoding.json
+use std.http
+use std.str
+use std.tls
+
+pub const PONG: &[u8] = "{\"type\":1}"
+
+pub fn public_key(encoded: &[u8]) -> Result<[u8; 32], Error> {
+    var key: [u8; 32] = [0; 32]
+    if encoded.len() != 64 || hex.decode(encoded, &mut key).is_err() { return Err(Error.Signature) }
+    Ok(key)
+}
+
+// timestamp is the header's original ASCII value. unix_seconds must be the
+// current wall clock. Supply space for timestamp.len() + body.len() bytes.
+// The freshness check limits replay time. De-duplicate interaction IDs in
+// the application before non-idempotent work.
+pub fn verify(key: &[u8; 32], signature: &[u8], timestamp: &[u8], body: &[u8],
+    unix_seconds: u64, scratch: &mut [u8], max_skew: u64 = 300) -> Result<(), Error> {
+    var sig: [u8; 64] = [0; 64]
+    if signature.len() != 128 || hex.decode(signature, &mut sig).is_err() { return Err(Error.Signature) }
+    if timestamp.len() > 20 { return Err(Error.Timestamp) }
+    let then = match str.parse_u64(timestamp) {
+        Some(t) => t,
+        None => return Err(Error.Timestamp),
+    }
+    let delta = if then > unix_seconds { then - unix_seconds } else { unix_seconds - then }
+    if delta > max_skew { return Err(Error.Timestamp) }
+    if timestamp.len() > scratch.len() || body.len() > scratch.len() - timestamp.len() { return Err(Error.NoSpace) }
+    for j in 0..timestamp.len() { scratch[j] = timestamp[j] }
+    for j in 0..body.len() { scratch[timestamp.len() + j] = body[j] }
+    let msg = &scratch[0..timestamp.len() + body.len()]
+    if !tls.ed25519_verify(key, msg, &sig) { return Err(Error.Signature) }
+    Ok(())
+}
+
+// Reject duplicate signature headers, even if a proxy changed their case.
+pub fn verify_body(headers: &http.Headers, body: &[u8], key: &[u8; 32],
+    unix_seconds: u64, scratch: &mut [u8], max_skew: u64 = 300) -> Result<(), Error> {
+    var signature: Option<&[u8]> = None
+    var timestamp: Option<&[u8]> = None
+    var pos: usize = 0
+    while let Some(h) = headers.at(pos) {
+        if str.eq_ignore_case(h.name, "x-signature-ed25519") {
+            if signature.is_some() { return Err(Error.Signature) }
+            signature = Some(h.value)
+        } else if str.eq_ignore_case(h.name, "x-signature-timestamp") {
+            if timestamp.is_some() { return Err(Error.Timestamp) }
+            timestamp = Some(h.value)
+        }
+        pos = h.next
+    }
+    verify(key, signature.unwrap_or(""), timestamp.unwrap_or(""), body, unix_seconds, scratch, max_skew)
+}
+
+pub fn verify_request(req: &http.Request, key: &[u8; 32], unix_seconds: u64,
+    scratch: &mut [u8], max_skew: u64 = 300) -> Result<(), Error> {
+    if req.method != http.Method.Post { return Err(Error.Method) }
+    verify_body(&req.headers, req.body, key, unix_seconds, scratch, max_skew)
+}
+
+// For a POST read with http.read_request_head and http.read_body. The
+// caller checks the HTTP method and route before passing the complete body.
+pub fn receive_body(headers: &http.Headers, body: &[u8], key: &[u8; 32], unix_seconds: u64,
+    scratch: &mut [u8], nodes: &mut [json.Node], max_skew: u64 = 300) -> Result<Interaction, Error> {
+    verify_body(headers, body, key, unix_seconds, scratch, max_skew)?
+    let v = match json.parse(body, nodes) {
+        Ok(v) => v,
+        Err(e) => match e.fault {
+            json.Fault.Full | json.Fault.Size => return Err(Error.NoSpace),
+            _ => return Err(Error.Payload),
+        },
+    }
+    decode(v, scratch)
+}
+
+// Serve the returned PING as HTTP 200 application/json with body PONG.
+// Send status(e) and an empty body on error. Use http.refuse for malformed
+// HTTP requests before routing a request here.
+pub fn receive(req: &http.Request, key: &[u8; 32], unix_seconds: u64,
+    scratch: &mut [u8], nodes: &mut [json.Node], max_skew: u64 = 300) -> Result<Interaction, Error> {
+    if req.method != http.Method.Post { return Err(Error.Method) }
+    receive_body(&req.headers, req.body, key, unix_seconds, scratch, nodes, max_skew)
+}
+
+pub fn status(e: Error) -> u16 {
+    match e {
+        Error.Method => 405,
+        Error.Signature | Error.Timestamp => 401,
+        Error.NoSpace => 413,
+        Error.Payload | Error.Unsupported => 400,
+        _ => 500,
+    }
+}

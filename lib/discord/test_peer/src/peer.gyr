@@ -1,0 +1,37 @@
+// Ephemeral credentials for a local Discord API and Gateway test peer.
+// Only the test client gets this root. No files or session secrets are
+// shared between parallel runs.
+use os.clock
+use tls
+
+pub struct Certificate {
+    root: [u8; 1024],
+    root_len: usize,
+    leaf: [u8; 1024],
+    leaf_len: usize,
+    key: [u8; 150],
+    key_len: usize,
+}
+
+pub async fn certificate() -> Result<Certificate, tls.Error> {
+    let now = clock.timestamp().secs
+    let ca = (await tls.generate_p256())?
+    let server = (await tls.generate_p256())?
+    var cert = Certificate { root: [0; 1024], root_len: 0, leaf: [0; 1024], leaf_len: 0, key: [0; 150], key_len: 0 }
+    let params = tls.CertificateParams { common_name: "Test CA", dns: &[], ips: &[],
+        not_before: now - 3600, not_after: now + 86400, ca: true, server: false, client: false }
+    cert.root_len = (await tls.issue_p256(&params, &ca.public, &ca, None, &mut cert.root))?
+    let root = tls.x509_parse(anchors(&cert)).unwrap()
+    let names: [&[u8]; 4] = ["gateway.discord.gg", "gateway-us-east1-b.discord.gg", "discord.com", "localhost"]
+    let args = tls.CertificateParams { common_name: "Test peer", dns: &names, ips: &[],
+        not_before: now - 60, not_after: now + 3600, ca: false, server: true, client: false }
+    cert.leaf_len = (await tls.issue_p256(&args, &server.public, &ca, Some(&root), &mut cert.leaf))?
+    cert.key_len = tls.p256_pkcs8(&server, &mut cert.key)?
+    Ok(cert)
+}
+
+pub fn anchors(cert: &Certificate) -> &[u8] { &cert.root[0..cert.root_len] }
+
+pub fn identity(cert: &Certificate) -> tls.Identity {
+    tls.identity_from_der(&cert.key[0..cert.key_len], &cert.leaf[0..cert.leaf_len]).unwrap()
+}

@@ -1,0 +1,9 @@
+use flow
+use std.fmt
+
+async fn main() {
+    await endpoint_test()
+    fmt.println("Discord HTTP interactions passed")
+    await flow.run()
+    fmt.println("Discord Gateway bot passed")
+}

@@ -1,0 +1,6 @@
+[package]
+description = "Discord applications, bot clients, interactions and webhooks"
+features = ["net.tls"]
+name = "discord"
+version = "0.1.0"
+tier = 3

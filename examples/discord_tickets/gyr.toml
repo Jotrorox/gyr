@@ -1,0 +1,14 @@
+[project]
+name = "discord_tickets"
+
+[target]
+host = "native"
+
+[deps]
+discord = { lib = "discord" }
+
+[std]
+features = { net = ["tls"] }
+
+[memory]
+tls = { connections = 4 }

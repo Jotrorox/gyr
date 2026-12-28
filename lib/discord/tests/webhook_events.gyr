@@ -1,0 +1,57 @@
+use discord.interactions
+use discord.model
+use discord.webhook
+use std.encoding.json
+use std.http
+use std.str
+use std.test.pipe
+
+// Independent Node crypto.sign fixtures, Ed25519 test seed 00..1f.
+const EVENTS_KEY: &[u8] = "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+const EVENTS_APP: model.ApplicationId = model.ApplicationId { value: 42 }
+
+#[test]
+fn webhook_signed_ping_and_event() {
+    var p: pipe.Pipe<256> = pipe.new("POST /events HTTP/1.1\r\nHost: test\r\nContent-Length: 44\r\nX-Signature-Ed25519: cf2a53ee6c0b1111082d256900a9808c5a210f471f3aeb93d7cbea49d6b6c1d64e8cd4952a14aedabc28506d723df8f5497a5d6965046d59af8eaba6a50d970a\r\nX-Signature-Timestamp: 1700000000\r\n\r\n{\"version\":1,\"application_id\":\"42\",\"type\":0}", chunk = 3)
+    let key = interactions.public_key(EVENTS_KEY).unwrap()
+    var buf: [u8; ..512] = []
+    var scratch: [u8; 256] = [0; 256]
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    let req = http.read_request(&mut p, &mut buf).block()
+    let pong = webhook.receive(&req, &key, EVENTS_APP, 1700000000, &mut scratch, &mut nodes).unwrap()
+    if let webhook.Delivery.Ping = pong {} else { assert(false) }
+    http.respond(&mut p, 204, "", "").block()
+    assert(str.starts_with(p.output(), "HTTP/1.1 204 ") && str.ends_with(p.output(), "\r\n\r\n"))
+    let headers = http.parse_fields("X-Signature-Ed25519: 2c7944f4008dc5809b6927310da3f68caa676c01155c0a80d2f03e5e78f2314f24ce19288710eba694a36721d54ad70289057cc9d4e41e32ec62637cb77df80c\r\nX-Signature-Timestamp: 1700000000\r\n").unwrap()
+    let body: &[u8] = "{\"version\":1,\"application_id\":\"42\",\"type\":1,\"event\":{\"type\":\"APPLICATION_AUTHORIZED\",\"timestamp\":\"2024-10-18T14:42:53.064834\",\"data\":{\"integration_type\":1}}}"
+    match webhook.receive_body(&headers, body, &key, EVENTS_APP, 1700000000, &mut scratch, &mut nodes).unwrap() {
+        webhook.Delivery.Event(event) => {
+            assert(str.eq(event.name, "APPLICATION_AUTHORIZED"))
+            assert(str.eq(event.timestamp, "2024-10-18T14:42:53.064834"))
+            assert(event.data.get("integration_type").as_u8() == Some(1))
+        }
+        _ => assert(false),
+    }
+    assert(webhook.receive_body(&headers, body, &key, model.ApplicationId { value: 43 }, 1700000000, &mut scratch, &mut nodes).is_err())
+    match webhook.receive_body(&headers, "{}", &key, EVENTS_APP, 1700000000, &mut scratch, &mut nodes) {
+        Err(e) => assert(interactions.status(e) == 401),
+        _ => assert(false),
+    }
+    match webhook.receive_body(&headers, body, &key, EVENTS_APP, 1700000000, &mut scratch, &mut nodes[0..4]) {
+        Err(e) => assert(interactions.status(e) == 413),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn webhook_missing_event() {
+    let key = interactions.public_key(EVENTS_KEY).unwrap()
+    let headers = http.parse_fields("X-Signature-Ed25519: 2eb68ba57793c8d077876934ae06dee7034e09076553978ce37a7a0355f23c66389873ad5d0913fd7d50865e1a8f644a1a4ffe28134c85c44778c33dfed66707\r\nX-Signature-Timestamp: 1700000000\r\n").unwrap()
+    var scratch: [u8; 64] = [0; 64]
+    var nodes: [json.Node; 12] = [json.NODE; 12]
+    let body: &[u8] = "{\"version\":1,\"application_id\":\"42\",\"type\":1}"
+    match webhook.receive_body(&headers, body, &key, EVENTS_APP, 1700000000, &mut scratch, &mut nodes) {
+        Err(e) => assert(interactions.status(e) == 400),
+        _ => assert(false),
+    }
+}

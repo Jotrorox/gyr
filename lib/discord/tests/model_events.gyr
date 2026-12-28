@@ -1,0 +1,84 @@
+use discord.model
+use discord.wire
+use std.encoding.json
+use std.str
+
+#[test]
+fn model_message_dispatch_and_partial_edit() {
+    var nodes = [json.NODE; 64]
+    let root = json.parse("[{\"channel_id\":3,\"id\":2,\"author\":{\"id\":4,\"username\":\"a\"},\"content\":\"hi\"},{\"channel_id\":3,\"id\":2,\"edited_timestamp\":null},{\"channel_id\":3,\"id\":2,\"content\":\"\\u0041\"},{\"channel_id\":3,\"ids\":[1,\"42\"]},{\"channel_id\":3,\"ids\":[1,null]}]", &mut nodes).unwrap()
+    var buf: [u8; 8] = [0; 8]
+    var s = wire.scratch(&mut buf)
+    match model.event("MESSAGE_CREATE", root.at(0), &mut s).unwrap() {
+        model.Event.MessageCreate(msg) => assert(msg.author.id.value == 4 && str.eq(msg.content, "hi")),
+        _ => assert(false),
+    }
+    match model.event("MESSAGE_UPDATE", root.at(1), &mut s).unwrap() {
+        model.Event.MessageUpdate(msg) => {
+            if let model.Field.Omit = msg.content {} else { assert(false) }
+            if let model.Field.Null = msg.edited_timestamp {} else { assert(false) }
+        }
+        _ => assert(false),
+    }
+    let edit = model.message_update(root.at(2), &mut s).unwrap()
+    if let model.Field.Set(content) = edit.content { assert(str.eq(content, "A")) } else { assert(false) }
+    match model.event("MESSAGE_DELETE", root.at(1), &mut s).unwrap() {
+        model.Event.MessageDelete(msg) => assert(msg.channel_id.value == 3 && msg.id.value == 2),
+        _ => assert(false),
+    }
+    match model.event("MESSAGE_DELETE_BULK", root.at(3), &mut s).unwrap() {
+        model.Event.MessageDeleteBulk(bulk) => assert(bulk.channel_id.value == 3 && bulk.ids.len() == 2),
+        _ => assert(false),
+    }
+    assert(model.event("MESSAGE_DELETE_BULK", root.at(4), &mut s).is_err())
+}
+
+#[test]
+fn model_reaction_and_unrecognized_events() {
+    var nodes = [json.NODE; 48]
+    let root = json.parse("[{\"message_id\":\"4\",\"user_id\":\"5\",\"channel_id\":6,\"emoji\":{\"id\":null,\"name\":\"\\u2600\"}},{\"message_id\":\"8\",\"user_id\":\"3\",\"channel_id\":9,\"emoji\":{\"id\":11,\"name\":null},\"burst\":true}]", &mut nodes).unwrap()
+    var buf: [u8; 3] = [0; 3]
+    var s = wire.scratch(&mut buf)
+    match model.event("MESSAGE_REACTION_ADD", root.at(0), &mut s).unwrap() {
+        model.Event.ReactionAdd(r) => {
+            assert(r.user_id.value == 5 && r.message_id.value == 4 && r.guild_id.is_none())
+            assert(str.eq(r.emoji.name.unwrap(), "\u{2600}") && r.emoji.id.is_none())
+        }
+        _ => assert(false),
+    }
+    match model.event("MESSAGE_REACTION_REMOVE", root.at(1), &mut s).unwrap() {
+        model.Event.ReactionRemove(r) => assert(r.burst && r.emoji.id.unwrap().value == 11),
+        _ => assert(false),
+    }
+    match model.event("FUTURE_EVENT", root, &mut s).unwrap() {
+        model.Event.Other(v) => assert(v.is_array() && v.len() == 2),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn model_guild_outage_and_member_events() {
+    var nodes = [json.NODE; 48]
+    let root = json.parse("[{\"id\":8,\"unavailable\":true},{\"id\":8},{\"guild_id\":8,\"user\":{\"id\":1,\"username\":\"Alex\"},\"roles\":[]},{\"guild_id\":8,\"role_id\":12},{\"id\":11,\"guild_id\":8,\"parent_id\":12,\"type\":10}]", &mut nodes).unwrap()
+    var buf: [u8; 1] = [0; 1]
+    var s = wire.scratch(&mut buf)
+    if let model.Event.GuildUnavailable(g) = model.event("GUILD_CREATE", root.at(0), &mut s).unwrap() {
+        assert(g.value == 8)
+    } else { assert(false) }
+    if let model.Event.GuildUnavailable(_) = model.event("GUILD_DELETE", root.at(0), &mut s).unwrap() {} else { assert(false) }
+    if let model.Event.GuildDelete(g) = model.event("GUILD_DELETE", root.at(1), &mut s).unwrap() {
+        assert(g.value == 8)
+    } else { assert(false) }
+    match model.event("GUILD_MEMBER_ADD", root.at(2), &mut s).unwrap() {
+        model.Event.MemberAdd(g, m) => assert(g.value == 8 && m.user.unwrap().id.value == 1),
+        _ => assert(false),
+    }
+    match model.event("GUILD_ROLE_DELETE", root.at(3), &mut s).unwrap() {
+        model.Event.RoleDelete(g, r) => assert(g.value == 8 && r.value == 12),
+        _ => assert(false),
+    }
+    match model.event("THREAD_DELETE", root.at(4), &mut s).unwrap() {
+        model.Event.ThreadDelete(c) => assert(c.is_thread() && c.parent_id.unwrap().value == 12),
+        _ => assert(false),
+    }
+}

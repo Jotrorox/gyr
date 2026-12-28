@@ -1,0 +1,65 @@
+use std.encoding.json
+
+// In /permissions role get, group is "role" and subcommand is "get".
+// The fields are missing values if the command has no such path segment.
+pub struct Path {
+    pub group: json.Value,
+    pub subcommand: json.Value,
+    pub options: json.Value,
+}
+
+fn missing(data: json.Value) -> json.Value { data.at(data.len()) }
+
+fn checked_name(v: json.Value, buf: &mut [u8]) -> Result<&[u8], Error> {
+    let text = match v.text(buf) {
+        Some(s) => s,
+        None => return Err(Error.InvalidName),
+    }
+    label(text, Label.Identifier)?
+    Ok(text)
+}
+
+// Walk only the two levels allowed by Discord. A selected group or
+// subcommand is the only item at its level, and cannot also have a value.
+pub fn path(data: json.Value) -> Result<Path, Error> {
+    if !data.is_object() { return Err(Error.Malformed) }
+    var p = Path { group: missing(data), subcommand: missing(data), options: data.get("options") }
+    var buf: [u8; 128] = undefined
+    loop {
+        let list = p.options
+        if list.exists() && !list.is_array() { return Err(Error.Malformed) }
+        if list.len() > 25 { return Err(Error.TooMany) }
+        let first = list.at(0)
+        let kind = first.get("type").as_u8().unwrap_or(0)
+        if p.group.exists() && !p.subcommand.exists() && kind != 1 { return Err(Error.InvalidNesting) }
+        if kind != 1 && kind != 2 { break }
+        let name = first.get("name")
+        if list.len() != 1 || p.subcommand.exists() || first.has("value") {
+            return Err(Error.InvalidNesting)
+        }
+        checked_name(name, &mut buf)?
+        if kind == 2 { p.group = name } else { p.subcommand = name }
+        p.options = first.get("options")
+    }
+    for i in 0..p.options.len() {
+        let arg = p.options.at(i)
+        let kind = arg.get("type").as_u8().unwrap_or(0)
+        if kind < 3 || arg.has("options") || !arg.has("value") {
+            return Err(Error.Malformed)
+        }
+        let name = checked_name(arg.get("name"), &mut buf)?
+        for j in 0..i {
+            if p.options.at(j).get("name").eq(name) { return Err(Error.Duplicate) }
+        }
+    }
+    Ok(p)
+}
+
+// The argument array for this invocation. Missing for no arguments or a
+// malformed path. Use path() to distinguish a malformed path.
+pub fn options(data: json.Value) -> json.Value {
+    match path(data) {
+        Ok(p) => p.options,
+        Err(_) => missing(data),
+    }
+}

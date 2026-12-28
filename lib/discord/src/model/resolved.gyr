@@ -1,0 +1,51 @@
+// Lookup payloads attached to a command, component or modal submission.
+// Pass interaction.data, the same object used by commands.decode. A raw
+// lookup works even for an unfamiliar or unusually partial object.
+use discord.wire
+use std.encoding.json
+use std.fmt
+
+pub fn resolved(data: json.Value, group: &[u8], id: u64) -> json.Value {
+    var key: [u8; 20] = [0; 20]
+    let n = fmt.write(&mut key, "{}", id).unwrap()
+    data.get("resolved").get(group).get(&key[0..n])
+}
+
+fn lookup(data: json.Value, group: &[u8], id: u64) -> Result<json.Value, wire.Error> {
+    let v = resolved(data, group, id)
+    object(v)?
+    if wire.id(v.get("id"))? != id { return Err(wire.Error.InvalidId) }
+    Ok(v)
+}
+
+pub fn resolved_user(data: json.Value, id: UserId, s: &mut wire.Scratch) -> Result<User, wire.Error> {
+    user(lookup(data, "users", id.value)?, s)
+}
+
+// The members map omits the user. Discord puts it under the same key in
+// the users map. Returning the joined view keeps identity checks explicit.
+pub fn resolved_member(data: json.Value, id: UserId, s: &mut wire.Scratch) -> Result<Member, wire.Error> {
+    var m = member(resolved(data, "members", id.value), s)?
+    if let Some(u) = m.user {
+        if u.id.value != id.value { return Err(wire.Error.InvalidId) }
+    } else {
+        m.user = Some(resolved_user(data, id, s)?)
+    }
+    Ok(m)
+}
+
+pub fn resolved_channel(data: json.Value, id: ChannelId, s: &mut wire.Scratch) -> Result<Channel, wire.Error> {
+    channel(lookup(data, "channels", id.value)?, s)
+}
+
+pub fn resolved_role(data: json.Value, id: RoleId, s: &mut wire.Scratch) -> Result<Role, wire.Error> {
+    role(lookup(data, "roles", id.value)?, s)
+}
+
+pub fn resolved_message(data: json.Value, id: MessageId, s: &mut wire.Scratch) -> Result<Message, wire.Error> {
+    message(lookup(data, "messages", id.value)?, s)
+}
+
+pub fn resolved_attachment(data: json.Value, id: AttachmentId, s: &mut wire.Scratch) -> Result<Attachment, wire.Error> {
+    attachment(lookup(data, "attachments", id.value)?, s)
+}

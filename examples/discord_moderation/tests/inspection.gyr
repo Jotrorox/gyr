@@ -1,0 +1,90 @@
+use discord.commands
+use discord.interactions
+use discord_moderation.inspection
+use std.encoding.json
+use std.fmt
+use std.str
+use std.time
+
+#[test]
+fn moderation_registration() {
+    var out: [u8; 512] = undefined
+    let n = commands.encode(&inspection.DEFS, &mut out, guild = true).unwrap()
+    var nodes = [json.NODE; 64]
+    let defs = json.parse(&out[..n], &mut nodes).unwrap()
+    assert(defs.path("0.default_member_permissions").eq("1099511627776"))
+    assert(defs.path("1.default_member_permissions").eq("1099511627776"))
+    assert(defs.path("0.options.0.required").as_bool().unwrap())
+    assert(defs.path("0.options.0.type").as_u8().unwrap() == 6)
+    assert(defs.path("1.type").as_u8().unwrap() == 2)
+}
+
+const RESOLVED: [u8] = "{\"users\":{\"42\":{\"id\":\"42\",\"username\":\"@everyone\"}},\"members\":{\"42\":{\"roles\":[\"1\",\"2\"],\"nick\":\"# Fake header\",\"permissions\":\"8\",\"pending\":true,\"joined_at\":\"2024-01-01T00:00:00Z\",\"communication_disabled_until\":\"2025-01-01T00:00:00Z\"}}}"
+
+// The app and selected member both have Administrator. Only the invoking
+// member's permissions should matter.
+fn inspect(mask: &[u8], menu: bool = false, guild: bool = true, resolved: &[u8] = &RESOLVED,
+    now: i64 = 1735689599, caller: bool = true) -> fmt.Text<512> {
+    var body: [u8; 1024] = undefined
+    var w = json.writer(&mut body)
+    w.begin_object().key("type").uint(2).key("application_id").str("88")
+    w.key("app_permissions").str("8").key("id").str("123").key("token").str("test")
+    if guild { w.key("guild_id").str("77") }
+    if !caller { w.key("user").begin_object().key("id").str("99").end() }
+    w.key("member").begin_object()
+    if caller { w.key("user").begin_object().key("id").str("99").end() }
+    if mask.len() > 0 { w.key("permissions").str(mask) }
+    w.end().key("data").begin_object()
+    if menu {
+        w.key("name").str("Inspect member").key("type").uint(2).key("target_id").str("42")
+    } else {
+        w.key("name").str("inspect").key("type").uint(1).key("options").begin_array()
+        w.begin_object().key("name").str("user").key("type").uint(6).key("value").str("42").end().end()
+    }
+    w.key("resolved").raw(resolved)
+    let n = w.finish().unwrap()
+    var nodes = [json.NODE; 100]
+    var scratch: [u8; 32] = undefined
+    let i = interactions.decode(json.parse(&body[..n], &mut nodes).unwrap(), &mut scratch).unwrap()
+    inspection.report(&i, time.from_unix_secs(now))
+}
+
+#[test]
+fn moderation_permission_failures() {
+    let masks: [&[u8]; 6] = ["", "0", "8192", "invalid", "-1", "18446744073709551616"]
+    for mask in masks {
+        let denied = inspect(mask)
+        assert(str.contains(denied.bytes(), "Timeout Members"))
+        assert(!str.contains(denied.bytes(), "<@42>"))
+    }
+    let dm = inspect("8", guild = false)
+    assert(str.contains(dm.bytes(), "in a server"))
+    let unrelated = inspect("8", caller = false)
+    assert(str.contains(unrelated.bytes(), "Timeout Members"))
+}
+
+#[test]
+fn moderation_both_commands() {
+    let slash = inspect("1099511627776")
+    let menu = inspect("8", menu = true)
+    assert(!slash.full && str.eq(slash.bytes(), menu.bytes()))
+    assert(str.contains(slash.bytes(), "<@42>"))
+    assert(str.contains(slash.bytes(), "<t:1420070400:D>"))
+    assert(str.contains(slash.bytes(), "<t:1704067200:D>"))
+    assert(str.contains(slash.bytes(), "Assigned roles** 2"))
+    assert(str.contains(slash.bytes(), "Ends <t:1735689600:R>"))
+    assert(str.contains(slash.bytes(), "Membership screening pending"))
+    assert(!str.contains(slash.bytes(), "everyone") && !str.contains(slash.bytes(), "Fake header"))
+    let expired = inspect("8", now = 1735689600)
+    assert(str.contains(expired.bytes(), "None active"))
+}
+
+#[test]
+fn moderation_partial_or_mismatched_target() {
+    let partial = inspect("8", resolved = "{\"users\":{\"42\":{\"id\":\"42\",\"username\":\"test\",\"bot\":true}},\"members\":{\"42\":{\"roles\":[],\"joined_at\":null}}}")
+    assert(str.contains(partial.bytes(), "**Bot**") && str.contains(partial.bytes(), "Timeout** Not provided"))
+    let missing = inspect("8", resolved = "{}")
+    assert(str.contains(missing.bytes(), "matching server member"))
+    let other = inspect("8", resolved = "{\"users\":{\"42\":{\"id\":\"43\",\"username\":\"wrong\"}},\"members\":{\"42\":{\"roles\":[]}}}")
+    assert(str.eq(other.bytes(), missing.bytes()))
+}

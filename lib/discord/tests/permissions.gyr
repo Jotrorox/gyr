@@ -1,0 +1,84 @@
+use discord.permissions as p
+use discord.model
+use discord.wire
+use std.encoding.json
+use std.time
+
+const PERM_GUILD: model.GuildId = model.GuildId { value: 1 }
+const PERM_USER: model.UserId = model.UserId { value: 12 }
+
+fn perm_role(id: u64, allow: u64, deny: u64) -> p.Overwrite {
+    p.Overwrite { target: p.Target.Role(model.RoleId { value: id }), allow: allow, deny: deny }
+}
+
+fn perm_user(id: u64, allow: u64, deny: u64) -> p.Overwrite {
+    p.Overwrite { target: p.Target.Member(model.UserId { value: id }), allow: allow, deny: deny }
+}
+
+#[test]
+fn permissions_roles_then_member_order_independent() {
+    let ids = [model.RoleId { value: 2 }, model.RoleId { value: 3 }]
+    let everyone = perm_role(1, p.VIEW_CHANNEL, p.SEND_MESSAGES)
+    let yes = perm_role(2, p.SEND_MESSAGES | p.EMBED_LINKS, 0)
+    let no = perm_role(3, 0, p.SEND_MESSAGES | p.EMBED_LINKS)
+    let member = perm_user(12, p.ATTACH_FILES, p.EMBED_LINKS)
+    let unrelated = perm_user(9, p.ADMINISTRATOR, p.SEND_MESSAGES)
+    let a = [everyone, no, yes, member, unrelated]
+    let b = [unrelated, member, yes, no, everyone]
+    let expected = p.VIEW_CHANNEL | p.SEND_MESSAGES | p.ATTACH_FILES
+    assert(p.apply(0, PERM_GUILD, PERM_USER, &ids, &a) == expected)
+    assert(p.apply(0, PERM_GUILD, PERM_USER, &ids, &b) == expected)
+    assert(p.apply(p.ADMINISTRATOR, PERM_GUILD, PERM_USER, &ids, &a, true) == p.ALL)
+    assert(p.apply(0, PERM_GUILD, PERM_USER, &ids, &a, true) == p.VIEW_CHANNEL)
+    assert(p.can_send(expected) && p.can_attach(expected) && !p.can_embed(expected))
+    assert(!p.can_send(expected, true))
+    assert(!p.can_send(p.SEND_MESSAGES))
+    assert(!p.can_attach(p.ATTACH_FILES | p.VIEW_CHANNEL))
+    assert(p.can_embed(p.SEND_MESSAGES_IN_THREADS | p.VIEW_CHANNEL | p.EMBED_LINKS, true))
+    assert(p.BYPASS_SLOWMODE == 4503599627370496)
+}
+
+#[test]
+fn permissions_resolve_from_json_and_timeout() {
+    var nodes = [json.NODE; 112]
+    let src: &[u8] = "[{\"id\":1,\"name\":\"g\",\"owner_id\":7,\"roles\":[{\"id\":1,\"permissions\":\"66560\"},{\"id\":2,\"permissions\":\"2048\"},{\"id\":3,\"permissions\":8}]},{\"id\":4,\"guild_id\":1,\"type\":0,\"permission_overwrites\":[{\"id\":12,\"type\":1,\"allow\":\"16384\",\"deny\":\"0\"},{\"id\":1,\"type\":0,\"allow\":0,\"deny\":2048},{\"id\":2,\"type\":0,\"allow\":2048,\"deny\":0}]},{\"user\":{\"id\":12,\"username\":\"u\"},\"roles\":[2],\"communication_disabled_until\":\"2020-01-01T00:00:00Z\"},{\"roles\":[3]},{\"roles\":[]}]"
+    let root = json.parse(src, &mut nodes).unwrap()
+    var buf: [u8; 1] = [0; 1]
+    var s = wire.scratch(&mut buf)
+    let g = model.guild(root.at(0), &mut s).unwrap()
+    let c = model.channel(root.at(1), &mut s).unwrap()
+    let m = model.member(root.at(2), &mut s).unwrap()
+    let before = time.UNIX_EPOCH
+    let after = time.Timestamp { secs: 1577836800, nanos: 0 }
+    let timed = p.channel(&g, &c, &m, PERM_USER, before).unwrap()
+    assert(p.can_read_history(timed) && !p.can_send(timed))
+    let bits = p.channel(&g, &c, &m, PERM_USER, after).unwrap()
+    assert(p.can_embed(bits) && p.can_read_history(bits))
+    let admin = model.member(root.at(3), &mut s).unwrap()
+    let owner = model.member(root.at(4), &mut s).unwrap()
+    assert(p.channel(&g, &c, &admin, PERM_USER, before).unwrap() == p.ALL)
+    assert(p.channel(&g, &c, &owner, g.owner_id, before).unwrap() == p.ALL)
+    assert(p.base(&g, &m, g.owner_id).is_err())
+    var rules = [perm_role(0, 0, 0); 3]
+    assert(p.overwrites(c.permission_overwrites, &mut rules[0..2]).is_err())
+    assert(p.overwrites(c.permission_overwrites, &mut rules).unwrap() == 3)
+    let ids = [model.RoleId { value: 2 }]
+    assert(p.apply(p.base(&g, &m, PERM_USER).unwrap(), g.id, PERM_USER, &ids, &rules) == bits)
+}
+
+#[test]
+fn permissions_reject_incomplete_or_mismatched_data() {
+    var nodes = [json.NODE; 80]
+    let src: &[u8] = "[{\"id\":1,\"owner_id\":2,\"name\":\"g\",\"roles\":[{\"id\":1,\"permissions\":1024}]},{\"roles\":[42]},{\"roles\":[]},{\"id\":9,\"type\":0},{\"id\":9,\"type\":0,\"guild_id\":3,\"permission_overwrites\":[]},{\"id\":9,\"type\":11},{\"id\":9,\"type\":0,\"permission_overwrites\":[{\"id\":1,\"type\":2,\"allow\":1,\"deny\":0}]}]"
+    let root = json.parse(src, &mut nodes).unwrap()
+    var buf: [u8; 1] = [0; 1]
+    var s = wire.scratch(&mut buf)
+    let g = model.guild(root.at(0), &mut s).unwrap()
+    let missing = model.member(root.at(1), &mut s).unwrap()
+    let m = model.member(root.at(2), &mut s).unwrap()
+    if let Err(p.Error.MissingRole(r)) = p.base(&g, &missing, PERM_USER) { assert(r.value == 42) } else { assert(false) }
+    for i in 3..7 {
+        let c = model.channel(root.at(i), &mut s).unwrap()
+        assert(p.channel(&g, &c, &m, PERM_USER, time.UNIX_EPOCH).is_err())
+    }
+}

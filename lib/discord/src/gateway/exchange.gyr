@@ -1,0 +1,183 @@
+use exec.event
+use exec.full.with_timeout
+use hal.timer
+use os.clock
+use os.sys
+use std.bytes
+use std.encoding.json
+use std.stream.Stream
+use std.ws
+
+// All views expire on return. Dispatch should copy the data needed by
+// longer work to a bounded queue and return promptly. False requests a
+// clean shutdown. READY, replayed events and RESUMED are also delivered.
+pub trait Handler {
+    fn dispatch(&mut self, name: &[u8], data: json.Value) -> bool
+}
+
+pub fn now_ms() -> u64 { clock.monotonic_us() / 1000 }
+
+fn random_draw() -> u32 {
+    var raw: [u8; 4] = [0; 4]
+    if sys.try_random(&mut raw).is_err() { return 0 }
+    bytes.get_u32le(&raw, 0)
+}
+
+async fn changed(s: &Session, seen: u32) {
+    while s.revision == seen { await event.pending() }
+}
+
+async fn wait(s: &Session, ms: u32) {
+    let seen = s.revision
+    let _ = select {
+        _ = changed(s, seen) => false,
+        _ = timer.after(ms.ms()) => true,
+    }
+}
+
+async fn read_loop<T: Stream, H: Handler>(s: &mut Session, conn: &mut T, sock: &mut ws.Session,
+    handler: &mut H, buf: &mut [u8], nodes: &mut [json.Node]) -> Result<(), Error> {
+    loop {
+        let msg = match await ws.receive(conn, sock, buf) {
+            Ok(msg) => msg,
+            Err(e) => return Err(Error.Transport(e)),
+        }
+        // Drain to the peer's close frame without polling any more
+        // handlers. The writer bounds the entire closing exchange.
+        if s.stopping {
+            if msg.kind == ws.Kind.Close { return Ok(()) }
+            event.wake_set(event.me())
+            await event.pending()
+            continue
+        }
+        match msg.kind {
+            ws.Kind.Close => {
+                if disconnect(s, msg.code) == Action.Stop { return Err(Error.Closed(msg.code)) }
+                return Err(Error.Reconnect)
+            }
+            ws.Kind.Binary => return Err(Error.Protocol),
+            ws.Kind.Pong => {}
+            ws.Kind.Text => {
+                let packet = parse(&buf[0..msg.len], nodes)?
+                let op = packet.get("op").as_u32()
+                let draw = if op == Some(10) || op == Some(9) { random_draw() } else { 0 }
+                match received(s, packet, now_ms(), draw)? {
+                    Action.Dispatch => {
+                        var scratch: [u8; 128] = [0; 128]
+                        let name = match packet.get("t").text(&mut scratch) {
+                            Some(name) => name,
+                            None => return Err(Error.Protocol),
+                        }
+                        if !handler.dispatch(name, packet.get("d")) { stop(s) }
+                    }
+                    Action.Heartbeat => { s.requested = true; notify(s) }
+                    Action.Identify | Action.Resume => notify(s),
+                    Action.Reconnect => return Err(Error.Reconnect),
+                    _ => {}
+                }
+            }
+        }
+        // Keep a coalesced burst of frames from monopolising the executor.
+        event.wake_set(event.me())
+        await event.pending()
+    }
+}
+
+async fn send<T: Stream>(conn: &mut T, sock: &mut ws.Session, payload: &[u8], timeout: u32) -> Result<(), Error> {
+    match await with_timeout(timeout.ms(), ws.send_text(conn, sock, payload)) {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(Error.Transport(e)),
+        Err(_) => Err(Error.Transport(ws.Error.Timeout)),
+    }
+}
+
+async fn write_loop<T: Stream>(s: &mut Session, limit: &mut Limiter, c: &Config, conn: &mut T,
+    sock: &mut ws.Session) -> Result<(), Error> {
+    let hello_at = after_ms(now_ms(), c.policy.handshake_ms)
+    var login_sent = false
+    var buf: [u8; OUTBOUND_MAX] = [0; OUTBOUND_MAX]
+    loop {
+        if s.stopping {
+            if let Ok(Ok(_)) = await with_timeout(1.s(), ws.close(conn, sock)) {
+                await timer.after(1.s())
+            }
+            return Ok(())
+        }
+        let now = now_ms()
+        if s.phase == Phase.WaitingHello {
+            if c.policy.handshake_ms == 0 { await changed(s, s.revision) } else if now >= hello_at { return Err(Error.Transport(ws.Error.Timeout)) } else { await wait(s, (hello_at - now) as u32) }
+            continue
+        }
+
+        let timeout = s.interval.min(10000).max(1000)
+        var identify_wait: u32 = 0
+        if !login_sent {
+            let action = if resumable(s) { Action.Resume } else { Action.Identify }
+            // A local encoding failure does not consume an identify.
+            let n = encode(s, c, action, &mut buf)?
+            if action == Action.Identify { identify_wait = acquire(limit, c.shard_id, now)? }
+            if identify_wait == 0 {
+                sent(&mut s.outbox, now, false)?
+                (await send(conn, sock, &buf[0..n], timeout))?
+                login_sent = true
+                continue
+            }
+        }
+
+        let action = tick(s, now)
+        if action == Action.Reconnect { return Err(Error.Reconnect) }
+        if action == Action.Heartbeat || s.requested {
+            s.requested = false
+            let n = encode(s, c, Action.Heartbeat, &mut buf)?
+            sent(&mut s.outbox, now, false)?
+            (await send(conn, sock, &buf[0..n], timeout))?
+            continue
+        }
+
+        var until = match deadline(s) {
+            Some(at) => at,
+            None => return Err(Error.Protocol),
+        }
+        if identify_wait != 0 { until = until.min(after_ms(now, identify_wait)) }
+        if pending(s) {
+            let allowed = next_command(&s.outbox)
+            if allowed <= now {
+                sent(&mut s.outbox, now, s.outbox.presence)?
+                (await send(conn, sock, &s.outbox.command, timeout))?
+                s.outbox.command.clear()
+                s.flushed +%= 1
+                wake_senders(s)
+                continue
+            }
+            until = until.min(allowed)
+        }
+        if until > now { await wait(s, (until - now) as u32) }
+    }
+}
+
+// One upgraded connection. A timer only interrupts the writer's wait,
+// never a partially read frame. Once either loop terminates, discard
+// this WebSocket and close the caller-owned transport.
+pub async fn exchange<T: Stream, H: Handler>(s: &mut Session, limit: &mut Limiter, c: &Config, conn: &mut T,
+    sock: &mut ws.Session, handler: &mut H, buf: &mut [u8], nodes: &mut [json.Node]) -> Result<(), Error> {
+    validate(c)?
+    if buf.len() < 125 || nodes.len() == 0 { return Err(Error.TooLarge) }
+    begin(s)
+    s.waker = event.me()
+    let result: Result<(), Error> = select {
+        r = read_loop(s, conn, sock, handler, buf, nodes) => r,
+        r = write_loop(s, limit, c, conn, sock) => r,
+    }
+    s.waker = 0
+    s.outbox.command.clear()
+    wake_senders(s)
+    if s.stopping {
+        forget(s)
+        s.phase = Phase.Stopped
+        return Ok(())
+    }
+    if s.phase != Phase.Disconnected && s.phase != Phase.Stopped {
+        let _ = disconnect(s, 0)
+    }
+    result
+}

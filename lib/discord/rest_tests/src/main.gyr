@@ -1,0 +1,137 @@
+// End-to-end, including verified TLS, retries, cancellation and reuse.
+// This listener gets an ephemeral loopback port and its own trust root.
+use discord.model
+use discord.rest
+use exec.full.{join, with_timeout}
+use os.socket
+use peer
+use std.http
+use std.str
+use tls
+
+async fn client(port: u16, cert: &peer.Certificate) {
+    var c = rest.loopback("dummy", peer.anchors(cert), port)
+    var out: [u8; 128] = [0; 128]
+    let interaction = model.InteractionId { value: 42 }
+    let app = model.ApplicationId { value: 8 }
+
+    // The test peer stalls before sending a TLS ServerHello. The time
+    // budget includes the handshake and expiry must release the TLS slot.
+    match await rest.callback(&mut c, interaction, "tok", "{}", &mut out, timeout_ms = 250) {
+        Err(rest.Error.Timeout) => {}
+        _ => assert(false),
+    }
+    let n = (await rest.gateway_bot(&mut c, &mut out)).unwrap()
+    assert(str.eq(&out[0..n], "{\"shards\":1}"))
+    assert((await rest.callback(&mut c, interaction, "tok", "{\"type\":5}", &mut out)).unwrap() == 0)
+    let k = (await rest.edit_reply(&mut c, app, "tok", "{\"content\":\"done\"}", &mut out)).unwrap()
+    assert(str.eq(&out[0..k], "{\"id\":\"2\"}"))
+    let guild = model.GuildId { value: 7 }
+    let user = model.UserId { value: 11 }
+    (await rest.ban(&mut c, guild, user, &mut out, 60, "test reason")).unwrap()
+
+    // A write can succeed even when we lose the reply. Never resend
+    // this POST or the next handler receives the duplicate request.
+    let channel = model.ChannelId { value: 9 }
+    assert((await rest.send_message(&mut c, channel, "{}", &mut out)).is_err())
+    var conn = (await rest.connect(&c)).unwrap()
+    var s = rest.session()
+    for i in 0..2 {
+        let r = rest.route(http.Get, "/users/@me")
+        assert((await rest.exchange(&mut c, &mut conn, &mut s, &r, &mut out)).unwrap() == 2)
+        assert(rest.reusable(&s) == (i == 0))
+    }
+    conn.close()
+}
+
+async fn server(l: &mut socket.TcpListener, cert: &peer.Certificate) {
+    var stalled = (await socket.accept(l)).unwrap()
+    var hello: [u8; 512] = [0; 512]
+    while (await stalled.read(&mut hello)).unwrap() != 0 {}
+    stalled.close()
+
+    let id = peer.identity(cert)
+    for i in 0..7 {
+        let raw = (await socket.accept(l)).unwrap()
+        var conn = (await tls.accept_identity(raw, id, "http/1.1")).unwrap()
+        var buf: [u8; ..2048] = []
+        let req = await http.read_request(&mut conn, &mut buf)
+        assert(req.error == http.Error.None)
+        assert(str.eq(req.headers.get("host").unwrap(), "discord.com"))
+        let auth = req.headers.get("authorization")
+        if i == 2 || i == 3 { assert(auth.is_none()) } else { assert(str.eq(auth.unwrap(), "Bot dummy")) }
+        match i as u8 {
+            0 | 1 => {
+                assert(req.method == http.Get && str.eq(req.path, "/api/v10/gateway/bot"))
+                if i == 0 {
+                    await http.respond(&mut conn, 429, "application/json", "{\"retry_after\":0.012}", "Connection: close\r\n")
+                } else {
+                    await http.respond(&mut conn, 200, "application/json", "{\"shards\":1}")
+                }
+            }
+            2 => {
+                assert(req.method == http.Post && str.eq(req.path, "/api/v10/interactions/42/tok/callback"))
+                assert(str.eq(req.body, "{\"type\":5}"))
+                await http.respond(&mut conn, 204, "", "")
+            }
+            3 => {
+                assert(req.method == http.Patch && str.eq(req.path, "/api/v10/webhooks/8/tok/messages/@original"))
+                assert(str.eq(req.body, "{\"content\":\"done\"}"))
+                await http.respond(&mut conn, 200, "application/json", "{\"id\":\"2\"}")
+            }
+            4 => {
+                assert(req.method == http.Put && str.eq(req.path, "/api/v10/guilds/7/bans/11"))
+                assert(str.eq(req.headers.get("x-audit-log-reason").unwrap(), "test%20reason"))
+                assert(str.eq(req.body, "{\"delete_message_seconds\":60}"))
+                await http.respond(&mut conn, 204, "", "")
+            }
+            5 => assert(req.method == http.Post && str.eq(req.path, "/api/v10/channels/9/messages")),
+            _ => {
+                assert(req.method == http.Get && str.eq(req.path, "/api/v10/users/@me"))
+                await http.respond(&mut conn, 200, "application/json", "{}")
+                let second = await http.read_request(&mut conn, &mut buf)
+                assert(second.method == http.Get && str.eq(second.path, "/api/v10/users/@me"))
+                await http.respond(&mut conn, 200, "application/json", "{}", "Connection: close\r\n")
+            }
+        }
+        conn.close()
+    }
+}
+
+// A second independently generated CA has the same subject name. A
+// successful connection still requires the correct trust anchor.
+async fn wrong_root(port: u16, other: &peer.Certificate) {
+    var c = rest.loopback("dummy", peer.anchors(other), port)
+    var out: [u8; 64] = [0; 64]
+    match await rest.current_user(&mut c, &mut out) {
+        Err(rest.Error.Tls(_)) => {}
+        _ => assert(false),
+    }
+}
+
+async fn rejected(l: &mut socket.TcpListener, cert: &peer.Certificate) {
+    let raw = (await socket.accept(l)).unwrap()
+    match await tls.accept_identity(raw, peer.identity(cert), "http/1.1") {
+        Ok(conn) => {
+            conn.close()
+            assert(false)
+        }
+        Err(_) => {}
+    }
+}
+
+async fn exercise() {
+    await concurrency()
+    let cert = (await peer.certificate()).unwrap()
+    var l = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&l).unwrap().port
+    let other = (await peer.certificate()).unwrap()
+    let _ = await join(rejected(&mut l, &cert), wrong_root(port, &other))
+    let _ = await join(server(&mut l, &cert), client(port, &cert))
+    let _ = await join(resource_server(&mut l, &cert), resource_client(port, &cert))
+    socket.close(l)
+}
+
+async fn main() {
+    (await with_timeout(20.s(), exercise())).unwrap()
+}

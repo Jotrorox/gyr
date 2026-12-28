@@ -1,0 +1,86 @@
+use discord.model
+use discord.oauth
+use discord.rest
+use discord.webhook
+use std.encoding.json
+use std.fmt
+use std.str
+use std.test.pipe
+
+fn check_form(creds: &oauth.Credentials, grant: oauth.Grant, path: &[u8], expected: &[u8]) {
+    var stream: pipe.Pipe<2048> = pipe.new("HTTP/1.1 204 No Content\r\n\r\n", chunk = 3)
+    var s = rest.session()
+    var c = rest.client("bot-credential", "")
+    var form: [u8; 1024] = [0; 1024]
+    var out: [u8; 1] = [0]
+    let req = oauth.token_request(creds, grant, &mut form).unwrap()
+    assert(rest.exchange(&mut c, &mut stream, &mut s, &req, &mut out).block().unwrap() == 0)
+    let wire = stream.output()
+    assert(str.starts_with(wire, path))
+    assert(str.find_str(wire, "\r\nContent-Type: application/x-www-form-urlencoded\r\n").is_some())
+    assert(str.find_str(wire, "Authorization:").is_none())
+    assert(str.find_str(wire, "bot-credential").is_none())
+    let at = str.find_str(wire, "\r\n\r\n").unwrap() + 4
+    let body = &wire[at..wire.len()]
+    assert(str.eq(body, expected))
+}
+
+#[test]
+fn oauth_post_forms() {
+    let app = model.ApplicationId { value: 42 }
+    let creds = oauth.credentials(app, "sec+ret&")
+    let public = oauth.credentials(app)
+    let code = oauth.Grant.Code { code: "a+b=", redirect_uri: "https://example.net/cb", verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" }
+    let token: &[u8] = "POST /api/v10/oauth2/token HTTP/1.1\r\n"
+    check_form(&public, code, token, "client_id=42&grant_type=authorization_code&code=a%2Bb%3D&redirect_uri=https%3A%2F%2Fexample.net%2Fcb&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+    check_form(&creds, oauth.Grant.Refresh("r&1"), token, "client_id=42&client_secret=sec%2Bret%26&grant_type=refresh_token&refresh_token=r%261")
+    check_form(&creds, oauth.Grant.ClientCredentials("identify applications.commands.update"), token,
+        "client_id=42&client_secret=sec%2Bret%26&grant_type=client_credentials&scope=identify+applications.commands.update")
+    check_form(&creds, oauth.Grant.Revoke("r&1"), "POST /api/v10/oauth2/token/revoke HTTP/1.1\r\n", "client_id=42&client_secret=sec%2Bret%26&token=r%261")
+    let private = oauth.Grant.Code { code: "v", redirect_uri: "https://example.net/cb", verifier: "" }
+    var buf: [u8; 256] = [0; 256]
+    assert(oauth.token_request(&creds, private, &mut buf).is_ok())
+    assert(oauth.token_request(&public, private, &mut buf).is_err())
+    assert(oauth.token_request(&public, oauth.Grant.ClientCredentials("identify"), &mut buf).is_err())
+    assert(oauth.token_request(&creds, code, &mut buf[0..4]).is_err())
+    assert(oauth.token_request(&creds, oauth.Grant.Refresh(""), &mut buf).is_err())
+    let n = fmt.write(&mut buf, "{} {:?}", code, oauth.Grant.Refresh("private")).unwrap()
+    assert(str.eq(&buf[0..n], "authorization_code refresh_token"))
+}
+
+#[test]
+fn oauth_token_views() {
+    var nodes: [json.Node; 36] = [json.NODE; 36]
+    var scratch: [u8; 64] = [0; 64]
+    let data: &[u8] = "{\"access_token\":\"a\\u0062\",\"refresh_token\":\"rx\",\"expires_in\":604800,\"token_type\":\"Bearer\",\"scope\":\"webhook.incoming\",\"webhook\":{\"id\":\"1234\",\"token\":\"x\\u0066\"}}"
+    let v = json.parse(data, &mut nodes).unwrap()
+    assert(oauth.token(v, &mut scratch[0..1]).is_err())
+    let t = oauth.token(v, &mut scratch).unwrap()
+    assert(str.eq(t.access_token(), "ab") && str.eq(t.refresh_token().unwrap(), "rx"))
+    assert(t.expires_in == 604800 && str.eq(t.scope, "webhook.incoming"))
+    let h = t.webhook.unwrap()
+    assert(h.id.value == 1234 && str.eq(webhook.token(&h), "xf"))
+    let owner = json.parse("{\"access_token\":\"z\",\"token_type\":\"bearer\",\"scope\":\"\",\"expires_in\":60}", &mut nodes).unwrap()
+    let o = oauth.token(owner, &mut scratch).unwrap()
+    assert(o.refresh_token().is_none() && o.webhook.is_none())
+    let bad = json.parse("{\"access_token\":\"a\\nb\",\"expires_in\":10,\"token_type\":\"Bearer\",\"scope\":\"identify\"}", &mut nodes).unwrap()
+    assert(oauth.token(bad, &mut scratch).is_err())
+    let wrong = json.parse("{\"access_token\":\"z\",\"token_type\":\"Basic\",\"scope\":\"identify\",\"expires_in\":1}", &mut nodes).unwrap()
+    assert(oauth.token(wrong, &mut scratch).is_err())
+}
+
+#[test]
+fn oauth_credentials_are_private_in_diagnostics() {
+    var nodes: [json.Node; 24] = [json.NODE; 24]
+    var scratch: [u8; 32] = [0; 32]
+    let reply: &[u8] = "{\"access_token\":\"sensitive-access\",\"refresh_token\":\"sensitive-refresh\",\"expires_in\":1,\"token_type\":\"Bearer\",\"scope\":\"webhook.incoming\",\"webhook\":{\"id\":\"74\",\"token\":\"sensitive-hook\"}}"
+    let t = oauth.token(json.parse(reply, &mut nodes).unwrap(), &mut scratch).unwrap()
+    let h = t.webhook.unwrap()
+    let creds = oauth.credentials(model.ApplicationId { value: 42 }, "sensitive-client")
+    let grant = oauth.Grant.Refresh(t.refresh_token().unwrap())
+    var form: [u8; 256] = [0; 256]
+    let req = oauth.token_request(&creds, grant, &mut form).unwrap()
+    var buf: [u8; 1024] = [0; 1024]
+    let n = fmt.write(&mut buf, "{} {:?} {} {:?} {} {:?} {} {:?} {} {:?}", creds, creds, t, t, h, h, grant, grant, req, req).unwrap()
+    assert(str.find_str(&buf[0..n], "sensitive-").is_none())
+}

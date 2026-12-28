@@ -1,0 +1,230 @@
+use discord.model
+use discord.wire
+use std.bytes
+use std.encoding.json
+use net
+use os.sys
+
+// State transitions are synchronous, including the provider calls. No
+// references to incoming packets survive a step. Keep the same Session
+// and Provider on resume, replace both for a fresh join.
+pub enum Phase { Fresh, Identifying, Discovering, Selecting, Connected, Suspended, Resuming, Closed }
+
+struct State {
+    join: Join,
+    phase: Phase,
+    seq: i32,
+    interval: u32,
+    last: u64,
+    awaiting_ack: bool,
+    version: u16,
+    remote: net.SocketAddr,
+    socket: Option<net.Udp>,
+    ssrc: u32,
+    key: [u8; 32],
+    counter: u64,
+    sequence: u16,
+    timestamp: u32,
+    speaking: bool,
+}
+
+// The session owns the UDP socket and a single stream of transport nonces.
+pub affine struct Session { state: State }
+
+pub fn session(j: &Join) -> Result<Session, Error> {
+    if !complete(j) { return Err(Error.NotReady) }
+    var start: [u8; 6] = [0; 6]
+    if sys.try_random(&mut start).is_err() { return Err(Error.Io) }
+    Ok(Session { state: State {
+        join: j, phase: Phase.Fresh, seq: -1, interval: 0, last: 0, awaiting_ack: false,
+        version: 0, remote: net.SocketAddr { ip: net.IpAddr.V4([0; 4]), port: 0 },
+        socket: None, ssrc: 0, key: [0; 32], counter: 0, sequence: bytes.get_u16be(&start, 0),
+        timestamp: bytes.get_u32be(&start, 2), speaking: false,
+    } })
+}
+
+pub fn close(s: Session) {
+    let Session { state } = s
+    if let Some(socket) = state.socket { net.unbind(socket) }
+}
+
+pub fn phase(s: &Session) -> Phase { s.state.phase }
+pub fn seq_ack(s: &Session) -> i32 { s.state.seq }
+
+pub fn authenticate<P: Provider>(s: &mut Session, provider: &P, out: &mut [u8]) -> Result<usize, Error> {
+    let st = &mut s.state
+    let resume = match st.phase {
+        Phase.Fresh => false,
+        Phase.Suspended => true,
+        _ => return Err(Error.NotReady),
+    }
+    let version = provider.dave_version()
+    if version == 0 || (resume && version != st.version) { return Err(Error.Dave) }
+    var w = envelope(if resume { 7 } else { 0 }, out)
+    wire.write_id(w.key("server_id"), st.join.guild.value)
+    if !resume { wire.write_id(w.key("user_id"), st.join.user.value) }
+    w.key("session_id").str(&st.join.session_id).key("token").str(&st.join.token)
+    if resume {
+        w.key("seq_ack").int(st.seq as i64)
+    } else {
+        w.key("max_dave_protocol_version").uint(version as u64)
+    }
+    let n = finish(&mut w)?
+    st.version = version
+    st.phase = if resume { Phase.Resuming } else { Phase.Identifying }
+    Ok(n)
+}
+
+// Call after a lost connection. A fresh main-Gateway exchange is required
+// for an expired session. Never replay Select Protocol after a resume.
+pub fn disconnected(s: &mut Session, code: u16) -> Result<(), Error> {
+    let st = &mut s.state
+    st.interval = 0
+    st.awaiting_ack = false
+    st.speaking = false
+    let resumable = st.phase == Phase.Connected || st.phase == Phase.Resuming
+    st.phase = Phase.Closed
+    match code {
+        0 | 1001 | 1006 | 1011 | 1012 | 1013 | 4015 => {
+            if !resumable { return Err(Error.Rejoin) }
+            st.phase = Phase.Suspended
+            Ok(())
+        }
+        4006 | 4009 | 4011 => Err(Error.Rejoin),
+        4017 => Err(Error.Dave),
+        _ => Err(Error.Closed(code)),
+    }
+}
+
+// Use monotonic milliseconds for both incoming messages and heartbeat.
+// Zero bytes means that no heartbeat is due yet.
+pub fn heartbeat(s: &mut Session, now: u64, out: &mut [u8]) -> Result<usize, Error> {
+    let st = &mut s.state
+    if st.interval == 0 || now < st.last || now - st.last < st.interval as u64 { return Ok(0) }
+    if st.awaiting_ack { return Err(Error.Timeout) }
+    var w = envelope(3, out)
+    w.key("t").uint(now).key("seq_ack").int(st.seq as i64)
+    let n = finish(&mut w)?
+    st.last = now
+    st.awaiting_ack = true
+    Ok(n)
+}
+
+pub fn speaking(s: &mut Session, enabled: bool, out: &mut [u8]) -> Result<usize, Error> {
+    if s.state.phase != Phase.Connected { return Err(Error.NotReady) }
+    var w = envelope(5, out)
+    w.key("speaking").uint(if enabled { 1 } else { 0 }).key("delay").uint(0).key("ssrc").uint(s.state.ssrc as u64)
+    let n = finish(&mut w)?
+    s.state.speaking = enabled
+    Ok(n)
+}
+
+fn ready(st: &mut State, d: json.Value) -> Result<(), Error> {
+    if st.phase != Phase.Identifying { return Err(Error.Protocol) }
+    let modes = d.get("modes")
+    var iter = modes.iter()
+    var supported = false
+    while let Some(mode) = iter.next() {
+        if mode.eq(&MODE) { supported = true }
+    }
+    if !modes.is_array() || !supported { return Err(Error.Encryption) }
+    let port = d.get("port").as_u16().unwrap_or(0)
+    let ssrc = d.get("ssrc").as_u32().unwrap_or(0)
+    if port == 0 || ssrc == 0 { return Err(Error.Protocol) }
+    let address = owned<64>(d.get("ip"))?
+    st.remote = net.SocketAddr { ip: address_ip(&address)?, port: port }
+    st.ssrc = ssrc
+    st.phase = Phase.Discovering
+    Ok(())
+}
+
+fn description<P: Provider>(st: &mut State, p: &mut P, d: json.Value, out: &mut [u8]) -> Result<Action, Error> {
+    if st.phase != Phase.Selecting { return Err(Error.Protocol) }
+    let version = protocol(st, d.get("dave_protocol_version"))?
+    if !d.get("mode").eq(&MODE) { return Err(Error.Encryption) }
+    let key = match json.decode<[u8; 32]>(d.get("secret_key")) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Encryption),
+    }
+    let action = signal(p, Signal.Begin { version: version, channel: st.join.channel, user: st.join.user, ssrc: st.ssrc }, out)?
+    st.key = key
+    st.phase = Phase.Connected
+    Ok(action)
+}
+
+fn protocol(st: &State, v: json.Value) -> Result<u16, Error> {
+    let n = v.as_u16().unwrap_or(0)
+    if n == 0 || n > st.version { return Err(Error.Dave) }
+    Ok(n)
+}
+
+fn transition(v: json.Value) -> Result<u16, Error> {
+    match v.get("transition_id").as_u16() { Some(n) => Ok(n), None => Err(Error.Protocol) }
+}
+
+fn joined_client<P: Provider>(provider: &mut P, data: json.Value, add: bool) -> Result<(), Error> {
+    let user = model.UserId { value: id(data)? }
+    var buf: [u8; 1] = [0]
+    match provider.signal(if add { Signal.Join(user) } else { Signal.Leave(user) }, &mut buf[..0])? {
+        Response.None => Ok(()),
+        _ => Err(Error.Dave),
+    }
+}
+
+// The returned action owns no bytes. Send out[..n] before reusing out.
+// Unknown JSON events still advance seq_ack. End the exchange on any error.
+pub fn incoming<P: Provider>(s: &mut Session, p: &mut P, payload: json.Value, now: u64, out: &mut [u8]) -> Result<Action, Error> {
+    let st = &mut s.state
+    if st.phase == Phase.Fresh || st.phase == Phase.Closed || st.phase == Phase.Suspended { return Err(Error.NotReady) }
+    let d = payload.get("d")
+    let seq = payload.get("seq")
+    let n = if !seq.exists() || seq.is_null() { st.seq } else {
+        match seq.as_u16() { Some(value) => value as i32, None => return Err(Error.Protocol) }
+    }
+    let op = match payload.get("op").as_u8() { Some(op) => op, None => return Err(Error.Protocol) }
+    var action = Action.None
+    match op {
+        8 => {
+            // Some voice servers serialize integral milliseconds with a
+            // decimal point. Check the range before converting to the timer.
+            let interval = d.get("heartbeat_interval").as_f64().unwrap_or(0.0)
+            if st.interval != 0 || d.get("v").as_u32() != Some(8) || interval < 1.0 ||
+                interval > 4294967295.0 || (interval as u32) as f64 != interval { return Err(Error.Protocol) }
+            st.interval = interval as u32
+            st.last = now
+        }
+        6 => {
+            if st.awaiting_ack && d.get("t").as_u64() == Some(st.last) { st.awaiting_ack = false }
+        }
+        2 => {
+            ready(st, d)?
+            action = Action.Discover
+        }
+        4 => { action = description(st, p, d, out)? }
+        9 => {
+            if st.phase != Phase.Resuming { return Err(Error.Protocol) }
+            st.phase = Phase.Connected
+        }
+        11 => {
+            let users = d.get("user_ids")
+            if !users.is_array() { return Err(Error.Protocol) }
+            var it = users.iter()
+            while let Some(value) = it.next() { joined_client(p, value, true)? }
+        }
+        13 => { joined_client(p, d.get("user_id"), false)? }
+        21 => {
+            let version = protocol(st, d.get("protocol_version"))?
+            action = signal(p, Signal.Prepare(transition(d)?, version), out)?
+        }
+        22 => { action = signal(p, Signal.Execute(transition(d)?), out)? }
+        24 => {
+            let epoch = d.get("epoch").as_u64().unwrap_or(0)
+            if epoch == 0 { return Err(Error.Protocol) }
+            let version = protocol(st, d.get("protocol_version"))?
+            action = signal(p, Signal.Epoch(epoch, version), out)?
+        }
+        _ => {}
+    }
+    st.seq = n
+    Ok(action)
+}

@@ -1,0 +1,192 @@
+// Rich embeds borrow all their text. The message encoder checks the
+// combined 6000-character limit across all of a message's embeds.
+use discord.messages.validation
+use std.encoding.json
+use std.encoding.json.write
+use std.str
+use std.time
+
+pub type Error = validation.Error
+pub const FIELDS_MAX: usize = 25
+pub const TEXT_MAX: usize = 6000
+
+struct Field {
+    name: &[u8],
+    value: &[u8],
+    inline: bool,
+}
+
+pub struct Embed {
+    title: &[u8],
+    description: &[u8],
+    url: &[u8],
+    color: Option<u32>,
+    timestamp: &[u8],
+    image: &[u8],
+    image_alt: &[u8],
+    thumbnail: &[u8],
+    thumbnail_alt: &[u8],
+    author: &[u8],
+    author_url: &[u8],
+    author_icon: &[u8],
+    footer: &[u8],
+    footer_icon: &[u8],
+    fields: [Field; ..FIELDS_MAX],
+}
+
+pub fn embed() -> Embed {
+    Embed {
+        title: "", description: "", url: "", color: None, timestamp: "", image: "", thumbnail: "",
+        image_alt: "", thumbnail_alt: "",
+        author: "", author_url: "", author_icon: "", footer: "", footer_icon: "", fields: [],
+    }
+}
+
+pub fn title(e: &mut Embed, value: &[u8]) -> Result<(), Error> {
+    let v = str.trim(value)
+    validation.count(v, 256)?
+    e.title = v
+    Ok(())
+}
+
+pub fn description(e: &mut Embed, value: &[u8]) -> Result<(), Error> {
+    let v = str.trim(value)
+    validation.count(v, 4096)?
+    e.description = v
+    Ok(())
+}
+
+pub fn url(e: &mut Embed, value: &[u8]) -> Result<(), Error> {
+    validation.url(value)?
+    e.url = value
+    Ok(())
+}
+
+pub fn timestamp(e: &mut Embed, value: &[u8]) -> Result<(), Error> {
+    if time.parse_rfc3339(value).is_err() { return Err(validation.Error.InvalidTimestamp) }
+    e.timestamp = value
+    Ok(())
+}
+
+pub fn color(e: &mut Embed, rgb: u32) -> Result<(), Error> {
+    if rgb > 0xFFFFFF { return Err(validation.Error.InvalidColor) }
+    e.color = Some(rgb)
+    Ok(())
+}
+
+pub fn image(e: &mut Embed, value: &[u8], description: &[u8] = "") -> Result<(), Error> {
+    validation.url(value, true)?
+    validation.count(description, 1024, true)?
+    e.image = value
+    e.image_alt = description
+    Ok(())
+}
+
+pub fn thumbnail(e: &mut Embed, value: &[u8], description: &[u8] = "") -> Result<(), Error> {
+    validation.url(value, true)?
+    validation.count(description, 1024, true)?
+    e.thumbnail = value
+    e.thumbnail_alt = description
+    Ok(())
+}
+
+pub fn author(e: &mut Embed, name: &[u8], url: &[u8] = "", icon: &[u8] = "") -> Result<(), Error> {
+    let value = str.trim(name)
+    validation.count(value, 256)?
+    if url.len() > 0 { validation.url(url)? }
+    if icon.len() > 0 { validation.url(icon, true)? }
+    e.author = value
+    e.author_url = url
+    e.author_icon = icon
+    Ok(())
+}
+
+pub fn footer(e: &mut Embed, text: &[u8], icon: &[u8] = "") -> Result<(), Error> {
+    let value = str.trim(text)
+    validation.count(value, 2048)?
+    if icon.len() > 0 { validation.url(icon, true)? }
+    e.footer = value
+    e.footer_icon = icon
+    Ok(())
+}
+
+pub fn field(e: &mut Embed, name: &[u8], value: &[u8], inline: bool = false) -> Result<(), Error> {
+    if e.fields.len() == FIELDS_MAX { return Err(validation.Error.TooMany) }
+    let n = str.trim(name)
+    let v = str.trim(value)
+    validation.count(n, 256)?
+    validation.count(v, 1024)?
+    e.fields.push(Field { name: n, value: v, inline: inline })
+    Ok(())
+}
+
+// Recount when encoding: the caller may still be assembling a card after
+// attaching it to a message.
+pub fn characters(e: &Embed) -> Result<usize, Error> {
+    var count = validation.count(e.title, 256, true)?
+    count += validation.count(e.description, 4096, true)?
+    count += validation.count(e.footer, 2048, true)?
+    count += validation.count(e.author, 256, true)?
+    for f in e.fields {
+        count += validation.count(f.name, 256)?
+        count += validation.count(f.value, 1024)?
+    }
+    if count > TEXT_MAX { return Err(validation.Error.TooLong) }
+    if count == 0 && e.image.len() == 0 && e.thumbnail.len() == 0 && e.timestamp.len() == 0 {
+        return Err(validation.Error.Empty)
+    }
+    Ok(count)
+}
+
+fn optional(w: &mut write.Writer, key: &[u8], value: &[u8]) {
+    if value.len() > 0 { w.key(key).str(value) }
+}
+
+// Append one embed and return the number of characters it contributes.
+pub fn append(w: &mut write.Writer, e: &Embed) -> Result<usize, Error> {
+    let n = characters(e)?
+    w.begin_object()
+    optional(w, "title", e.title)
+    optional(w, "description", e.description)
+    optional(w, "url", e.url)
+    optional(w, "timestamp", e.timestamp)
+    if let Some(rgb) = e.color { w.key("color").uint(rgb as u64) }
+    if e.author.len() > 0 {
+        w.key("author").begin_object().key("name").str(e.author)
+        optional(w, "url", e.author_url)
+        optional(w, "icon_url", e.author_icon)
+        w.end()
+    }
+    if e.footer.len() > 0 {
+        w.key("footer").begin_object().key("text").str(e.footer)
+        optional(w, "icon_url", e.footer_icon)
+        w.end()
+    }
+    if e.image.len() > 0 {
+        w.key("image").begin_object().key("url").str(e.image)
+        optional(w, "description", e.image_alt)
+        w.end()
+    }
+    if e.thumbnail.len() > 0 {
+        w.key("thumbnail").begin_object().key("url").str(e.thumbnail)
+        optional(w, "description", e.thumbnail_alt)
+        w.end()
+    }
+    if e.fields.len() > 0 {
+        w.key("fields").begin_array()
+        for f in e.fields {
+            w.begin_object().key("name").str(f.name).key("value").str(f.value)
+            if f.inline { w.key("inline").boolean(true) }
+            w.end()
+        }
+        w.end()
+    }
+    w.end()
+    Ok(n)
+}
+
+pub fn encode(e: &Embed, out: &mut [u8]) -> Result<usize, Error> {
+    var w = json.writer(out)
+    append(&mut w, e)?
+    validation.finish(&mut w)
+}

@@ -1,0 +1,93 @@
+// Values borrow the input and JSON node tape. Only strings with escape
+// sequences need scratch space. Keep the three buffers alive until the
+// last use of a decoded object and start a fresh Scratch for the next one.
+use std.encoding.json
+use std.encoding.json.write
+use std.fmt
+use std.str
+use std.time
+
+pub enum Error { Missing, Type, InvalidId, InvalidTimestamp, NoSpace }
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.Missing => "missing Discord field",
+        Error.Type => "unexpected Discord field type",
+        Error.InvalidId => "invalid Discord decimal identifier",
+        Error.InvalidTimestamp => "invalid Discord timestamp",
+        Error.NoSpace => "Discord decoding buffer full",
+    }
+}
+
+pub struct Scratch {
+    buf: &mut [u8],
+    pos: usize,
+}
+
+pub fn scratch(buf: &mut [u8]) -> Scratch { Scratch { buf: buf, pos: 0 } }
+pub fn used(s: &Scratch) -> usize { s.pos }
+pub fn remaining(s: &Scratch) -> usize { s.buf.len() - s.pos }
+
+pub fn text(v: json.Value, s: &mut Scratch) -> Result<&[u8], Error> {
+    if !v.exists() { return Err(Error.Missing) }
+    if !v.is_string() { return Err(Error.Type) }
+    if let Some(view) = v.as_str() { return Ok(view) }
+    let rest = &mut s.buf[s.pos..s.buf.len()]
+    match v.text(rest) {
+        Some(view) => {
+            s.pos += view.len()
+            Ok(view)
+        }
+        None => Err(Error.NoSpace),
+    }
+}
+
+pub fn absent(v: json.Value) -> bool { !v.exists() || v.is_null() }
+
+pub fn optional_text(v: json.Value, s: &mut Scratch) -> Result<Option<&[u8]>, Error> {
+    if absent(v) { return Ok(None) }
+    Ok(Some(text(v, s)?))
+}
+
+// A snowflake or permission mask is usually a decimal string. Some Gateway
+// payloads carry an exact integer instead. Never convert either through f64.
+pub fn id(v: json.Value) -> Result<u64, Error> {
+    if !v.exists() { return Err(Error.Missing) }
+    var buf: [u8; 20] = [0; 20]
+    let raw = if v.is_number() { v.number_text() } else { v.text(&mut buf) }
+    if let Some(decimal) = raw {
+        if decimal.len() <= 20 {
+            if let Some(x) = str.parse_u64(decimal) { return Ok(x) }
+        }
+    }
+    Err(Error.InvalidId)
+}
+
+pub fn optional_id(v: json.Value) -> Result<Option<u64>, Error> {
+    if absent(v) { return Ok(None) }
+    Ok(Some(id(v)?))
+}
+
+pub fn write_id(w: &mut write.Writer, value: u64) {
+    var buf: [u8; 20] = [0; 20]
+    let n = fmt.write(&mut buf, "{}", value).unwrap()
+    w.str(&buf[0..n])
+}
+
+// Discord's ISO 8601 dates carry either Z or a signed UTC offset and
+// often have fractional seconds. Preserve precision through nanoseconds.
+pub fn timestamp(v: json.Value) -> Result<time.Timestamp, Error> {
+    if !v.exists() { return Err(Error.Missing) }
+    var buf: [u8; time.RFC3339_MAX] = [0; time.RFC3339_MAX]
+    if let Some(value) = v.text(&mut buf) {
+        if let Ok(date) = time.parse_rfc3339(value) {
+            if let Some(ts) = time.to_timestamp(date) { return Ok(ts) }
+        }
+    }
+    Err(Error.InvalidTimestamp)
+}
+
+pub fn optional_timestamp(v: json.Value) -> Result<Option<time.Timestamp>, Error> {
+    if absent(v) { return Ok(None) }
+    Ok(Some(timestamp(v)?))
+}

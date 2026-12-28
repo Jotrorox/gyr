@@ -1,0 +1,11 @@
+[project]
+name = "discord_webhook"
+
+[target]
+host = "native"
+
+[deps]
+discord = { lib = "discord" }
+
+[std]
+features = { net = ["tls"] }

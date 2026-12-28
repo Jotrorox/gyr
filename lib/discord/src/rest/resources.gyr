@@ -1,0 +1,87 @@
+// Common resources. Returned lengths cover the response body in out.
+// Decode the written prefix with std.encoding.json and discord.model.
+use discord.model
+use std.encoding.url
+use std.fmt
+use std.http
+
+// Public discovery only. Use gateway_bot for session-start limits.
+pub async fn get_gateway(c: &mut Client, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.Gateway, out)
+}
+
+pub async fn get_user(c: &mut Client, user: model.UserId, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.User(user), out)
+}
+
+pub async fn get_guild(c: &mut Client, guild: model.GuildId, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.Guild(guild), out)
+}
+
+pub async fn guild_channels(c: &mut Client, guild: model.GuildId, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.GuildChannels(guild), out)
+}
+
+pub async fn guild_roles(c: &mut Client, guild: model.GuildId, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.GuildRoles(guild), out)
+}
+
+pub async fn get_member(c: &mut Client, guild: model.GuildId, user: model.UserId, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.Member(guild, user), out)
+}
+
+pub async fn modify_member(c: &mut Client, guild: model.GuildId, user: model.UserId, body: &[u8],
+    out: &mut [u8], reason: &[u8] = "") -> Result<usize, Error> {
+    await execute(c, http.Patch, Endpoint.Member(guild, user), out, body, reason = reason)
+}
+
+// Opens the channel. The caller decides whether to send a message.
+pub async fn create_dm(c: &mut Client, user: model.UserId, out: &mut [u8]) -> Result<usize, Error> {
+    let json = fmt.text(n = 48, "{{\"recipient_id\":\"{}\"}}", user.value)
+    await execute(c, http.Post, Endpoint.DirectMessages, out, json.bytes())
+}
+
+pub async fn typing(c: &mut Client, channel: model.ChannelId, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Post, Endpoint.Typing(channel), out)
+}
+
+// The mutually exclusive history positions form a single value.
+pub enum Cursor { Latest, Before(model.MessageId), After(model.MessageId), Around(model.MessageId) }
+
+pub async fn list_messages(c: &mut Client, channel: model.ChannelId, out: &mut [u8],
+    position: Cursor = Cursor.Latest, limit: u8 = 50) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.History(channel, position, limit), out)
+}
+
+// Pass the original UTF-8 emoji or custom name:id. Encode exactly once.
+pub async fn add_reaction(c: &mut Client, channel: model.ChannelId, message: model.MessageId,
+    emoji: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Put, Endpoint.Reaction(channel, message, emoji, None), out)
+}
+
+pub async fn remove_reaction(c: &mut Client, channel: model.ChannelId, message: model.MessageId,
+    emoji: &[u8], out: &mut [u8], user: Option<model.UserId> = None) -> Result<usize, Error> {
+    await execute(c, http.Delete, Endpoint.Reaction(channel, message, emoji, user), out)
+}
+
+fn history_path(path: &mut [u8], id: model.ChannelId, position: Cursor, limit: u8) -> Result<usize, fmt.Full> {
+    match position {
+        Cursor.Latest => fmt.write(path, "/channels/{}/messages?limit={}", id.value, limit),
+        Cursor.Before(mid) => fmt.write(path, "/channels/{}/messages?limit={}&before={}", id.value, limit, mid.value),
+        Cursor.After(mid) => fmt.write(path, "/channels/{}/messages?limit={}&after={}", id.value, limit, mid.value),
+        Cursor.Around(mid) => fmt.write(path, "/channels/{}/messages?limit={}&around={}", id.value, limit, mid.value),
+    }
+}
+
+fn reaction_path(path: &mut [u8], cid: model.ChannelId, mid: model.MessageId, emoji: &[u8],
+    user: Option<model.UserId>) -> Result<usize, fmt.Full> {
+    var escaped = [0 as u8; 512]
+    let n = match url.encode(emoji, &mut escaped) {
+        Ok(n) => n,
+        Err(_) => return Err(fmt.Full { needed: url.encoded_len(emoji) }),
+    }
+    match user {
+        None => fmt.write(path, "/channels/{}/messages/{}/reactions/{}/@me", cid.value, mid.value, &escaped[..n]),
+        Some(uid) => fmt.write(path, "/channels/{}/messages/{}/reactions/{}/{}", cid.value, mid.value, &escaped[..n], uid.value),
+    }
+}

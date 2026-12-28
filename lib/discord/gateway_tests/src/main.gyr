@@ -1,0 +1,266 @@
+// A verified loopback Gateway. The test owns its CA and listener and
+// never resolves any of these names or contacts Discord.
+use discord.gateway
+use exec.full.{join, with_timeout}
+use hal.timer
+use os.socket
+use peer
+use std.encoding.json
+use std.http
+use std.str
+use std.stream.Stream
+use std.ws
+use tls
+
+const INFO: [u8] = "{\"url\":\"wss://gateway.discord.gg/\",\"shards\":1,\"session_start_limit\":{\"total\":5,\"remaining\":1,\"reset_after\":90000,\"max_concurrency\":1}}"
+const READY: [u8] = "{\"op\":0,\"s\":2,\"t\":\"READY\",\"d\":{\"session_id\":\"id\",\"resume_gateway_url\":\"wss://gateway-us-east1-b.discord.gg\"}}"
+const HELLO: [u8] = "{\"op\":10,\"d\":{\"heartbeat_interval\":45000}}"
+const EVENT: [u8] = "{\"op\":0,\"s\":3,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"one\"}}"
+
+enum Scenario { Resume, Stop, HandlerStop, Timeout, WrongName, SmallTape, RetryLimit }
+enum Step { Initial, MissedAck, Fatal, Clean, Timeout, WrongName, SmallTape, Drop, DropAgain }
+
+struct Client {
+    mode: Scenario,
+    count: u32,
+}
+
+fn dispatch(c: &mut Client, name: &[u8], data: json.Value) -> bool {
+    assert(data.is_object())
+    match c.count {
+        0 => assert(str.eq(name, "READY")),
+        1 => if c.mode == Scenario.RetryLimit {
+            assert(str.eq(name, "RESUMED"))
+        } else {
+            assert(str.eq(name, "INTERACTION_CREATE") && data.get("id").eq("one"))
+        },
+        2 => assert(str.eq(name, "MESSAGE_CREATE") && data.get("id").eq("two")),
+        3 | 4 => assert(str.eq(name, "RESUMED")),
+        _ => assert(false),
+    }
+    c.count += 1
+    c.mode != Scenario.HandlerStop
+}
+
+async fn commands(s: &mut gateway.Session, mode: Scenario) {
+    if mode != Scenario.Resume && mode != Scenario.Stop { return }
+    while s.phase() != gateway.Phase.Ready {
+        assert(s.phase() != gateway.Phase.Stopped)
+        await timer.after(2.ms())
+    }
+    if mode == Scenario.Resume {
+        s.presence(gateway.Status.Idle, "Gyr").unwrap()
+        (await s.send_command("{\"op\":4,\"d\":{\"guild_id\":\"42\",\"channel_id\":null,\"self_mute\":false,\"self_deaf\":true}}")).unwrap()
+        assert(!s.pending())
+    } else {
+        s.stop()
+        assert((await s.flush()).is_err())
+    }
+}
+
+async fn client(port: u16, cert: &peer.Certificate) {
+    let cases: [Scenario; 7] = [Scenario.Resume, Scenario.Stop, Scenario.HandlerStop, Scenario.Timeout,
+        Scenario.WrongName, Scenario.SmallTape, Scenario.RetryLimit]
+    for mode in cases {
+        var s = gateway.new()
+        var c = gateway.config("secret", gateway.GUILDS)
+        c.address = Some(socket.localhost(port))
+        c.policy.initial_ms = 10
+        if mode != Scenario.Resume { c.policy.max_retries = 0 }
+        if mode == Scenario.RetryLimit { c.policy.max_retries = 1 }
+        if mode == Scenario.Timeout { c.policy.handshake_ms = 1500 }
+        var nodes: [json.Node; 128] = [json.NODE; 128]
+        var buf: [u8; 4096] = [0; 4096]
+        var d = gateway.discovery(json.parse(&INFO, &mut nodes).unwrap()).unwrap()
+        var limit = gateway.limiter(&d, gateway.now_ms()).unwrap()
+        var h = Client { count: 0, mode: mode }
+        if mode == Scenario.WrongName { d.url.clear(); d.url.extend("wss://gateway-other.discord.gg") }
+        let cap: usize = if mode == Scenario.SmallTape { 3 } else { nodes.len() }
+        let (r, _) = await join(
+            gateway.run(&mut s, &mut limit, &c, &d.url, peer.anchors(cert), &mut h, &mut buf, &mut nodes[0..cap]),
+            commands(&mut s, mode),
+        )
+        assert(s.phase() == gateway.Phase.Stopped)
+        match mode {
+            Scenario.Resume => {
+                match r {
+                    Err(gateway.Error.Closed(code)) => assert(code == 4014),
+                    _ => assert(false),
+                }
+                assert(h.count == 5 && limit.remaining() == 0 && s.close_code() == 4014)
+            }
+            Scenario.Stop | Scenario.HandlerStop => assert(r.is_ok() && !s.resumable() && h.count == 1),
+            Scenario.Timeout => {
+                match r {
+                    Err(gateway.Error.Transport(ws.Error.Timeout)) => {}
+                    _ => assert(false),
+                }
+            }
+            Scenario.WrongName => {
+                match r {
+                    Err(gateway.Error.Tls(tls.Error.Certificate)) => {}
+                    _ => assert(false),
+                }
+            }
+            Scenario.SmallTape => {
+                match r {
+                    Err(gateway.Error.TooLarge) => {}
+                    _ => assert(false),
+                }
+            }
+            Scenario.RetryLimit => {
+                match r {
+                    Err(gateway.Error.Reconnect) => assert(h.count == 2),
+                    _ => assert(false),
+                }
+            }
+        }
+    }
+}
+
+fn cursor(step: Step) -> Option<u32> {
+    match step {
+        Step.MissedAck => Some(3),
+        Step.Fatal => Some(5),
+        Step.DropAgain => Some(2),
+        _ => None,
+    }
+}
+
+async fn authenticate<T: Stream>(conn: &mut T, sock: &mut ws.Session, step: Step) {
+    let hello: &[u8] = if step == Step.MissedAck { "{\"op\":10,\"d\":{\"heartbeat_interval\":1000}}" } else { &HELLO }
+    (await ws.send_text(conn, sock, hello)).unwrap()
+    var buf: [u8; 4096] = [0; 4096]
+    let msg = (await ws.receive(conn, sock, &mut buf)).unwrap()
+    assert(msg.kind == ws.Kind.Text)
+    var nodes: [json.Node; 64] = [json.NODE; 64]
+    let packet = json.parse(&buf[0..msg.len], &mut nodes).unwrap()
+    let data = packet.get("d")
+    assert(data.get("token").eq("secret"))
+    if let Some(seq) = cursor(step) {
+        assert(packet.get("op").as_u32().unwrap() == 6)
+        assert(data.get("session_id").eq("id"))
+        assert(data.get("seq").as_u32().unwrap() == seq)
+    } else {
+        assert(packet.get("op").as_u32().unwrap() == 2)
+        assert(data.get("intents").as_u32().unwrap() == gateway.GUILDS)
+        (await ws.send_text(conn, sock, &READY, 7)).unwrap()
+    }
+}
+
+async fn first<T: Stream>(conn: &mut T, sock: &mut ws.Session) {
+    // An unsolicited request must wake the writer while the reader is
+    // blocked. A concurrent application command uses the same writer.
+    (await ws.send_text(conn, sock, "{\"op\":1}")).unwrap()
+    var heartbeat = false
+    var presence = false
+    var voice = false
+    var buf: [u8; 1024] = [0; 1024]
+    while !heartbeat || !presence || !voice {
+        let msg = (await ws.receive(conn, sock, &mut buf)).unwrap()
+        var nodes: [json.Node; 64] = [json.NODE; 64]
+        let packet = json.parse(&buf[0..msg.len], &mut nodes).unwrap()
+        let data = packet.get("d")
+        match packet.get("op").as_u32().unwrap() {
+            1 => {
+                if data.as_u32() == Some(2) { heartbeat = true }
+                (await ws.send_text(conn, sock, "{\"op\":11}")).unwrap()
+            }
+            3 => {
+                assert(data.get("status").eq("idle"))
+                assert(data.get("activities").at(0).get("name").eq("Gyr"))
+                presence = true
+            }
+            4 => {
+                assert(presence && data.get("guild_id").eq("42") && data.get("channel_id").is_null())
+                voice = true
+            }
+            _ => assert(false),
+        }
+    }
+    (await ws.send_text(conn, sock, &EVENT)).unwrap()
+}
+
+async fn missed_ack<T: Stream>(conn: &mut T, sock: &mut ws.Session) {
+    // Replayed dispatches precede RESUMED. Ignore the duplicate seq=3
+    // and withhold the periodic ACK to force one more resume.
+    (await ws.send_text(conn, sock, &EVENT)).unwrap()
+    (await ws.send_text(conn, sock, "{\"op\":0,\"s\":4,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"two\"}}")).unwrap()
+    // Hold a fragmented frame open until a heartbeat arrives. Canceling
+    // a partly read WebSocket message would lose the seq=5 dispatch.
+    (await ws.send_chunk(conn, sock, ws.Kind.Text, "{\"op\":0,\"s\":5,\"t\":", false)).unwrap()
+    var buf: [u8; 128] = [0; 128]
+    let msg = (await ws.receive(conn, sock, &mut buf)).unwrap()
+    var nodes: [json.Node; 8] = [json.NODE; 8]
+    assert(json.parse(&buf[0..msg.len], &mut nodes).unwrap().get("op").as_u32() == Some(1))
+    (await ws.send_chunk(conn, sock, ws.Kind.Text, "\"RESUMED\",\"d\":{}}", true)).unwrap()
+    assert((await ws.receive(conn, sock, &mut buf)).is_err())
+}
+
+async fn server(l: &mut socket.TcpListener, cert: &peer.Certificate) {
+    let script: [Step; 10] = [Step.Initial, Step.MissedAck, Step.Fatal, Step.Clean, Step.Clean,
+        Step.Timeout, Step.WrongName, Step.SmallTape, Step.Drop, Step.DropAgain]
+    for step in script {
+        let raw = (await socket.accept(l)).unwrap()
+        let result = await tls.accept_identity(raw, peer.identity(cert), "http/1.1")
+        var conn = match result {
+            Ok(stream) => stream,
+            Err(_) => {
+                assert(step == Step.WrongName)
+                continue
+            }
+        }
+        assert(step != Step.WrongName)
+        var buf: [u8; 4096] = [0; 4096]
+        var reader = http.reader()
+        let head = (await http.read_request_head(&mut conn, &mut reader, &mut buf)).unwrap()
+        let host = head.headers.get("host").unwrap()
+        assert(str.eq(head.path, "/") && str.eq(head.query, "v=10&encoding=json"))
+        if cursor(step).is_some() { assert(str.starts_with(host, "gateway-us-east1-b.discord.gg:")) } else { assert(str.starts_with(host, "gateway.discord.gg:")) }
+        var sock = (await ws.upgrade(&mut conn, reader, &head)).unwrap()
+        if step != Step.Timeout && step != Step.SmallTape { await authenticate(&mut conn, &mut sock, step) }
+        match step {
+            Step.Initial | Step.Drop | Step.DropAgain => {
+                if step == Step.Initial { await first(&mut conn, &mut sock) }
+                if step == Step.DropAgain {
+                    (await ws.send_text(&mut conn, &mut sock, "{\"op\":0,\"s\":3,\"t\":\"RESUMED\",\"d\":{}}")).unwrap()
+                }
+                (await ws.send_text(&mut conn, &mut sock, "{\"op\":7}")).unwrap()
+                while (await ws.receive(&mut conn, &mut sock, &mut buf)).is_ok() {}
+            }
+            Step.MissedAck => await missed_ack(&mut conn, &mut sock),
+            Step.Fatal | Step.Clean => {
+                if step == Step.Fatal {
+                    (await ws.send_text(&mut conn, &mut sock, "{\"op\":0,\"s\":6,\"t\":\"RESUMED\",\"d\":{}}")).unwrap()
+                    (await ws.close(&mut conn, &mut sock, 4014)).unwrap()
+                }
+                loop {
+                    let msg = (await ws.receive(&mut conn, &mut sock, &mut buf)).unwrap()
+                    if msg.kind == ws.Kind.Close {
+                        assert(msg.code == if step == Step.Fatal { 4014 } else { 1000 })
+                        break
+                    }
+                }
+            }
+            // No HELLO, then a caller-supplied JSON tape too small for it.
+            Step.Timeout | Step.SmallTape => {
+                if step == Step.SmallTape { (await ws.send_text(&mut conn, &mut sock, &HELLO)).unwrap() }
+                assert((await ws.receive(&mut conn, &mut sock, &mut buf)).is_err())
+            }
+            _ => assert(false),
+        }
+        conn.close()
+    }
+}
+
+async fn exercise() {
+    let cert = (await peer.certificate()).unwrap()
+    var l = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&l).unwrap().port
+    let _ = await join(server(&mut l, &cert), client(port, &cert))
+    socket.close(l)
+}
+
+async fn main() {
+    (await with_timeout(30.s(), exercise())).unwrap()
+}

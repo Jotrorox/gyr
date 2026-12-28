@@ -1,0 +1,12 @@
+[project]
+name = "discord_dive_tests"
+
+[target]
+host = "native"
+
+[deps]
+discord_dive = { path = ".." }
+discord = { lib = "discord" }
+
+[std]
+features = { net = ["tls"] }

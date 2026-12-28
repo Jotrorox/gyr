@@ -1,0 +1,115 @@
+use discord.cache
+use discord.model
+use discord.wire
+use std.encoding.json
+use std.str
+
+fn cache_dispatch<U: usize, G: usize, C: usize, M: usize, L: usize>(c: &mut cache.Cache<U, G, C, M, L>, name: &[u8], body: &[u8]) {
+    var nodes = [json.NODE; 40]
+    var buf: [u8; 64] = [0; 64]
+    var s = wire.scratch(&mut buf)
+    let root = json.parse(body, &mut nodes).unwrap()
+    let event = model.event(name, root, &mut s).unwrap()
+    c.observe(&event).unwrap()
+}
+
+#[test]
+fn cache_message_edit_and_content_budget() {
+    var c = cache.new<2, 1, 1, 2, 6>()
+    let id = model.MessageId { value: 1 }
+    cache_dispatch(&mut c, "MESSAGE_CREATE", "{\"id\":1,\"channel_id\":2,\"author\":{\"id\":3,\"username\":\"a\\u0062\",\"global_name\":\"Team\"},\"content\":\"Hello\\n\"}")
+    let u = c.users.get(model.UserId { value: 3 }).unwrap()
+    assert(str.eq(&u.username, "ab") && str.eq(&u.global_name.unwrap(), "Team"))
+    cache_dispatch(&mut c, "MESSAGE_UPDATE", "{\"id\":1,\"channel_id\":2,\"edited_timestamp\":\"2015-01-01T00:00:00Z\"}")
+    let original = c.messages.get(id).unwrap()
+    assert(str.eq(&original.content.unwrap(), "Hello\n") && original.edited_timestamp.unwrap().secs == 1420070400)
+    cache_dispatch(&mut c, "MESSAGE_UPDATE", "{\"id\":1,\"channel_id\":2,\"content\":\"oversize!\"}")
+    assert(c.messages.get(id).unwrap().content.is_none())
+    cache_dispatch(&mut c, "MESSAGE_UPDATE", "{\"id\":1,\"channel_id\":2,\"content\":\"OK\",\"edited_timestamp\":null}")
+    let updated = c.messages.get(id).unwrap()
+    assert(str.eq(&updated.content.unwrap(), "OK") && updated.edited_timestamp.is_none())
+    cache_dispatch(&mut c, "MESSAGE_DELETE", "{\"id\":1,\"channel_id\":2}")
+    assert(c.messages.is_empty())
+    c.clear()
+    assert(c.users.is_empty())
+}
+
+#[test]
+fn cache_users_only_and_eviction() {
+    var c = cache.new<2, 0, 0, 0, 0>()
+    let a = model.UserId { value: 1 }
+    let b = model.UserId { value: 2 }
+    let z = model.UserId { value: 3 }
+    cache_dispatch(&mut c, "USER_UPDATE", "{\"id\":1,\"username\":\"first\"}")
+    cache_dispatch(&mut c, "USER_UPDATE", "{\"id\":2,\"username\":\"next\"}")
+    assert(c.users.get(a).is_some())
+    cache_dispatch(&mut c, "MESSAGE_CREATE", "{\"id\":1,\"channel_id\":2,\"author\":{\"id\":3,\"username\":\"third\"},\"content\":\"hello\"}")
+    assert(c.users.contains(a) && !c.users.contains(b) && c.users.contains(z))
+    assert(c.messages.is_empty() && c.channels.is_empty())
+}
+
+#[test]
+fn cache_outages_deletions_and_survivor_order() {
+    var c = cache.new<0, 2, 3, 5, 0>()
+    let guild_id = model.GuildId { value: 10 }
+    let ch = model.ChannelId { value: 8 }
+    let a = model.MessageId { value: 1 }
+    let b = model.MessageId { value: 2 }
+    let z = model.MessageId { value: 3 }
+    cache_dispatch(&mut c, "GUILD_CREATE", "{\"id\":10,\"name\":\"g\",\"owner_id\":4}")
+    cache_dispatch(&mut c, "CHANNEL_CREATE", "{\"id\":8,\"guild_id\":10,\"type\":0,\"name\":\"lobby\"}")
+    cache_dispatch(&mut c, "CHANNEL_CREATE", "{\"id\":9,\"guild_id\":11,\"type\":0}")
+    cache_dispatch(&mut c, "MESSAGE_CREATE", "{\"id\":1,\"channel_id\":9,\"guild_id\":11,\"author\":{\"id\":3,\"username\":\"u\"},\"content\":\"a\"}")
+    cache_dispatch(&mut c, "MESSAGE_CREATE", "{\"id\":2,\"channel_id\":8,\"guild_id\":10,\"author\":{\"id\":3,\"username\":\"u\"},\"content\":\"b\"}")
+    cache_dispatch(&mut c, "MESSAGE_CREATE", "{\"id\":3,\"channel_id\":9,\"guild_id\":11,\"author\":{\"id\":3,\"username\":\"u\"},\"content\":\"z\"}")
+    assert(c.users.is_empty() && c.channels.len() == 2 && c.messages.len() == 3)
+    assert(c.messages.peek(z).unwrap().content.is_none())
+    assert(str.eq(&c.channels.peek(ch).unwrap().name.unwrap(), "lobby"))
+    cache_dispatch(&mut c, "GUILD_DELETE", "{\"id\":10,\"unavailable\":true}")
+    assert(!c.guilds.peek(guild_id).unwrap().available && c.messages.contains(b))
+    cache_dispatch(&mut c, "GUILD_CREATE", "{\"id\":10,\"name\":\"back\",\"owner_id\":4}")
+    assert(c.guilds.get(guild_id).unwrap().available)
+    cache_dispatch(&mut c, "GUILD_DELETE", "{\"id\":10}")
+    assert(c.guilds.is_empty() && !c.channels.contains(ch) && c.channels.len() == 1)
+    assert(!c.messages.contains(b) && c.messages.len() == 2)
+    assert(c.messages.peek_lru().unwrap().0.value == a.value && c.messages.peek_mru().unwrap().0.value == z.value)
+    cache_dispatch(&mut c, "MESSAGE_DELETE_BULK", "{\"channel_id\":9,\"ids\":[1,\"4\"]}")
+    assert(c.messages.len() == 1 && c.messages.contains(z))
+    cache_dispatch(&mut c, "CHANNEL_DELETE", "{\"id\":9,\"guild_id\":11,\"type\":0}")
+    assert(c.messages.is_empty() && c.channels.is_empty())
+}
+
+#[test]
+fn cache_oversized_name_never_leaves_stale_text() {
+    var c = cache.new<1, 0, 0, 0, 0>()
+    let id = model.UserId { value: 55 }
+    cache_dispatch(&mut c, "USER_UPDATE", "{\"id\":55,\"username\":\"a\"}")
+    assert(c.users.contains(id))
+    var text: [u8; 321] = [65; 321]
+    let oversized = model.User { id: id, username: &text, global_name: None, avatar: None, bot: false, system: false, public_flags: 0 }
+    if let Err(wire.Error.NoSpace) = cache.put_user(&mut c.users, &oversized) {} else { assert(false) }
+    assert(c.users.is_empty())
+}
+
+#[test]
+fn cache_cascading_channel_invalidation() {
+    var c = cache.new<0, 0, 4, 3, 5>()
+    let room = model.ChannelId { value: 3 }
+    let thread = model.ChannelId { value: 4 }
+    cache_dispatch(&mut c, "CHANNEL_CREATE", "{\"id\":2,\"guild_id\":7,\"type\":4}")
+    cache_dispatch(&mut c, "CHANNEL_CREATE", "{\"id\":3,\"guild_id\":7,\"parent_id\":2,\"type\":0}")
+    cache_dispatch(&mut c, "THREAD_CREATE", "{\"id\":4,\"guild_id\":7,\"parent_id\":3,\"type\":11}")
+    cache_dispatch(&mut c, "MESSAGE_CREATE", "{\"id\":5,\"channel_id\":4,\"author\":{\"id\":8,\"username\":\"u\"},\"content\":\"hello\"}")
+    // Deleting a category detaches its children. Deleting a thread's
+    // parent invalidates the thread and messages within it.
+    cache_dispatch(&mut c, "CHANNEL_DELETE", "{\"id\":2,\"guild_id\":7,\"type\":4}")
+    assert(c.channels.len() == 2 && c.channels.peek(room).unwrap().parent_id.is_none())
+    assert(c.channels.contains(thread) && c.messages.len() == 1)
+    cache_dispatch(&mut c, "CHANNEL_DELETE", "{\"id\":3,\"guild_id\":7,\"type\":0}")
+    assert(c.channels.is_empty() && c.messages.is_empty())
+    // REST messages can omit guild_id. Consult the channel first.
+    cache_dispatch(&mut c, "CHANNEL_CREATE", "{\"id\":3,\"guild_id\":7,\"type\":0}")
+    cache_dispatch(&mut c, "MESSAGE_CREATE", "{\"id\":6,\"channel_id\":3,\"author\":{\"id\":8,\"username\":\"u\"},\"content\":\"hello\"}")
+    cache_dispatch(&mut c, "GUILD_DELETE", "{\"id\":7}")
+    assert(c.channels.is_empty() && c.messages.is_empty())
+}

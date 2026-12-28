@@ -1,0 +1,201 @@
+use discord.client
+use discord.commands
+use discord.gateway
+use discord.interactions
+use discord.model
+use discord.rest
+use exec.event
+use exec.full.join
+use std.encoding.json
+use std.fmt
+use std.http
+
+// High-level host defaults. All receive limits are caller-selected when
+// using gateway.run and client.inbox directly.
+pub const GATEWAY_BYTES: usize = 1048576
+pub const GATEWAY_NODES: usize = 65536
+pub const INTERACTION_BYTES: usize = 131072
+pub const INTERACTION_NODES: usize = 16384
+
+// For applications that opt in to stderr logging. Never print raw event
+// data, request paths, authentication headers or response bodies.
+pub fn log_error(e: Error) {
+    match e {
+        Error.Rest(rest.Error.Api(a)) => fmt.eprintln("Discord error (HTTP {}, code {}) {}", a.status, a.code, display_error(e)),
+        _ => fmt.eprintln("Discord error ({})", display_error(e)),
+    }
+}
+
+// Discover the WebSocket address and session-start policy, without
+// retaining any views into the response.
+pub async fn discover(api: &mut rest.Client) -> Result<gateway.Discovery, Error> {
+    var buf: [u8; 8192] = [0; 8192]
+    let n = request(await rest.gateway_bot(api, &mut buf))?
+    var nodes = [json.NODE; 512]
+    let data = match json.parse(&buf[0..n], &mut nodes) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Payload),
+    }
+    gateway_result(gateway.discovery(data))
+}
+
+// Register one command without removing any others in the scope.
+pub async fn register<T>(api: &mut rest.Client, app: model.ApplicationId,
+    definition: &commands.Command<T>, guild: Option<model.GuildId> = None, bearer: &[u8] = "") -> Result<(), Error> {
+    var body: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    var out: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    let n = command_result(commands.encode_one(definition, &mut body, guild.is_some()))?
+    let _ = request(await rest.execute(api, http.Post, rest.Endpoint.Commands(app, guild), &mut out, &body[0..n], bearer = bearer))?
+    Ok(())
+}
+
+// Replace the entire command list for the specified guild, or globally
+// for None. Only call this explicitly as part of deployment.
+pub async fn sync<T>(api: &mut rest.Client, app: model.ApplicationId,
+    definitions: &[commands.Command<T>], guild: Option<model.GuildId>, bearer: &[u8] = "") -> Result<(), Error> {
+    var body: [u8; 524288] = [0; 524288]
+    var out: [u8; 1048576] = [0; 1048576]
+    let n = command_result(commands.encode(definitions, &mut body, guild.is_some()))?
+    let _ = request(await rest.sync_commands(api, app, guild, &body[0..n], &mut out, bearer))?
+    Ok(())
+}
+
+pub async fn sync_commands<T>(b: &Bot, definitions: &[commands.Command<T>], guild: Option<model.GuildId>) -> Result<(), Error> {
+    var roots: [u8; ROOTS_MAX] = [0; ROOTS_MAX]
+    let n = system_roots(&mut roots)?
+    var api = api(b, &roots[..n])
+    await sync(&mut api, b.application_id, definitions, guild)
+}
+
+// Validate the full table before making any changes. Registration upserts
+// one command at a time, retaining other commands in the same scope. A
+// later transport error cannot roll back earlier successful upserts.
+pub async fn register_commands<T>(b: &Bot, definitions: &[commands.Command<T>], guild: Option<model.GuildId>) -> Result<(), Error> {
+    let _ = command_result(commands.measure(definitions, guild.is_some()))?
+    var roots: [u8; ROOTS_MAX] = [0; ROOTS_MAX]
+    let n = system_roots(&mut roots)?
+    var api = api(b, &roots[..n])
+    for i in 0..definitions.len() {
+        (await register(&mut api, b.application_id, &definitions[i], guild))?
+    }
+    Ok(())
+}
+
+// Delay application work until after copying out of the ring. An event
+// arriving while an earlier handler awaits cannot overwrite its views.
+async fn handle_one<H: Handler>(handler: &mut H, api: &mut rest.Client, session: &mut gateway.Session,
+    app: model.ApplicationId, interaction: bool, ev: &client.Event, raw: &[u8], nodes: &mut [json.Node]) -> Result<(), Error> {
+    let v = match json.parse(raw, nodes) {
+        Ok(v) => v,
+        Err(e) => if e.fault == json.Fault.Full { return Err(Error.TooLarge) } else { return Err(Error.Payload) },
+    }
+    var scratch: [u8; 4096] = [0; 4096]
+    let input: Option<Interaction> = if interaction {
+        if now_ms() - ev.received_ms >= interactions.INITIAL_MS {
+            return Err(Error.Interaction(interactions.Error.Expired))
+        }
+        let i = interaction_result(interactions.decode(v, &mut scratch))?
+        if i.application_id.value != app.value { return Err(Error.WrongApplication) }
+        Some(i)
+    } else { None }
+    var tx: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    var rx: [u8; RESPONSE_MAX] = [0; RESPONSE_MAX]
+    var io = exchange(input, ev.received_ms)
+    var ctx = context(&ev.name, v, &mut io, api, Some(session), None, &mut tx, &mut rx)
+    (await handler.handle(&mut ctx))?
+    if interaction && !acknowledged(&ctx) { return Err(Error.NoResponse) }
+    Ok(())
+}
+
+// Run a reader on a client.Queue. Supply a private buffer no smaller
+// than the queue's storage and a private JSON node tape for each reader.
+pub async fn worker<H: Handler>(b: &mut Bot, handler: &mut H, api: &mut rest.Client,
+    session: &mut gateway.Session, q: &mut client.Queue, interaction: bool,
+    buf: &mut [u8], nodes: &mut [json.Node]) -> Result<(), Error> {
+    loop {
+        let ev = match await client.next(q, buf) {
+            Ok(Some(e)) => e,
+            Ok(None) => return Ok(()),
+            Err(_) => return Err(Error.TooLarge),
+        }
+        match await handle_one(handler, api, session, b.application_id, interaction, &ev, &buf[0..ev.len], nodes) {
+            Ok(_) => { b.stats.handled +%= 1 }
+            Err(e) => {
+                b.stats.failed +%= 1
+                b.last_error = Some(e)
+                if b.log_errors { log_error(e) }
+                match e {
+                    Error.Interaction(interactions.Error.Expired) => { b.stats.expired +%= 1 }
+                    Error.Interaction(interactions.Error.Payload) | Error.Payload => { b.stats.malformed +%= 1 }
+                    Error.TooLarge => { b.stats.too_large +%= 1 }
+                    _ => {}
+                }
+            }
+        }
+        // Give the reader, writer and other handlers a turn between jobs.
+        event.wake_set(event.me())
+        await event.pending()
+    }
+}
+
+async fn commands_worker<H: Handler>(b: &mut Bot, handler: &mut H, api: &mut rest.Client,
+    session: &mut gateway.Session, q: &mut client.Queue) -> Result<(), Error> {
+    var buf: [u8; INTERACTION_BYTES] = [0; INTERACTION_BYTES]
+    var nodes = [json.NODE; INTERACTION_NODES]
+    await worker(b, handler, api, session, q, true, &mut buf, &mut nodes)
+}
+
+async fn events_worker<H: Handler>(b: &mut Bot, handler: &mut H, api: &mut rest.Client,
+    session: &mut gateway.Session, q: &mut client.Queue) -> Result<(), Error> {
+    if !b.events { return Ok(()) }
+    var buf: [u8; GATEWAY_BYTES] = [0; GATEWAY_BYTES]
+    var nodes = [json.NODE; GATEWAY_NODES]
+    await worker(b, handler, api, session, q, false, &mut buf, &mut nodes)
+}
+
+async fn receive(box: &mut client.Inbox, session: &mut gateway.Session, limit: &mut gateway.Limiter,
+    cfg: &gateway.Config, url: &[u8], anchors: &[u8]) -> Result<(), Error> {
+    var buf: [u8; GATEWAY_BYTES] = [0; GATEWAY_BYTES]
+    var nodes = [json.NODE; GATEWAY_NODES]
+    let result = await gateway.run(session, limit, cfg, url, anchors, box, &mut buf, &mut nodes)
+    client.finish(box)
+    gateway_result(result)
+}
+
+// Run a shard using explicit discovery, limiter, session, REST client
+// and trust store. The session can be stopped by a cooperative sibling.
+// Two interaction handlers and one event handler share the application
+// and the REST rate-limit state. They interleave only at await points.
+pub async fn drive<H: Handler>(b: &mut Bot, handler: &mut H, api: &mut rest.Client,
+    session: &mut gateway.Session, limit: &mut gateway.Limiter, cfg: &gateway.Config,
+    url: &[u8], anchors: &[u8]) -> Result<(), Error> {
+    var calls: [u8; INTERACTION_BYTES] = [0; INTERACTION_BYTES]
+    var events: [u8; GATEWAY_BYTES] = [0; GATEWAY_BYTES]
+    let size: usize = if b.events { GATEWAY_BYTES } else { 0 }
+    var inbox = client.inbox(&mut calls, &mut events[..size], &mut b.stats)
+    let (result, first, second, other) = await join(
+        receive(&mut inbox, session, limit, cfg, url, anchors),
+        commands_worker(b, handler, api, session, &mut inbox.interactions),
+        commands_worker(b, handler, api, session, &mut inbox.interactions),
+        events_worker(b, handler, api, session, &mut inbox.events),
+    )
+    result?
+    first?
+    second?
+    other
+}
+
+pub async fn run_with_roots<H: Handler>(b: &mut Bot, handler: &mut H, anchors: &[u8]) -> Result<(), Error> {
+    var transport = api(b, anchors)
+    let info = (await discover(&mut transport))?
+    var limit = gateway_result(gateway.limiter(&info, now_ms()))?
+    var s = gateway.new()
+    let cfg = config(b)
+    await drive(b, handler, &mut transport, &mut s, &mut limit, &cfg, &info.url, anchors)
+}
+
+pub async fn run<H: Handler>(b: &mut Bot, handler: &mut H) -> Result<(), Error> {
+    var roots: [u8; ROOTS_MAX] = [0; ROOTS_MAX]
+    let n = system_roots(&mut roots)?
+    await run_with_roots(b, handler, &roots[..n])
+}

@@ -1,0 +1,184 @@
+// Modals use top-level text displays and labels. Each interactive child
+// is written to label.component.
+use discord.messages.validation
+use std.encoding.json
+use std.encoding.json.write
+use std.str
+
+struct Input {
+    paragraph: bool,
+    required: bool,
+    min: u16,
+    max: u16,
+    placeholder: &[u8],
+    value: &[u8],
+}
+
+enum Control {
+    Text(&[u8]),
+    Input(Input),
+    Menu(Menu),
+    Upload(u8, u8, &[&[u8]]),
+    Checkbox(bool),
+    Radio(&[Choice], bool),
+    Checkboxes(&[Choice], u8, u8),
+    Color(Option<u32>, bool),
+}
+
+struct Label {
+    id: &[u8],
+    label: &[u8],
+    description: &[u8],
+    control: Control,
+}
+
+pub struct Modal {
+    id: &[u8],
+    title: &[u8],
+    fields: [Label; ..5],
+    characters: usize,
+}
+
+pub fn modal(id: &[u8], title: &[u8]) -> Modal {
+    Modal { id: id, title: title, fields: [], characters: 0 }
+}
+
+fn label(m: &mut Modal, id: &[u8], text: &[u8], description: &[u8], control: Control) -> Result<(), Error> {
+    if m.fields.len() == 5 { return Err(validation.Error.TooMany) }
+    validation.count(id, 100)?
+    validation.count(text, 45)?
+    validation.count(description, 100, true)?
+    for f in m.fields {
+        if str.eq(f.id, id) { return Err(validation.Error.DuplicateId) }
+    }
+    m.fields.push(Label { id: id, label: text, description: description, control: control })
+    Ok(())
+}
+
+pub fn note(m: &mut Modal, content: &[u8]) -> Result<(), Error> {
+    if m.fields.len() == 5 { return Err(validation.Error.TooMany) }
+    let n = validation.count(content, DISPLAY_MAX)?
+    if m.characters + n > DISPLAY_MAX { return Err(validation.Error.TooLong) }
+    m.fields.push(Label { id: "", label: "", description: "", control: Control.Text(content) })
+    m.characters += n
+    Ok(())
+}
+
+pub fn input(m: &mut Modal, id: &[u8], text: &[u8], paragraph: bool = false, required: bool = true,
+    min: u16 = 0, max: u16 = 4000, placeholder: &[u8] = "", value: &[u8] = "", description: &[u8] = "") -> Result<(), Error> {
+    if max > 4000 || max == 0 || min > max { return Err(validation.Error.InvalidComponent) }
+    validation.count(placeholder, 100, true)?
+    validation.count(value, max as usize, true)?
+    let field = Input { paragraph: paragraph, required: required, min: min, max: max, placeholder: placeholder, value: value }
+    label(m, id, text, description, Control.Input(field))
+}
+
+// Setting min to zero makes a menu, upload or group optional.
+pub fn select_menu(m: &mut Modal, text: &[u8], menu: Menu, description: &[u8] = "") -> Result<(), Error> {
+    check_menu(&menu, true)?
+    label(m, menu.id, text, description, Control.Menu(menu))
+}
+
+static NO_FILTERS: [&[u8]; 0] = []
+
+// Filters narrow the file picker. An application must still validate
+// submitted files for itself.
+pub fn upload(m: &mut Modal, id: &[u8], text: &[u8], min: u8 = 1, max: u8 = 1, description: &[u8] = "",
+    file_types: &[&[u8]] = &NO_FILTERS) -> Result<(), Error> {
+    if max == 0 || max > 10 || min > max { return Err(validation.Error.InvalidComponent) }
+    if file_types.len() > 10 { return Err(validation.Error.TooMany) }
+    for kind in file_types {
+        if str.eq(kind, "image") || str.eq(kind, "audio") || str.eq(kind, "video") { continue }
+        if kind.len() < 2 || kind[0] != b'.' { return Err(validation.Error.InvalidComponent) }
+        for ch in kind {
+            if ch < 33 || ch >= 127 || ch == 47 || ch == 92 { return Err(validation.Error.InvalidComponent) }
+        }
+    }
+    label(m, id, text, description, Control.Upload(min, max, file_types))
+}
+
+pub fn checkbox(m: &mut Modal, id: &[u8], text: &[u8], checked: bool = false, description: &[u8] = "") -> Result<(), Error> {
+    label(m, id, text, description, Control.Checkbox(checked))
+}
+
+pub fn radio(m: &mut Modal, id: &[u8], text: &[u8], options: &[Choice], required: bool = true, description: &[u8] = "") -> Result<(), Error> {
+    if options.len() < 2 { return Err(validation.Error.InvalidComponent) }
+    check_choices(options, 1, false)?
+    label(m, id, text, description, Control.Radio(options, required))
+}
+
+pub fn checkboxes(m: &mut Modal, id: &[u8], text: &[u8], options: &[Choice], min: u8 = 1, max: u8 = 1, description: &[u8] = "") -> Result<(), Error> {
+    if max == 0 || min > max { return Err(validation.Error.InvalidComponent) }
+    check_choices(options, max, false)?
+    label(m, id, text, description, Control.Checkboxes(options, min, max))
+}
+
+pub fn color_picker(m: &mut Modal, id: &[u8], text: &[u8], color: Option<u32> = None, required: bool = true, description: &[u8] = "") -> Result<(), Error> {
+    if let Some(rgb) = color { if rgb > 0xFFFFFF { return Err(validation.Error.InvalidColor) } }
+    label(m, id, text, description, Control.Color(color, required))
+}
+
+fn write_label(w: &mut write.Writer, field: &Label) {
+    if let Control.Text(s) = field.control {
+        write_text(w, s)
+        return
+    }
+    w.begin_object().key("type").uint(18).key("label").str(field.label)
+    if field.description.len() > 0 { w.key("description").str(field.description) }
+    w.key("component")
+    if let Control.Menu(m) = field.control {
+        write_menu(w, &m, true)
+        w.end()
+        return
+    }
+    w.begin_object().key("custom_id").str(field.id)
+    match field.control {
+        Control.Input(t) => {
+            w.key("type").uint(4).key("style").uint(if t.paragraph { 2 } else { 1 })
+            w.key("required").boolean(t.required)
+            w.key("min_length").uint(t.min as u64).key("max_length").uint(t.max as u64)
+            if t.placeholder.len() > 0 { w.key("placeholder").str(t.placeholder) }
+            if t.value.len() > 0 { w.key("value").str(t.value) }
+        }
+        Control.Upload(min, max, kinds) => {
+            w.key("type").uint(19).key("required").boolean(min > 0)
+            write_range(w, min, max)
+            if kinds.len() > 0 {
+                w.key("file_types").begin_array()
+                for kind in kinds { w.str(kind) }
+                w.end()
+            }
+        }
+        Control.Checkbox(checked) => {
+            w.key("type").uint(23).key("default").boolean(checked)
+        }
+        Control.Radio(options, required) => {
+            w.key("type").uint(21).key("required").boolean(required)
+            write_choices(w, options)
+        }
+        Control.Checkboxes(options, min, max) => {
+            w.key("type").uint(22).key("required").boolean(min > 0)
+            write_range(w, min, max)
+            write_choices(w, options)
+        }
+        Control.Color(color, required) => {
+            w.key("type").uint(28).key("required").boolean(required)
+            if let Some(rgb) = color { w.key("default").uint(rgb as u64) }
+        }
+        _ => {}
+    }
+    w.end().end()
+}
+
+// The result is the inner data object for an interaction response of type 9.
+pub fn encode_modal(m: &Modal, out: &mut [u8]) -> Result<usize, Error> {
+    validation.count(m.id, 100)?
+    validation.count(m.title, 45)?
+    if m.fields.len() == 0 { return Err(validation.Error.Empty) }
+    var w = json.writer(out)
+    w.begin_object().key("custom_id").str(m.id).key("title").str(m.title)
+    w.key("components").begin_array()
+    for field in m.fields { write_label(&mut w, &field) }
+    w.end().end()
+    validation.finish(&mut w)
+}

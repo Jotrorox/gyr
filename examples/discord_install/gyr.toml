@@ -1,0 +1,11 @@
+[project]
+name = "discord_install"
+
+[target]
+host = "native"
+
+[deps]
+discord = { lib = "discord" }
+
+[std]
+features = { net = ["tls"] }

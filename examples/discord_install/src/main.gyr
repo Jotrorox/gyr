@@ -1,0 +1,26 @@
+// Print install links locally, without a token or a connection to Discord.
+// Set DISCORD_APPLICATION_ID to the application's decimal ID.
+use discord
+use discord.oauth
+use os
+use std.fmt
+
+fn link(app: discord.ApplicationId, install: oauth.Install, description: &[u8]) {
+    var buf: [u8; 256] = [0; 256]
+    let n = oauth.install_url(app, install, &mut buf).unwrap()
+    fmt.println("{}\n{}\n", description, &buf[0..n])
+}
+
+fn main() {
+    let app = match discord.application_from_env() {
+        Ok(id) => id,
+        Err(_) => {
+            fmt.eprintln("Set DISCORD_APPLICATION_ID to your application ID.")
+            os.exit(2)
+        }
+    }
+    link(app, oauth.Install.Default, "Developer Portal defaults")
+    link(app, oauth.Install.Guild, "Server bot and commands")
+    link(app, oauth.Install.GuildCommands, "Server commands only")
+    link(app, oauth.Install.User, "User commands")
+}

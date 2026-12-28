@@ -12,6 +12,9 @@ for name in casts byte_stores match_alternatives; do
 	"$tmp/$name"
 done
 
+# Adjacent serialized words in TLS records exercise the same store combining.
+"$gyr" test --no-cache --release --host native "$root/std/tls/tests"
+
 build() {
 	echo "release: examples/$2 for $1"
 	"$gyr" build --locked --no-cache --release --host "$1" "$root/examples/$2" -o "$tmp/$1.$2"

@@ -1,0 +1,162 @@
+// The same Discord interaction arrives in an HTTP body or the Gateway's
+// INTERACTION_CREATE data. A view borrows the JSON text, nodes and scratch.
+use discord.commands
+use discord.model
+use discord.wire
+use std.encoding.json
+
+pub enum Error {
+    Payload,
+    Unsupported,
+    NoSpace,
+    Method,
+    Signature,
+    Timestamp,
+    Callback,
+    Acknowledged,
+    Unacknowledged,
+    Expired,
+    Clock,
+}
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.Payload => "invalid Discord interaction payload",
+        Error.Unsupported => "unknown Discord interaction type",
+        Error.NoSpace => "interaction buffer full",
+        Error.Method => "expected POST",
+        Error.Signature => "invalid Discord interaction signature",
+        Error.Timestamp => "invalid or stale Discord signature timestamp",
+        Error.Callback => "invalid Discord callback",
+        Error.Acknowledged => "interaction already acknowledged",
+        Error.Unacknowledged => "interaction needs an initial response",
+        Error.Expired => "interaction response deadline passed",
+        Error.Clock => "interaction clock went backwards",
+    }
+}
+
+pub enum Kind { Ping = 1, Command = 2, Component = 3, Autocomplete = 4, Modal = 5 }
+
+pub struct Interaction {
+    pub kind: Kind,
+    pub id: model.InteractionId,
+    pub application_id: model.ApplicationId,
+    pub user_id: model.UserId,
+    pub guild_id: Option<model.GuildId>,
+    pub channel_id: Option<model.ChannelId>,
+    pub name: &[u8],          // Command or autocomplete
+    pub custom_id: &[u8],     // Component or modal
+    pub data: json.Value,
+    pub raw: json.Value,
+    credential: &[u8],
+}
+
+// Keep this credential and the raw interaction out of logs.
+pub fn token(i: &Interaction) -> &[u8] { i.credential }
+
+fn snowflake(v: json.Value) -> Result<u64, Error> {
+    match wire.id(v) {
+        Ok(n) => if n != 0 { Ok(n) } else { Err(Error.Payload) },
+        Err(_) => Err(Error.Payload),
+    }
+}
+
+fn required(v: json.Value, s: &mut wire.Scratch) -> Result<&[u8], Error> {
+    match wire.text(v, s) {
+        Ok(value) => if value.len() > 0 { Ok(value) } else { Err(Error.Payload) },
+        Err(wire.Error.NoSpace) => Err(Error.NoSpace),
+        Err(_) => Err(Error.Payload),
+    }
+}
+
+// Only escaped token, command name and component ID strings use scratch.
+// PING needs no user, token or IDs. Use raw for its optional metadata.
+pub fn decode(v: json.Value, scratch: &mut [u8]) -> Result<Interaction, Error> {
+    let kind = match v.get("type").as_u8() {
+        Some(1) => Kind.Ping,
+        Some(2) => Kind.Command,
+        Some(3) => Kind.Component,
+        Some(4) => Kind.Autocomplete,
+        Some(5) => Kind.Modal,
+        Some(_) => return Err(Error.Unsupported),
+        None => return Err(Error.Payload),
+    }
+    let data = v.get("data")
+    var i = Interaction {
+        kind: kind, id: model.InteractionId { value: 0 }, application_id: model.ApplicationId { value: 0 },
+        user_id: model.UserId { value: 0 }, guild_id: None, channel_id: None,
+        name: "", custom_id: "", data: data, raw: v, credential: "",
+    }
+    if kind == Kind.Ping { return Ok(i) }
+    if !data.is_object() { return Err(Error.Payload) }
+    i.id.value = snowflake(v.get("id"))?
+    i.application_id.value = snowflake(v.get("application_id"))?
+    let member = v.path("member.user")
+    let user = if member.exists() { member } else { v.get("user") }
+    i.user_id.value = snowflake(user.get("id"))?
+    let guild = v.get("guild_id")
+    if !wire.absent(guild) { i.guild_id = Some(model.GuildId { value: snowflake(guild)? }) }
+    let channel = if v.has("channel_id") { v.get("channel_id") } else { v.path("channel.id") }
+    if !wire.absent(channel) { i.channel_id = Some(model.ChannelId { value: snowflake(channel)? }) }
+
+    var s = wire.scratch(scratch)
+    i.credential = required(v.get("token"), &mut s)?
+    match kind {
+        Kind.Command | Kind.Autocomplete => {
+            i.name = required(data.get("name"), &mut s)?
+            if commands.path(data).is_err() { return Err(Error.Payload) }
+        }
+        Kind.Component | Kind.Modal => {
+            i.custom_id = required(data.get("custom_id"), &mut s)?
+            if data.has("values") && !data.get("values").is_array() { return Err(Error.Payload) }
+            if kind == Kind.Modal && !data.get("components").is_array() { return Err(Error.Payload) }
+        }
+        Kind.Ping => {}
+    }
+    Ok(i)
+}
+
+pub fn options(i: &Interaction) -> json.Value { commands.options(i.data) }
+
+// Unescape an option with value.text(&mut scratch). Missing options give a
+// missing json.Value, so callers can use .as_bool(), .as_i64() etc. directly.
+pub fn option(i: &Interaction, name: &[u8]) -> json.Value {
+    let opts = options(i)
+    var it = opts.iter()
+    while let Some(item) = it.next() {
+        if item.get("name").eq(name) { return item.get("value") }
+    }
+    opts.at(opts.len())
+}
+
+// Autocomplete requests may include only a subset of the required options.
+pub fn focused(i: &Interaction) -> json.Value {
+    let opts = options(i)
+    var it = opts.iter()
+    while let Some(item) = it.next() {
+        if item.get("focused").as_bool().unwrap_or(false) { return item }
+    }
+    opts.at(opts.len())
+}
+
+// Current Label components hold a single child under "component". Older
+// modals carry an Action Row with a "components" array instead.
+pub fn modal_field(i: &Interaction, custom_id: &[u8]) -> json.Value {
+    let rows = i.data.get("components")
+    var it = rows.iter()
+    while let Some(row) = it.next() {
+        let child = row.get("component")
+        if child.get("custom_id").eq(custom_id) { return child }
+        var children = row.get("components").iter()
+        while let Some(input) = children.next() {
+            if input.get("custom_id").eq(custom_id) { return input }
+        }
+    }
+    rows.at(rows.len())
+}
+
+// Select menus, checkboxes with multiple choices and uploads use "values".
+pub fn modal_value(i: &Interaction, custom_id: &[u8]) -> json.Value {
+    let input = modal_field(i, custom_id)
+    if input.has("values") { input.get("values") } else { input.get("value") }
+}

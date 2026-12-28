@@ -1,0 +1,73 @@
+// Set DISCORD_WEBHOOK_URL to the copied incoming webhook URL. Keep it
+// out of command history. --dry-run prints only the JSON payload.
+use discord
+use discord.messages
+use discord.rest
+use discord.webhook
+use os
+use os.env
+use std.fmt
+use std.str
+
+static var ROOTS: [u8; discord.ROOTS_MAX] = [0; discord.ROOTS_MAX]
+
+async fn main() {
+    var arg: [u8; 16] = [0; 16]
+    let first = env.arg(1, &mut arg).unwrap_or(0)
+    if str.eq(&arg[0..first], "--help") || str.eq(&arg[0..first], "-h") {
+        fmt.println("Usage: discord_webhook [--dry-run] <message>")
+        fmt.println("Set DISCORD_WEBHOOK_URL to send. --dry-run prints JSON offline.")
+        return
+    }
+    let dry = str.eq(&arg[0..first], "--dry-run")
+    var text: [u8; 8001] = [0; 8001]
+    let n = env.arg(if dry { 2 } else { 1 }, &mut text).unwrap_or(0)
+    let expected: usize = if dry { 3 } else { 2 }
+    if env.count() != expected || n == 0 || n == text.len() {
+        fmt.eprintln("Usage: discord_webhook [--dry-run] <message>")
+        os.exit(2)
+    }
+    let msg = messages.message(&text[0..n])
+    var body: [u8; 16384] = [0; 16384]
+    let size = match messages.encode(&msg, &mut body) {
+        Ok(size) => size,
+        Err(e) => {
+            fmt.eprintln("Invalid message ({})", e)
+            os.exit(2)
+        }
+    }
+    if dry {
+        fmt.println("{}", &body[0..size])
+        return
+    }
+
+    var url: [u8; 1024] = [0; 1024]
+    let count = env.get("DISCORD_WEBHOOK_URL", &mut url).unwrap_or(0)
+    if count == 0 || count == url.len() {
+        fmt.eprintln("Set DISCORD_WEBHOOK_URL to the full webhook URL.")
+        os.exit(2)
+    }
+    let hook = match webhook.from_url(&url[0..count]) {
+        Ok(h) => h,
+        Err(_) => {
+            fmt.eprintln("Invalid DISCORD_WEBHOOK_URL.")
+            os.exit(2)
+        }
+    }
+    let roots = match discord.system_roots(&mut ROOTS) {
+        Ok(len) => len,
+        Err(_) => {
+            fmt.eprintln("Could not load the system trust store.")
+            os.exit(1)
+        }
+    }
+    var client = rest.client("", &ROOTS[0..roots])
+    var out: [u8; 32768] = [0; 32768]
+    match await webhook.send(&mut client, &hook, &body[0..size], &mut out) {
+        Ok(_) => fmt.println("Message sent."),
+        Err(e) => {
+            fmt.eprintln("Webhook request failed ({:?})", e)
+            os.exit(1)
+        }
+    }
+}

@@ -1,0 +1,76 @@
+// The three outbound builders share one error type so callers can use ?
+// across embeds, components, messages and their encoders.
+use std.encoding.json.write
+use std.encoding.url as uri
+use std.str
+use std.str.utf8
+
+pub enum Error {
+    Empty,
+    InvalidUtf8,
+    TooLong,
+    TooMany,
+    InvalidUrl,
+    InvalidColor,
+    InvalidTimestamp,
+    InvalidComponent,
+    DuplicateId,
+    InvalidMentions,
+    InvalidFile,
+    InvalidCombination,
+    BufferTooSmall(usize),
+}
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.Empty => "missing Discord message content or required value",
+        Error.InvalidUtf8 => "expected UTF-8 text",
+        Error.TooLong => "Discord text limit exceeded",
+        Error.TooMany => "Discord item limit exceeded",
+        Error.InvalidUrl => "invalid Discord media or link URL",
+        Error.InvalidColor => "expected a 24-bit RGB color",
+        Error.InvalidTimestamp => "expected a timestamp with UTC offset",
+        Error.InvalidComponent => "invalid Discord component",
+        Error.DuplicateId => "duplicate Discord identifier",
+        Error.InvalidMentions => "invalid Discord mention policy",
+        Error.InvalidFile => "invalid Discord attachment",
+        Error.InvalidCombination => "incompatible Discord message fields",
+        Error.BufferTooSmall(_) => "Discord output buffer too small",
+    }
+}
+
+// Count Unicode scalars before JSON escaping.
+pub fn count(value: &[u8], max: usize, optional: bool = false) -> Result<usize, Error> {
+    if !optional && value.len() == 0 { return Err(Error.Empty) }
+    if value.len() / 4 > max { return Err(Error.TooLong) }
+    let n = match utf8.count(value) {
+        Some(n) => n,
+        None => return Err(Error.InvalidUtf8),
+    }
+    if n > max { return Err(Error.TooLong) }
+    Ok(n)
+}
+
+pub fn url(value: &[u8], attachment: bool = false) -> Result<(), Error> {
+    let u = match uri.parse(value) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.InvalidUrl),
+    }
+    if !u.has_authority || u.host.len() == 0 || u.userinfo.len() > 0 { return Err(Error.InvalidUrl) }
+    if attachment && str.eq(u.scheme, "attachment") {
+        if u.host.len() + 13 != value.len() || str.eq(u.host, ".") || str.eq(u.host, "..") {
+            return Err(Error.InvalidUrl)
+        }
+        return Ok(())
+    }
+    if !str.eq_ignore_case(u.scheme, "https") && !str.eq_ignore_case(u.scheme, "http") { return Err(Error.InvalidUrl) }
+    if u.port.len() > 0 && u.port_number().is_none() { return Err(Error.InvalidUrl) }
+    Ok(())
+}
+
+pub fn finish(w: &mut write.Writer) -> Result<usize, Error> {
+    match w.finish() {
+        Ok(n) => Ok(n),
+        Err(full) => Err(Error.BufferTooSmall(full.needed)),
+    }
+}

@@ -1,0 +1,76 @@
+use discord.client
+use discord.client.Admission
+use std.encoding.json
+use std.str
+
+#[test]
+fn client_split_and_wrap() {
+    var a = [0 as u8; 10]
+    var b = [0 as u8; 6]
+    var stats = client.stats()
+    var q = client.inbox(&mut a, &mut b, &mut stats)
+    var nodes = [json.NODE; 16]
+    let items = json.parse("[{},1234,true,{\"id\":\"1\"},{\"id\":2}]", &mut nodes).unwrap()
+    assert(q.offer("A", items.at(0), 0) == Admission.Queued)
+    assert(q.offer("B", items.at(1), 1) == Admission.Queued)
+    assert(q.offer("C", items.at(0), 4) == Admission.Full)
+    assert(q.offer("INTERACTION_CREATE", items.at(3), 5) == Admission.Queued)
+    assert(q.offer("INTERACTION_CREATE", items.at(3), 6) == Admission.Duplicate)
+    assert(q.offer("INTERACTION_CREATE", items.at(4), 7) == Admission.Full)
+    assert(q.offer("INTERACTION_CREATE", items.at(2), 8) == Admission.Invalid)
+    var out = [0 as u8; 10]
+    let e = q.interactions.try_next(&mut out).unwrap().unwrap()
+    assert(e.received_ms == 5 && e.len == 10 && str.eq(&out, "{\"id\":\"1\"}"))
+    assert(q.offer("INTERACTION_CREATE", items.at(4), 9) == Admission.Queued)
+    assert(q.interactions.pending() == 1)
+    if let Err(2) = q.events.try_next(&mut out[0..1]) {} else { assert(false) }
+    let first = q.events.try_next(&mut out).unwrap().unwrap()
+    assert(str.eq(&first.name, "A") && str.eq(&out[0..first.len], "{}"))
+    let second = q.events.try_next(&mut out).unwrap().unwrap()
+    assert(str.eq(&second.name, "B") && str.eq(&out[0..second.len], "1234"))
+    assert(q.offer("C", items.at(2), 10) == Admission.Queued)
+    assert(q.events.try_next(&mut out).unwrap().unwrap().len == 4)
+    assert(str.eq(&out[0..4], "true"))
+    assert(q.offer("A", items.at(1), 11) == Admission.Queued)
+    q.finish()
+    assert(q.offer("B", items.at(1), 12) == Admission.Closed)
+    assert(q.events.try_next(&mut out).unwrap().unwrap().len == 4)
+    assert(str.eq(&out[0..4], "1234"))
+    assert(q.events.try_next(&mut out).unwrap().is_none())
+    assert(stats.duplicates == 1 && stats.malformed == 1 && stats.full == 2)
+}
+
+#[test]
+fn client_ownership_and_bounds() {
+    var nodes = [json.NODE; 4]
+    var data: [u8; 2] = "{}"
+    let raw = json.parse(&data, &mut nodes).unwrap()
+    var stats = client.stats()
+    var space = [0 as u8; 128]
+    var q = client.inbox(&mut space[0..1], &mut space[1..128], &mut stats)
+    for i in 0..client.PENDING_MAX {
+        assert(q.offer("ITEM", raw, i as u64) == Admission.Queued)
+    }
+    assert(q.offer("FULL", raw, 44) == Admission.Full)
+    let name = [65 as u8; client.NAME_MAX + 1]
+    assert(q.offer(&name, raw, 45) == Admission.TooLarge)
+    data = "[]"
+    for i in 0..client.PENDING_MAX {
+        assert(q.events.try_next(&mut data).unwrap().unwrap().received_ms == i as u64)
+        assert(str.eq(&data, "{}"))
+    }
+    var empty = client.inbox(&mut space, &mut data[0..0], &mut stats)
+    assert(empty.offer("READY", raw, 1) == Admission.Ignored)
+    assert(stats.ignored == 1 && stats.too_large == 1)
+}
+
+#[test]
+fn client_duplicate_window() {
+    var ids = client.recent()
+    for i in 1..client.RECENT_MAX + 2 {
+        assert(!ids.seen(i as u64))
+        ids.remember(i as u64)
+        assert(ids.seen(i as u64))
+    }
+    assert(!ids.seen(1) && ids.seen(2) && !ids.seen(0))
+}

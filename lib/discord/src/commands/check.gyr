@@ -1,0 +1,125 @@
+// Strict matching of the submitted arguments against the local definition
+// is opt-in. During deployment an old payload may still reach a new handler.
+use discord.wire
+use std.encoding.json
+use std.str
+use std.str.utf8
+
+fn children(defs: &[OptionDef], name: json.Value, kind: OptionKind) -> Result<&[OptionDef], Error> {
+    for def in defs {
+        if def.kind == kind && name.eq(def.name) { return Ok(def.options) }
+    }
+    Err(Error.InvalidNesting)
+}
+
+fn allowed(choices: &[Choice], value: Value) -> Result<(), Error> {
+    if choices.len() == 0 { return Ok(()) }
+    for c in choices {
+        let same = match (c.value, value) {
+            (Value.Text(a), Value.Text(b)) => str.eq(a, b),
+            (Value.Integer(a), Value.Integer(b)) => a == b,
+            (Value.Number(a), Value.Number(b)) => a == b,
+            _ => false,
+        }
+        if same { return Ok(()) }
+    }
+    Err(Error.InvalidChoice)
+}
+
+fn in_range(o: &OptionDef, n: f64) -> bool {
+    n >= o.min_value.unwrap_or(-MAX_NUMBER) && n <= o.max_value.unwrap_or(MAX_NUMBER)
+}
+
+fn valid_length(o: &OptionDef, n: usize) -> bool {
+    n >= o.min_length.unwrap_or(0) as usize && n <= o.max_length.unwrap_or(6000) as usize
+}
+
+fn check_value(o: &OptionDef, v: json.Value, scratch: &mut [u8], focused: bool) -> Result<(), Error> {
+    match o.kind {
+        OptionKind.String => {
+            if !v.is_string() { return Err(Error.InvalidOption) }
+            if focused { return Ok(()) }
+            let text = match v.text(scratch) {
+                Some(s) => s,
+                None => return Err(Error.NoSpace),
+            }
+            let n = utf8.count(text).unwrap_or(6001)
+            if !valid_length(o, n) { return Err(Error.InvalidRange) }
+            allowed(o.choices, Value.Text(text))
+        }
+        OptionKind.Integer => {
+            let n = match v.as_i64() {
+                Some(x) => x,
+                None => return Err(Error.InvalidOption),
+            }
+            if n < -MAX_INTEGER || n > MAX_INTEGER || (!focused && !in_range(o, n as f64)) { return Err(Error.InvalidRange) }
+            allowed(o.choices, Value.Integer(n))
+        }
+        OptionKind.Number => {
+            let n = match v.as_f64() {
+                Some(x) => x,
+                None => return Err(Error.InvalidOption),
+            }
+            if !valid_number(n) || (!focused && !in_range(o, n)) { return Err(Error.InvalidRange) }
+            allowed(o.choices, Value.Number(n))
+        }
+        OptionKind.Boolean => if v.is_bool() { Ok(()) } else { Err(Error.InvalidOption) },
+        OptionKind.Subcommand | OptionKind.Group => Err(Error.InvalidNesting),
+        _ => if wire.id(v).unwrap_or(0) != 0 { Ok(()) } else { Err(Error.InvalidOption) },
+    }
+}
+
+// Check the selected subcommand, names, kinds, values and required fields.
+// Scratch need only hold the longest escaped string after decoding. Channel
+// and attachment IDs are checked as IDs, without fetching their metadata.
+// Autocomplete requests have one focused, possibly incomplete value and may
+// omit required arguments while the user is still editing the command.
+pub fn check<T>(definition: &Command<T>, data: json.Value, scratch: &mut [u8],
+    autocomplete: bool = false) -> Result<(), Error> {
+    if !data.get("name").eq(definition.name) || data.get("type").as_u8().unwrap_or(0) != definition.kind as u8 {
+        return Err(Error.UnknownCommand)
+    }
+    if definition.kind == Kind.User || definition.kind == Kind.Message {
+        if wire.id(data.get("target_id")).unwrap_or(0) == 0 { return Err(Error.Malformed) }
+    }
+    let p = path(data)?
+    var defs = definition.options
+    if p.group.exists() { defs = children(defs, p.group, OptionKind.Group)? }
+    if p.subcommand.exists() { defs = children(defs, p.subcommand, OptionKind.Subcommand)? }
+    if defs.len() > 25 { return Err(Error.TooMany) }
+    if defs.len() > 0 && branch(defs[0].kind) { return Err(Error.InvalidNesting) }
+    var focused = false
+    var seen = [false; 25]
+    var args = p.options.iter()
+    while let Some(arg) = args.next() {
+        let name = arg.get("name")
+        var index: usize = 0
+        while index < defs.len() && !name.eq(defs[index].name) { index += 1 }
+        if index == defs.len() { return Err(Error.UnknownOption) }
+        let o = &defs[index]
+        if arg.get("type").as_u8().unwrap_or(0) != o.kind as u8 { return Err(Error.InvalidOption) }
+        let flag = arg.get("focused")
+        if flag.exists() && !flag.is_bool() { return Err(Error.Malformed) }
+        let focus = flag.as_bool().unwrap_or(false)
+        if focus {
+            if !autocomplete || focused || !o.autocomplete { return Err(Error.InvalidOption) }
+            focused = true
+        }
+        check_value(o, arg.get("value"), scratch, focus)?
+        seen[index] = true
+    }
+    if autocomplete && !focused { return Err(Error.InvalidOption) }
+    if !autocomplete {
+        for i in 0..defs.len() {
+            if defs[i].required && !seen[i] { return Err(Error.RequiredOption) }
+        }
+    }
+    Ok(())
+}
+
+pub fn checked_route<T>(definitions: &[Command<T>], data: json.Value, scratch: &mut [u8],
+    autocomplete: bool = false) -> Result<T, Error> {
+    let def = lookup(definitions, data)?
+    check(def, data, scratch, autocomplete)?
+    Ok(def.route)
+}

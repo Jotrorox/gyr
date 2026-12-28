@@ -1,0 +1,275 @@
+// One application, two concurrent servers. Only a loopback address is
+// used. The second command must complete while the first is suspended.
+use discord
+use discord.commands
+use discord.gateway
+use discord.model
+use discord.rest
+use discord.wire
+use exec.full.{join, with_timeout}
+use hal.timer
+use os.socket
+use peer
+use std.encoding.json
+use std.fmt
+use std.http
+use std.str
+use std.ws
+use tls
+
+enum Task { Slow, Echo }
+const OPTS: [commands.OptionDef; 1] = [commands.string("text", "Say this", required = true)]
+const DEFS: [commands.Command<Task>; 2] = [
+    commands.slash(Task.Slow, "slow", "A slow command"),
+    commands.slash(Task.Echo, "echo", "Echo back", &OPTS),
+]
+const APP: model.ApplicationId = model.ApplicationId { value: 7 }
+const GUILD: model.GuildId = model.GuildId { value: 99 }
+
+struct Echo { text: &[u8] }
+struct App {
+    slow: bool,
+    heartbeat: bool,
+    echoed: bool,
+    deleted: bool,
+    ready: bool,
+    stalled: bool,
+}
+
+async fn request_arrived(app: &App) {
+    while !app.stalled { await timer.after(1.ms()) }
+}
+
+pub async fn handle(app: &mut App, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    if ctx.interaction().is_none() {
+        var buf = [0 as u8; 128]
+        var s = wire.scratch(&mut buf)
+        match ctx.event_data(&mut s)? {
+            model.Event.MessageDelete(m) => {
+                assert(m.id.value == 45 && m.channel_id.value == 8)
+                app.deleted = true
+            }
+            model.Event.Other(v) => {
+                assert(str.eq(ctx.name, "READY") && v.get("session_id").eq("session"))
+                app.ready = true
+            }
+            _ => assert(false),
+        }
+        return Ok(())
+    }
+    let i = ctx.input()?
+    assert(str.eq(ctx.name, "INTERACTION_CREATE"))
+    var check = [0 as u8; 128]
+    match ctx.checked_command(&DEFS, &mut check)? {
+        Task.Slow => {
+            assert(i.user_id.value == 22 && i.id.value == 101)
+            // The first write is waiting for its TLS handshake. A second
+            // operation on the same buffers must not overwrite the deferral.
+            var other: discord.Context = ctx
+            let (deferred, duplicate) = await join(ctx.defer_ephemeral(), other.reply("overlap"))
+            deferred?
+            if let Err(discord.Error.Busy) = duplicate {} else { assert(false) }
+            assert(ctx.acknowledged() && other.acknowledged())
+            app.slow = true
+            while !(app.heartbeat && app.echoed && app.deleted) { await timer.after(1.ms()) }
+            assert(i.user_id.value == 22 && i.id.value == 101 && i.data.get("name").eq("slow"))
+            (await ctx.edit_reply("finished"))?
+            assert(str.eq(ctx.response(), "{\"id\":\"56\"}"))
+            (await ctx.followup("after", true))?
+            assert(str.eq(ctx.response(), "{\"id\":\"57\"}"))
+            let id = Some(model.MessageId { value: 57 })
+            (await ctx.edit_reply("corrected", id))?
+            assert(str.eq((await ctx.get_reply())?, "{\"id\":\"56\"}"))
+            assert(str.eq((await ctx.get_reply(id))?, "{\"id\":\"57\"}"))
+            // Cancel during the response read. This must release the TLS
+            // slot, the rate-limit queue and this context's buffers.
+            let cancelled = select {
+                _ = ctx.get_reply() => false,
+                _ = request_arrived(app) => true,
+            }
+            assert(cancelled && ctx.acknowledged() && ctx.response().len() == 0)
+            (await ctx.delete_reply(id))?
+            (await ctx.delete_reply())?
+            assert(ctx.response().len() == 0)
+            ctx.stop()
+        }
+        Task.Echo => {
+            assert(app.slow && !app.echoed && i.user_id.value == 27 && i.id.value == 102)
+            var buf = [0 as u8; 128]
+            let args = discord.args<Echo>(ctx, &mut buf)?
+            assert(str.eq(args.text, "@everyone\nHello"))
+            var msg = discord.message(args.text)
+            discord.built(msg.button("ok", "Confirm"))?
+            (await ctx.respond(&msg))?
+            app.echoed = true
+            Ok(())
+        }
+    }
+}
+
+async fn bot(rest_port: u16, ws_port: u16, cert: &peer.Certificate, app: &mut App) {
+    var b = discord.bot("dummy", APP).unwrap()
+    b.events = true
+    b.intents = gateway.GUILD_MESSAGES
+    var c = rest.loopback("dummy", peer.anchors(cert), rest_port)
+    (await discord.sync(&mut c, APP, &DEFS, Some(GUILD))).unwrap()
+    (await discord.register(&mut c, APP, &DEFS[0])).unwrap()
+    let info = (await discord.discover(&mut c)).unwrap()
+    var limit = gateway.limiter(&info, gateway.now_ms()).unwrap()
+    var cfg = b.config()
+    cfg.address = Some(socket.localhost(ws_port))
+    cfg.policy.max_retries = 0
+    var session = gateway.new()
+    let result = await discord.drive(&mut b, app, &mut c, &mut session, &mut limit, &cfg, &info.url, peer.anchors(cert))
+    if let Err(e) = result { fmt.eprintln("Gateway failed {:?}", e) }
+    assert(result.is_ok() && app.ready && app.echoed && app.slow && app.heartbeat && app.deleted)
+    assert(b.stats.received == 6 && b.stats.duplicates == 1 && b.stats.handled == 4 && b.stats.failed == 1)
+    if let Some(discord.Error.WrongApplication) = b.last_error {} else { assert(false) }
+}
+
+const DISCOVERY: [u8] = "{\"url\":\"wss://gateway.discord.gg\",\"shards\":1,\"session_start_limit\":{\"total\":2,\"remaining\":1,\"reset_after\":60000,\"max_concurrency\":1}}"
+
+async fn api_server(l: &mut socket.TcpListener, cert: &peer.Certificate, app: &mut App) {
+    let identity = peer.identity(cert)
+    for i in 0..13 {
+        let raw = (await socket.accept(l)).unwrap()
+        var conn = (await tls.accept_identity(raw, identity, "http/1.1")).unwrap()
+        var buf: [u8; ..8192] = []
+        let req = await http.read_request(&mut conn, &mut buf)
+        assert(req.error == http.Error.None)
+        let auth = req.headers.get("authorization")
+        if i < 3 { assert(str.eq(auth.unwrap(), "Bot dummy")) } else { assert(auth.is_none()) }
+        var nodes = [json.NODE; 512]
+        let empty: [u8; 2] = "{}"
+        let payload = if req.body.len() == 0 {
+            json.parse(&empty, &mut nodes).unwrap()
+        } else {
+            json.parse(req.body, &mut nodes).unwrap()
+        }
+        match i as u8 {
+            0 => {
+                assert(req.method == http.Put && str.eq(req.path, "/api/v10/applications/7/guilds/99/commands"))
+                assert(payload.at(1).get("name").eq("echo"))
+                assert(payload.at(1).get("options").at(0).get("required").as_bool().unwrap())
+                await http.respond(&mut conn, 200, "application/json", "[]")
+            }
+            1 => {
+                assert(req.method == http.Post && str.eq(req.path, "/api/v10/applications/7/commands"))
+                assert(payload.get("name").eq("slow"))
+                await http.respond(&mut conn, 201, "application/json", "{}")
+            }
+            2 => {
+                assert(req.method == http.Get && str.eq(req.path, "/api/v10/gateway/bot"))
+                await http.respond(&mut conn, 200, "application/json", &DISCOVERY)
+            }
+            3 => {
+                assert(req.method == http.Post && str.eq(req.path, "/api/v10/interactions/101/first/callback"))
+                assert(payload.get("type").as_u8() == Some(5) && payload.path("data.flags").as_u8() == Some(64))
+                await http.respond(&mut conn, 204, "", "")
+            }
+            4 => {
+                assert(req.method == http.Post && str.eq(req.path, "/api/v10/interactions/102/second/callback"))
+                assert(payload.get("type").as_u8() == Some(4) && payload.path("data.content").eq("@everyone\nHello"))
+                assert(payload.path("data.allowed_mentions.parse").is_array() && payload.path("data.allowed_mentions.parse").len() == 0)
+                assert(payload.path("data.components").at(0).get("components").at(0).get("custom_id").eq("ok"))
+                await http.respond(&mut conn, 204, "", "")
+            }
+            5 => {
+                assert(req.method == http.Patch && str.eq(req.path, "/api/v10/webhooks/7/first/messages/@original"))
+                assert(payload.get("content").eq("finished"))
+                await http.respond(&mut conn, 200, "application/json", "{\"id\":\"56\"}")
+            }
+            6 => {
+                assert(req.method == http.Post && str.eq(req.path, "/api/v10/webhooks/7/first"))
+                assert(payload.get("content").eq("after") && payload.get("flags").as_u8() == Some(64))
+                await http.respond(&mut conn, 200, "application/json", "{\"id\":\"57\"}")
+            }
+            7 => {
+                assert(req.method == http.Patch && str.eq(req.path, "/api/v10/webhooks/7/first/messages/57"))
+                assert(payload.get("content").eq("corrected"))
+                await http.respond(&mut conn, 200, "application/json", "{\"id\":\"57\"}")
+            }
+            8 | 9 => {
+                assert(req.method == http.Get && req.body.len() == 0)
+                if i == 8 {
+                    assert(str.eq(req.path, "/api/v10/webhooks/7/first/messages/@original"))
+                    await http.respond(&mut conn, 200, "application/json", "{\"id\":\"56\"}")
+                } else {
+                    assert(str.eq(req.path, "/api/v10/webhooks/7/first/messages/57"))
+                    await http.respond(&mut conn, 200, "application/json", "{\"id\":\"57\"}")
+                }
+            }
+            10 => {
+                assert(req.method == http.Get && str.eq(req.path, "/api/v10/webhooks/7/first/messages/@original"))
+                app.stalled = true
+                var byte = [0 as u8; 1]
+                assert((await conn.read(&mut byte)).unwrap_or(0) == 0)
+            }
+            _ => {
+                assert(req.method == http.Delete && req.body.len() == 0)
+                let path = if i == 11 { "/api/v10/webhooks/7/first/messages/57" } else { "/api/v10/webhooks/7/first/messages/@original" }
+                assert(str.eq(req.path, path))
+                await http.respond(&mut conn, 204, "", "")
+            }
+        }
+        conn.close()
+    }
+}
+
+const HELLO: [u8] = "{\"op\":10,\"d\":{\"heartbeat_interval\":45000}}"
+const READY: [u8] = "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"session\",\"resume_gateway_url\":\"wss://gateway.discord.gg\"}}"
+const SLOW: [u8] = "{\"op\":0,\"s\":2,\"t\":\"INTERACTION_CREATE\",\"d\":{\"application_id\":\"7\",\"id\":\"101\",\"token\":\"first\",\"type\":2,\"member\":{\"user\":{\"id\":\"22\"}},\"data\":{\"type\":1,\"name\":\"slow\"}}}"
+const ECHO: [u8] = "{\"op\":0,\"s\":3,\"t\":\"INTERACTION_CREATE\",\"d\":{\"application_id\":\"7\",\"id\":\"102\",\"token\":\"second\",\"type\":2,\"user\":{\"id\":\"27\"},\"data\":{\"type\":1,\"name\":\"echo\",\"options\":[{\"name\":\"text\",\"type\":3,\"value\":\"@everyone\\nHello\"}]}}}"
+const REPLAY: [u8] = "{\"op\":0,\"s\":4,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"102\"}}"
+const WRONG: [u8] = "{\"op\":0,\"s\":5,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"103\",\"application_id\":\"8\",\"token\":\"wrong\",\"type\":2,\"user\":{\"id\":\"27\"},\"data\":{\"name\":\"slow\",\"type\":1}}}"
+const DELETED: [u8] = "{\"op\":0,\"s\":6,\"t\":\"MESSAGE_DELETE\",\"d\":{\"id\":\"45\",\"channel_id\":\"8\"}}"
+
+async fn ws_server(l: &mut socket.TcpListener, cert: &peer.Certificate, app: &mut App) {
+    let raw = (await socket.accept(l)).unwrap()
+    var conn = (await tls.accept_identity(raw, peer.identity(cert), "http/1.1")).unwrap()
+    var data = [0 as u8; 4096]
+    var s = (await ws.accept(&mut conn, &mut data)).unwrap()
+    (await ws.send_text(&mut conn, &mut s, &HELLO)).unwrap()
+    let login = (await ws.receive(&mut conn, &mut s, &mut data)).unwrap()
+    var nodes = [json.NODE; 128]
+    let hello = json.parse(&data[..login.len], &mut nodes).unwrap()
+    assert(hello.get("op").as_u8() == Some(2) && hello.path("d.token").eq("dummy"))
+    assert(hello.path("d.intents").as_u32() == Some(gateway.GUILD_MESSAGES))
+    (await ws.send_text(&mut conn, &mut s, &READY)).unwrap()
+    (await ws.send_text(&mut conn, &mut s, &SLOW)).unwrap()
+    while !app.slow { await timer.after(1.ms()) }
+    (await ws.send_text(&mut conn, &mut s, "{\"op\":1,\"d\":null}")).unwrap()
+    loop {
+        let beat = (await ws.receive(&mut conn, &mut s, &mut data)).unwrap()
+        let packet = json.parse(&data[..beat.len], &mut nodes).unwrap()
+        assert(packet.get("op").as_u8() == Some(1))
+        (await ws.send_text(&mut conn, &mut s, "{\"op\":11,\"d\":null}")).unwrap()
+        if packet.get("d").as_u8() == Some(2) { break }
+    }
+    app.heartbeat = true
+    (await ws.send_text(&mut conn, &mut s, &ECHO, 11)).unwrap()
+    (await ws.send_text(&mut conn, &mut s, &REPLAY)).unwrap()
+    (await ws.send_text(&mut conn, &mut s, &WRONG)).unwrap()
+    (await ws.send_text(&mut conn, &mut s, &DELETED)).unwrap()
+    while let Ok(m) = await ws.receive(&mut conn, &mut s, &mut data) {
+        if m.kind == ws.Kind.Close { break }
+        (await ws.send_text(&mut conn, &mut s, "{\"op\":11,\"d\":null}")).unwrap()
+    }
+    conn.close()
+}
+
+async fn check() {
+    let cert = (await peer.certificate()).unwrap()
+    var api = socket.listen(socket.localhost(0)).unwrap()
+    var ws_listener = socket.listen(socket.localhost(0)).unwrap()
+    let api_port = socket.local_addr(&api).unwrap().port
+    let ws_port = socket.local_addr(&ws_listener).unwrap().port
+    var app = App { slow: false, heartbeat: false, echoed: false, deleted: false, ready: false, stalled: false }
+    let _ = await join(api_server(&mut api, &cert, &mut app), ws_server(&mut ws_listener, &cert, &mut app), bot(api_port, ws_port, &cert, &mut app))
+    socket.close(api)
+    socket.close(ws_listener)
+}
+
+pub async fn run() {
+    (await with_timeout(20.s(), check())).unwrap()
+}

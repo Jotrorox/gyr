@@ -1,0 +1,19 @@
+// Both commands use the same permission gate and private reply path.
+use discord
+use discord.cli
+use inspection
+use os.clock
+
+struct App {}
+
+pub async fn handle(app: &mut App, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    let interaction = ctx.input()?
+    let report = inspection.report(&interaction, clock.timestamp())
+    if report.full { return await ctx.reply_ephemeral("The member report was too long.") }
+    await ctx.reply_ephemeral(report.bytes())
+}
+
+async fn main() {
+    var app = App {}
+    await cli.run(&mut app, &inspection.DEFS)
+}

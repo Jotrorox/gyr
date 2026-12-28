@@ -1,0 +1,139 @@
+// HTTP interactions without a Gateway connection. Commands are registered
+// separately. The running service needs only the public key and app ID.
+use discord
+use discord.commands
+use discord.interactions
+use discord.model
+use os
+use os.env
+use os.socket
+use std.fmt
+use std.str
+use std.str.utf8
+
+enum Route { Ping, Preview }
+const DEFS: [commands.Command<Route>; 2] = [
+    commands.slash(Route.Ping, "ping", "Check the HTTP endpoint"),
+    commands.slash(Route.Preview, "preview", "Preview a Markdown message privately"),
+]
+
+struct App {}
+
+async fn handle(app: &mut App, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    let i = ctx.input()?
+    // An older command definition may still request autocomplete.
+    if i.kind == interactions.Kind.Autocomplete {
+        let empty: [commands.Choice; 0] = []
+        return await ctx.autocomplete(&empty)
+    }
+    if i.kind == interactions.Kind.Command {
+        match ctx.command(&DEFS) {
+            Ok(Route.Ping) => return await ctx.reply_ephemeral("Pong!"),
+            Ok(Route.Preview) => {
+                var form = discord.modal("preview", "Preview Markdown")
+                discord.built(form.input("text", "Message", paragraph = true, min = 1, max = 1000))?
+                return await ctx.show_modal(&form)
+            }
+            Err(_) => {}
+        }
+    }
+    if i.kind == interactions.Kind.Modal && str.eq(i.custom_id, "preview") {
+        // JSON strings with escapes (including line breaks) need scratch.
+        var scratch = [0 as u8; 4000]
+        if let Some(text) = i.modal_value("text").text(&mut scratch) {
+            if str.trim(text).len() > 0 && utf8.count(text).unwrap_or(1001) <= 1000 {
+                return await ctx.reply_ephemeral(text)
+            }
+        }
+        return await ctx.reply_ephemeral("Enter a message of 1 to 1000 characters.")
+    }
+    await ctx.reply_ephemeral("Try /ping or /preview.")
+}
+
+// Upsert each definition in the selected guild. Preserve other commands.
+async fn register(guild: model.GuildId) -> Result<(), discord.Error> {
+    let bot = discord.bot_from_env()?
+    await bot.register_commands(&DEFS, Some(guild))
+}
+
+fn usage() {
+    fmt.println("discord_interactions [--port PORT | --dry-run | --register-guild GUILD_ID]")
+    fmt.println("Serving needs DISCORD_APPLICATION_ID and DISCORD_PUBLIC_KEY.")
+    fmt.println("Registration needs DISCORD_APPLICATION_ID and DISCORD_TOKEN.")
+}
+
+async fn main() {
+    var arg = [0 as u8; 24]
+    let first = env.arg(1, &mut arg).unwrap_or(0)
+    let option = &arg[..first]
+    if env.count() == 2 && str.eq(option, "--help") {
+        usage()
+        return
+    }
+    if env.count() == 2 && str.eq(option, "--dry-run") {
+        var body = [0 as u8; 1024]
+        let n = commands.encode(&DEFS, &mut body, guild = true).unwrap()
+        fmt.println("{}", &body[..n])
+        return
+    }
+    var digits = [0 as u8; 21]
+    let n = env.arg(2, &mut digits).unwrap_or(0)
+    if n > 20 || (env.count() != 1 && env.count() != 3) {
+        usage()
+        os.exit(2)
+    }
+    if str.eq(option, "--register-guild") {
+        let id = str.parse_u64(&digits[..n]).unwrap_or(0)
+        if id == 0 {
+            usage()
+            os.exit(2)
+        }
+        if let Err(e) = await register(model.GuildId { value: id }) {
+            fmt.eprintln("Command registration failed ({})", e)
+            os.exit(1)
+        }
+        fmt.println("Registered /ping and /preview in guild {}", id)
+        return
+    }
+    var port: u32 = 8080
+    if env.count() == 3 {
+        port = str.parse_u32(&digits[..n]).unwrap_or(65536)
+        if !str.eq(option, "--port") || port > 65535 {
+            usage()
+            os.exit(2)
+        }
+    }
+    let app = match discord.application_from_env() {
+        Ok(id) => id,
+        Err(e) => {
+            fmt.eprintln("{}", e)
+            os.exit(2)
+        }
+    }
+    var key = [0 as u8; 65]
+    let len = env.get("DISCORD_PUBLIC_KEY", &mut key).unwrap_or(0)
+    var endpoint = match discord.endpoint(app, &key[..len]) {
+        Ok(ep) => ep,
+        Err(_) => {
+            fmt.eprintln("Set DISCORD_PUBLIC_KEY to the application's 64 hexadecimal digits.")
+            os.exit(2)
+        }
+    }
+    var listener = match listen(port as u16) {
+        Ok(l) => l,
+        Err(e) => {
+            fmt.eprintln("Loopback server failed ({})", os.strerror(e))
+            os.exit(1)
+        }
+    }
+    loop {
+        match await socket.accept(&mut listener) {
+            Ok(conn) => await spawn connection(&mut endpoint, conn),
+            Err(e) => {
+                socket.close(listener)
+                fmt.eprintln("Accept failed ({})", os.strerror(e))
+                os.exit(1)
+            }
+        }
+    }
+}

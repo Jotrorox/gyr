@@ -1,0 +1,14 @@
+use discord.commands
+use discord.interactions
+use discord.model
+
+pub enum Route { Play, Stop }
+pub const COMMANDS: [commands.Command<Route>; 2] = [
+    commands.slash(Route.Play, "play", "Play the configured track in the music channel"),
+    commands.slash(Route.Stop, "stop", "Cancel the join or stop playback and leave"),
+]
+
+pub fn allowed(i: &interactions.Interaction, guild: model.GuildId, operator: model.UserId) -> bool {
+    if i.kind != interactions.Kind.Command || i.user_id.value != operator.value { return false }
+    match i.guild_id { Some(g) => g.value == guild.value, None => false }
+}

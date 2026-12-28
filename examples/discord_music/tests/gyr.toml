@@ -1,0 +1,12 @@
+[project]
+name = "discord_music_tests"
+
+[target]
+host = "native"
+
+[deps]
+song = { path = "../song" }
+discord = { lib = "discord" }
+
+[std]
+features = { net = ["tls"] }

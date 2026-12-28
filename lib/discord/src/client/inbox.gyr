@@ -1,0 +1,194 @@
+// The Gateway owns its receive buffer until the next read. Copy the event
+// before returning to it. Never await free queue space in the read loop:
+// doing so can keep the client's own heartbeat ACKs from being processed.
+use discord.wire
+use exec.event
+use os.clock
+use std.collections.ring.Ring
+use std.encoding.json
+use std.str
+
+pub const INTERACTION: [u8] = "INTERACTION_CREATE"
+pub const PENDING_MAX: usize = 32
+pub const NAME_MAX: usize = 64
+pub const RECENT_MAX: usize = 128
+
+pub struct Stats {
+    pub received: u64,
+    pub ignored: u64,
+    pub duplicates: u64,
+    pub malformed: u64,
+    pub too_large: u64,
+    pub full: u64,
+    pub expired: u64,
+    pub handled: u64,
+    pub failed: u64,
+}
+
+pub fn stats() -> Stats {
+    Stats { received: 0, ignored: 0, duplicates: 0, malformed: 0, too_large: 0,
+        full: 0, expired: 0, handled: 0, failed: 0 }
+}
+
+// A fixed-size duplicate filter for recent interaction snowflakes. Use one
+// per application. Persistent side effects still need application-level
+// idempotency across restarts or after the filter wraps.
+pub struct Recent {
+    ids: [u64; RECENT_MAX],
+    at: usize,
+}
+
+pub fn recent() -> Recent { Recent { ids: [0; RECENT_MAX], at: 0 } }
+
+pub fn seen(r: &Recent, id: u64) -> bool {
+    if id == 0 { return false }
+    for prev in &r.ids {
+        if id == prev { return true }
+    }
+    false
+}
+
+pub fn remember(r: &mut Recent, id: u64) {
+    if id == 0 { return }
+    r.ids[r.at] = id
+    r.at = (r.at + 1) % RECENT_MAX
+}
+
+pub struct Event {
+    pub name: [u8; ..NAME_MAX],
+    pub len: usize,
+    pub received_ms: u64,
+}
+
+pub enum Admission { Queued, Ignored, Duplicate, Invalid, TooLarge, Full, Closed }
+
+// Data is a circular byte buffer. A burst of many small events and one
+// large event can use the same space. The slots store no borrowed views.
+pub struct Queue {
+    data: &mut [u8],
+    slots: Ring<Event, PENDING_MAX>,
+    first: usize,
+    used: usize,
+    waiters: u32,
+    closed: bool,
+}
+
+fn queue(storage: &mut [u8]) -> Queue {
+    Queue { data: storage, slots: Ring.new(), first: 0, used: 0, waiters: 0, closed: false }
+}
+
+pub struct Inbox {
+    pub interactions: Queue,
+    pub events: Queue,
+    stats: &mut Stats,
+    recent: Recent,
+}
+
+// An empty event buffer subscribes to interactions alone. Each nonempty
+// buffer bounds the total bytes in its queue, including the largest item.
+pub fn inbox(interactions: &mut [u8], events: &mut [u8], stats: &mut Stats) -> Inbox {
+    Inbox { interactions: queue(interactions), events: queue(events), stats: stats, recent: recent() }
+}
+
+pub fn pending(q: &Queue) -> usize { q.slots.len() }
+
+fn wake(q: &mut Queue) {
+    if q.waiters != 0 {
+        event.wake_set(q.waiters)
+        q.waiters = 0
+    }
+}
+
+fn put(q: &mut Queue, name: &[u8], body: &[u8], at: u64) -> Admission {
+    if q.closed { return Admission.Closed }
+    if q.data.len() == 0 { return Admission.Ignored }
+    if name.len() > NAME_MAX || body.len() > q.data.len() { return Admission.TooLarge }
+    if body.len() > q.data.len() - q.used || q.slots.is_full() { return Admission.Full }
+    var item = Event { name: [], len: body.len(), received_ms: at }
+    item.name.extend(name)
+    if !q.slots.push_back(item) { return Admission.Full }
+    var pos = (q.first + q.used) % q.data.len()
+    for b in body {
+        q.data[pos] = b
+        pos += 1
+        if pos == q.data.len() { pos = 0 }
+    }
+    q.used += body.len()
+    wake(q)
+    Admission.Queued
+}
+
+// Deterministic entry point for simulations. Only remember an interaction
+// after it is queued. A replay of a rejected item may still be useful.
+pub fn offer(box: &mut Inbox, name: &[u8], data: json.Value, received_ms: u64) -> Admission {
+    box.stats.received +%= 1
+    let body = data.raw()
+    if name.len() == 0 || body.len() == 0 {
+        box.stats.malformed +%= 1
+        return Admission.Invalid
+    }
+    let result = if str.eq(name, &INTERACTION) {
+        let id = wire.id(data.get("id")).unwrap_or(0)
+        if id == 0 {
+            box.stats.malformed +%= 1
+            return Admission.Invalid
+        }
+        if seen(&box.recent, id) {
+            box.stats.duplicates +%= 1
+            return Admission.Duplicate
+        }
+        let status = put(&mut box.interactions, name, body, received_ms)
+        if status == Admission.Queued { remember(&mut box.recent, id) }
+        status
+    } else {
+        put(&mut box.events, name, body, received_ms)
+    }
+    match result {
+        Admission.Full => { box.stats.full +%= 1 }
+        Admission.TooLarge => { box.stats.too_large +%= 1 }
+        Admission.Ignored => { box.stats.ignored +%= 1 }
+        _ => {}
+    }
+    result
+}
+
+// The gateway.Handler entry point. Backpressure drops the newest item in
+// that queue only. Stats allow the application to detect overload.
+pub fn dispatch(box: &mut Inbox, name: &[u8], data: json.Value) -> bool {
+    offer(box, name, data, clock.monotonic_us() / 1000) != Admission.Closed
+}
+
+// On a short buffer return the required size without consuming the item.
+pub fn try_next(q: &mut Queue, buf: &mut [u8]) -> Result<Option<Event>, usize> {
+    let item = match q.slots.front() {
+        Some(e) => e,
+        None => return Ok(None),
+    }
+    if item.len > buf.len() { return Err(item.len) }
+    for i in 0..item.len {
+        buf[i] = q.data[q.first]
+        q.first += 1
+        if q.first == q.data.len() { q.first = 0 }
+    }
+    q.used -= item.len
+    let _ = q.slots.pop_front()
+    Ok(Some(item))
+}
+
+// Readers may suspend in their handlers. Each takes its own copy so it
+// never blocks the release of a slot or the reuse of the ring storage.
+pub async fn next(q: &mut Queue, buf: &mut [u8]) -> Result<Option<Event>, usize> {
+    while q.slots.is_empty() && !q.closed {
+        q.waiters |= event.me()
+        await event.pending()
+    }
+    try_next(q, buf)
+}
+
+// Readers drain queued work on shutdown, then next returns Ok(None).
+pub fn finish(box: &mut Inbox) {
+    box.interactions.closed = true
+    box.events.closed = true
+    wake(&mut box.interactions)
+    wake(&mut box.events)
+}

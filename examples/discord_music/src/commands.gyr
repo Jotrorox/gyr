@@ -1,0 +1,156 @@
+use discord
+use discord.gateway
+use discord.model
+use discord.voice
+use discord.wire
+use exec.event
+use exec.full.with_timeout
+use song
+use song.{Route, COMMANDS}
+use std.fmt
+use std.str
+
+enum Phase { Idle, Reserved, Joining, Ready, Connecting, Playing, Done, Failed, Leaving }
+enum Abort { None, Operator, Interrupted }
+
+struct App {
+    guild: model.GuildId,
+    channel: model.ChannelId,
+    operator: model.UserId,
+    bot: Option<model.UserId>,
+    task: u32,
+    pending: Option<voice.Join>,
+    phase: Phase,
+    abort: Abort,
+}
+
+fn app(guild: u64, channel: u64, operator: u64) -> App {
+    App {
+        guild: model.GuildId { value: guild }, channel: model.ChannelId { value: channel },
+        operator: model.UserId { value: operator }, bot: None, task: event.me(), pending: None,
+        phase: Phase.Idle, abort: Abort.None,
+    }
+}
+
+fn set_phase(a: &mut App, phase: Phase) {
+    a.phase = phase
+    event.wake_set(a.task)
+}
+
+fn cancel(a: &mut App, why: Abort) {
+    if a.abort == Abort.None { a.abort = why }
+    event.wake_set(a.task)
+}
+
+async fn changed(a: &App, phase: Phase) {
+    while a.phase == phase && a.abort == Abort.None { await event.pending() }
+}
+
+fn dispatch(a: &mut App, ctx: &discord.Context) -> Result<(), discord.Error> {
+    if str.eq(ctx.name, "READY") {
+        if a.phase != Phase.Idle { cancel(a, Abort.Interrupted) }
+        let id = discord.decoded(wire.id(ctx.data.get("user").get("id")))?
+        a.bot = Some(model.UserId { value: id })
+        return Ok(())
+    }
+    var j = match a.pending { Some(v) => v, None => return Ok(()) }
+    let server = str.eq(ctx.name, "VOICE_SERVER_UPDATE")
+    if !server && !str.eq(ctx.name, "VOICE_STATE_UPDATE") { return Ok(()) }
+    if wire.id(ctx.data.get("guild_id")).unwrap_or(0) != a.guild.value { return Ok(()) }
+    if voice.observe(&mut j, ctx.name, ctx.data).is_err() {
+        cancel(a, Abort.Interrupted)
+    } else if a.phase == Phase.Joining || a.phase == Phase.Ready {
+        a.pending = Some(j)
+        set_phase(a, if voice.complete(&j) { Phase.Ready } else { Phase.Joining })
+    } else if server {
+        // Never reuse credentials across a move or a server replacement.
+        cancel(a, Abort.Interrupted)
+    }
+    Ok(())
+}
+
+async fn change(s: &mut gateway.Session, guild: model.GuildId, channel: Option<model.ChannelId>) -> bool {
+    var buf = [0 as u8; 256]
+    let n = match voice.update_state(guild, channel, &mut buf) { Ok(n) => n, Err(_) => return false }
+    match await with_timeout(5.s(), gateway.send_command(s, &buf[..n])) {
+        Ok(Ok(_)) => true,
+        Ok(Err(e)) => { fmt.eprintln("{}", gateway.display_error(e)); false }
+        Err(_) => false,
+    }
+}
+
+// Reserve the single player before the first await. The second interaction
+// worker can still acknowledge /stop during the join or during playback.
+pub async fn handle(a: &mut App, ctx: &mut discord.Context) -> Result<(), discord.Error> {
+    let i = match ctx.interaction() { Some(i) => i, None => return dispatch(a, ctx) }
+    if !song.allowed(&i, a.guild, a.operator) {
+        return await ctx.reply_ephemeral("Only the configured operator can use this in the music server.")
+    }
+    var scratch = [0 as u8; 128]
+    match ctx.checked_command(&COMMANDS, &mut scratch) {
+        Err(_) => return await ctx.reply_ephemeral("Use /play or /stop without arguments."),
+        Ok(Route.Stop) => {
+            if a.phase == Phase.Idle || a.phase == Phase.Leaving {
+                return await ctx.reply_ephemeral("Nothing is playing.")
+            }
+            cancel(a, Abort.Operator)
+            return await ctx.reply_ephemeral("Stopping playback.")
+        }
+        Ok(Route.Play) => {}
+    }
+    if a.phase != Phase.Idle {
+        return await ctx.reply_ephemeral("The player is busy. Use /stop to cancel.")
+    }
+    let bot = match a.bot {
+        Some(u) => u,
+        None => return await ctx.reply_ephemeral("Still connecting. Try /play again in a moment."),
+    }
+    let gateway_session = ctx.session()?
+    a.abort = Abort.None
+    set_phase(a, Phase.Reserved)
+    if let Err(e) = await ctx.reply_ephemeral("Joining the music channel. Use /stop to cancel.") {
+        set_phase(a, Phase.Idle)
+        return Err(e)
+    }
+    if a.abort != Abort.None {
+        set_phase(a, Phase.Idle)
+        return await ctx.edit_reply("Cancelled before joining.")
+    }
+    a.pending = Some(voice.join(a.guild, a.channel, bot))
+    set_phase(a, Phase.Joining)
+    if await change(gateway_session, a.guild, Some(a.channel)) {
+        let _ = await with_timeout(15.s(), changed(a, Phase.Joining))
+        if a.phase == Phase.Ready && a.abort == Abort.None {
+            set_phase(a, Phase.Connecting)
+            var reported = false
+            while a.phase == Phase.Connecting || a.phase == Phase.Playing {
+                if gateway.phase(gateway_session) != gateway.Phase.Ready && a.abort == Abort.None {
+                    cancel(a, Abort.Interrupted)
+                }
+                if a.phase == Phase.Playing && a.abort == Abort.None && !reported {
+                    reported = true
+                    if let Err(e) = await ctx.edit_reply("Playing the track. Use /stop to end it early.") {
+                        discord.log_error(e)
+                    }
+                    continue
+                }
+                await event.pending()
+            }
+        }
+    }
+    let played = a.phase == Phase.Done
+    a.pending = None
+    set_phase(a, Phase.Leaving)
+    let left = await change(gateway_session, a.guild, None)
+    set_phase(a, Phase.Idle)
+    if !left { return await ctx.edit_reply("Playback ended. I couldn't send the leave request.") }
+    match a.abort {
+        Abort.Operator => await ctx.edit_reply("Stopped playback and left the channel."),
+        Abort.Interrupted => await ctx.edit_reply("The voice connection changed. Use /play to start again."),
+        Abort.None => if played {
+            await ctx.edit_reply("Finished playing and left the channel.")
+        } else {
+            await ctx.edit_reply("Couldn't play the track. Check the channel permissions and join voice first.")
+        },
+    }
+}

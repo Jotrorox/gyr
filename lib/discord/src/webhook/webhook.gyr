@@ -1,0 +1,142 @@
+// Incoming webhooks use the token in the URL as the only credential.
+// Keep the URL, token, assembled request path and response out of logs.
+use discord.model
+use discord.rest
+use discord.wire
+use std.encoding.json
+use std.fmt
+use std.http
+use std.str
+
+pub struct Endpoint {
+    pub id: model.WebhookId,
+    credential: &[u8],
+}
+
+pub fn token(h: &Endpoint) -> &[u8] { h.credential }
+
+pub fn endpoint(id: model.WebhookId, token: &[u8]) -> Result<Endpoint, rest.Error> {
+    if id.value == 0 || !rest.valid_token(token) { return Err(rest.Error.InvalidRequest) }
+    Ok(Endpoint { id: id, credential: token })
+}
+
+const PREFIX: &[u8] = "https://discord.com/api/webhooks/"
+const VERSIONED: &[u8] = "https://discord.com/api/v10/webhooks/"
+
+// Accept a copied Discord URL, never arbitrary hostnames or query strings.
+// The request always goes to the REST client's Discord endpoint.
+pub fn from_url(s: &[u8]) -> Result<Endpoint, rest.Error> {
+    let path = if str.starts_with(s, PREFIX) {
+        &s[PREFIX.len()..s.len()]
+    } else if str.starts_with(s, VERSIONED) {
+        &s[VERSIONED.len()..s.len()]
+    } else {
+        return Err(rest.Error.InvalidRequest)
+    }
+    let (id, value) = match str.split_once(path, b'/') {
+        Some(parts) => parts,
+        None => return Err(rest.Error.InvalidRequest),
+    }
+    if id.len() > 20 { return Err(rest.Error.InvalidRequest) }
+    endpoint(model.WebhookId { value: str.parse_u64(id).unwrap_or(0) }, value)
+}
+
+// Get an endpoint from a webhook object, e.g. a webhook.incoming grant.
+pub fn decode(v: json.Value, scratch: &mut wire.Scratch) -> Result<Endpoint, wire.Error> {
+    let id = wire.id(v.get("id"))?
+    let token = wire.text(v.get("token"), scratch)?
+    match endpoint(model.WebhookId { value: id }, token) {
+        Ok(h) => Ok(h),
+        Err(_) => Err(wire.Error.Type),
+    }
+}
+
+pub enum Action {
+    Send,
+    Get(model.MessageId),
+    Edit(model.MessageId),
+    Delete(model.MessageId),
+    GetWebhook,
+    EditWebhook,
+    DeleteWebhook,
+}
+
+// Build a token-authenticated request for rest.request or rest.exchange.
+// For a forum post use thread, or include thread_name in the message body.
+// A send waits for the created message unless wait=false is requested.
+pub fn request(hook: &Endpoint, action: Action, path: &mut [u8], body: &[u8] = "",
+    ctype: &[u8] = "application/json", wait: bool = true, thread: Option<model.ChannelId> = None,
+    with_components: bool = false) -> Result<rest.Request, rest.Error> {
+    if hook.id.value == 0 || !rest.valid_token(hook.credential) { return Err(rest.Error.InvalidRequest) }
+    let (method, message): (http.Method, Option<model.MessageId>) = match action {
+        Action.Send => (http.Post, None),
+        Action.Get(id) => (http.Get, Some(id)),
+        Action.Edit(id) => (http.Patch, Some(id)),
+        Action.Delete(id) => (http.Delete, Some(id)),
+        Action.GetWebhook => (http.Get, None),
+        Action.EditWebhook => (http.Patch, None),
+        Action.DeleteWebhook => (http.Delete, None),
+    }
+    let writing = method == http.Post || method == http.Patch
+    if writing != (body.len() != 0) { return Err(rest.Error.InvalidRequest) }
+    var w = fmt.writer(path)
+    w.add_str("/webhooks/")
+    w.add_u64(hook.id.value)
+    w.add_str("/")
+    w.add_str(hook.credential)
+    if let Some(id) = message {
+        if id.value == 0 { return Err(rest.Error.InvalidRequest) }
+        w.add_str("/messages/")
+        w.add_u64(id.value)
+    } else if method != http.Post && (thread.is_some() || with_components) {
+        return Err(rest.Error.InvalidRequest)
+    }
+    var query = false
+    if method == http.Post && wait {
+        w.add_str("?wait=true")
+        query = true
+    }
+    if let Some(t) = thread {
+        if t.value == 0 { return Err(rest.Error.InvalidRequest) }
+        w.add_str(if query { "&thread_id=" } else { "?thread_id=" })
+        w.add_u64(t.value)
+        query = true
+    }
+    if with_components {
+        if !writing { return Err(rest.Error.InvalidRequest) }
+        w.add_str(if query { "&with_components=true" } else { "?with_components=true" })
+    }
+    let n = w.written()
+    if n > path.len() { return Err(rest.Error.TooLarge) }
+    Ok(rest.route(method, &path[0..n], body, rest.Auth.None, ctype))
+}
+
+pub async fn execute(client: &mut rest.Client, hook: &Endpoint, action: Action, out: &mut [u8],
+    body: &[u8] = "", ctype: &[u8] = "application/json", wait: bool = true,
+    thread: Option<model.ChannelId> = None, with_components: bool = false) -> Result<usize, rest.Error> {
+    var path: [u8; 1024] = [0; 1024]
+    let req = request(hook, action, &mut path, body, ctype, wait, thread, with_components)?
+    await rest.request(client, &req, out)
+}
+
+pub async fn send(client: &mut rest.Client, hook: &Endpoint, body: &[u8], out: &mut [u8],
+    ctype: &[u8] = "application/json", wait: bool = true, thread: Option<model.ChannelId> = None,
+    with_components: bool = false) -> Result<usize, rest.Error> {
+    await execute(client, hook, Action.Send, out, body, ctype, wait, thread, with_components)
+}
+
+pub async fn get(client: &mut rest.Client, hook: &Endpoint, message: model.MessageId, out: &mut [u8],
+    thread: Option<model.ChannelId> = None) -> Result<usize, rest.Error> {
+    await execute(client, hook, Action.Get(message), out, thread = thread)
+}
+
+pub async fn edit(client: &mut rest.Client, hook: &Endpoint, message: model.MessageId, body: &[u8], out: &mut [u8],
+    ctype: &[u8] = "application/json", thread: Option<model.ChannelId> = None,
+    with_components: bool = false) -> Result<usize, rest.Error> {
+    await execute(client, hook, Action.Edit(message), out, body, ctype, thread = thread, with_components = with_components)
+}
+
+pub async fn delete(client: &mut rest.Client, hook: &Endpoint, message: model.MessageId, out: &mut [u8],
+    thread: Option<model.ChannelId> = None) -> Result<usize, rest.Error> {
+    await execute(client, hook, Action.Delete(message), out, thread = thread)
+}

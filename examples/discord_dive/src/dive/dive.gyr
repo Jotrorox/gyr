@@ -1,0 +1,130 @@
+// One turn per button. The interaction that made the card is its revision.
+// No player IDs, scores or unrevealed outcomes are trusted to the client.
+use std.str
+
+pub const CAPACITY: usize = 128
+pub const TIMEOUT: u64 = 900000
+pub enum Phase { Diving, Banked, Wrecked, Bottom }
+pub enum Sonar { Ready, Showing, Spent }
+pub enum Action { Start, Reef, Trench, Scan, Surface, Replay }
+pub enum Error { Stale, Invalid, Full }
+
+pub struct Run {
+    pub depth: usize,
+    pub hits: u8,
+    pub loot: u32,
+    pub best: u32,
+    pub gain: u32,
+    pub phase: Phase,
+    pub sonar: Sonar,
+    pub turn: u64,
+    rolls: [u8; 12],
+}
+
+pub struct Player { pub guild: u64, pub user: u64 }
+struct Slot { owner: Player, touched: u64, run: Run }
+pub struct Fleet { slots: [Slot; CAPACITY] }
+const EMPTY: Run = Run {
+    depth: 0, hits: 0, loot: 0, best: 0, gain: 0, phase: Phase.Diving,
+    sonar: Sonar.Ready, turn: 0, rolls: [0; 12],
+}
+
+pub fn new() -> Fleet {
+    Fleet { slots: [Slot { owner: Player { guild: 0, user: 0 }, touched: 0, run: EMPTY }; CAPACITY] }
+}
+
+pub struct Move { pub action: Action, pub turn: u64 }
+pub fn start() -> Move { Move { action: Action.Start, turn: 0 } }
+
+pub fn parse(id: &[u8]) -> Result<Move, Error> {
+    let tail = match str.strip_prefix(id, "dive:") { Some(v) => v, None => return Err(Error.Invalid) }
+    let (key, digits) = match str.split_once(tail, b':') { Some(v) => v, None => return Err(Error.Invalid) }
+    let turn = str.parse_u64(digits).unwrap_or(0)
+    if turn == 0 { return Err(Error.Invalid) }
+    let action = if str.eq(key, "reef") { Action.Reef } else if str.eq(key, "trench") { Action.Trench } else if str.eq(key, "scan") { Action.Scan } else if str.eq(key, "surface") { Action.Surface } else if str.eq(key, "replay") { Action.Replay } else { return Err(Error.Invalid) }
+    Ok(Move { action: action, turn: turn })
+}
+
+fn hazard(run: &Run, deep: bool) -> bool {
+    if deep { run.rolls[2 * run.depth + 1] < 128 } else { run.rolls[2 * run.depth] < 64 }
+}
+
+fn prize(run: &Run, deep: bool) -> u32 {
+    (run.depth as u32 + 1) * (if deep { 25 } else { 10 })
+}
+
+fn advance(run: &mut Run, action: Action) -> Result<(), Error> {
+    if run.phase != Phase.Diving { return Err(Error.Stale) }
+    match action {
+        Action.Scan => {
+            if run.sonar != Sonar.Ready { return Err(Error.Invalid) }
+            run.sonar = Sonar.Showing
+        }
+        Action.Surface => {
+            if run.depth == 0 { return Err(Error.Invalid) }
+            run.phase = Phase.Banked
+        }
+        Action.Reef | Action.Trench => {
+            let deep = action == Action.Trench
+            if run.sonar == Sonar.Showing { run.sonar = Sonar.Spent }
+            if hazard(run, deep) {
+                run.hits += 1
+                run.gain = 0
+            } else {
+                run.gain = prize(run, deep)
+                run.loot += run.gain
+            }
+            run.depth += 1
+            if run.hits == 2 {
+                run.phase = Phase.Wrecked
+            } else if run.depth == 6 {
+                run.loot += 100
+                run.phase = Phase.Bottom
+            }
+        }
+        _ => return Err(Error.Invalid),
+    }
+    if run.phase == Phase.Banked || run.phase == Phase.Bottom {
+        run.best = run.best.max(run.loot)
+    }
+    Ok(())
+}
+
+// The caller commits before awaiting the HTTP response. Reopening /dive
+// restores an active run with new controls, even after an interrupted edit.
+pub fn play(f: &mut Fleet, who: Player, m: Move, id: u64, now: u64, rolls: [u8; 12]) -> Result<Run, Error> {
+    if who.user == 0 || who.guild == 0 || id == 0 { return Err(Error.Invalid) }
+    var at = CAPACITY
+    var oldest = CAPACITY
+    for i in 0..CAPACITY {
+        let s = &f.slots[i]
+        if s.owner.guild == who.guild && s.owner.user == who.user {
+            at = i
+            break
+        }
+        if s.run.turn == 0 || s.run.phase != Phase.Diving || now - s.touched >= TIMEOUT {
+            if oldest == CAPACITY || s.run.turn == 0 || s.touched < f.slots[oldest].touched { oldest = i }
+        }
+    }
+    var run = EMPTY
+    var active = false
+    if at < CAPACITY {
+        run = f.slots[at].run
+        active = now - f.slots[at].touched < TIMEOUT
+    } else {
+        if m.action != Action.Start { return Err(Error.Stale) }
+        if oldest == CAPACITY { return Err(Error.Full) }
+        at = oldest
+    }
+    if m.action != Action.Start && (!active || m.turn != run.turn || id == run.turn) { return Err(Error.Stale) }
+    if m.action == Action.Start || m.action == Action.Replay {
+        if !active || run.phase != Phase.Diving {
+            run = Run { rolls: rolls, best: run.best, ..EMPTY }
+        } else if m.action == Action.Replay { return Err(Error.Invalid) }
+    } else {
+        advance(&mut run, m.action)?
+    }
+    run.turn = id
+    f.slots[at] = Slot { owner: who, touched: now, run: run }
+    Ok(run)
+}

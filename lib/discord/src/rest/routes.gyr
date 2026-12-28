@@ -1,0 +1,256 @@
+// Typed route construction is separate from network I/O. Use endpoint
+// with exchange when several requests should share the same connection.
+// Pass serialized JSON (or an explicit content type and body).
+use discord.model
+use std.encoding.url
+use std.fmt
+use std.http
+use std.str
+use std.str.utf8
+
+pub enum Endpoint {
+    Gateway,
+    GatewayBot,
+    CurrentUser,
+    CurrentApplication,
+    User(model.UserId),
+    Guild(model.GuildId),
+    GuildChannels(model.GuildId),
+    GuildRoles(model.GuildId),
+    DirectMessages,
+    Channel(model.ChannelId),
+    Typing(model.ChannelId),
+    Messages(model.ChannelId),
+    History(model.ChannelId, Cursor, u8),
+    Message(model.ChannelId, model.MessageId),
+    Reaction(model.ChannelId, model.MessageId, &[u8], Option<model.UserId>),
+    Member(model.GuildId, model.UserId),
+    MemberRole(model.GuildId, model.UserId, model.RoleId),
+    Ban(model.GuildId, model.UserId),
+    Commands(model.ApplicationId, Option<model.GuildId>),
+    Command(model.ApplicationId, Option<model.GuildId>, model.CommandId),
+    CommandPermissions(model.ApplicationId, model.GuildId, model.CommandId),
+    Callback(model.InteractionId),
+    Original(model.ApplicationId),
+    Followups(model.ApplicationId),
+    Followup(model.ApplicationId, model.MessageId),
+}
+
+// A token must occupy exactly one path segment. Interactions may
+// carry base64 padding, so allow that alphabet when requested.
+pub fn valid_token(token: &[u8], padded: bool = false) -> bool {
+    if token.len() == 0 || str.eq(token, ".") || str.eq(token, "..") { return false }
+    for ch in token {
+        if !url.is_unreserved(ch) && !(padded && (ch == b'+' || ch == b'=')) { return false }
+    }
+    true
+}
+
+pub fn endpoint(method: http.Method, target: Endpoint, path: &mut [u8], body: &[u8] = "",
+    token: &[u8] = "", ctype: &[u8] = "application/json", lines: &[u8] = "", bearer: &[u8] = "") -> Result<Request, Error> {
+    let auth = match target {
+        Endpoint.Gateway => {
+            if token.len() != 0 || bearer.len() != 0 { return Err(Error.InvalidRequest) }
+            Auth.None
+        }
+        Endpoint.Callback(_) | Endpoint.Original(_) | Endpoint.Followups(_) | Endpoint.Followup(_, _) => {
+            if bearer.len() != 0 || !valid_token(token, true) { return Err(Error.InvalidRequest) }
+            Auth.Interaction
+        }
+        _ => {
+            if token.len() > 0 { return Err(Error.InvalidRequest) }
+            if bearer.len() != 0 { Auth.Bearer(bearer) } else { Auth.Bot }
+        }
+    }
+    let n = resource_path(target, path, token)?
+    Ok(route(method, &path[0..n], body, auth, ctype, lines))
+}
+
+fn resource_path(target: Endpoint, path: &mut [u8], token: &[u8]) -> Result<usize, Error> {
+    let made = match target {
+        Endpoint.Gateway => fmt.write(path, "/gateway"),
+        Endpoint.GatewayBot => fmt.write(path, "/gateway/bot"),
+        Endpoint.CurrentUser => fmt.write(path, "/users/@me"),
+        Endpoint.CurrentApplication => fmt.write(path, "/applications/@me"),
+        Endpoint.User(id) => fmt.write(path, "/users/{}", id.value),
+        Endpoint.Guild(id) => fmt.write(path, "/guilds/{}", id.value),
+        Endpoint.GuildChannels(id) => fmt.write(path, "/guilds/{}/channels", id.value),
+        Endpoint.GuildRoles(id) => fmt.write(path, "/guilds/{}/roles", id.value),
+        Endpoint.DirectMessages => fmt.write(path, "/users/@me/channels"),
+        Endpoint.Channel(id) => fmt.write(path, "/channels/{}", id.value),
+        Endpoint.Typing(id) => fmt.write(path, "/channels/{}/typing", id.value),
+        Endpoint.Messages(id) => fmt.write(path, "/channels/{}/messages", id.value),
+        Endpoint.History(id, position, limit) => {
+            if limit == 0 || limit > 100 { return Err(Error.InvalidRequest) }
+            history_path(path, id, position, limit)
+        }
+        Endpoint.Message(cid, mid) => fmt.write(path, "/channels/{}/messages/{}", cid.value, mid.value),
+        Endpoint.Reaction(cid, mid, emoji, user) => {
+            if emoji.len() == 0 || !utf8.valid(emoji) || str.eq(emoji, ".") || str.eq(emoji, "..") {
+                return Err(Error.InvalidRequest)
+            }
+            reaction_path(path, cid, mid, emoji, user)
+        }
+        Endpoint.Member(gid, uid) => fmt.write(path, "/guilds/{}/members/{}", gid.value, uid.value),
+        Endpoint.MemberRole(gid, uid, rid) => fmt.write(path, "/guilds/{}/members/{}/roles/{}", gid.value, uid.value, rid.value),
+        Endpoint.Ban(gid, uid) => fmt.write(path, "/guilds/{}/bans/{}", gid.value, uid.value),
+        Endpoint.Commands(app, guild) => match guild {
+            None => fmt.write(path, "/applications/{}/commands", app.value),
+            Some(gid) => fmt.write(path, "/applications/{}/guilds/{}/commands", app.value, gid.value),
+        },
+        Endpoint.Command(app, guild, id) => match guild {
+            None => fmt.write(path, "/applications/{}/commands/{}", app.value, id.value),
+            Some(gid) => fmt.write(path, "/applications/{}/guilds/{}/commands/{}", app.value, gid.value, id.value),
+        },
+        Endpoint.CommandPermissions(app, gid, id) =>
+            fmt.write(path, "/applications/{}/guilds/{}/commands/{}/permissions", app.value, gid.value, id.value),
+        Endpoint.Callback(id) => fmt.write(path, "/interactions/{}/{}/callback", id.value, token),
+        Endpoint.Original(app) => fmt.write(path, "/webhooks/{}/{}/messages/@original", app.value, token),
+        Endpoint.Followups(app) => fmt.write(path, "/webhooks/{}/{}", app.value, token),
+        Endpoint.Followup(app, mid) => fmt.write(path, "/webhooks/{}/{}/messages/{}", app.value, token, mid.value),
+    }
+    match made {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.TooLarge),
+    }
+}
+
+// Encode an audit log reason as one complete HTTP header. Empty means
+// omit. Discord permits up to 512 URL-encoded UTF-8 characters.
+pub fn audit_reason(reason: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if reason.len() == 0 { return Ok(0) }
+    if !utf8.valid(reason) || url.encoded_len(reason) > 512 { return Err(Error.InvalidRequest) }
+    var buf: [u8; 512] = [0; 512]
+    let n = match url.encode(reason, &mut buf) {
+        Ok(k) => k,
+        Err(_) => return Err(Error.TooLarge),
+    }
+    match fmt.write(out, "X-Audit-Log-Reason: {}\r\n", &buf[0..n]) {
+        Ok(len) => Ok(len),
+        Err(_) => Err(Error.TooLarge),
+    }
+}
+
+pub async fn execute(c: &mut Client, method: http.Method, target: Endpoint, out: &mut [u8],
+    body: &[u8] = "", token: &[u8] = "", ctype: &[u8] = "application/json", reason: &[u8] = "",
+    timeout_ms: Option<u32> = None, bearer: &[u8] = "") -> Result<usize, Error> {
+    var path: [u8; 1024] = [0; 1024]
+    var lines: [u8; 544] = [0; 544]
+    let n = audit_reason(reason, &mut lines)?
+    let req = endpoint(method, target, &mut path, body, token, ctype, &lines[0..n], bearer)?
+    await request(c, &req, out, timeout_ms)
+}
+
+pub async fn gateway_bot(c: &mut Client, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.GatewayBot, out)
+}
+
+pub async fn current_user(c: &mut Client, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.CurrentUser, out)
+}
+
+pub async fn current_application(c: &mut Client, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.CurrentApplication, out)
+}
+
+pub async fn get_channel(c: &mut Client, channel: model.ChannelId, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.Channel(channel), out)
+}
+
+pub async fn get_message(c: &mut Client, channel: model.ChannelId, message: model.MessageId, out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.Message(channel, message), out)
+}
+
+pub async fn send_message(c: &mut Client, channel: model.ChannelId, body: &[u8], out: &mut [u8],
+    ctype: &[u8] = "application/json") -> Result<usize, Error> {
+    await execute(c, http.Post, Endpoint.Messages(channel), out, body, ctype = ctype)
+}
+
+pub async fn edit_message(c: &mut Client, channel: model.ChannelId, message: model.MessageId, body: &[u8], out: &mut [u8],
+    ctype: &[u8] = "application/json") -> Result<usize, Error> {
+    await execute(c, http.Patch, Endpoint.Message(channel, message), out, body, ctype = ctype)
+}
+
+pub async fn delete_message(c: &mut Client, channel: model.ChannelId, message: model.MessageId, out: &mut [u8],
+    reason: &[u8] = "") -> Result<usize, Error> {
+    await execute(c, http.Delete, Endpoint.Message(channel, message), out, reason = reason)
+}
+
+pub async fn add_role(c: &mut Client, guild: model.GuildId, user: model.UserId, role: model.RoleId, out: &mut [u8],
+    reason: &[u8] = "") -> Result<usize, Error> {
+    await execute(c, http.Put, Endpoint.MemberRole(guild, user, role), out, reason = reason)
+}
+
+pub async fn remove_role(c: &mut Client, guild: model.GuildId, user: model.UserId, role: model.RoleId, out: &mut [u8],
+    reason: &[u8] = "") -> Result<usize, Error> {
+    await execute(c, http.Delete, Endpoint.MemberRole(guild, user, role), out, reason = reason)
+}
+
+pub async fn kick(c: &mut Client, guild: model.GuildId, user: model.UserId, out: &mut [u8],
+    reason: &[u8] = "") -> Result<usize, Error> {
+    await execute(c, http.Delete, Endpoint.Member(guild, user), out, reason = reason)
+}
+
+pub async fn ban(c: &mut Client, guild: model.GuildId, user: model.UserId, out: &mut [u8],
+    delete_seconds: u32 = 0, reason: &[u8] = "") -> Result<usize, Error> {
+    if delete_seconds > 604800 { return Err(Error.InvalidRequest) }
+    let body = fmt.text(n = 48, "{{\"delete_message_seconds\":{}}}", delete_seconds)
+    await execute(c, http.Put, Endpoint.Ban(guild, user), out, body.bytes(), reason = reason)
+}
+
+pub async fn unban(c: &mut Client, guild: model.GuildId, user: model.UserId, out: &mut [u8],
+    reason: &[u8] = "") -> Result<usize, Error> {
+    await execute(c, http.Delete, Endpoint.Ban(guild, user), out, reason = reason)
+}
+
+// PUT replaces the complete command set in this scope. Sync explicitly
+// when deploying a definition change. None selects global commands.
+pub async fn sync_commands(c: &mut Client, app: model.ApplicationId, guild: Option<model.GuildId>,
+    body: &[u8], out: &mut [u8], bearer: &[u8] = "") -> Result<usize, Error> {
+    await execute(c, http.Put, Endpoint.Commands(app, guild), out, body, bearer = bearer)
+}
+
+pub async fn list_commands(c: &mut Client, app: model.ApplicationId, guild: Option<model.GuildId>,
+    out: &mut [u8], bearer: &[u8] = "") -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.Commands(app, guild), out, bearer = bearer)
+}
+
+// Supply the remaining initial interaction budget, including any time
+// already spent in the application's queue or handler.
+pub async fn callback(c: &mut Client, id: model.InteractionId, token: &[u8], body: &[u8], out: &mut [u8],
+    ctype: &[u8] = "application/json", timeout_ms: u32 = 3000) -> Result<usize, Error> {
+    await execute(c, http.Post, Endpoint.Callback(id), out, body, token, ctype, timeout_ms = Some(timeout_ms))
+}
+
+pub async fn get_reply(c: &mut Client, app: model.ApplicationId, token: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.Original(app), out, token = token)
+}
+
+pub async fn edit_reply(c: &mut Client, app: model.ApplicationId, token: &[u8], body: &[u8], out: &mut [u8],
+    ctype: &[u8] = "application/json") -> Result<usize, Error> {
+    await execute(c, http.Patch, Endpoint.Original(app), out, body, token, ctype)
+}
+
+pub async fn delete_reply(c: &mut Client, app: model.ApplicationId, token: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Delete, Endpoint.Original(app), out, token = token)
+}
+
+pub async fn followup(c: &mut Client, app: model.ApplicationId, token: &[u8], body: &[u8], out: &mut [u8],
+    ctype: &[u8] = "application/json") -> Result<usize, Error> {
+    await execute(c, http.Post, Endpoint.Followups(app), out, body, token, ctype)
+}
+
+pub async fn get_followup(c: &mut Client, app: model.ApplicationId, token: &[u8], message: model.MessageId,
+    out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Get, Endpoint.Followup(app, message), out, token = token)
+}
+
+pub async fn edit_followup(c: &mut Client, app: model.ApplicationId, token: &[u8], message: model.MessageId,
+    body: &[u8], out: &mut [u8], ctype: &[u8] = "application/json") -> Result<usize, Error> {
+    await execute(c, http.Patch, Endpoint.Followup(app, message), out, body, token, ctype)
+}
+
+pub async fn delete_followup(c: &mut Client, app: model.ApplicationId, token: &[u8], message: model.MessageId,
+    out: &mut [u8]) -> Result<usize, Error> {
+    await execute(c, http.Delete, Endpoint.Followup(app, message), out, token = token)
+}

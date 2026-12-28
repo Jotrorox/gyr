@@ -1,0 +1,103 @@
+// Exercise a webhook.incoming grant from code exchange through revocation,
+// then switch to an application grant and finally bot credentials. Each
+// request uses a verified TLS connection to an ephemeral peer.
+use discord.model
+use discord.oauth
+use discord.rest
+use discord.webhook
+use discord.wire
+use exec.full.{join, with_timeout}
+use os.socket
+use peer
+use std.encoding.json
+use std.http
+use std.str
+use tls
+
+const VERIFIER: &[u8] = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+const ACCESS: &[u8] = "{\"access_token\":\"one\",\"refresh_token\":\"two\",\"token_type\":\"Bearer\",\"expires_in\":120,\"scope\":\"identify webhook.incoming\",\"webhook\":{\"id\":\"55\",\"token\":\"dummy\"}}"
+const COMMANDS: &[u8] = "{\"access_token\":\"three\",\"token_type\":\"Bearer\",\"expires_in\":120,\"scope\":\"applications.commands.update\"}"
+
+async fn client(port: u16, cert: &peer.Certificate) {
+    var c = rest.loopback("bot-secret", peer.anchors(cert), port)
+    let app = model.ApplicationId { value: 123 }
+    let creds = oauth.credentials(app)
+    let confidential = oauth.credentials(app, "secret")
+    var grant: [u8; 256] = [0; 256]
+    let n = (await oauth.exchange(&mut c, &creds, "code+", "https://example.net/cb", &mut grant, VERIFIER)).unwrap()
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    var scratch: [u8; 64] = [0; 64]
+    let token = oauth.token(json.parse(&grant[0..n], &mut nodes).unwrap(), &mut scratch).unwrap()
+    let hook = token.webhook.unwrap()
+    var out: [u8; 256] = [0; 256]
+    (await oauth.authorization(&mut c, token.access_token(), &mut out)).unwrap()
+    (await oauth.user(&mut c, token.access_token(), &mut out)).unwrap()
+    let size = (await webhook.send(&mut c, &hook, "{\"content\":\"one\"}", &mut out)).unwrap()
+    var fields: [json.Node; 8] = [json.NODE; 8]
+    let obj = json.parse(&out[0..size], &mut fields).unwrap()
+    let mid = model.MessageId { value: wire.id(obj.get("id")).unwrap() }
+    (await webhook.get(&mut c, &hook, mid, &mut out)).unwrap()
+    (await webhook.edit(&mut c, &hook, mid, "{\"content\":\"two\"}", &mut out)).unwrap()
+    assert((await webhook.delete(&mut c, &hook, mid, &mut out)).unwrap() == 0)
+    (await oauth.refresh(&mut c, &confidential, token.refresh_token().unwrap(), &mut out)).unwrap()
+    assert((await oauth.revoke(&mut c, &confidential, token.access_token(), &mut out)).unwrap() == 0)
+
+    let len = (await oauth.client_credentials(&mut c, &confidential, "applications.commands.update", &mut grant)).unwrap()
+    let deploy = oauth.token(json.parse(&grant[0..len], &mut nodes).unwrap(), &mut scratch).unwrap()
+    assert(oauth.has_scope(deploy.scope, "applications.commands.update"))
+    (await rest.sync_commands(&mut c, app, None, "[]", &mut out, bearer = deploy.access_token())).unwrap()
+    (await rest.list_commands(&mut c, app, None, &mut out, bearer = deploy.access_token())).unwrap()
+
+    let create = webhook.Management.Create(model.ChannelId { value: 44 })
+    (await webhook.manage(&mut c, create, &mut out, "{\"name\":\"deploys\"}", "release alerts")).unwrap()
+}
+
+async fn expect(l: &mut socket.TcpListener, cert: &peer.Certificate, method: http.Method, path: &[u8],
+    body: &[u8] = "", reply: &[u8] = "{}", auth: &[u8] = "", query: &[u8] = "", audit: &[u8] = "") {
+    let raw = (await socket.accept(l)).unwrap()
+    var conn = (await tls.accept_identity(raw, peer.identity(cert), "http/1.1")).unwrap()
+    var buf: [u8; ..1024] = []
+    let req = await http.read_request(&mut conn, &mut buf)
+    assert(req.error == http.Error.None && req.method == method)
+    assert(str.eq(req.path, path) && str.eq(req.query, query) && str.eq(req.body, body))
+    let header = req.headers.get("authorization")
+    if auth.len() == 0 { assert(header.is_none()) } else { assert(str.eq(header.unwrap(), auth)) }
+    assert(str.eq(req.headers.get("x-audit-log-reason").unwrap_or(""), audit))
+    if str.starts_with(path, "/api/v10/oauth2/token") {
+        assert(str.eq(req.headers.get("content-type").unwrap(), "application/x-www-form-urlencoded"))
+    }
+    if reply.len() == 0 { await http.respond(&mut conn, 204, "", "") } else { await http.respond(&mut conn, 200, "application/json", reply) }
+    conn.close()
+}
+
+async fn server(l: &mut socket.TcpListener, cert: &peer.Certificate) {
+    let token: &[u8] = "/api/v10/oauth2/token"
+    let message: &[u8] = "/api/v10/webhooks/55/dummy/messages/88"
+    let commands: &[u8] = "/api/v10/applications/123/commands"
+    await expect(l, cert, http.Post, token,
+        "client_id=123&grant_type=authorization_code&code=code%2B&redirect_uri=https%3A%2F%2Fexample.net%2Fcb&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", ACCESS)
+    await expect(l, cert, http.Get, "/api/v10/oauth2/@me", auth = "Bearer one")
+    await expect(l, cert, http.Get, "/api/v10/users/@me", auth = "Bearer one")
+    await expect(l, cert, http.Post, "/api/v10/webhooks/55/dummy", "{\"content\":\"one\"}", "{\"id\":\"88\"}", query = "wait=true")
+    await expect(l, cert, http.Get, message)
+    await expect(l, cert, http.Patch, message, "{\"content\":\"two\"}")
+    await expect(l, cert, http.Delete, message, reply = "")
+    await expect(l, cert, http.Post, token, "client_id=123&client_secret=secret&grant_type=refresh_token&refresh_token=two", ACCESS)
+    await expect(l, cert, http.Post, "/api/v10/oauth2/token/revoke", "client_id=123&client_secret=secret&token=one", "")
+    await expect(l, cert, http.Post, token, "client_id=123&client_secret=secret&grant_type=client_credentials&scope=applications.commands.update", COMMANDS)
+    await expect(l, cert, http.Put, commands, "[]", "[]", "Bearer three")
+    await expect(l, cert, http.Get, commands, reply = "[]", auth = "Bearer three")
+    await expect(l, cert, http.Post, "/api/v10/channels/44/webhooks", "{\"name\":\"deploys\"}", auth = "Bot bot-secret", audit = "release%20alerts")
+}
+
+async fn exercise() {
+    let cert = (await peer.certificate()).unwrap()
+    var l = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&l).unwrap().port
+    let _ = await join(server(&mut l, &cert), client(port, &cert))
+    socket.close(l)
+}
+
+async fn main() {
+    (await with_timeout(20.s(), exercise())).unwrap()
+}

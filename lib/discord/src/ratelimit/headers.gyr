@@ -1,0 +1,66 @@
+use std.encoding.json
+use std.http
+use std.str
+
+pub struct Info {
+    pub bucket: &[u8],
+    pub remaining: Option<u32>,
+    pub reset_ms: u64,
+    pub retry_ms: Option<u64>,
+    pub global: bool,
+    pub resource_scope: bool,
+}
+
+// Discord reports seconds with fractional precision. Round a positive
+// sub-millisecond tail up to avoid an early retry. Reject malformed or
+// overflowing values without converting an untrusted float to an integer.
+pub fn milliseconds(text: &[u8]) -> Option<u64> {
+    let dot = str.find(text, b'.').unwrap_or(text.len())
+    let seconds = match str.parse_u64(&text[0..dot]) { Some(v) => v, None => return None }
+    let base = match seconds *? 1000 { Some(v) => v, None => return None }
+    if dot == text.len() { return Some(base) }
+    if dot + 1 == text.len() { return None }
+    var unit: u64 = 100
+    var fraction: u64 = 0
+    var up = false
+    for i in dot + 1..text.len() {
+        let b = text[i]
+        if b < b'0' || b > b'9' { return None }
+        if unit == 0 && b > b'0' { up = true }
+        fraction += (b - b'0') as u64 * unit
+        unit /= 10
+    }
+    if up { fraction += 1 }
+    base +? fraction
+}
+
+// Prefer relative reset times. Only the fallback epoch timestamp uses
+// the supplied wall clock; deadlines thereafter are entirely monotonic.
+pub fn parse(headers: &http.Headers, status: u16, body: &[u8], unix_ms: u64) -> Info {
+    let relative = milliseconds(headers.get("x-ratelimit-reset-after").unwrap_or(""))
+    var reset = relative.unwrap_or(0)
+    if relative.is_none() {
+        let epoch = milliseconds(headers.get("x-ratelimit-reset").unwrap_or("")).unwrap_or(0)
+        if epoch > unix_ms { reset = epoch - unix_ms }
+    }
+    var info = Info {
+        bucket: headers.get("x-ratelimit-bucket").unwrap_or(""),
+        remaining: str.parse_u32(headers.get("x-ratelimit-remaining").unwrap_or("")),
+        reset_ms: reset, retry_ms: None, global: false, resource_scope: false,
+    }
+    if status != 429 { return info }
+    let scope = headers.get("x-ratelimit-scope").unwrap_or("")
+    info.global = str.eq_ignore_case(scope, "global") ||
+        str.eq_ignore_case(headers.get("x-ratelimit-global").unwrap_or(""), "true")
+    info.resource_scope = str.eq_ignore_case(scope, "shared")
+    info.retry_ms = milliseconds(headers.get("retry-after").unwrap_or(""))
+    var nodes: [json.Node; 48] = [json.NODE; 48]
+    if let Ok(doc) = json.parse(body, &mut nodes) {
+        if doc.get("global").as_bool().unwrap_or(false) { info.global = true }
+        if let Some(ms) = milliseconds(doc.get("retry_after").number_text().unwrap_or("")) {
+            if info.retry_ms.is_none() || ms > info.retry_ms.unwrap_or(0) { info.retry_ms = Some(ms) }
+        }
+    }
+    if info.retry_ms.is_none() && reset > 0 { info.retry_ms = Some(reset) }
+    info
+}

@@ -1,0 +1,90 @@
+use discord.rest
+use exec.event
+use exec.full.{join, with_timeout}
+use std.http
+use std.stream
+use std.test.pipe
+
+// The first request waits for an unrelated channel to make progress.
+// Each service call owns a stream; all of them share the same Client.
+struct Probe {
+    seen: &mut [u8; ..8],
+    tag: u8,
+    replies: pipe.Pipe<1>,
+}
+
+async fn write(p: &mut Probe, data: &[u8]) -> Result<(), stream.Error> {
+    if p.replies.sent == 0 {
+        p.seen.push(p.tag)
+        event.wake_set(event.me())
+    }
+    await p.replies.write(data)
+}
+
+async fn read(p: &mut Probe, out: &mut [u8]) -> Result<usize, stream.Error> {
+    while p.tag == 1 && p.seen.len() < 2 { await event.pending() }
+    await p.replies.read(out)
+}
+
+fn close(p: Probe) {}
+
+async fn service(c: &mut rest.Client, seen: &mut [u8; ..8], tag: u8, path: &[u8]) {
+    var p = Probe { seen: seen, tag: tag, replies: pipe.new("HTTP/1.1 204 No Content\r\n\r\n") }
+    var s = rest.session()
+    let req = rest.route(http.Get, path)
+    var out: [u8; 1] = [0]
+    (await rest.exchange(c, &mut p, &mut s, &req, &mut out)).unwrap()
+}
+
+async fn cancelled(c: &mut rest.Client) {
+    var p: pipe.Pipe<1> = pipe.new("")
+    p.ends(pipe.End.Stall)
+    var s = rest.session()
+    let req = rest.route(http.Get, "/channels/7/messages/1")
+    var out: [u8; 1] = [0]
+    // Cancel from outside the exchange. Its affine ticket has to wake
+    // the next request, even though exchange never returns normally.
+    let result = await with_timeout(5.ms(), rest.exchange(c, &mut p, &mut s, &req, &mut out))
+    assert(result.is_err() && p.sent > 0 && !rest.reusable(&s))
+}
+
+async fn concurrency() {
+    var c = rest.client("dummy", "")
+    c.timeout_ms = 2000
+    var seen: [u8; ..8] = []
+    let _ = await join(
+        service(&mut c, &mut seen, 1, "/channels/7/messages/1"),
+        service(&mut c, &mut seen, 2, "/channels/7/messages/2"),
+        service(&mut c, &mut seen, 3, "/channels/8/messages/1"),
+        service(&mut c, &mut seen, 4, "/channels/7/messages/3"),
+    )
+    assert(seen.len() == 4 && seen[0] == 1 && seen[1] == 3 && seen[2] == 2 && seen[3] == 4)
+    let _ = await join(cancelled(&mut c), service(&mut c, &mut seen, 5, "/channels/7/messages/2"))
+    assert(seen.len() == 5 && seen[4] == 5)
+
+    c.max_retries = 0
+    var limited: pipe.Pipe<1> = pipe.new("HTTP/1.1 429 Rate Limited\r\nRetry-After: 10\r\nX-RateLimit-Global: true\r\nContent-Length: 0\r\n\r\n")
+    var s = rest.session()
+    let get = rest.route(http.Get, "/users/@me")
+    var out: [u8; 1] = [0]
+    match await rest.exchange(&mut c, &mut limited, &mut s, &get, &mut out) {
+        Err(rest.Error.RateLimited { retry_ms: n, global: g }) => assert(g && n == 10000),
+        _ => assert(false),
+    }
+    var a: pipe.Pipe<1> = pipe.new("")
+    var b: pipe.Pipe<1> = pipe.new("HTTP/1.1 204 No Content\r\n\r\n")
+    var sa = rest.session()
+    var sb = rest.session()
+    var reply: [u8; 1] = [0]
+    let bot = rest.route(http.Get, "/channels/42")
+    let cb = rest.route(http.Post, "/interactions/1/token/callback", "{}", rest.Auth.Interaction)
+    let (blocked, sent) = await join(
+        rest.exchange(&mut c, &mut a, &mut sa, &bot, &mut out, Some(5)),
+        rest.exchange(&mut c, &mut b, &mut sb, &cb, &mut reply),
+    )
+    match blocked {
+        Err(rest.Error.Timeout) => assert(a.sent == 0 && rest.reusable(&sa)),
+        _ => assert(false),
+    }
+    assert(sent.unwrap() == 0 && b.sent > 0)
+}

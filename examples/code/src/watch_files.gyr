@@ -57,17 +57,18 @@ fn is_git_watch(app: &App, path: &[u8]) -> bool {
     eq_bytes(path, &gp[0..gp.len()])
 }
 
-// The open tabs' files (and .git/HEAD, .git/index) watched, and nothing else:
+// The open tabs' files and .git/HEAD, .git/index, leaving the tree's watches alone:
 // a watch no tab names any more removed, a tab's file not watched yet added.
 // A file whose watch went quiet (it was removed) is tried again only when
 // `retry` (after a save, which may have made it again), so that an idle frame
 // makes no system call.
-fn sync_watches(fw: &mut watch.Watcher, app: &App, docs: &Docs, retry: bool) {
+fn sync_watches(app: &mut App, docs: &Docs, retry: bool) {
     for id in 1..(watch.WATCHES_MAX as u32 + 1) {
+        if app.disk.dirs & watch_bit(id) != 0 { continue }
         var p: [u8; ..1024] = []
-        copy_to(&mut p, watch.path(fw, id))
+        copy_to(&mut p, watch.path(app.disk.fw, id))
         if p.len() > 0 && tab_of_path(app, docs, &p[0..p.len()]).is_none() && !is_git_watch(app, &p[0..p.len()]) {
-            let _ = watch.remove(fw, id)
+            let _ = watch.remove(app.disk.fw, id)
         }
     }
     for i in 0..docs.tabs.len {
@@ -76,9 +77,9 @@ fn sync_watches(fw: &mut watch.Watcher, app: &App, docs: &Docs, retry: bool) {
         if p.len() == 0 {
             continue
         }
-        let id = watch_of(fw, &p[0..p.len()])
-        if id == 0 || (retry && !watch.active(fw, id)) {
-            let _ = watch.add(fw, &p[0..p.len()])
+        let id = watch_of(app.disk.fw, &p[0..p.len()])
+        if id == 0 || (retry && !watch.active(app.disk.fw, id)) {
+            let _ = watch.add(app.disk.fw, &p[0..p.len()])
         }
     }
     if app.git.is_repo && app.git.git_dir.len() > 0 {
@@ -87,9 +88,9 @@ fn sync_watches(fw: &mut watch.Watcher, app: &App, docs: &Docs, retry: bool) {
             var gp: [u8; ..1024] = []
             git_watch_path(app, gf, &mut gp)
             if gp.len() > 0 && file.is_file(&gp[0..gp.len()]) {
-                let id = watch_of(fw, &gp[0..gp.len()])
-                if id == 0 || (retry && !watch.active(fw, id)) {
-                    let _ = watch.add(fw, &gp[0..gp.len()])
+                let id = watch_of(app.disk.fw, &gp[0..gp.len()])
+                if id == 0 || (retry && !watch.active(app.disk.fw, id)) {
+                    let _ = watch.add(app.disk.fw, &gp[0..gp.len()])
                 }
             }
         }
@@ -169,10 +170,38 @@ fn note_tab_disk(docs: &mut Docs, i: usize, path: &[u8]) {
     }
 }
 
+// Drain a batch. Directory events schedule a single rescan. File events
+// are returned for immediate handling, one bit per watch.
+fn changed_files(d: &mut DiskWatch) -> u64 {
+    var changed: u64 = 0
+    var name: [u8; 8] = [0; 8]
+    // Give input and the refresh deadline a turn even during a long build.
+    // watch.wait wakes immediately if another batch is already buffered.
+    for _ in 0..256 {
+        match watch.next(d.fw, &mut name) {
+            Ok(Some(e)) => {
+                if e.kind == watch.Kind.Overflow {
+                    changed = ~(0 as u64)
+                    if d.dirs != 0 { queue_tree_refresh(d) }
+                } else if d.dirs & watch_bit(e.id) != 0 {
+                    // macOS reports a directory change without a name. On
+                    // Linux and Windows a named write leaves the tree intact.
+                    if e.len == 0 || e.kind == watch.Kind.Created || e.kind == watch.Kind.Removed || e.kind == watch.Kind.Renamed {
+                        queue_tree_refresh(d)
+                    }
+                } else {
+                    changed = changed | watch_bit(e.id)
+                }
+            }
+            _ => break,
+        }
+    }
+    changed & ~d.dirs
+}
+
 // The watcher's events taken: each changed file read again once
 // (reload_tab), a removed one said. Whether the frame must be drawn again.
 fn on_disk(
-    fw: &mut watch.Watcher,
     app: &mut App,
     docs: &mut Docs,
     tab_store: &mut [u8; >..<],
@@ -180,28 +209,14 @@ fn on_disk(
     st: &mut editor.State,
     st2: &mut editor.State,
 ) -> bool {
-    // the watches that changed, a bit each (an overflow: every one)
-    var changed: u64 = 0
-    var name: [u8; 8] = [0; 8]
-    loop {
-        match watch.next(fw, &mut name) {
-            Ok(Some(e)) => {
-                let bit = match e.kind {
-                    watch.Kind.Overflow => 0xFFFF_FFFF,
-                    _ => (1 as u64) << (e.id - 1) as u64,
-                }
-                changed = changed | bit
-            }
-            _ => break,
-        }
-    }
+    let changed = changed_files(app.disk)
     var redraw = false
     for id in 1..(watch.WATCHES_MAX as u32 + 1) {
-        if changed & (1 as u64) << (id - 1) as u64 == 0 {
+        if changed & watch_bit(id) == 0 {
             continue
         }
         var p: [u8; ..1024] = []
-        copy_to(&mut p, watch.path(fw, id))
+        copy_to(&mut p, watch.path(app.disk.fw, id))
         if p.len() == 0 {
             continue
         }

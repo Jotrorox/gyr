@@ -159,7 +159,16 @@ async fn main() -> u8 {
     var trm = term.terminal()
     var tools = workbench.panel()
     var tool_state = gui.editor_state()
-    var app = new_app(themes.MIN_DARK, &mut lc, &mut res, &mut gr, &mut trm, &mut tools, &mut tool_state)
+    // The folder tree, open files and Git metadata share a watcher.
+    var fw = match watch.open() {
+        Ok(x) => x,
+        Err(e) => {
+            fmt.println("code: cannot watch files (error {})", e.code)
+            host.end(4)
+        }
+    }
+    var disk = DiskWatch { fw: &mut fw, dirs: 0, count: 0, poll: [], cursor: 0, due: 0, pending: false }
+    var app = new_app(themes.MIN_DARK, &mut disk, &mut lc, &mut res, &mut gr, &mut trm, &mut tools, &mut tool_state)
     // folder tree, active buffer, packed inactive tab store, and editor states
     var nodes: [Node; >..<] = []
     var names: [u8; >..<] = []
@@ -176,6 +185,9 @@ async fn main() -> u8 {
             indexed_headless()
             large_headless()
             code_interactions(&mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2)
+            await tree_interactions(&mut app, &mut docs, &mut nodes, &mut names, &text)
+            clangd_interactions(&mut app)
+            let _ = watch.close(fw)
             fmt.println("code interactions passed")
             return 0
         }
@@ -278,7 +290,7 @@ async fn main() -> u8 {
             if n == 0 { argi += 1; continue }
             let p = &arg[0..n]
             if argi == 1 && file.is_dir(p) {
-                let _ = open_folder(&mut app, &mut nodes, &mut names, p)
+                let _ = open_folder(&mut app, &mut docs, &mut nodes, &mut names, p)
             } else if open_file_in_tab(&mut app, &mut docs, &mut nodes[0..nodes.len()], &names[0..names.len()], &mut tab_store, &mut text, &mut st, &mut st2, p) {
                 opened = true
             }
@@ -303,19 +315,14 @@ async fn main() -> u8 {
     var lsp_nodes: [json.Node; >..<] = []
     lsp_sync(&mut app, &text)
     refresh_git(&mut app, &mut nodes[0..nodes.len()], &names[0..names.len()], &text)
-    // the open tabs' files and .git/HEAD, .git/index, watched for changes made outside the editor
-    var fw = match watch.open() {
-        Ok(x) => x,
-        Err(e) => {
-            fmt.println("code: cannot watch files (error {})", e.code)
-            gfx.close(r)
-            gfx.close_window(dev, w)
-            host.end(4)
-        }
-    }
-    sync_watches(&mut fw, &app, &docs, true)
+    sync_watches(&mut app, &docs, true)
 
     loop {
+        if refresh_tree_if_due(&mut app, &mut docs, &mut nodes, &mut names) {
+            refresh_git(&mut app, &mut nodes[0..nodes.len()], &names, &text)
+            sync_watches(&mut app, &docs, true)
+            gui.redraw(&mut h)
+        }
         if INDEXED_FAILURE {
             INDEXED_FAILURE = false
             say(&mut app, "indexed window failed to open or closed unexpectedly")
@@ -344,9 +351,10 @@ async fn main() -> u8 {
         let k: u8 = select {
             ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
             _ = lsp.readable(fd, wf) => 2,
-            _ = watch.wait(&fw) => 3,
+            _ = watch.wait(app.disk.fw) => 3,
             _ = term.readable(tfd) => 4,
-            _ = blink_wakeup(blink) => 5,
+            _ = deadline_wakeup(blink) => 5,
+            _ = deadline_wakeup(app.disk.due) => 8,
             _ = workbench.wakeup(busy) => 8,
             _ = recovery.wakeup(recover_pending) => 8,
         }
@@ -358,12 +366,12 @@ async fn main() -> u8 {
             continue
         }
         if k == 3 {
-            if on_disk(&mut fw, &mut app, &mut docs, &mut tab_store, &mut text, &mut st, &mut st2) {
+            if on_disk(&mut app, &mut docs, &mut tab_store, &mut text, &mut st, &mut st2) {
                 lsp_sync(&mut app, &text)
                 lsp.sync_tabs(app.lsp, &docs.tabs, app.active_tab, &tab_store)
                 if app.git_dirty {
                     refresh_git(&mut app, &mut nodes[0..nodes.len()], &names[0..names.len()], &text)
-                    sync_watches(&mut fw, &app, &docs, true)
+                    sync_watches(&mut app, &docs, true)
                 }
                 gui.redraw(&mut h)
             }
@@ -414,7 +422,7 @@ async fn main() -> u8 {
             refresh_git(&mut app, &mut nodes[0..nodes.len()], &names[0..names.len()], &text)
             gui.redraw(&mut h)
         }
-        sync_watches(&mut fw, &app, &docs, app.lsp_saved || git_was_dirty)
+        sync_watches(&mut app, &docs, app.lsp_saved || git_was_dirty)
         if app.lsp_saved {
             lsp.saved(app.lsp)
             app.lsp_saved = false

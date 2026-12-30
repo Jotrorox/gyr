@@ -112,6 +112,7 @@ const CLANG_FORMAT_PLACES: [&[u8]; 7] = [
 // What the program keeps between frames besides the text, tabs, and the
 // editor's state.
 struct App {
+    disk: &mut DiskWatch,
     tools: &mut workbench.Panel,
     tool_state: &mut editor.State,
     tool_ed: u32,
@@ -275,8 +276,9 @@ struct App {
 
 // Main owns the language client, panel data, Git repo, terminal and
 // compiler tools, so their growing tables each get a data stack.
-fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut git.Repo, trm: &mut term.Terminal, tools: &mut workbench.Panel, tool_state: &mut editor.State) -> App {
+fn new_app(theme_id: u8, disk: &mut DiskWatch, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut git.Repo, trm: &mut term.Terminal, tools: &mut workbench.Panel, tool_state: &mut editor.State) -> App {
     App {
+        disk: disk,
         tools: tools,
         tool_state: tool_state,
         tool_ed: 0,

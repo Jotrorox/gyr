@@ -1,0 +1,100 @@
+use files.Node
+use os.clock
+use os.file
+use os.watch
+use tabs
+
+// Directory watches are shallow. Arm each directory before reading it,
+// reserving enough slots for every tab and Git's HEAD and index.
+const TREE_WATCHES: usize = watch.WATCHES_MAX - tabs.MAX - 2
+const TREE_POLL_NS: u64 = 1_000_000_000
+const TREE_BATCH_NS: u64 = 100_000_000
+
+// An unwatched directory's path is already in the tree's names buffer.
+// The root has an empty relative path.
+struct DirStamp {
+    off: usize,
+    len: usize,
+    mtime: u64,
+}
+
+struct DiskWatch {
+    fw: &mut watch.Watcher,
+    dirs: u64,       // one bit per watch id
+    count: usize,
+    poll: [DirStamp; >..<],
+    cursor: usize,
+    due: u64,        // next refresh or poll, zero when completely event driven
+    pending: bool,
+}
+
+fn watch_bit(id: u32) -> u64 { (1 as u64) << (id - 1) as u64 }
+
+fn reset_tree_watches(d: &mut DiskWatch) {
+    for id in 1..(watch.WATCHES_MAX as u32 + 1) {
+        if d.dirs & watch_bit(id) != 0 { let _ = watch.remove(d.fw, id) }
+    }
+    d.dirs = 0
+    d.count = 0
+    d.poll.clear()
+    d.cursor = 0
+    d.due = 0
+    d.pending = false
+}
+
+fn dir_mtime(path: &[u8]) -> u64 {
+    match file.stat(path) {
+        Ok(m) => m.mtime,
+        Err(_) => 0xFFFF_FFFF_FFFF_FFFF,
+    }
+}
+
+fn watch_dir(d: &mut DiskWatch, path: &[u8], off: usize, len: usize) {
+    if d.count < TREE_WATCHES {
+        if let Ok(id) = watch.add(d.fw, path) {
+            d.dirs = d.dirs | watch_bit(id)
+            d.count += 1
+            return
+        }
+    }
+    if d.poll.len() == 0 { d.due = clock.monotonic_ns() + TREE_POLL_NS }
+    d.poll.push(DirStamp { off: off, len: len, mtime: dir_mtime(path) })
+}
+
+// Batch a burst of changes, keeping the first deadline even during a build.
+fn queue_tree_refresh(d: &mut DiskWatch) {
+    if !d.pending {
+        d.pending = true
+        d.due = clock.monotonic_ns() + TREE_BATCH_NS
+    }
+}
+
+// Check only directories that would not fit or could not be watched.
+// Split long sweeps so the editor still handles input between batches.
+fn tree_changed(d: &mut DiskWatch, root: &[u8], names: &[u8]) -> bool {
+    if d.due == 0 { return false }
+    let now = clock.monotonic_ns()
+    if now < d.due { return false }
+    if d.pending { return true }
+    var full: [u8; ..1024] = []
+    while d.cursor < d.poll.len() {
+        let p = d.poll[d.cursor]
+        join_path(&mut full, root, &names[p.off..(p.off + p.len)])
+        if dir_mtime(&full) != p.mtime { return true }
+        d.cursor += 1
+        if clock.monotonic_ns() >= now + 2_000_000 {
+            d.due = clock.monotonic_ns() + 16_000_000
+            return false
+        }
+    }
+    d.cursor = 0
+    d.due = now + TREE_POLL_NS
+    false
+}
+
+// Called before waiting, including when input or another service woke us.
+fn refresh_tree_if_due(app: &mut App, docs: &mut Docs, nodes: &mut [Node; >..<], names: &mut [u8; >..<]) -> bool {
+    if !tree_changed(app.disk, &app.root, names) { return false }
+    refresh_tree(app, docs, nodes, names, "")
+    true
+}

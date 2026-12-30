@@ -76,6 +76,9 @@ or write project configuration.
   **Cmd-Shift-P** opens the command palette directly.
 - **Cmd-Alt-O** opens a folder. **Cmd-Shift-O** now lists document symbols.
   **Ctrl-minus** goes back and **Ctrl-Shift-minus** goes forward.
+- The file tree and Quick Open update automatically when files or folders
+  are created, renamed, moved or deleted, including by other programs.
+  Folders you expanded stay open as long as their paths stay the same.
 - Click a file in the tree to preview it in an italic tab. Double-click,
   edit or drag its tab to keep it. The insertion line shows where it will land.
 - In the Gyr breadcrumb, click a folder to start Quick Open with its path,

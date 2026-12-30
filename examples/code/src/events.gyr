@@ -316,7 +316,7 @@ fn on_event(
                 } else if n > 0 {
                     let p = &buf[0..n]
                     if file.is_dir(p) {
-                        if open_folder(app, nodes, names, p) { save_session_now(app, docs, st) }
+                        if open_folder(app, docs, nodes, names, p) { save_session_now(app, docs, st) }
                     } else {
                         let _ = open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, p)
                     }

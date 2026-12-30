@@ -34,25 +34,43 @@ fn record_recent(app: &mut App, idx: u32) {
     app.recent[0] = idx
 }
 
-fn sync_cur(app: &mut App, nodes: &mut [Node], names: &[u8]) {
-    app.cur = NO_NODE
-    if app.root.len() == 0 || app.path.len() == 0 {
-        return
-    }
+fn file_node(root: &[u8], nodes: &[Node], names: &[u8], path: &[u8]) -> u32 {
+    if root.len() == 0 || path.len() == 0 { return NO_NODE }
     var full: [u8; ..1024] = []
-    abs_path(&mut full, &app.path[0..app.path.len()])
-    if let Some(rel) = rel_of(&app.root[0..app.root.len()], &full[0..full.len()]) {
-        if let Some(idx) = files.find(nodes, names, rel) {
-            app.cur = idx as u32
-            app.reveal = true
-            record_recent(app, idx as u32)
+    abs_path(&mut full, path)
+    if let Some(rel) = rel_of(root, &full) {
+        if let Some(idx) = files.find_sorted(nodes, names, rel, false) { return idx as u32 }
+    }
+    NO_NODE
+}
+
+fn sync_cur(app: &mut App, nodes: &[Node], names: &[u8]) {
+    app.cur = file_node(&app.root, nodes, names, &app.path)
+    if app.cur != NO_NODE {
+        app.reveal = true
+        record_recent(app, app.cur)
+    }
+}
+
+// A rescan changes row numbers even for tabs whose files did not move.
+// Updating the selection need not scroll the sidebar or open a folder.
+fn sync_tree_tabs(app: &mut App, docs: &mut Docs, nodes: &[Node], names: &[u8], reveal: bool) {
+    if reveal {
+        sync_cur(app, nodes, names)
+    } else {
+        app.cur = file_node(&app.root, nodes, names, &app.path)
+    }
+    for i in 0..docs.tabs.len {
+        docs.tabs.items[i].cur = if i == app.active_tab { app.cur } else {
+            file_node(&app.root, nodes, names, tabs.path_of(&docs.tabs.items[i]))
         }
     }
 }
 
 // Scans one directory `full` whose relative path in `names` is `at..at+len`
 // at tree depth `depth`, appending entries to `nodes` and `names`.
-fn scan_dir(full: &[u8], nodes: &mut [Node; >..<], names: &mut [u8; >..<], at: usize, len: usize, depth: u32, capped: &mut bool) {
+fn scan_dir(disk: &mut DiskWatch, full: &[u8], nodes: &mut [Node; >..<], names: &mut [u8; >..<], at: usize, len: usize, depth: u32, capped: &mut bool) {
+    watch_dir(disk, full, at, len)
     var d = match dir.open(full) {
         Ok(d) => d,
         Err(_) => return,
@@ -89,11 +107,12 @@ fn scan_dir(full: &[u8], nodes: &mut [Node; >..<], names: &mut [u8; >..<], at: u
 // Walks the root folder iteratively (breadth-first, using `nodes` as the
 // queue) and sorts the entries for the file tree and Quick Open: whether
 // the walk stopped at a cap.
-fn scan_root(app: &App, nodes: &mut [Node; >..<], names: &mut [u8; >..<]) -> bool {
+fn scan_root(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<]) -> bool {
+    reset_tree_watches(app.disk)
     nodes.clear()
     names.clear()
     var capped = false
-    scan_dir(&app.root[0..app.root.len()], nodes, names, 0, 0, 0, &mut capped)
+    scan_dir(app.disk, &app.root[0..app.root.len()], nodes, names, 0, 0, 0, &mut capped)
     var qi: usize = 0
     var full: [u8; ..1024] = []
     while qi < nodes.len() && !capped {
@@ -102,7 +121,7 @@ fn scan_root(app: &App, nodes: &mut [Node; >..<], names: &mut [u8; >..<]) -> boo
             let len = nodes[qi].len as usize
             let d = nodes[qi].depth + 1
             join_path(&mut full, &app.root[0..app.root.len()], &names[off..(off + len)])
-            scan_dir(&full[0..full.len()], nodes, names, off, len, d, &mut capped)
+            scan_dir(app.disk, &full[0..full.len()], nodes, names, off, len, d, &mut capped)
         }
         qi += 1
     }
@@ -110,43 +129,45 @@ fn scan_root(app: &App, nodes: &mut [Node; >..<], names: &mut [u8; >..<]) -> boo
     capped
 }
 
-// The root folder walked again after a file in it was made, renamed or
-// trashed: the folders that were open stay open, and `show` (a path in
-// the root, or "") is shown with the folders it is in opened.
-fn refresh_tree(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], show: &[u8]) {
-    // the open folders' paths, one per line
-    var open: [u8; ..16384] = []
+// Keep expanded directories and Quick Open history by path, in that order.
+// A path may itself contain a newline, so keep the end offsets separately.
+fn refresh_tree(app: &mut App, docs: &mut Docs, nodes: &mut [Node; >..<], names: &mut [u8; >..<], show: &[u8]) {
+    var paths: [u8; >..<] = []
+    var ends: [usize; >..<] = []
     for n in nodes {
         if n.dir && n.open {
-            let p = files.path_of(&names[0..names.len()], &n)
-            if open.len() + p.len() + 1 <= 16384 {
-                for c in p {
-                    let _ = open.push(c)
-                }
-                let _ = open.push(b'\n')
-            }
+            paths.extend(files.path_of(names, &n))
+            ends.push(paths.len())
+        }
+    }
+    let folders = ends.len()
+    for r in app.recent {
+        if (r as usize) < nodes.len() {
+            paths.extend(files.path_of(names, &nodes[r as usize]))
+            ends.push(paths.len())
         }
     }
     let _ = scan_root(app, nodes, names)
-    var at: usize = 0
-    while at < open.len() {
-        var e = at
-        while open[e] != b'\n' {
-            e += 1
+    app.recent.clear()
+    var start: usize = 0
+    for k, end in ends {
+        let is_dir = k < folders
+        if let Some(i) = files.find_sorted(nodes, names, &paths[start..end], is_dir) {
+            if is_dir { nodes[i].open = true } else { let _ = app.recent.push(i as u32) }
         }
-        if let Some(i) = files.find(&nodes[0..nodes.len()], &names[0..names.len()], &open[at..e]) {
-            nodes[i].open = true
-        }
-        at = e + 1
+        start = end
     }
     if show.len() > 0 {
-        if let Some(i) = files.find(&nodes[0..nodes.len()], &names[0..names.len()], show) {
+        if let Some(i) = files.find(nodes, names, show) {
             let _ = files.reveal(&mut nodes[0..nodes.len()], i)
         }
     }
-    app.recent.clear()
     app.quick_gen += 1
-    sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+    sync_tree_tabs(app, docs, nodes, names, show.len() > 0)
+    // An in-progress search also holds a cursor into the old node order.
+    if app.scan.active && app.panel == PANEL_SEARCH && eq_bytes(&app.scan.query, &app.ps_query) {
+        run_project_search(app)
+    }
     app.git_dirty = true
 }
 
@@ -238,7 +259,7 @@ fn file_op_accept(
             say(app, "cannot make {}", &rel[0..rel.len()])
             return
         }
-        refresh_tree(app, nodes, names, &rel[0..rel.len()])
+        refresh_tree(app, docs, nodes, names, &rel[0..rel.len()])
         let _ = open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, fp)
         say(app, "made {}", &rel[0..rel.len()])
     } else if app.file_op == FOP_NEW_DIR {
@@ -246,7 +267,7 @@ fn file_op_accept(
             say(app, "cannot make the folder {}", &rel[0..rel.len()])
             return
         }
-        refresh_tree(app, nodes, names, &rel[0..rel.len()])
+        refresh_tree(app, docs, nodes, names, &rel[0..rel.len()])
         if let Some(i) = files.find(&nodes[0..nodes.len()], &names[0..names.len()], &rel[0..rel.len()]) {
             nodes[i].open = true
         }
@@ -262,7 +283,7 @@ fn file_op_accept(
         sync_active_to_tab(app, docs, st, st2)
         retarget_tabs(app, docs, &old[0..old.len()], fp)
         sync_active_to_tab(app, docs, st, st2)
-        refresh_tree(app, nodes, names, &rel[0..rel.len()])
+        refresh_tree(app, docs, nodes, names, &rel[0..rel.len()])
         save_session_now(app, docs, st)
         app.focus_editor = true
         say(app, "renamed to {}", &rel[0..rel.len()])
@@ -271,7 +292,7 @@ fn file_op_accept(
 
 // Walks `dir_path` iteratively (breadth-first, using `nodes` as the queue)
 // and sorts the entries for the file tree and Quick Open.
-fn open_folder(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], dir_path: &[u8]) -> bool {
+fn open_folder(app: &mut App, docs: &mut Docs, nodes: &mut [Node; >..<], names: &mut [u8; >..<], dir_path: &[u8]) -> bool {
     if !file.is_dir(dir_path) {
         say(app, "cannot open folder {}", dir_path)
         return false
@@ -281,11 +302,10 @@ fn open_folder(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], 
     abs_path(&mut app.root, dir_path)
     let capped = scan_root(app, nodes, names)
     app.sidebar = true
-    app.cur = NO_NODE
     app.recent.clear()
     app.quick_gen += 1
     app.title_set = false
-    sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+    sync_tree_tabs(app, docs, nodes, names, true)
     app.git_dirty = true
     var file_count: usize = 0
     for n in nodes {

@@ -27,7 +27,7 @@ fn restore_session(
     }
     let root = config.session_root(&sess)
     if root.len() > 0 && file.is_dir(root) {
-        if open_folder(app, nodes, names, root) {
+        if open_folder(app, docs, nodes, names, root) {
             app.sidebar = sess.sidebar
         }
     }

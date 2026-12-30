@@ -1,4 +1,7 @@
+use os.clock
+use os.dir
 use os.env
+use os.watch
 use os.file
 use win
 use config
@@ -131,9 +134,7 @@ fn code_interactions(
     var root: [u8; PATH_MAX] = [0; PATH_MAX]
     if let Some(n) = env.get("GYR_CODE_PREVIEWS", &mut root) {
         run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_SPLIT)
-        abs_path(&mut app.root, &root[0..n])
-        assert(files.add(nodes, names, 0, 0, "one.gyr", false, 1024))
-        assert(files.add(nodes, names, 0, 0, "two.gyr", false, 1024))
+        assert(open_folder(app, docs, nodes, names, &root[0..n]))
         for i in 0..2 {
             app.pending_action = ACT_PREVIEW
             app.pending_idx = i
@@ -151,7 +152,97 @@ fn code_interactions(
         assert(docs.tabs.len == 4 && eq_bytes(text, "first"))
         assert(tabs.dirty_count(&docs.tabs) == 2)
     }
-    clangd_interactions(app)
+}
+
+// Wait as the window does, with a deadline so a missing notification fails.
+async fn tree_step(app: &mut App, docs: &mut Docs, nodes: &mut [Node; >..<], names: &mut [u8; >..<]) {
+    let limit = clock.monotonic_ns() + 5_000_000_000
+    let gen = app.quick_gen
+    while !refresh_tree_if_due(app, docs, nodes, names) {
+        assert(clock.monotonic_ns() < limit)
+        let woke = select {
+            r = watch.wait(app.disk.fw) => r.is_ok(),
+            _ = deadline_wakeup(app.disk.due) => false,
+            _ = deadline_wakeup(limit) => false,
+        }
+        if woke { assert(changed_files(app.disk) == 0) }
+    }
+    assert(app.quick_gen == gen + 1 && app.git_dirty)
+    sync_watches(app, docs, true)
+}
+
+// Change the preview fixture directly on disk, bypassing sidebar commands.
+async fn tree_interactions(app: &mut App, docs: &mut Docs, nodes: &mut [Node; >..<], names: &mut [u8; >..<], text: &[u8]) {
+    if app.root.len() == 0 { return }
+    sync_watches(app, docs, true)
+    app.reveal = false
+    app.git_dirty = false
+    var src: [u8; ..1024] = []
+    var dst: [u8; ..1024] = []
+    join_path(&mut src, &app.root, "src")
+    join_path(&mut dst, &app.root, "dst")
+    dir.create(&src).unwrap()
+    dir.create(&dst).unwrap()
+    await tree_step(app, docs, nodes, names)
+    assert(nodes.len() == 4 && !app.reveal && app.cur == 2 && docs.tabs.items[2].cur == 3)
+    assert(app.recent.len() == 2 && app.recent[0] == 2 && app.recent[1] == 3)
+    nodes[files.find(nodes, names, "src").unwrap()].open = true
+
+    var a: [u8; ..1024] = []
+    var b: [u8; ..1024] = []
+    join_path(&mut a, &src, "new.gyr")
+    join_path(&mut b, &src, "renamed.gyr")
+    file.write_all(&a, "created").unwrap()
+    await tree_step(app, docs, nodes, names)
+    assert(files.find(nodes, names, "src/new.gyr").is_some())
+    file.rename(&a, &b).unwrap()
+    await tree_step(app, docs, nodes, names)
+    assert(files.find(nodes, names, "src/new.gyr").is_none())
+    assert(files.find(nodes, names, "src/renamed.gyr").is_some())
+    join_path(&mut a, &dst, "moved.gyr")
+    file.rename(&b, &a).unwrap()
+    await tree_step(app, docs, nodes, names)
+    assert(files.find(nodes, names, "src/renamed.gyr").is_none())
+    assert(nodes[files.find(nodes, names, "src").unwrap()].open)
+    assert(!nodes[files.find(nodes, names, "dst").unwrap()].open)
+    copy_to(&mut app.quick, "moved")
+    rank_quick(app, nodes, names)
+    assert(app.results.len() == 1 && eq_bytes(files.path_of(names, &nodes[app.results[0] as usize]), "dst/moved.gyr"))
+    file.remove(&a).unwrap()
+    await tree_step(app, docs, nodes, names)
+    rank_quick(app, nodes, names)
+    assert(app.results.len() == 0 && nodes.len() == 4)
+
+    join_path(&mut b, &app.root, "renamed")
+    file.rename(&src, &b).unwrap()
+    await tree_step(app, docs, nodes, names)
+    assert(files.find(nodes, names, "src").is_none() && watch_of(app.disk.fw, &src) == 0)
+    assert(files.find(nodes, names, "renamed").is_some() && watch_of(app.disk.fw, &b) != 0)
+    join_path(&mut a, &b, "node_modules")
+    dir.create(&a).unwrap()
+    await tree_step(app, docs, nodes, names)
+    assert(nodes.len() == 4 && watch_of(app.disk.fw, &a) == 0)
+
+    // The deepest directory cannot have a native watch. A change there
+    // must still wake the editor, even with its ancestors collapsed.
+    var deep = dst
+    for _ in 0..TREE_WATCHES {
+        let _ = deep.push(b'/')
+        let _ = deep.push(b'd')
+    }
+    dir.create_all(&deep).unwrap()
+    await tree_step(app, docs, nodes, names)
+    assert(app.disk.poll.len() > 0 && !app.disk.pending)
+    join_path(&mut a, &deep, "last.gyr")
+    file.write_all(&a, "").unwrap()
+    await tree_step(app, docs, nodes, names)
+    assert(files.find(nodes, names, rel_of(&app.root, &a).unwrap()).is_some())
+
+    assert(open_folder(app, docs, nodes, names, &b))
+    assert(nodes.len() == 0 && app.cur == NO_NODE && docs.tabs.items[2].cur == NO_NODE)
+    assert(app.disk.due == 0 && watch_of(app.disk.fw, &dst) == 0)
+    assert(watch_of(app.disk.fw, &app.path) != 0)
+    assert(tabs.dirty_count(&docs.tabs) == 2 && eq_bytes(text, "first"))
 }
 
 fn clangd_interactions(app: &mut App) {

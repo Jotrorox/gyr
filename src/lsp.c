@@ -98,6 +98,40 @@ struct published {
 	char *json;             /* the diagnostics array */
 };
 
+/* A successful edit borrows the baseline's declaration identities. The
+ * query view lasts until the next check, never across two edits. */
+struct edited_item {
+	struct node **slot, *old, *fresh;
+	struct edited_item *next;
+};
+
+struct edited_binding {
+	struct node *item, *init;
+	struct cval *value;
+	struct edited_binding *next;
+};
+
+struct edited_file {
+	uint32_t old, fresh;
+	struct edited_file *next;
+};
+
+struct moved_span {
+	span *slot, old, fresh;
+	struct moved_span *next;
+};
+
+struct query_view {
+	arena a;
+	struct diag_scope scope;
+	struct edited_file *files;
+	struct edited_item *items;
+	struct edited_binding *bindings;
+	struct moved_span *moves;
+	uint32_t nbindings;
+	int active, stale;
+};
+
 struct server {
 	const struct opts *o;
 	struct doc docs[LSP_MAX_DOCS];
@@ -116,6 +150,7 @@ struct server {
 	/* The live program: the last check's, kept for hover and definition. */
 	int live;
 	struct program prog;
+	struct query_view view;
 	arena live_a;
 	const char *live_root;  /* live arena */
 	struct loaded *files;
@@ -538,8 +573,48 @@ static void observe_root(void *ctx, struct decl *d, const char *roots)
 
 /* ---- checks (docs/lsp.md §4) --------------------------------------------- */
 
+/* Restore the pristine program before comparing the next edit with it.
+ * Calls from other files keep pointing at the same top-level declaration. */
+static void exchange_view(struct query_view *v, int install)
+{
+	for (struct edited_file *f = v->files; f; f = f->next)
+		diag_swap_files(f->old, f->fresh);
+	/* A declaration can be reached from more than one use. Assign
+	 * absolute positions so each such visit has the same effect. */
+	for (struct moved_span *m = v->moves; m; m = m->next)
+		*m->slot = install ? m->fresh : m->old;
+	for (struct edited_binding *b = v->bindings; b; b = b->next) {
+		struct node *x = b->item->c;
+		b->item->c = b->init;
+		b->init = x;
+		if (b->item->decl->kind == DK_CONST) {
+			struct cval *val = b->item->decl->val;
+			b->item->decl->val = b->value;
+			b->value = val;
+		}
+	}
+	for (struct edited_item *i = v->items; i; i = i->next) {
+		struct node *x = install ? i->fresh : i->old;
+		*i->slot = x;
+		x->decl = i->old->decl;
+		x->decl->node = x;
+		x->decl->sp = x->nsp;
+	}
+}
+
+static void drop_view(struct query_view *v)
+{
+	if (v->active) {
+		exchange_view(v, 0);
+		diag_scope_end(&v->scope);
+	}
+	arena_free(&v->a);
+	*v = (struct query_view){0};
+}
+
 static void drop_live(struct server *s)
 {
+	drop_view(&s->view);
 	s->baseline = 0;
 	if (s->live) {
 		types_reset();
@@ -582,29 +657,7 @@ static char *project_main(const char *real)
 
 /* Fingerprint after discovery, including the files loaded for target selection,
  * dependency manifests and headers. Repeating discovery detects new files and
- * changes to module lookup, even for files the editor does not have open.
- * A whole-line // comment cannot be inside a Gyr literal. Retain its
- * width since program and shader engines can inspect byte offsets. */
-static void check_source(struct sha256 *hash, const struct source_file *f)
-{
-	uint32_t from = 0;
-	if (f->gyr) {
-		for (uint32_t i = 0; i < f->nlines; i++) {
-			uint32_t a = f->line_starts[i];
-			uint32_t b = i + 1 < f->nlines ? f->line_starts[i + 1] - 1 : f->len;
-			while (a < b && (f->text[a] == ' ' || f->text[a] == '\t'))
-				a++;
-			if (b - a >= 2 && f->text[a] == '/' && f->text[a + 1] == '/') {
-				sha256_update(hash, f->text + from, a + 2 - from);
-				uint32_t width = b - a;
-				sha256_update(hash, &width, sizeof width);
-				from = b;
-			}
-		}
-	}
-	sha256_update(hash, f->text + from, f->len - from);
-}
-
+ * changes to module lookup, even for files the editor does not have open. */
 static void input_graph(struct cache_buf *w, const char *root, const struct program *p, uint32_t first)
 {
 	cache_put_str(w, root);
@@ -644,7 +697,7 @@ static int reuse_check(void *ctx, const struct program *p)
 		struct sha256 hash;
 		uint8_t digest[SHA256_LEN];
 		sha256_init(&hash);
-		check_source(&hash, f);
+		cache_check_source(&hash, f);
 		sha256_final(&hash, digest);
 		cache_put_bytes(&w, digest, sizeof digest);
 	}
@@ -773,11 +826,82 @@ static int stored_literal(const struct node *x, span at)
 
 /* Compare tokens between bodies, including newlines. Ignoring trivia is
  * safe only at the same relative offsets outside a body. */
+struct displacement {
+	uint32_t end;
+	int64_t delta;
+};
+
 struct cursor {
 	const char *text;
 	const struct token *t;
 	uint32_t n, pos;
+	arena *a;
+	struct displacement *moves;
+	uint32_t nmoves, cap;
+	int stale;
 };
+
+/* After a replaced leaf body or literal, every token moves by the
+ * same number of bytes until the next replacement. */
+static void replacement(struct cursor *c, span before, span after)
+{
+	int64_t delta = c->nmoves ? c->moves[c->nmoves - 1].delta : 0;
+	if ((int64_t)after.start - before.start != delta)
+		c->stale = 1;  /* trivia moved independently of the literal */
+	if ((int64_t)after.end - before.end == delta)
+		return;
+	c->moves = grow(c->a, c->moves, c->nmoves, &c->cap, sizeof *c->moves);
+	c->moves[c->nmoves++] = (struct displacement){before.end, (int64_t)after.end - before.end};
+}
+
+static uint32_t moved_offset(const struct cursor *c, uint32_t offset)
+{
+	uint32_t lo = 0, hi = c->nmoves;
+	while (lo < hi) {
+		uint32_t mid = lo + (hi - lo) / 2;
+		if (c->moves[mid].end <= offset)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo ? (uint32_t)(offset + c->moves[lo - 1].delta) : offset;
+}
+
+static void move_span(struct query_view *v, const struct cursor *c, uint32_t file, span *sp)
+{
+	if (sp->file != file || sp->end < c->moves[0].end)
+		return;
+	span fresh = {file, moved_offset(c, sp->start), moved_offset(c, sp->end)};
+	if (fresh.start == sp->start && fresh.end == sp->end)
+		return;
+	struct moved_span *m = arena_alloc(c->a, sizeof *m);
+	*m = (struct moved_span){sp, *sp, fresh, v->moves};
+	v->moves = m;
+}
+
+/* Collect before installing, so a failed check leaves no partial edits. */
+static void move_tree(struct query_view *v, const struct cursor *c, uint32_t file,
+		      struct node *x, int depth)
+{
+	if (!x || v->stale)
+		return;
+	if (depth > 1000) {
+		v->stale = 1;
+		return;
+	}
+	move_span(v, c, file, &x->sp);
+	move_span(v, c, file, &x->nsp);
+	move_span(v, c, file, &x->aux);
+	if (x->decl)
+		move_span(v, c, file, &x->decl->sp);
+	move_tree(v, c, file, x->attrs, depth + 1);
+	move_tree(v, c, file, x->a, depth + 1);
+	move_tree(v, c, file, x->b, depth + 1);
+	move_tree(v, c, file, x->c, depth + 1);
+	move_tree(v, c, file, x->d, depth + 1);
+	for (uint32_t i = 0; i < x->n; i++)
+		move_tree(v, c, file, x->list[i], depth + 1);
+}
 
 static int compare_region(struct cursor *a, struct cursor *b, uint32_t end, uint32_t next,
 			  const struct node *body)
@@ -788,6 +912,8 @@ static int compare_region(struct cursor *a, struct cursor *b, uint32_t end, uint
 		if (!b->n || b->t->sp.start >= next)
 			return 0;
 		span x = a->t->sp, y = b->t->sp;
+		if (body)
+			replacement(a, x, y);
 		if (!body && x.start - a->pos != y.start - b->pos)
 			return 0;
 		if (a->t->kind != b->t->kind || x.end - x.start != y.end - y.start ||
@@ -815,10 +941,91 @@ static void skip_region(struct cursor *c, uint32_t end)
 	c->pos = end;
 }
 
-static int recheck_file(struct program *p, struct node *old, uint32_t file, uint32_t *count)
+/* A freshly checked leaf owns its locals and parameters. Its type names
+ * refer to existing declarations, whose positions must stay untouched. */
+static void rebase_leaf(struct node *x, uint32_t from, uint32_t to)
 {
+	if (!x || x->sp.file != from)
+		return;
+	x->sp.file = to;
+	if (x->nsp.file == from)
+		x->nsp.file = to;
+	if (x->aux.file == from)
+		x->aux.file = to;
+	if (x->decl && x->decl->sp.file == from)
+		x->decl->sp.file = to;
+	rebase_leaf(x->a, from, to);
+	rebase_leaf(x->b, from, to);
+	rebase_leaf(x->c, from, to);
+	rebase_leaf(x->d, from, to);
+	for (uint32_t i = 0; i < x->n; i++)
+		rebase_leaf(x->list[i], from, to);
+}
+
+static struct decl *real_decl(struct decl *d);
+
+/* Only a runtime read of a scalar is independent of its value. Never
+ * reuse a length, pattern, attribute, default, compile-time computation
+ * or another initializer that refers to a changed constant. */
+static int runtime_uses(const struct node *x, const struct decl *d, int runtime, int depth)
+{
+	if (!x || x == d->node || x->kind == N_USE)
+		return 1;
+	if (depth > 1000 || (real_decl(x->decl) == d && !runtime))
+		return 0;
+	if (!runtime_uses(x->attrs, d, 0, depth + 1))
+		return 0;
+	int body = x->kind == N_FN && !x->a && !x->attrs && !(x->flags & NF_ASYNC) &&
+		   !diag_file(x->sp.file)->evaluated;
+	int arithmetic = runtime && (x->kind == N_PAREN || x->kind == N_RETURN ||
+			 (x->kind == N_BINARY && (x->op == TOK_PLUS_WRAP ||
+			  x->op == TOK_MINUS_WRAP || x->op == TOK_STAR_WRAP)));
+	if (!runtime_uses(x->a, d, arithmetic, depth + 1) || !runtime_uses(x->b, d, arithmetic, depth + 1) ||
+	    !runtime_uses(x->c, d, body || (runtime && x->kind == N_BINDING &&
+			 (x->op == TOK_KW_LET || x->op == TOK_KW_VAR)), depth + 1) ||
+	    !runtime_uses(x->d, d, 0, depth + 1))
+		return 0;
+	for (uint32_t i = 0; i < x->n; i++)
+		if (!runtime_uses(x->list[i], d, runtime && x->kind == N_BLOCK, depth + 1))
+			return 0;
+	return 1;
+}
+
+static int recheck_binding(struct server *s, struct node *x, struct node *value)
+{
+	struct program *p = &s->prog;
+	struct decl *d = x->decl;
+	if (!comptime_scalar_binding(p, x) || x->c->kind != value->kind)
+		return 0;
+	if (d->kind == DK_CONST) {
+		if (!d->val || p->ir_value_dependent)
+			return 0;
+		for (uint32_t i = 0; i < p->nmods; i++) {
+			struct module *m = p->mods[i];
+			if (!d->pub && m != d->mod)
+				continue;
+			for (uint32_t j = 0; j < m->nfiles; j++)
+				if (!runtime_uses(m->files[j].root, d, 0, 0))
+					return 0;
+		}
+	}
+	struct cval *v = comptime_literal(p, d, value);
+	if (!v || value->ty != x->c->ty)
+		return 0;
+	value->sp.file = x->sp.file;
+	struct edited_binding *b = arena_alloc(&p->a, sizeof *b);
+	*b = (struct edited_binding){x, value, v, s->view.bindings};
+	s->view.bindings = b;
+	s->view.nbindings++;
+	return 1;
+}
+
+static int recheck_file(struct server *s, struct node *old, uint32_t file, uint32_t *count)
+{
+	struct program *p = &s->prog;
+	struct query_view *v = &s->view;
 	uint32_t id = old->sp.file;
-	struct cursor a = {.text = diag_file(id)->text}, b = {.text = diag_file(file)->text};
+	struct cursor a = {.text = diag_file(id)->text, .a = &p->a}, b = {.text = diag_file(file)->text};
 	uint32_t len = diag_file(id)->len, size = diag_file(file)->len;
 	a.t = lex(&p->a, id, &a.n);
 	b.t = lex(&p->a, file, &b.n);
@@ -834,7 +1041,7 @@ static int recheck_file(struct program *p, struct node *old, uint32_t file, uint
 			return 0;
 		if (x->kind == N_SHADER || x->kind == N_PROGRAM || x->kind == N_OPAQUE)
 			return 0;  /* engines may inspect source spans */
-		if (x->kind != N_FN || !x->c || !y->c)
+		if ((x->kind != N_FN && x->kind != N_BINDING) || !x->c || !y->c)
 			continue;
 		span before = x->c->sp, after = y->c->sp;
 		if (before.file != id || after.file != file || before.start < a.pos || after.start < b.pos ||
@@ -842,6 +1049,14 @@ static int recheck_file(struct program *p, struct node *old, uint32_t file, uint
 			return 0;
 		if (before.end - before.start == after.end - after.start &&
 		    !memcmp(a.text + before.start, b.text + after.start, before.end - before.start)) {
+			skip_region(&a, before.end);
+			skip_region(&b, after.end);
+			continue;
+		}
+		if (x->kind == N_BINDING) {
+			if (!recheck_binding(s, x, y->c))
+				return 0;
+			replacement(&a, before, after);
 			skip_region(&a, before.end);
 			skip_region(&b, after.end);
 			continue;
@@ -854,13 +1069,26 @@ static int recheck_file(struct program *p, struct node *old, uint32_t file, uint
 		if (leaf) {
 			if (!scalar_leaf(y) || !ir_relower_leaf(p, y))
 				return 0;
+			replacement(&a, before, after);
+			rebase_leaf(y, file, id);
+			struct edited_item *item = arena_alloc(&p->a, sizeof *item);
+			*item = (struct edited_item){&old->list[i], x, y, v->items};
+			v->items = item;
 			skip_region(&a, before.end);
 			skip_region(&b, after.end);
 		} else if (!ir_relower_fn(p, x, y))
 			return 0;
 		(*count)++;
 	}
-	return compare_region(&a, &b, len, size, NULL);
+	if (!compare_region(&a, &b, len, size, NULL))
+		return 0;
+	v->stale |= a.stale;
+	if (a.nmoves)
+		move_tree(v, &a, id, old, 0);
+	struct edited_file *f = arena_alloc(&p->a, sizeof *f);
+	*f = (struct edited_file){id, file, v->files};
+	v->files = f;
+	return 1;
 }
 
 struct discovery {
@@ -889,6 +1117,9 @@ static int recheck_inputs(struct server *s, uint32_t first, uint32_t *count)
 	for (uint32_t i = 0; i < s->keyed_files; i++) {
 		const struct source_file *a = diag_file(i), *b = diag_file(first + i);
 		if (strcmp(a->name, b->name) || a->gyr != b->gyr || a->loaded != b->loaded)
+			return 0;
+		/* Root observations exist only for files open at baseline time. */
+		if (b->overlay && !a->overlay)
 			return 0;
 		if (a->len == b->len && !memcmp(a->text, b->text, a->len))
 			continue;
@@ -924,7 +1155,7 @@ static int recheck_inputs(struct server *s, uint32_t first, uint32_t *count)
 				seen = 1;
 			}
 		}
-		if (!seen && !recheck_file(p, old, first + i, count))
+		if (!seen && !recheck_file(s, old, first + i, count))
 			return 0;
 	}
 	return 1;
@@ -936,10 +1167,10 @@ static int recheck_inputs(struct server *s, uint32_t first, uint32_t *count)
 static int incremental_check(struct server *s, struct opts o, uint32_t *count)
 {
 	struct diag_held held;
-	struct diag_scope scope;
+	struct query_view *v = &s->view;
 	diag_hold(&held);
-	diag_scope_begin(&scope);
-	struct discovery d = {.s = s, .first = scope.first};
+	diag_scope_begin(&v->scope);
+	struct discovery d = {.s = s, .first = v->scope.first};
 	o.reuse_check = compare_graph;
 	o.hook_ctx = &d;
 	struct program tmp;
@@ -954,12 +1185,21 @@ static int incremental_check(struct server *s, struct opts o, uint32_t *count)
 	s->prog.a = (arena){0};
 	uint32_t types = types_count();
 	int ok = d.match && !diag_error_count() && !diag_warning_count() &&
-		 recheck_inputs(s, scope.first, count) && !diag_error_count() &&
+		 recheck_inputs(s, v->scope.first, count) && !diag_error_count() &&
 		 !diag_warning_count() && types == types_count() &&
 		 arena_used(&s->prog.names.strings) - s->baseline_names <= 1024 * 1024;
-	arena_free(&s->prog.a);
+	v->a = s->prog.a;
 	s->prog.a = saved;
-	diag_scope_end(&scope);
+	if (ok && !v->stale) {
+		exchange_view(v, 1);
+		v->active = 1;
+	} else {
+		diag_scope_end(&v->scope);
+		uint32_t nbindings = v->nbindings;
+		drop_view(v);
+		if (ok)
+			v->nbindings = nbindings;  /* report diagnostic-only reuse */
+	}
 	diag_unhold(&held, 1);
 	return ok;
 }
@@ -978,6 +1218,7 @@ static void check(struct server *s, const char *root, int query)
 	o.no_lock = 1;
 	o.need_part = 0;
 	o.load_hook = NULL;
+	drop_view(&s->view);
 	if (!query && s->baseline && !strcmp(root, s->live_root) && incremental_check(s, o, &count)) {
 		s->reused = 1;
 		goto done;
@@ -1030,13 +1271,15 @@ done:
 #endif
 		const char *slash = strrchr(root, '/');
 		char result[64];
-		if (count)
+		if (s->view.nbindings)
+			snprintf(result, sizeof result, "%u bindings and %u functions rechecked", s->view.nbindings, count);
+		else if (count)
 			snprintf(result, sizeof result, "%u function%s rechecked", count, count == 1 ? "" : "s");
 		fprintf(stderr, "lsp: check %u of %s: %.3f ms, peak RSS %ld KB, %u syntax hits, %u root hits, %s\n", s->checks,
 			slash ? slash + 1 : root,
 			(double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6,
 			kb, module_cache_hits() - parsed, roots_cache_hits() - units,
-			count ? result : s->reused ? "reused" : "checked");
+			(count || s->view.nbindings) ? result : s->reused ? "reused" : "checked");
 	}
 }
 
@@ -1624,7 +1867,7 @@ static int64_t live_file(struct server *s, struct doc *d)
 {
 	if (!d->real)
 		return -1;
-	if (s->reused || !live_loaded(s, d->real)) {
+	if ((s->reused && !s->view.active) || !live_loaded(s, d->real)) {
 		char *r = doc_root(s, d);
 		query_check(s, r);
 		free(r);
@@ -2069,7 +2312,7 @@ static void workspace_symbols(struct query *q, const char *pattern)
 			char *root = project_main(path);
 			if (!root)
 				continue;
-			if (s->reused || !live_loaded(s, root))
+			if ((s->reused && !s->view.active) || !live_loaded(s, root))
 				query_check(s, root);
 			free(root);
 		} else if (live_file(s, &s->docs[k]) < 0)
@@ -3304,7 +3547,15 @@ int cmd_lsp(const struct opts *o)
 			snprintf(msg, sizeof msg, "parse error: %s", err);
 			respond_error(s, NULL, RPC_PARSE_ERROR, msg);
 		} else {
+			struct timespec t0, t1;
+			if (s->profile)
+				clock_gettime(CLOCK_MONOTONIC, &t0);
 			rc = dispatch(s, body, len, &a);
+			if (s->profile) {
+				clock_gettime(CLOCK_MONOTONIC, &t1);
+				fprintf(stderr, "lsp: message %.3f ms\n",
+					(double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6);
+			}
 			free(body);
 			arena_reset(&a);
 		}

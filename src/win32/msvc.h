@@ -95,6 +95,7 @@ static __inline int gyr_popcount64(uint64_t x) {
  * trailing slash names the directory, both of which the UCRT's refuses.
  * Only a call is renamed: struct stat stays. */
 int gyr_stat(const char *path, struct stat *st);
+long gyr_mtime_nsec(const char *path);
 #define stat(p, s) gyr_stat(p, s)
 #define lstat stat
 #define mkdir(p, m) _mkdir(p)

@@ -98,8 +98,7 @@ static const char usage_opts[] =
 	"  --prof          build: a profiling image (host), its samples on stderr\n"
 	"  --statics      run: print the statics' bytes when main returns or a trap\n"
 	"                  ends the program (docs/targets.md)\n"
-	"  --watch         run: build and run again whenever a file of the program\n"
-	"                  changes (docs/targets.md)\n"
+	"  --watch         run, test: rerun on input changes (test uses --affected)\n"
 	"  --exec E        the executor of async fn main: full or micro (default: [std]\n"
 	"                  exec of gyr.toml, else the part's); N=full or N=micro:\n"
 	"                  the executor of core N's block (default: [core.N] exec,\n"
@@ -853,6 +852,8 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 		return bad_usage("option only for test", "--filter");
 	if (o->affected && o->cmd != CMD_TEST)
 		return bad_usage("option only for test", "--affected");
+	if (o->watch && o->cmd != CMD_RUN && o->cmd != CMD_TEST)
+		return bad_usage("option only for run or test", "--watch");
 	if (o->pins && o->cmd != CMD_CHECK)
 		return bad_usage("option only for check", "--pins");
 	return -1;

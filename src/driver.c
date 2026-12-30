@@ -2482,7 +2482,10 @@ static struct cache_buf image_inputs(const struct opts *o, struct program *p, co
 		const struct source_file *f = diag_file(i);
 		cache_put_str(&w, f->name);
 		cache_put_u(&w, f->len);
-		sha256_update(&s, f->text, f->len);
+		if (o->cmd == CMD_CHECK)
+			cache_check_source(&s, f);
+		else
+			sha256_update(&s, f->text, f->len);
 	}
 	sha256_final(&s, text);
 	cache_put_bytes(&w, text, sizeof text);
@@ -3482,20 +3485,34 @@ static void watch_on_signal(int sig)
 	watch_signal = sig;
 }
 
+static void watch_signals(void)
+{
+	struct sigaction sa;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = watch_on_signal;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
+}
+
+static struct timespec stat_mtime(const char *path, const struct stat *st)
+{
+	(void)path;
+#ifdef __APPLE__
+	return st->st_mtimespec;
+#elif defined(_WIN32)
+	struct timespec t = {st->st_mtime, gyr_mtime_nsec(path)};
+	return t;
+#else
+	return st->st_mtim;
+#endif
+}
+
 static struct timespec file_mtime(const char *path)
 {
 	struct stat st;
 	struct timespec z = {0, 0};
-	if (stat(path, &st) != 0)
-		return z;
-#ifdef __APPLE__
-	return st.st_mtimespec;
-#elif defined(_WIN32)
-	struct timespec t = {st.st_mtime, 0};   /* the UCRT's stat has whole seconds */
-	return t;
-#else
-	return st.st_mtim;
-#endif
+	return stat(path, &st) ? z : stat_mtime(path, &st);
 }
 
 static void watch_free(struct run_watch *w)
@@ -3581,12 +3598,7 @@ int cmd_run(const struct opts *o)
 	}
 	struct run_watch w;
 	memset(&w, 0, sizeof w);
-	struct sigaction sa;
-	memset(&sa, 0, sizeof sa);
-	sa.sa_handler = watch_on_signal;
-	sigemptyset(&sa.sa_mask);
-	sigaction(SIGINT, &sa, NULL);
-	sigaction(SIGTERM, &sa, NULL);
+	watch_signals();
 	for (;;) {
 		int again = 0;
 		int status = run_once(o, &w, &again);
@@ -7718,7 +7730,7 @@ static void host_test_run(const struct opts *o, const char *path, const char *di
 	char line[TEST_HOST_LINE_MAX];   /* the line being read: its first bytes */
 	size_t n = 0;
 	uint64_t deadline = now_ms() + limit_ms;
-	for (;;) {
+	while (!watch_signal) {
 		uint64_t t = now_ms();
 		if (t >= deadline) {
 			r->timed_out = 1;
@@ -7751,7 +7763,11 @@ static void host_test_run(const struct opts *o, const char *path, const char *di
 		host_test_line(r, line, n, wasm);   /* a last line with no end */
 	int st = 0;
 	close(fd[0]);
-	while (!r->timed_out) {   /* its output closed: it may still run on */
+	for (;;) {   /* its output closed: it may still run on */
+		if (watch_signal || r->timed_out) {
+			stop_group(pid);
+			return;
+		}
 		pid_t w = waitpid(pid, &st, WNOHANG);
 		if (w == pid || (w < 0 && errno != EINTR))
 			break;
@@ -7759,10 +7775,6 @@ static void host_test_run(const struct opts *o, const char *path, const char *di
 			r->timed_out = 1;
 		else
 			poll(NULL, 0, 10);
-	}
-	if (r->timed_out) {
-		stop_group(pid);
-		return;
 	}
 	if (WIFEXITED(st))
 		r->status = WEXITSTATUS(st);
@@ -8063,10 +8075,12 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 						width = (int)strlen(ts->t[k].fn->name);
 				uint64_t hw[DS_MAX_STACKS] = {0};
 				uint32_t nhw = 0;
-				for (uint32_t k = 0; k < ts->n; k++) {
+				for (uint32_t k = 0; k < ts->n && !watch_signal; k++) {
 					struct host_test_run r;
 					host_test_run(o, path, dir, "test", container, ts->t[k].selector, limit,
 						      hm->arch == HOST_ARCH_WASM32, &r);
+					if (watch_signal)
+						break;
 					for (uint32_t s = 0; s < r.nstacks; s++)   /* docs/host.md §13.1 */
 						if (r.stacks[s] > hw[s])
 							hw[s] = r.stacks[s];
@@ -8131,6 +8145,7 @@ struct suite_walk {
 static int scan_suite(struct suite_walk *w, const char *dir, const char *sub,
 		      arena *a, struct path_list *roots)
 {
+	diag_input(dir);
 	if (stat(dir, &w->st))
 		return -1;
 #ifndef _WIN32
@@ -8365,7 +8380,7 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 			for (uint32_t k = 0; k < ts.n; k++)
 				if ((int)strlen(ts.t[k].fn->name) > width)
 					width = (int)strlen(ts.t[k].fn->name);
-			for (uint32_t k = 0; k < ts.n; k++) {
+			for (uint32_t k = 0; k < ts.n && !watch_signal; k++) {
 				struct test_run r;
 				test_run_cm(img, &m, ts.t[k].selector, limit, &r);
 				if (test_verdict(&sites, ts.t[k].fn, &r, limit, m.clock_hz, report ? -1 : width))
@@ -8413,7 +8428,7 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 			for (uint32_t i = 0; i < img->ntraps; i++)
 				sites.s[i] = (struct test_site){(img->traps[i].at / 2) & 0xFFF, img->traps[i].reason,
 								img->traps[i].sp};
-			for (uint32_t k = 0; k < ts.n; k++) {
+			for (uint32_t k = 0; k < ts.n && !watch_signal; k++) {
 				struct test_run r;
 				test_run(img, &dev, w, nw, ts.t[k].selector, limit, &r);
 				if (test_verdict(&sites, ts.t[k].fn, &r, limit, dev.clock_hz, report ? -1 : width))
@@ -8428,7 +8443,7 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 		avr_free(img);
 		ir_free(ir);
 	}
-	if (stamp.record.n) {
+	if (stamp.record.n && !watch_signal) {
 		int pass = !rc && !res && diag_error_count() == errors && diag_warning_count() == warnings &&
 			   *passed - before == ts.n;
 		if (cache_store(p.cache, CACHE_KIND_TEST, stamp.key, stamp.record.b, pass ? stamp.record.n : 0))
@@ -8477,6 +8492,7 @@ static int suite_inputs(const struct opts *o, arena *a, struct path_list *given,
 	int rc = 0;
 	for (int k = 0; k < (count ? count : 1); k++) {
 		const char *in = count ? paths[k] : ".";
+		diag_input(in);
 		struct stat st;
 		if (stat(in, &st) != 0) {
 			error_plain("%s: cannot read '%s'", cmd, in);
@@ -8512,7 +8528,7 @@ static int suite_inputs(const struct opts *o, arena *a, struct path_list *given,
 /* gyr test (docs/tools.md §2): every test directory under each directory
  * given (or the files given, as one), one image each, every test of it run
  * in the simulator. */
-int cmd_test(const struct opts *o)
+static int test_once(const struct opts *o)
 {
 	if (o->on_device) {
 		error_plain("test: --on-device runs tests on hardware, which is not in Phase 1; gyr test "
@@ -8535,7 +8551,7 @@ int cmd_test(const struct opts *o)
 		if (test_root(o, label, given.paths, (int)given.n, &passed, &failed, NULL, 1) == -2)
 			rc = -1;
 	}
-	for (size_t r = 0; r < roots.n && rc == 0; r++) {
+	for (size_t r = 0; r < roots.n && rc == 0 && !watch_signal; r++) {
 		arena inputs = {0};
 		const char **fl;
 		int n = test_files(&inputs, roots.paths[r], &fl);
@@ -8553,6 +8569,126 @@ int cmd_test(const struct opts *o)
 	if (rc != 0)
 		return EXIT_USAGE;
 	return diag_error_count() || failed ? EXIT_ERRORS : EXIT_OK;
+}
+
+/* A test tree may have thousands of inputs shared by many suites.
+ * Snapshot each path at first use so a save during a run is not lost.
+ * The next run rediscovers the set, even after a failed compile. */
+struct test_input {
+	const char *path;
+	struct timespec time;
+	uint64_t size, inode;
+	int kind;
+	uint8_t entries[SHA256_LEN];
+	struct test_input *next;
+};
+
+struct test_watch {
+	intern_table paths;
+	struct test_input *head;
+};
+
+/* Directory timestamps alone also change when gyr creates .gyr, updates
+ * gyr.lock, or a tool writes logs. Only subdirectories, source names and
+ * the project manifest affect discovery. */
+static void directory_stamp(const char *dir, uint8_t digest[SHA256_LEN])
+{
+	arena a = {0};
+	struct path_list names = {0};
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	while (d && (e = readdir(d))) {
+		if (e->d_name[0] == '.')
+			continue;
+		const char *path = lib_join(&a, dir, e->d_name);
+		struct stat st;
+		if (ends_with(path, ".gyr") || !strcmp(e->d_name, "gyr.toml") ||
+		    (!stat(path, &st) && S_ISDIR(st.st_mode)))
+			path_add(&a, &names, path);
+	}
+	if (d)
+		closedir(d);
+	if (names.n)
+		qsort(names.paths, names.n, sizeof *names.paths, cmp_str);
+	struct sha256 hash;
+	sha256_init(&hash);
+	for (size_t i = 0; i < names.n; i++)
+		sha256_update(&hash, names.paths[i], strlen(names.paths[i]) + 1);
+	sha256_final(&hash, digest);
+	arena_free(&a);
+}
+
+static void input_stamp(struct test_input *in)
+{
+	struct stat st;
+	if (stat(in->path, &st))
+		return;
+	in->kind = S_ISDIR(st.st_mode) ? 2 : 1;
+	in->size = st.st_size;
+	in->inode = st.st_ino;
+	in->time = stat_mtime(in->path, &st);
+}
+
+static void test_watch_add(void *ctx, const char *path)
+{
+	struct test_watch *w = ctx;
+	size_t n = w->paths.count;
+	const char *name = intern_cstr(&w->paths, path);
+	if (w->paths.count == n)
+		return;
+	struct test_input *in = arena_alloc(&w->paths.strings, sizeof *in);
+	in->path = name;
+	input_stamp(in);
+	if (in->kind == 2)
+		directory_stamp(name, in->entries);
+	in->next = w->head;
+	w->head = in;
+}
+
+static int test_changed(struct test_watch *w)
+{
+	for (struct test_input *in = w->head; in; in = in->next) {
+		struct test_input now = {.path = in->path};
+		input_stamp(&now);
+		if (in->kind == now.kind && in->inode == now.inode && in->size == now.size &&
+		    in->time.tv_sec == now.time.tv_sec && in->time.tv_nsec == now.time.tv_nsec)
+			continue;
+		if (in->kind == 2 && now.kind == 2 && in->inode == now.inode) {
+			directory_stamp(in->path, now.entries);
+			if (!memcmp(in->entries, now.entries, SHA256_LEN)) {
+				in->time = now.time;
+				in->size = now.size;
+				continue;
+			}
+		}
+		fprintf(stderr, "gyr: test: %s changed, running affected tests\n", in->path);
+		return 1;
+	}
+	return 0;
+}
+
+int cmd_test(const struct opts *o)
+{
+	if (!o->watch || o->on_device)
+		return test_once(o);
+	struct opts d = *o;
+	d.affected = 1;
+	watch_signals();
+	while (!watch_signal) {
+		struct test_watch w = {0};
+		diag_set_input_observer(test_watch_add, &w);
+		int status = test_once(&d);
+		diag_set_input_observer(NULL, NULL);
+		diag_reset();
+		if (!watch_signal)
+			fprintf(stderr, "gyr: test: exit %d, watching for changes\n", status);
+		while (!watch_signal && !test_changed(&w))
+			poll(NULL, 0, RUN_WATCH_MS);
+		intern_free(&w.paths);
+		if (!watch_signal)
+			poll(NULL, 0, RUN_WATCH_MS);  /* coalesce a burst of saves */
+	}
+	return 128 + watch_signal;
 }
 
 /* ---- gyr bench (docs/tools.md §2.9) ----------------------------------------- */

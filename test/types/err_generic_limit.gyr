@@ -1,0 +1,3 @@
+// gyr: check
+// error@+1: more than GENERICS_MAX = 16 generic parameters
+fn too_many<A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q>() {}

@@ -233,6 +233,8 @@ profile_hits() {
 	incremental.lsp)
 		grep -q '^lsp: check 2 of .*, 1 function rechecked$' "$2" &&
 			grep -q '^lsp: check 3 of .*, 2 functions rechecked$' "$2" &&
+			grep -q '^lsp: check 15 of .*, 2 bindings and 0 functions rechecked$' "$2" &&
+			[ "$(grep -c '^lsp: check ' "$2")" -eq 20 ] &&
 			[ "$(grep -c ', 1 function rechecked$' "$2")" -ge 2 ] ;;
 	esac
 }

@@ -84,6 +84,12 @@ struct comptime_opts {
  * number of errors reported. o may be NULL. */
 int comptime_run(struct program *p, const struct comptime_opts *o);
 
+/* Top-level initializers with a stable type and no implicit inputs. */
+int comptime_scalar_binding(const struct program *p, const struct node *x);
+
+/* Check a replacement scalar literal against a known binding type. */
+struct cval *comptime_literal(struct program *p, struct decl *d, struct node *x);
+
 /* What program.c needs of the interpreter (docs/comptime.md §7): one
  * evaluation at a time on comptime_run()'s state, ct_begin() starting it
  * (budgets reset, origin for the note under errors, m for names). Values

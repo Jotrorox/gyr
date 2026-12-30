@@ -13,6 +13,7 @@
 
 #include "calls.h"
 #include "cache.h"
+#include "comptime.h"
 #include "cores.h"
 #include "manifest.h"
 #include "threads.h"
@@ -364,6 +365,14 @@ static void walk(struct cg *g, struct cfn *F, struct node *x, int depth)
 			g->errors++;
 		return;
 	}
+	if (g->selecting) {
+		/* Include patterns and shorthand fields as well as ordinary reads. */
+		struct decl *d = real(x->decl);
+		if (d && (d->kind == DK_CONST || d->kind == DK_STATIC) &&
+		    index_of(g, d->node) != UINT32_MAX)
+			add_fn_site(g, F, S_VALUE, d, x->sp, NULL);
+		walk(g, F, x->attrs, depth + 1);
+	}
 	switch (x->kind) {
 	case N_IF: {
 		/* if event.executor() / exec_full() / prio(): the lowering keeps
@@ -465,7 +474,7 @@ static void collect(struct cg *g)
 			struct node *root = m->files[j].root;
 			for (uint32_t k = 0; root && k < root->n; k++) {
 				struct node *x = root->list[k];
-				if (x->kind == N_FN)
+				if (x->kind == N_FN || (g->selecting && comptime_scalar_binding(g->p, x)))
 					add_fn(g, x, m);
 				else if (x->kind == N_TRAIT)
 					for (uint32_t t = 0; t < x->n; t++)
@@ -816,11 +825,10 @@ static void build_rev(struct cg *g)
 
 /* ---- gyr test --affected -------------------------------------------------
  *
- * A passing suite records a common digest and one digest per body, in
- * declaration order. The common text includes all function signatures,
- * attributes, globals, imports and everything other than body
- * spans. Keep the lengths of its pieces, so moving a body boundary cannot
- * give the same digest. Edits may change the lengths of the bodies. */
+ * A passing suite records a common digest and one digest per body or
+ * independent scalar initializer, in declaration order. Everything else,
+ * including the declaration kind and signature, stays in the common key.
+ * Keep the lengths of its pieces so moving a boundary changes the key. */
 static void hash_piece(struct sha256 *s, const char *text, size_t len)
 {
 	sha256_update(s, &len, sizeof len);
@@ -849,6 +857,7 @@ static int body_digests(struct cg *g, uint32_t first, struct cache_buf *record)
 			return 0;
 		}
 		sha256_update(&common, &id, sizeof id);
+		sha256_update(&common, &g->f[i].fn->kind, sizeof g->f[i].fn->kind);
 		hash_piece(&common, f->text + offset[id], sp.start - offset[id]);
 		offset[id] = sp.end;
 		sha256(f->text + sp.start, sp.end - sp.start, record->b + record->n);
@@ -882,11 +891,16 @@ static void shared_inputs(struct cg *g, struct cfn *main_fn)
 			struct node *root = m->files[j].root;
 			for (uint32_t k = 0; root && k < root->n; k++) {
 				struct node *x = root->list[k];
-				walk(g, main_fn, x->attrs, 0);
+				if (x->kind == N_BINDING && index_of(g, x) != UINT32_MAX) {
+					/* The name declares the binding. Its type is shared. */
+					walk(g, main_fn, x->b, 0);
+					continue;
+				}
 				if (x->kind != N_FN) {
 					walk(g, main_fn, x, 0);
 					continue;
 				}
+				walk(g, main_fn, x->attrs, 0);
 				walk(g, main_fn, x->a, 0);
 				walk(g, main_fn, x->b, 0);
 				for (uint32_t t = 0; t < x->n; t++)

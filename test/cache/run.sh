@@ -161,6 +161,12 @@ grep -q '^lowering: miss$' "$tmp/s.out" || bad "lowering: changed module hit"
 what="the same, again"
 GYR_CACHE=$c "$gyr" check "$s" --cache >"$tmp/s.out" 2>&1
 computed
+sed '1s/moved/notes/' "$tmp/m5.gyr" >"$s/src/m5/m5.gyr"
+GYR_CACHE=$c "$gyr" check "$s" --cache >"$tmp/s.out" 2>&1
+grep -q '^lowering: hit$' "$tmp/s.out" || bad "lowering: same-width comment missed"
+sed '1s/moved/longer/' "$tmp/m5.gyr" >"$s/src/m5/m5.gyr"
+GYR_CACHE=$c "$gyr" check "$s" --cache >"$tmp/s.out" 2>&1
+grep -q '^lowering: miss$' "$tmp/s.out" || bad "lowering: shifted positions hit"
 
 # a summary that changes: a.pick returns its first argument, then its
 # second; b calls it, c calls b, d calls nobody
@@ -594,6 +600,28 @@ edit_cases 's/adjust(d.field + 1)/adjust(d.field + 2)/'
 affected "first middle" 0
 affected "" 1
 
+# Initializer edits follow reads through an import and a local helper.
+# A second global reading the constant makes the value a shared input.
+printf 'pub const STEP: u8 = 1\npub fn value() -> u8 { STEP }\n' >"$a/src/helper/helper.gyr"
+cat >"$cases" <<'EOF'
+use nested
+static var LIMIT: u8 = 3
+fn read() -> u8 { LIMIT }
+#[test]
+fn first() { assert(nested.value() > 0) }
+#[test]
+fn second() { assert(read() > 0) }
+EOF
+affected "first second" 0
+printf 'pub const STEP: u8 = 12\npub fn value() -> u8 { STEP }\n' >"$a/src/helper/helper.gyr"
+affected first 1
+edit_cases 's/LIMIT: u8 = 3/LIMIT: u8 = 4/'
+affected second 1
+printf 'pub const STEP: u8 = 1\nconst BOTH: u8 = STEP + 1\npub fn value() -> u8 { BOTH }\n' >"$a/src/helper/helper.gyr"
+affected "first second" 0
+printf 'pub const STEP: u8 = 2\nconst BOTH: u8 = STEP + 1\npub fn value() -> u8 { BOTH }\n' >"$a/src/helper/helper.gyr"
+affected "first second" 0
+
 # The 32-bit selector must survive narrowing the run list to one case.
 awk 'BEGIN { for (i = 0; i < 257; i++) printf "#[test]\nfn case_%d() { assert(true) }\n", i }' >"$cases"
 if ! GYR_CACHE=$c "$gyr" test --affected "$a" --target rp2040 >"$tmp/tests.out" 2>&1 ||
@@ -606,6 +634,12 @@ if [ "$?" != 1 ] || ! grep -q '^FAIL *case_256 ' "$tmp/tests.out" ||
    ! grep -q '^result .*0 passed, 1 failed' "$tmp/tests.out"; then
 	bad "affected: wrong wide selector: $(tail "$tmp/tests.out")"
 fi
+
+# Git for Windows cannot signal the native process with POSIX kill.
+case $(uname -s) in
+MINGW* | MSYS* | CYGWIN*) ;;
+*) sh "$root/test/cache/watch.sh" "$gyr" "$root" || bad "test --watch" ;;
+esac
 
 # ---- 8. nothing in the tree --------------------------------------------------------
 

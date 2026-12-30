@@ -47,9 +47,17 @@ struct diag_scope {
 };
 void diag_scope_begin(struct diag_scope *scope);
 void diag_scope_end(const struct diag_scope *scope);
+/* Exchange an edited source and its baseline while queries borrow the tree. */
+void diag_swap_files(uint32_t a, uint32_t b);
 
 /* Registers text (copied) under name; returns the file id. */
 uint32_t diag_add_file(const char *name, const char *text, size_t len);
+
+/* Watch mode observes inputs before they are read, including missing
+ * paths and directory probes that can affect module discovery. */
+typedef void (*diag_input_fn)(void *ctx, const char *path);
+void diag_set_input_observer(diag_input_fn fn, void *ctx);
+void diag_input(const char *path);
 
 /* Reads path and registers it. Returns the file id, or -1 after printing an
  * error if the file cannot be read. */

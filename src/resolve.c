@@ -698,6 +698,8 @@ static void generics(struct resolver *r, struct node *g, uint32_t base)
 {
 	if (!g)
 		return;
+	if (g->n > GENERICS_MAX)
+		error_at(g->sp, "more than GENERICS_MAX = %d generic parameters", GENERICS_MAX);
 	for (uint32_t i = 0; i < g->n; i++)
 		g->list[i]->decl = declare_local(r, DK_GENERIC, g->list[i]->name,
 						 g->list[i]->nsp, g->list[i], base);

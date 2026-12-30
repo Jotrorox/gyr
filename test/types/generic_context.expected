@@ -1,0 +1,6 @@
+test      generic_context.gyr (rp2040, 3 tests, 499 bytes of flash)
+ok        destination            9010 cycles
+ok        sibling                8257 cycles
+ok        borrow_before_literal  8195 cycles
+result    3 passed, 0 failed
+--- exit 0

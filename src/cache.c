@@ -5,6 +5,7 @@
 #define _DARWIN_C_SOURCE
 
 #include "cache.h"
+#include "diag.h"
 #include "path.h"
 
 #include <dirent.h>
@@ -18,6 +19,28 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+/* A whole-line // comment cannot be inside a Gyr literal. Retain its
+ * width since program and shader engines can inspect byte offsets. */
+void cache_check_source(struct sha256 *hash, const struct source_file *f)
+{
+	uint32_t from = 0;
+	if (f->gyr) {
+		for (uint32_t i = 0; i < f->nlines; i++) {
+			uint32_t a = f->line_starts[i];
+			uint32_t b = i + 1 < f->nlines ? f->line_starts[i + 1] - 1 : f->len;
+			while (a < b && (f->text[a] == ' ' || f->text[a] == '\t'))
+				a++;
+			if (b - a >= 2 && f->text[a] == '/' && f->text[a + 1] == '/') {
+				sha256_update(hash, f->text + from, a + 2 - from);
+				uint32_t width = b - a;
+				sha256_update(hash, &width, sizeof width);
+				from = b;
+			}
+		}
+	}
+	sha256_update(hash, f->text + from, f->len - from);
+}
 
 /* The header (88 bytes, little-endian):
  *   [0..3]   magic "MCAC"

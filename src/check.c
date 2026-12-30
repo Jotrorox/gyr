@@ -4023,6 +4023,105 @@ void type_unify(const struct type *p, struct type *a, const struct node *gens, s
 		type_unify(p->list[i], a->list[i], gens, out);
 }
 
+static const struct decl *named_callee(const struct node *x)
+{
+	const struct decl *d = x->a->kind == N_IDENT || x->a->kind == N_MEMBER ? x->a->decl : NULL;
+	while (d && d->kind == DK_IMPORT)
+		d = d->target;
+	return d;
+}
+
+/* Expressions that already have a type can settle a sibling's context.
+ * Check each expression once: expr can rewrite calls and allocate copies
+ * of reflective functions. This order has no effect on evaluation order. */
+static int inference_order(const struct node *x)
+{
+	while (x && (x->kind == N_PAREN || x->kind == N_UNARY))
+		x = x->a;
+	if (!x)
+		return 0;
+	switch (x->kind) {
+	case N_IDENT:
+		return x->decl && x->decl->kind == DK_BUILTIN && !strcmp(x->name, "None") ? 2 : 0;
+	case N_DECIMAL: case N_UNDEFINED:
+		return 2;
+	case N_ARRAY:
+		return x->n ? 1 : 2;
+	case N_CALL: {
+		const struct decl *d = named_callee(x);
+		if (x->a->kind == N_INST || (d && d->kind == DK_FN && d->node && !d->node->a))
+			return 0;
+		return x->n ? 1 : 2;
+	}
+	case N_STRUCT_LIT: case N_ARRAY_REPEAT: case N_TUPLE: case N_IF: case N_MATCH:
+	case N_TRY: case N_BLOCK:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* An incomplete type like Option<error> must never be supplied to a
+ * constructor as its destination. It would suppress inference inside. */
+static int incomplete_hint(const struct type *t)
+{
+	if (!t)
+		return 0;
+	if (t->kind == TY_ERROR || t->kind == TY_INTLIT || t->kind == TY_NEVER ||
+	    (t->kind == TY_ARRAY && t->node))
+		return 1;
+	if (incomplete_hint(t->a) || incomplete_hint(t->b))
+		return 1;
+	for (uint32_t i = 0; i < t->n; i++)
+		if (incomplete_hint(t->list[i]))
+			return 1;
+	return 0;
+}
+
+struct inference {
+	struct type *args[GENERICS_MAX];
+	struct node *from[GENERICS_MAX];
+};
+
+/* Expected results provide hints, without taking precedence over the
+ * actual argument types. A fixed array literal can also supply N while
+ * another argument or the result provides T. */
+static void infer_argument(struct tc *c, struct type **hints, const struct node *gens,
+			   struct type *pattern, struct node *arg, struct type **done,
+			   struct type *result, struct type *want, int contextual)
+{
+	if (!*done) {
+		struct type *hint = NULL;
+		if (contextual) {
+			struct type *args[GENERICS_MAX];
+			memcpy(args, hints, sizeof args);
+			if (result && want)
+				type_unify(result, want, gens, args);
+			if (pattern->kind == TY_ARRAY && pattern->node && pattern->sub == ARR_FIXED &&
+			    arg->kind == N_ARRAY)
+				unify_len(pattern, t_array(t_error, ARR_FIXED, arg->n, NULL), gens, args);
+			hint = subst(pattern, gens, args, gens->n);
+			if (incomplete_hint(hint))
+				hint = NULL;
+		}
+		*done = expr(c, arg, hint);
+	}
+	type_unify(pattern, *done, gens, hints);
+}
+
+static void inference_note(const struct inference *in, const struct node *gens,
+			   struct type *pattern, struct type *actual)
+{
+	struct type *conflict[GENERICS_MAX] = {0};
+	type_unify(pattern, actual, gens, conflict);
+	for (uint32_t i = 0; i < gens->n; i++)
+		if (in->from[i] && conflict[i] && !ty_match(in->args[i], conflict[i])) {
+			note_at(in->from[i]->sp, "this argument fixed '%s' as %s",
+				gens->list[i]->name, tys(in->args[i]));
+			return;
+		}
+}
+
 /* The implicit `it` of a block whose function passes n != 1 values: the
  * block takes no parameter, and a use of `it` in it is an error. */
 static void drop_it(struct node *tb, uint32_t n)
@@ -4246,7 +4345,7 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 	struct type *done[MAX_ARGS] = {0};
 	uint32_t np = ft->n < MAX_ARGS ? ft->n : MAX_ARGS, pos = 0, given = 0;
 	int bad = 0, before = diag_error_count();
-	struct node *gnamed[16] = {0};  /* value generics given by name: max = 32 */
+	struct node *gnamed[GENERICS_MAX] = {0};  /* value generics given by name: max = 32 */
 
 	if (recv) {
 		slot[0] = recv;
@@ -4263,7 +4362,7 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 				if (fnode->list[j]->name == a->name)
 					k = j;
 			int gi = -1;
-			for (uint32_t j = 0; k == np && fnode && fnode->a && j < fnode->a->n && j < 16; j++)
+			for (uint32_t j = 0; k == np && fnode && fnode->a && j < fnode->a->n && j < GENERICS_MAX; j++)
 				if (fnode->a->list[j]->name == a->name &&
 				    value_generic(fnode->a->list[j]->decl))
 					gi = (int)j;
@@ -4359,9 +4458,10 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 	for (uint32_t j = 0; j < np; j++)
 		ps[j] = ft->list[j];
 	const struct node *gens = fnode ? fnode->a : NULL;
+	struct inference in = {0};
 	if (gens && gens->n) {
-		struct type *ga[16] = {0};
-		uint32_t ng = gens->n < 16 ? gens->n : 16;
+		struct type **ga = in.args;
+		uint32_t ng = gens->n;
 		for (uint32_t i = 0; i < ng; i++) {
 			struct node *a = gnamed[i];
 			int64_t v;
@@ -4375,14 +4475,28 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 			/* The named argument binds the value generic: later passes
 			 * skip it (its type, a TY_VALUE, says so). */
 			ga[i] = a->ty = t_value((uint32_t)v);
+			in.from[i] = a;
 		}
+		struct type *hints[GENERICS_MAX];
+		memcpy(hints, ga, sizeof hints);
+		for (int order = 0; order <= 2; order++) {
+			for (uint32_t j = 0; j < np; j++) {
+				struct node *a = slot[j];
+				if (!a || (a->kind == N_TRAILING && a->op != TOK_KW_FN) ||
+				    inference_order(a) != order || !type_has_generic(ps[j]))
+					continue;
+				infer_argument(c, hints, gens, ps[j], a, &done[j], ret, want, order);
+			}
+		}
+		/* Bind in parameter order, as instance selection does. A later
+		 * string literal, for example, must not narrow &[u8] to &flash [u8]. */
 		for (uint32_t j = 0; j < np; j++) {
-			if (!slot[j] || !type_has_generic(ps[j]) ||
-			    (slot[j]->kind == N_TRAILING && slot[j]->op != TOK_KW_FN))
+			if (!done[j] || !type_has_generic(ps[j]))
 				continue;
-			if (!done[j])
-				done[j] = expr(c, slot[j], NULL);
 			type_unify(ps[j], done[j], gens, ga);
+			for (uint32_t i = 0; i < ng; i++)
+				if (ga[i] && !in.from[i])
+					in.from[i] = slot[j];
 		}
 		if (want && type_has_generic(ret))
 			type_unify(ret, want, gens, ga);
@@ -4472,10 +4586,12 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 				slot[j] = a = b;
 			}
 		}
-		if (done[j])
-			coerce(c, a, done[j], ps[j]);
-		else
+		if (done[j]) {
+			if (!coerce(c, a, done[j], ps[j]) && gens && gens->n)
+				inference_note(&in, gens, ft->list[j], done[j]);
+		} else {
 			expect(c, a, ps[j]);
+		}
 		/* A function C is handed (docs/cabi.md §6): a #[c_callback] fn, by name. */
 		if (fnode && (fnode->flags & NF_EXTERN) && ps[j]->kind == TY_FN) {
 			struct node *v = a;
@@ -5396,20 +5512,26 @@ static struct type *struct_lit_infer(struct tc *c, struct node *x, struct decl *
 				     struct type **done)
 {
 	struct node *gens = d->node->a;
-	struct type *ga[16] = {0};
-	uint32_t ng = gens->n < 16 ? gens->n : 16;
-	for (uint32_t i = 0; i < x->n && i < STRUCT_LIT_INFER_MAX; i++) {
-		struct node *fi = x->list[i];
-		struct node *f = find_field(d->node, fi->name);
-		if (!f || !f->ty || !type_has_generic(f->ty))
-			continue;
-		if (fi->a)
-			done[i] = expr(c, fi->a, NULL);
-		else if (fi->decl && fi->decl->ty)
-			done[i] = fi->decl->ty;
-		if (done[i])
-			type_unify(f->ty, done[i], gens, ga);
+	struct type *ga[GENERICS_MAX] = {0}, *hints[GENERICS_MAX] = {0};
+	uint32_t ng = gens->n;
+	for (int order = 0; order <= 2; order++) {
+		for (uint32_t i = 0; i < x->n && i < STRUCT_LIT_INFER_MAX; i++) {
+			struct node *fi = x->list[i];
+			if (inference_order(fi->a) != order)
+				continue;
+			struct node *f = find_field(d->node, fi->name);
+			if (!f || !f->ty || !type_has_generic(f->ty))
+				continue;
+			if (!fi->a && fi->decl)
+				done[i] = fi->decl->ty;
+			if (fi->a || done[i])
+				infer_argument(c, hints, gens, f->ty, fi->a ? fi->a : fi,
+					       &done[i], NULL, NULL, order);
+		}
 	}
+	for (uint32_t i = 0; i < x->n && i < STRUCT_LIT_INFER_MAX; i++)
+		if (done[i])
+			type_unify(find_field(d->node, x->list[i]->name)->ty, done[i], gens, ga);
 	char miss[128] = "";
 	size_t used = 0;
 	for (uint32_t i = 0; i < ng; i++)
@@ -7216,9 +7338,7 @@ static void return_from(struct tc *c, struct node *x)
 /* Is x a call of a generic fn by its name, without type arguments? */
 static int generic_call(const struct node *x)
 {
-	const struct decl *d = x->a->kind == N_IDENT || x->a->kind == N_MEMBER ? x->a->decl : NULL;
-	while (d && d->kind == DK_IMPORT)
-		d = d->target;
+	const struct decl *d = named_callee(x);
 	return d && d->kind == DK_FN && d->node && d->node->a && d->node->a->n;
 }
 

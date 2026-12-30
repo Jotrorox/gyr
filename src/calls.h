@@ -21,8 +21,8 @@
  * the chains for the IR's lowering (docs/ir.md §2, "return … from"). */
 int calls_check(struct program *p);
 
-/* Append a suite's source and function digests to record. Set skip[i] for
- * tests unaffected by body edits since the last successful record. */
+/* Append a suite's source, body and initializer digests to record. Set
+ * skip[i] for tests unaffected by edits since the last successful record. */
 struct cache_buf;
 void calls_affected(struct program *p, uint32_t first_file, struct cache_buf *record,
 		    const uint8_t *old, size_t nold, const struct node *const *tests,

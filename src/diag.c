@@ -56,6 +56,14 @@ void diag_scope_end(const struct diag_scope *scope)
 	nfiles = scope->first;
 }
 
+void diag_swap_files(uint32_t a, uint32_t b)
+{
+	assert(a < nfiles && b < nfiles);
+	struct source_file tmp = files[a];
+	files[a] = files[b];
+	files[b] = tmp;
+}
+
 void diag_mark_evaluated(uint32_t file)
 {
 	if (file < nfiles)
@@ -112,8 +120,27 @@ int diag_load_gyr(const char *path)
 	return id;
 }
 
+static diag_input_fn input_observer;
+static void *input_ctx;
+
+void diag_set_input_observer(diag_input_fn fn, void *ctx)
+{
+	input_observer = fn;
+	input_ctx = ctx;
+}
+
+void diag_input(const char *path)
+{
+	if (input_observer) {
+		int saved = errno;
+		input_observer(input_ctx, path);
+		errno = saved;
+	}
+}
+
 int diag_load_file(const char *path)
 {
+	diag_input(path);
 	if (reader) {
 		size_t olen;
 		const char *text = reader(reader_ctx, path, &olen);

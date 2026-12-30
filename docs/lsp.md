@@ -64,8 +64,7 @@ result when the loaded inputs match. Replacing a whole-line `//` comment
 with another of the same byte length preserves source positions and keeps
 that result valid. Checks with warnings, errors,
 compile-time file reads or additional inputs discovered after loading
-do not qualify. A query that needs a checked tree, such as hover, obtains
-one for the current text even after reusing a clean result.
+do not qualify.
 
 For edits inside one or more functions, the server can keep the last clean
 program and resolve, type check and lower just the edited functions. It
@@ -74,6 +73,18 @@ functions includes every body that still differs. This works for scalar
 calculations with local variables and branches, and for changes to literal
 values stored in larger functions. For example, changing a UI field from
 `0.20` to `0.25` can leave all the other functions untouched.
+
+The server can also recheck a literal initializer of an explicitly typed
+scalar constant or static. It checks the new value against the declared
+type. For constants, it verifies that all uses are simple runtime reads.
+A use in an array length or another initializer triggers a full check.
+
+Semantic tokens, hover, inlay hints and navigation can use the edited
+tree until the next change. New locals have their own declarations, while
+references from other functions keep the identity of the edited function.
+When a literal or function body changes length, the server adjusts the
+locations of later declarations and references. If it cannot map all
+locations, it can reuse diagnostics and obtain a fresh tree on demand.
 
 The server checks the module graph and source inputs again on each edit.
 It runs the full check when a signature or call changes, the edited file
@@ -85,8 +96,9 @@ diagnostic locations and related notes come from the current program.
 These caches are bounded and live only for the session. Use
 `gyr lsp --no-cache` to disable reuse. With `--profile`, each check reports
 its time, peak memory, syntax and root summary hits, and either the number
-of functions rechecked, `reused` for a clean result or `checked` for a
-full check.
+of functions and bindings rechecked, `reused` for a clean result or
+`checked` for a full check. Each `lsp: message` line times one request
+or notification, including any checks it triggered.
 
 For a [reflective function](concept.md#compile-time-reflection), diagnostics
 can point to both a statement in the generic body and a call that selects
@@ -140,8 +152,9 @@ Run `bench/lsp.sh` to measure repeated full replacements of a generated
 2,000-line file. The benchmark measures frontend checks and throughput.
 Run `bench/lsp-projects.sh` for range edits in the Code and Studio projects.
 It reports opening time and separate medians for comment and function body
-edits. It verifies that the body edits took the single-function path and
-that a type error appears and clears after repair.
+edits. Each edit includes diagnostics, full semantic tokens, hover and
+inlay hints. The benchmark checks the responses, verifies that body edits
+recheck just one function and that queries trigger no extra checks, and
+confirms that a type error appears and clears after repair.
 Set `GYR` to use an existing compiler and `EDITS` to change the number of
-edits per kind. Both benchmarks time diagnostics only. Editor queries and
-workspace searches have separate costs.
+edits per kind.

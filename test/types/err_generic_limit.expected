@@ -1,0 +1,6 @@
+--- stderr
+err_generic_limit.gyr:3:12: error: more than GENERICS_MAX = 16 generic parameters
+   3 | fn too_many<A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q>() {}
+     |            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

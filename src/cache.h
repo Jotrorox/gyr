@@ -89,6 +89,11 @@ struct ir_cache {
 int cache_open(struct ir_cache *c, const char *dir, const char *argv0);
 void cache_close(struct ir_cache *c);
 
+/* Successful diagnostic checks only. Executables and test results
+ * always use the complete source text. */
+struct source_file;
+void cache_check_source(struct sha256 *hash, const struct source_file *f);
+
 /* The key of a payload of the given kind: SHA-256 over the magic, the
  * version, the compiler's tag, the kind and the key material. */
 void cache_key(const struct ir_cache *c, enum cache_kind kind, const void *material, size_t n,

@@ -1,0 +1,52 @@
+// gyr: test --target rp2040
+// Context flows through a generic call and between arguments and fields.
+fn id<T>(v: T) -> T { v }
+
+fn choose<T>(a: T, b: T) -> T { a }
+
+fn zero<T: Int>() -> T { 0 }
+
+fn known() -> u8 { 8 }
+
+fn value<T>(maybe: Option<T>, alt: T) -> T { maybe.unwrap_or(alt) }
+
+fn first<T, N: usize>(xs: [T; N], fallback: T) -> T {
+    if N == 0 { fallback } else { xs[0] }
+}
+
+struct Pair<T> { a: Option<T>, b: T }
+
+#[test]
+fn destination() {
+    let a: u8 = id(zero())
+    let b: Option<u16> = id(Some(300))
+    let c: [u8; 2] = id([1, 2])
+    let d: [u8; ..4] = id([])
+    let e: Pair<u8> = id(Pair { a: None, b: 3 })
+    let f: Result<u8, bool> = id(Ok(5))
+    assert(a == 0 && b.unwrap_or(0) == 300 && c[1] == 2 && d.len() == 0)
+    assert(e.b == 3 && f.is_ok())
+}
+
+#[test]
+fn sibling() {
+    let x: u8 = 8
+    let a = value(None, x)
+    let b = value(alt = x, maybe = None)
+    let c = Pair { a: None, b: x }
+    let d = choose(zero(), x)
+    let e = first([7, 9], x)
+    assert(a == x && b == x && c.a.is_none() && d == 0 && e == 7)
+    assert(value(None, known()) == x && value(None, zero<u8>()) == 0)
+}
+
+struct Store<T> { key: T }
+
+fn set<T>(s: &mut Store<T>, item: T) { s.key = item }
+
+#[test]
+fn borrow_before_literal() {
+    var s: Store<&[u8]> = Store { key: "a" }
+    set(&mut s, "xyz")
+    assert(s.key.len() == 3)
+}

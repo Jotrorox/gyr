@@ -83,8 +83,7 @@ options:
   --prof          build: a profiling image (host), its samples on stderr
   --statics      run: print the statics' bytes when main returns or a trap
                   ends the program (docs/targets.md)
-  --watch         run: build and run again whenever a file of the program
-                  changes (docs/targets.md)
+  --watch         run, test: rerun on input changes (test uses --affected)
   --exec E        the executor of async fn main: full or micro (default: [std]
                   exec of gyr.toml, else the part's); N=full or N=micro:
                   the executor of core N's block (default: [core.N] exec,

@@ -3080,6 +3080,39 @@ static void ev_start(struct ev *ev, span origin, const char *what, const char *n
 	ev->what_name = name;
 }
 
+int comptime_scalar_binding(const struct program *p, const struct node *x)
+{
+	const struct decl *d = x->decl;
+	if (x->kind != N_BINDING || !d || !d->ty || !d->mod || !x->b || !x->c || x->attrs ||
+	    x->d || !x->a || x->a->kind != N_IDENT || (x->flags & NF_SHARED) ||
+	    d->mod->std || p->progs || p->shaders || !strcmp(d->mod->name, "build") ||
+	    !strcmp(d->name, "STD_TICK_US") || (d->kind != DK_CONST && d->kind != DK_STATIC) ||
+	    (d->ty->kind != TY_INT && d->ty->kind != TY_FLOAT && d->ty->kind != TY_BOOL))
+		return 0;
+	return x->c->kind == N_INT || x->c->kind == N_BYTE || x->c->kind == N_DECIMAL ||
+	       x->c->kind == N_BOOL;
+}
+
+/* A single literal cannot call a function, read a file, or allocate an
+ * aggregate. Reuse the ordinary type, range and representation checks. */
+struct cval *comptime_literal(struct program *p, struct decl *d, struct node *x)
+{
+	if (x->kind != N_INT && x->kind != N_BYTE && x->kind != N_DECIMAL && x->kind != N_BOOL)
+		return NULL;
+	struct ev ev = {.p = p, .budget = CT_DEFAULT_BUDGET, .memory = CT_DEFAULT_MEMORY};
+	ev.tc.p = p;
+	ev.tc.mod = d->mod;
+	check_init(&ev.tc, x, d->ty);
+	if (diag_error_count() || diag_warning_count())
+		return NULL;
+	struct cval *v = eval(&ev, x);
+	if (!ev.flow && v && (v = coerce(&ev, x->sp, v, d->ty)))
+		v = copy(&ev, v, LV_KEEP, x->sp);
+	for (int i = 0; i < CT_LEVELS; i++)
+		arena_free(&ev.lv[i]);
+	return ev.flow ? NULL : v;
+}
+
 /* A function of types runs in the interpreter only, its comptime
  * expressions as part of each call. */
 static int takes_types(struct node *fn)

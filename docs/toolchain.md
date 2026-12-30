@@ -191,7 +191,7 @@ for multi-file modules are included in their module totals. See the
 | `gyr build --lib FILE -o LIB` | Builds a C-ABI library and generated C header for `pub extern "C"` functions. The target determines supported outputs. Both iOS targets support [Mach-O objects and static archives](ios.md#use-gyr-from-an-existing-xcode-project). On Wasm, builds a module exporting those functions. |
 | `gyr check [FILE] [--target PART \| --host HOST]` | [Checks the program](#what-gyr-check-covers) without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--pins`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
 | `gyr run [--host HOST] [FILE] [-- ARGS...]` | Builds and executes a host program, by default for the native host unless `gyr.toml` names a target. Supports `--watch` to rebuild on file save, `--until TIME` for a timeout, `--statics` to print static byte contents on exit, and `--check-roots` for runtime root verification on AArch64 hosts. A trap names its source location (`gyr: trap: overflow at x.gyr:4:23`), see [Trap locations](#trap-locations). |
-| `gyr test [PATH] [--affected] [--filter NAME] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or as isolated processes for hosts, including through a WASI runner. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
+| `gyr test [PATH] [--affected] [--watch] [--filter NAME] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or as isolated processes for hosts, including through a WASI runner. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
 | `gyr clean [DIR] [--prune]` | Empties the build cache of the project at or above `DIR` (default: the current directory), its `.gyr/cache`, or the directory `$GYR_CACHE` names, and prints what it removed. `--prune` removes only the entries the limits below do not keep. Only the cache's own files go: `.gyr/bench` and `.gyr/stacks` stay. |
 | `gyr fmt FILE` | Formats `.gyr` source files in place. Use `--check` to verify formatting without editing, or `-o -` to write to stdout. |
 | `gyr doc [PATH ...] [-o FILE] [--format html \| md \| json] [--private]` | Writes a [single-file API reference](#generating-api-documentation) for source files, directories or projects. |
@@ -226,16 +226,28 @@ Discovery uses an iterative walk with no fixed nesting depth. On POSIX it skips 
 
 `gyr test --filter selected test/testing/filter.gyr` runs the test whose function name exactly matches `selected`. With a directory, the filter applies to each suite. No runnable matches produce an error. Each suite is still parsed and checked, including the signatures of the other tests.
 
-Use `gyr test --affected std` during development. The first run tests each
+Run `gyr test --watch std` to test once and keep testing on save. Watch
+mode uses `--affected` from the first run, so a suite that already passed
+with identical inputs can skip immediately. It watches source and manifest
+files, imported modules, compile-time file reads and the directories used
+to discover suites. A save during a run triggers another pass after that
+run finishes. Test failures and compile errors leave the watcher running.
+Press Ctrl-C to stop. Use `--filter NAME` to run a specific test on every
+change or `--no-cache` to rerun all selected tests.
+
+Use `gyr test --affected std` for one run. The first run tests each
 suite. After a successful run, editing just a function body reruns the tests
 that reach it. This includes editing a test itself, a method it calls or a
-helper several imports away. Gyr follows the compiler's call graph back to
-the tests. Unchanged cases print a `skip` count and contribute nothing to
-the pass count.
+helper several imports away. Gyr also tracks reads of explicitly typed
+constants and statics initialized with a scalar literal. For example,
+changing `const STEP: u8 = 1` to `const STEP: u8 = 2` reruns the tests
+that read `STEP` directly or through helpers. Unchanged cases print a
+`skip` count and contribute nothing to the pass count.
 
 Gyr discovers and checks every suite and still builds the entire image when
-its inputs change. Editing a signature, a global, text outside function
-bodies or the set of tests reruns the suite. Gyr also runs the suite in full
+its inputs change. Editing a signature, a shared input such as a constant
+used in another initializer, the set of tests or other text outside the
+tracked bodies and initializers reruns the suite. Gyr also runs the suite in full
 after a failed test or when it cannot narrow down the callers, for example on
 an indirect call. An unchanged suite skips code generation and execution.
 Gyr compares the loaded sources, manifests, headers, resolved
@@ -552,7 +564,9 @@ Gyr stores root inference summaries, successful lowering checks and affected-tes
 and updates the lockfile. For a program with an entry point it can skip the
 IR passes through async lowering after a diagnostic-free check with the same
 inputs. The key covers the compiler, target, loaded sources, manifests,
-headers, compile-time reads and options. `--cache` reports `lowering: hit` or
+headers, compile-time reads and options. Replacing a whole-line `//`
+comment in Gyr source with one of the same byte length preserves the
+lowering result. `--cache` reports `lowering: hit` or
 `lowering: miss` when eligible. Verification, `--pins`, `--logs`,
 `--emit-shaders` and verbose checks run the passes. Debug compilers verify
 hits. The [language server](lsp.md#41-project-roots) keeps separate caches

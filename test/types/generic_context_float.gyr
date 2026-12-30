@@ -1,0 +1,9 @@
+// gyr: check --host linux-x86_64
+fn id<T>(v: T) -> T { v }
+fn choose<T>(a: T, b: T) -> T { a }
+
+fn f(x: f32) -> f32 {
+    let y: f32 = id(1.25)
+    let z = choose(0.5, x)
+    y + z
+}

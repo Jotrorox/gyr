@@ -8,9 +8,15 @@ err_calls.gyr:10:5: error: comptime runs once for a generic function, not for ea
 err_calls.gyr:15:14: error: cannot tell T of make from this call; write it, as in make<…>(…)
   15 |     let _a = make() // error@+0: cannot tell T of make from this call; write it, as in make<…>(…)
      |              ^~~~~~
+err_calls.gyr:3:9: note: generic parameter 'T' declared here
+   3 | fn make<T>() -> u8 { 1 }
+     |         ^
 err_calls.gyr:16:14: error: cannot tell T of same from this call: an integer literal has no width of its own; write it, as in same<u32>(…)
   16 |     let _b = same(1) // error@+0: cannot tell T of same from this call: an integer literal has no width of its own; write it, as in same<u32>(…)
      |              ^~~~~~~
+err_calls.gyr:4:9: note: generic parameter 'T' declared here
+   4 | fn same<T>(x: T) -> T { x }
+     |         ^
 err_calls.gyr:17:14: error: T of same cannot be () here: a parameter of type () carries nothing
   17 |     let _c = same(nothing()) // error@+0: T of same cannot be () here: a parameter of type () carries nothing
      |              ^~~~~~~~~~~~~~~

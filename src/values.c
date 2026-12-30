@@ -387,10 +387,10 @@ static void check_instance(struct vc *V, struct node *x, struct node *callee, st
 			   struct decl *fd)
 {
 	struct node *fn = fd->node, *gens = fn->a;
-	struct type *ft = fd->ty, *ga[16] = {0};
+	struct type *ft = fd->ty, *ga[GENERICS_MAX] = {0};
 	struct node *arg[64] = {0};
 	uint32_t np = fn->n < 64 ? fn->n : 64, ng = gens->n, pos = 0;
-	if (ng > 16 || ft->n < np)
+	if (ng > GENERICS_MAX || ft->n < np)
 		return;
 	if (callee->kind == N_INST)
 		for (uint32_t i = 0; i < callee->n && i < ng; i++)
@@ -435,6 +435,7 @@ static void check_instance(struct vc *V, struct node *x, struct node *callee, st
 			error_at(x->sp, "cannot tell %s of %s from this call%s; write it, as in %s<%s>(…)", g,
 				 fd->name, lit ? ": an integer literal has no width of its own" : "", fd->name,
 				 lit ? "u32" : "…");
+			note_at(gens->list[i]->nsp, "generic parameter '%s' declared here", g);
 			V->errors++;
 			return;
 		}

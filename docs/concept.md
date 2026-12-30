@@ -272,6 +272,21 @@ function. Await it directly or bind it with `let` and await it later.
 To choose between different async functions, await each within its own
 branch. To keep several tasks running, spawn them and store the handles.
 
+### Generic inference
+
+A call can infer types from its arguments and its expected result. Given
+`fn value<T>(maybe: Option<T>, alt: T) -> T` and `x: u8`, the call
+`value(None, x)` supplies `Option<u8>` as the type of `None`. A generic
+struct literal can use another field in the same way. Given
+`fn id<T>(v: T) -> T`, the annotation in `let xs: [u8; 2] = id([1, 2])`
+determines the element type. Argument evaluation order stays the same.
+
+An integer literal alone has no width. If a call leaves a parameter
+undetermined, give the result a type or supply the argument explicitly,
+as in `id<u8>(1)`. When arguments disagree, a diagnostic can point to
+the argument that established the conflicting type. A declaration accepts
+up to 16 type and value parameters in total.
+
 ### Compile-time reflection
 
 Ordinary generic functions are checked once against their bounds.

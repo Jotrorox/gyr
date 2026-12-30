@@ -1,0 +1,13 @@
+// gyr: check
+// A conflict points to the argument that supplied the type, and
+// values inside a contextual literal still get range checks.
+fn choose<T>(a: T, b: T) -> T { a }
+
+fn id<T>(v: T) -> T { v }
+
+fn mismatch(x: u8) {
+    // error@+1: expected u8, found bool
+    let _ = choose(x, true)
+    // error@+1: integer literal 256 does not fit in u8
+    let _: [u8; 2] = id([1, 256])
+}

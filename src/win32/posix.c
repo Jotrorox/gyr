@@ -39,6 +39,17 @@ int gyr_stat(const char *path, struct stat *st)
 	return (stat)(buf, st);
 }
 
+/* UCRT stat loses subsecond saves. FILETIME counts 100 ns ticks. */
+long gyr_mtime_nsec(const char *path)
+{
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data))
+		return 0;
+	FILETIME t = data.ftLastWriteTime;
+	uint64_t ticks = ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime;
+	return (long)((ticks % 10000000) * 100);
+}
+
 int gyr_rename(const char *from, const char *to)
 {
 	if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED))

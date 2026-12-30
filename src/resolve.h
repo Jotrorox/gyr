@@ -26,6 +26,8 @@
  * once per module and imported once per file; a local may not shadow an
  * imported name; attributes must be known (they carry semantics). */
 
+#define GENERICS_MAX 16  /* type and value arguments of one declaration */
+
 enum decl_kind {
 	DK_BUILTIN,  /* u8, bool, Option, Some, ... (until core/ exists) */
 	DK_MODULE,   /* a module; mod is the module it names */

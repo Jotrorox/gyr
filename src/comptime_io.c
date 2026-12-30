@@ -2335,6 +2335,7 @@ uint8_t *ct_read_file(struct ct_project *pr, arena *a, const char *path, size_t 
 		free(real);
 		return NULL;
 	}
+	diag_input(norm);
 	if (!real) {
 		snprintf(err, errlen, "cannot read '%s': %s", path, strerror(errno));
 		return NULL;

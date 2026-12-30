@@ -304,11 +304,8 @@ static uint32_t func_slot(const struct ev *E, const struct ir_func *g)
 	return h;
 }
 
-/* What f does itself that the recording walk must see. */
-static int does_matter(const struct ir_func *f, const struct ir_insn *in)
+static int stores_ref(const struct ir_func *f, const struct ir_insn *in)
 {
-	if (is_register_call(in) || in->op == IR_SPAWN || in->op == IR_FUTURE)
-		return 1;
 	if (in->op == IR_STORE)
 		return in->n >= 2 && in->a[1].kind == IRO_REG &&
 		       f->regs[in->a[1].reg].ty->kind == TY_REF;
@@ -343,8 +340,9 @@ static void find_matters(struct ev *E)
 			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 				const struct ir_insn *in = &f->blocks[b].ins[i];
 				ncall += in->op == IR_CALL;
-				E->track_refs |= is_register_call(in);
-				E->mat[k] |= (uint8_t)does_matter(f, in);
+				int reg = is_register_call(in);
+				E->track_refs |= reg;
+				E->mat[k] |= (uint8_t)(reg || in->op == IR_SPAWN || in->op == IR_FUTURE);
 			}
 	}
 	uint32_t (*call)[2] = arena_alloc(E->a, (ncall + 1) * sizeof *call);
@@ -355,6 +353,8 @@ static void find_matters(struct ev *E)
 		for (uint32_t b = 0; b < f->nblocks; b++)
 			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (E->track_refs && stores_ref(f, in))
+					E->mat[k] = 1;
 				uint32_t g = in->op == IR_CALL && in->callee
 					? E->ftab[func_slot(E, in->callee)] : 0;
 				if (g) {
@@ -510,6 +510,8 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 		if (!g || !(g->flags & IRF_LOWERED) || !g->nblocks)
 			return v;
 		int mat = matters(E, g);
+		if (!E->track_refs && !mat)
+			return v;
 		if ((!record || !mat) &&
 		    (in->dst == IR_NONE || (f->regs[in->dst].ty->kind != TY_REF &&
 					    f->regs[in->dst].ty->kind != TY_INT)))
@@ -696,10 +698,16 @@ static struct av walk(struct ev *E, struct ir_func *f, const struct av *env, uin
 	for (uint32_t p = 0; p < f->nparams && p < f->nregs; p++)
 		r[p] = p < nenv ? env[p] : av_any();
 	struct av ret = {AV_NONE, 0, 0, 0, 0, NULL, NULL};
-	for (int pass = 0; pass < (record ? 3 : 2); pass++)
+	/* With no registrations, all that matters is enumerating spawn
+	 * sites. Only the recording pass follows these calls and futures.
+	 * No register values can influence which sites it visits. */
+	for (int pass = E->track_refs ? 0 : 2; pass < (record ? 3 : 2); pass++)
 		for (uint32_t b = 0; b < f->nblocks; b++)
 			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (!E->track_refs && in->op != IR_CALL && in->op != IR_FUTURE &&
+				    in->op != IR_SPAWN)
+					continue;
 				if (++E->work > EV_MAX_WORK) {
 					over(E, f->sp, "EV_MAX_WORK instructions visited", EV_MAX_WORK);
 					return av_any();

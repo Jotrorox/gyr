@@ -131,16 +131,197 @@ static int is_file(const char *path)
 	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
+/* The language server can reuse syntax across checks, but the resolver and
+ * later passes mutate nodes. Store pristine copies keyed by path and exact
+ * source bytes, including overlays. A hit still runs import binding and all
+ * semantic passes with fresh declarations, names and source-map IDs. */
+#define SYNTAX_MAX_FILES 1024
+#define SYNTAX_MAX_BYTES (128u * 1024u * 1024u)
+#define SYNTAX_CHUNK 4096
+
+struct syntax_file {
+	arena a;
+	const char *path, *text;
+	uint32_t len, count;
+	struct node *nodes;
+	uint64_t last;
+	size_t bytes;
+};
+
+static struct {
+	int enabled, discovering;
+	uint32_t hits;
+	uint64_t clock;
+	size_t bytes;
+	struct syntax_file files[SYNTAX_MAX_FILES];
+} syntax;
+
+void module_cache_enable(int on)
+{
+	if (!on) {
+		for (size_t i = 0; i < SYNTAX_MAX_FILES; i++)
+			arena_free(&syntax.files[i].a);
+		memset(&syntax, 0, sizeof syntax);
+	}
+	syntax.enabled = on;
+}
+
+uint32_t module_cache_hits(void)
+{
+	return syntax.hits;
+}
+
+void module_cache_discovery(int on)
+{
+	syntax.discovering = on;
+}
+
+/* Number nodes only once: expanded field ranges and extern blocks can
+ * share subtrees. Recursion follows the parser's bounded depth. */
+static void syntax_number(struct node *x, uint32_t *count)
+{
+	if (!x || x->syntax_index)
+		return;
+	x->syntax_index = ++*count;
+	syntax_number(x->a, count);
+	syntax_number(x->b, count);
+	syntax_number(x->c, count);
+	syntax_number(x->d, count);
+	syntax_number(x->attrs, count);
+	for (uint32_t i = 0; i < x->n; i++)
+		syntax_number(x->list[i], count);
+}
+
+struct syntax_copy {
+	arena *a;
+	intern_table *names;   /* NULL when saving */
+	uint32_t file;
+	struct node *nodes;
+	struct node **partial;  /* discovery only: most nodes are inside bodies */
+};
+
+static struct node *syntax_clone(struct syntax_copy *c, const struct node *x)
+{
+	if (!x)
+		return NULL;
+	uint32_t slot = x->syntax_index - 1;
+	struct node *y;
+	if (c->partial) {
+		if (c->partial[slot])
+			return c->partial[slot];
+		y = c->partial[slot] = arena_alloc(c->a, sizeof *y);
+	} else {
+		y = &c->nodes[slot];
+		if (y->syntax_index)
+			return y;
+	}
+	*y = *x;
+	y->sp.file = c->file;
+	if (y->nsp.end)
+		y->nsp.file = c->file;
+	if (y->aux.end)
+		y->aux.file = c->file;
+	if (x->name)
+		y->name = c->names ? intern_cstr(c->names, x->name)
+				   : arena_strndup(c->a, x->name, intern_len(x->name));
+	if (x->ntoks) {
+		struct token *t = arena_alloc(c->a, x->ntoks * sizeof *t);
+		memcpy(t, x->toks, x->ntoks * sizeof *t);
+		for (uint32_t i = 0; i < x->ntoks; i++)
+			t[i].sp.file = c->file;
+		y->toks = t;
+	}
+	y->a = syntax_clone(c, x->a);
+	y->b = syntax_clone(c, x->b);
+	y->c = c->partial && x->kind == N_FN ? NULL : syntax_clone(c, x->c);
+	y->d = syntax_clone(c, x->d);
+	y->attrs = syntax_clone(c, x->attrs);
+	if (x->n) {
+		y->list = arena_alloc(c->a, x->n * sizeof *y->list);
+		for (uint32_t i = 0; i < x->n; i++)
+			y->list[i] = syntax_clone(c, x->list[i]);
+	}
+	return y;
+}
+
+/* Keep one version per path. Capacity is a performance budget: evict
+ * least recently used files, never reject a program that doesn't fit. */
+static struct syntax_file *syntax_slot(const char *path)
+{
+	struct syntax_file *old = syntax.files;
+	for (size_t i = 0; i < SYNTAX_MAX_FILES; i++) {
+		struct syntax_file *f = &syntax.files[i];
+		if (f->path && !strcmp(path, f->path))
+			return f;
+		if (f->last < old->last)
+			old = f;
+	}
+	return old;
+}
+
+static void syntax_drop(struct syntax_file *f)
+{
+	syntax.bytes -= f->bytes;
+	arena_free(&f->a);
+	*f = (struct syntax_file){0};
+}
+
+static void syntax_save(struct syntax_file *f, const struct source_file *src, struct node *root)
+{
+	syntax_drop(f);
+	uint32_t count = 0;
+	if (root)
+		syntax_number(root, &count);
+	if (count > SYNTAX_MAX_BYTES / sizeof *root || src->len > SYNTAX_MAX_BYTES)
+		return;
+	arena_init(&f->a, SYNTAX_CHUNK);
+	f->path = arena_strndup(&f->a, src->name, strlen(src->name));
+	f->text = arena_strndup(&f->a, src->text, src->len);
+	f->len = src->len;
+	if (root) {
+		f->count = count;
+		f->nodes = arena_alloc(&f->a, count * sizeof *root);
+		struct syntax_copy c = {.a = &f->a, .nodes = f->nodes};
+		syntax_clone(&c, root);
+	}
+	f->last = ++syntax.clock;
+	/* Include the possible unused tail of each chunk. */
+	f->bytes = arena_used(&f->a) + arena_chunks(&f->a) * SYNTAX_CHUNK;
+	syntax.bytes += f->bytes;
+	while (syntax.bytes > SYNTAX_MAX_BYTES) {
+		struct syntax_file *old = f;
+		for (size_t i = 0; i < SYNTAX_MAX_FILES; i++)
+			if (syntax.files[i].last && syntax.files[i].last < old->last)
+				old = &syntax.files[i];
+		syntax_drop(old);
+	}
+}
+
 /* Lexes and parses one file into the program's arena. NULL if it cannot
  * be read (*unreadable is set). A file with errors still gives a tree;
  * p->parse_errors counts them, and the program is not resolved. */
 static struct node *load_file(struct program *p, const char *path, int *unreadable)
 {
 	int before = diag_error_count();
-	int file = diag_load_file(path);
+	int file = diag_load_gyr(path);
 	*unreadable = file < 0;
 	if (file < 0)
 		return NULL;
+	const struct source_file *src = diag_file((uint32_t)file);
+	struct syntax_file *f = syntax.enabled ? syntax_slot(path) : NULL;
+	int known = f && f->path && !strcmp(path, f->path);
+	int changed = known && (src->len != f->len || memcmp(src->text, f->text, f->len));
+	if (known && !changed && f->nodes) {
+		f->last = ++syntax.clock;
+		syntax.hits++;
+		struct syntax_copy c = {.a = &p->a, .names = &p->names, .file = (uint32_t)file};
+		if (syntax.discovering)
+			c.partial = arena_alloc(&p->a, f->count * sizeof *c.partial);
+		else
+			c.nodes = arena_alloc(&p->a, f->count * sizeof *c.nodes);
+		return syntax_clone(&c, f->nodes);
+	}
+	int warnings = diag_warning_count();
 	uint32_t n;
 	/* The tokens are needed only while parsing, but opaque blocks
 	 * (program, shader, core) keep pointers into them, so they live in
@@ -149,6 +330,11 @@ static struct node *load_file(struct program *p, const char *path, int *unreadab
 	struct node *root = parse_file(&p->a, &p->names, (uint32_t)file, toks, n);
 	if (diag_error_count() != before)
 		p->parse_errors++;
+	else if (f && diag_warning_count() == warnings) {
+		/* Avoid copying a tree at every keystroke. After an edit, keep
+		 * just the bytes until this file is stable for two checks. */
+		syntax_save(f, src, changed ? NULL : root);
+	}
 	return root;
 }
 

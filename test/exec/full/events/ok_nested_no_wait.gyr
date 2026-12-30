@@ -1,0 +1,12 @@
+// gyr: size --events
+// No registrations. Follow ordinary calls, futures and spawned task
+// bodies to enumerate the spawn sites even without tracking values.
+async fn leaf() {}
+
+fn launch() { spawn leaf() }
+
+async fn start() { launch() }
+
+async fn child() { await start() }
+
+async fn main() { spawn child() }

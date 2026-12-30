@@ -1283,6 +1283,37 @@ static void build_tree(arena *a, struct tree *tr, struct type *t)
 	}
 }
 
+int opt_stays_in_memory(const struct ir_func *f, uint32_t r)
+{
+	if (!leaf_type(f->regs[r].ty->a))
+		return 1;
+	/* A parameter could be passed a promotable slot by any caller.
+	 * Only recognize one definition, and no chains of copies. */
+	if (r < f->nparams)
+		return 0;
+	const struct ir_insn *def = NULL;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++)
+			if (f->blocks[b].ins[i].dst == r) {
+				if (def)
+					return 0;
+				def = &f->blocks[b].ins[i];
+			}
+	if (!def)
+		return 0;
+	if (def->op == IR_GLOBAL || def->op == IR_ELEM)
+		return 1;
+	if (def->op != IR_FIELD)
+		return 0;
+	/* A field of a record that cannot be split cannot be promoted,
+	 * including when the record is a field of an even larger slot. */
+	arena a = {0};
+	struct tree tr;
+	build_tree(&a, &tr, f->regs[def->a[0].reg].ty->a);
+	arena_free(&a);
+	return !tr.ok;
+}
+
 static int insn_reads(const struct ir_insn *in, uint32_t r)
 {
 	for (uint32_t k = 0; k < in->n; k++)

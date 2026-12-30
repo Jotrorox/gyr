@@ -1626,6 +1626,7 @@ static struct cval *call_fn(struct ev *ev, struct node *at, struct node *fn,
 			    struct cval **args, uint32_t n)
 {
 	const char *name = fn->name ? fn->name : "?";
+	diag_mark_evaluated(fn->sp.file);
 	if (!fn->c && fn->decl && fn->decl->mod && fn->decl->mod->std && is_intrinsic(fn))
 		return ct_intrinsic(ev, at, fn, args, n);
 	if (!fn->c)
@@ -3361,6 +3362,7 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	for (int i = 0; i < CT_LEVELS; i++)
 		arena_free(&ev.lv[i]);
 done:
+	p->external_inputs |= pr->nreads || pr->nallow;
 	ct_project_free(pr);
 	arena_free(&ctx);
 	return diag_error_count() - before;

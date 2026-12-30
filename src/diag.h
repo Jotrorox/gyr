@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "arena.h"
 
 /* Source map and diagnostics.
  *
@@ -32,7 +33,20 @@ struct source_file {
 	uint32_t len;
 	uint32_t *line_starts;
 	uint32_t nlines;
+	uint8_t loaded, gyr;   /* file system input, parsed as Gyr source */
+	uint8_t overlay;      /* from the editor instead of the file system */
+	uint8_t evaluated;    /* a function here ran during compile-time evaluation */
 };
+
+void diag_mark_evaluated(uint32_t file);
+
+/* Temporarily append files, preserving all live file IDs. */
+struct diag_scope {
+	arena saved;
+	uint32_t first;
+};
+void diag_scope_begin(struct diag_scope *scope);
+void diag_scope_end(const struct diag_scope *scope);
 
 /* Registers text (copied) under name; returns the file id. */
 uint32_t diag_add_file(const char *name, const char *text, size_t len);
@@ -40,6 +54,7 @@ uint32_t diag_add_file(const char *name, const char *text, size_t len);
 /* Reads path and registers it. Returns the file id, or -1 after printing an
  * error if the file cannot be read. */
 int diag_load_file(const char *path);
+int diag_load_gyr(const char *path);
 
 const struct source_file *diag_file(uint32_t file);
 

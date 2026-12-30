@@ -179,6 +179,7 @@ struct node {
 				    * body, braces included (a PROGRAM's header
 				    * lines too, a SHADER's bindings and stages) */
 	uint32_t ntoks;
+	uint32_t syntax_index; /* module.c: 1-based position in a pristine syntax snapshot */
 	struct node *a, *b, *c, *d;
 	struct node *attrs; /* items, FIELD, VARIANT: list of ATTR, or NULL */
 	struct node **list;

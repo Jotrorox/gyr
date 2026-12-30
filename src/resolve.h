@@ -315,6 +315,7 @@ struct program {
 	/* Digest of compile-time reads in evaluation order, set by
 	 * comptime_run() for the host image cache (driver.c). */
 	uint8_t reads_sha[32];
+	int external_inputs;  /* comptime reads or directory checks beyond the source map */
 	/* use c.NAME (docs/bindgen.md §5): --target (deps_opts.target) and
 	 * --locked, set by program_load_deps(). */
 	const char *c_target;
@@ -397,6 +398,9 @@ struct program {
 	 * check. check_roots: the driver's --check-roots, for the lowering. */
 	struct root_sites *root_sites;
 	int check_roots;
+	/* Reachability found an async or checkfree body. A change to a value
+	 * propagated across calls may then affect whole-program diagnostics. */
+	int ir_value_dependent;
 	/* gyr prof's profiling image (docs/prof.md §2, §5), set by the
 	 * driver: the async lowering stores main's task pointer, and the host
 	 * backend adds the sampler: its rate (Hz), its source (PROF_SRC_*) and
@@ -437,6 +441,14 @@ struct core_static {
 	uint8_t waiters;       /* shared Spsc: the programs that await pop (bit k) or push (bit k + 4) */
 };
 
+/* Session-local syntax cache for gyr lsp. Disabling releases all entries.
+ * Hits count files reused since the cache was enabled. */
+void module_cache_enable(int on);
+uint32_t module_cache_hits(void);
+/* Only for a throwaway load that stops before resolution. Cached
+ * declarations suffice for import binding and target selection. */
+void module_cache_discovery(int on);
+
 /* Loads the root module from files (and, when imports are bound, every
  * module it uses), declares all items and binds imports. Errors go through
  * diag. std may be NULL. Returns 0, or -1 if an input cannot be read.
@@ -460,6 +472,10 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 /* Resolves all signatures and bodies. Call only if program_load() reported
  * no lex or parse errors (p->parse_errors == 0). */
 void program_resolve(struct program *p);
+
+/* Resolve a replacement function against the original file's imports and
+ * the checked module's items. Returns 0 if its file cannot be found. */
+int program_resolve_fn(struct program *p, struct node *old, struct node *fn);
 
 /* A bare name in a pattern, including one whose first declaration in an
  * earlier alternative was a shorthand field or a slice rest. */

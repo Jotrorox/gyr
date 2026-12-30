@@ -955,6 +955,8 @@ static struct ir_cache *open_cache(const struct opts *o, struct program *p, cons
 		snprintf(dir, sizeof dir, "%s", env);
 	else if (p->toml)
 		snprintf(dir, sizeof dir, "%s.gyr/cache", p->proj ? p->proj : "");
+	else if (o->affected && !o->test_filter)
+		snprintf(dir, sizeof dir, ".gyr/cache");
 	else
 		*why = "no gyr.toml, and GYR_CACHE names no directory";
 	if (*why)
@@ -1060,10 +1062,16 @@ int cmd_clean(const struct opts *o)
 		snprintf(probe, sizeof probe, "%s%sgyr.toml", strcmp(in, ".") ? in : "",
 			 strcmp(in, ".") && in[strlen(in) - 1] != '/' ? "/" : "");
 		if (!program_find_proj(probe, proj, sizeof proj)) {
-			error_plain("clean: no gyr.toml at or above '%s', and GYR_CACHE names no directory",
-				    in);
-			diag_summary();
-			return EXIT_USAGE;
+			/* Projectless suites of test --affected share the working
+			 * directory's cache. Only accept that fallback if it exists. */
+			int n = snprintf(proj, sizeof proj, "%s%s", in, in[strlen(in) - 1] == '/' ? "" : "/");
+			snprintf(dir, sizeof dir, "%s.gyr/cache", proj);
+			if (n < 0 || (size_t)n >= sizeof proj || stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+				error_plain("clean: no gyr.toml at or above '%s', and GYR_CACHE names no directory",
+					    in);
+				diag_summary();
+				return EXIT_USAGE;
+			}
 		}
 		snprintf(dir, sizeof dir, "%s.gyr/cache", proj);
 	}
@@ -1192,7 +1200,7 @@ static int front_end_files(const struct opts *o, struct program *p, int *loaded,
 	int rc, no_device = 0, ok = 0, again = 0;
 	/* docs/shader.md §13: the second pass holds the engines' sources; the
 	 * first pass's dumps wait in dbuf until it is known that none follows */
-	int shader_pass = 0;
+	int shader_pass = 0, external_inputs = 0;
 	FILE *dout = stdout;
 	char *dbuf = NULL;
 	size_t dlen = 0;
@@ -1462,6 +1470,8 @@ reload:;
 	 * add noise; import errors do not stop it. */
 	if (rc == 0 && p->parse_errors == 0 && p->dep_errors == 0 && !no_device) {
 		int before = diag_error_count();
+		if (!shader_pass && o->reuse_check && o->reuse_check(o->hook_ctx, p))
+			return 0;  /* diagnostics complete, no checked tree for lowering */
 		unsigned ptr = is_host ? (host_wasm_name(loaded_host(p)) ? 4 : 8) : device_ptr_size(p, target);
 		types_set_layout(ptr, is_host);
 		p->check_roots = o->check_roots;
@@ -1481,6 +1491,8 @@ reload:;
 						   .shaders = dump && o->shaders,
 						   .opt = is_host ? o->opt : 0, .debug = o->debug};
 			int ct_errors = comptime_run(p, &co);
+			external_inputs |= p->external_inputs;
+			p->external_inputs = external_inputs;
 			/* the passes after the comptime pass ran in no first pass:
 			 * their warnings are printed (§13) */
 			diag_keep_warnings(NULL);
@@ -1541,7 +1553,7 @@ reload:;
 	diag_keep_warnings(NULL);
 	if (o->cache)
 		print_cache(p->cache, cache_why);
-	if (p->cache && p->cache->stats.writes)
+	if (p->cache && p->cache->stats.writes && !(dump && o->cmd == CMD_CHECK))
 		prune_after(p->cache, o->cache);
 	return ok;
 }
@@ -1594,6 +1606,8 @@ static void print_pins(const struct manifest *m)
 	}
 }
 
+static void check_cached(const struct opts *o, struct program *p);
+
 /* gyr check: the front end and the lowering, without generating code
  * (--logs: and the log table, docs/fmt.md §5). */
 int cmd_check(const struct opts *o)
@@ -1605,7 +1619,7 @@ int cmd_check(const struct opts *o)
 	struct program p;
 	int rc;
 	if (front_end(o, &p, &rc, 1)) {
-		driver_check_lower(o, &p);
+		check_cached(o, &p);
 		if (o->logs)
 			fmt_write(image_record(&p), stdout);
 		if (o->pins)
@@ -1613,6 +1627,8 @@ int cmd_check(const struct opts *o)
 		if (o->emit_shaders && !diag_error_count())
 			shader_emit(&p, o->emit_shaders);
 	}
+	if (p.cache && p.cache->stats.writes)
+		prune_after(p.cache, o->cache);
 	types_reset();
 	program_free(&p);
 	fflush(stdout);
@@ -2453,15 +2469,16 @@ static int prof_config(const struct opts *o, struct program *p);
  * reach the image, and the name a Mach-O is signed with. The compiler's
  * own identity is cache_key()'s. An option that comes to change an image
  * belongs here (a GYR_DEBUG gyr checks each hit against a build). */
-static void image_key(const struct opts *o, struct program *p, const char *path, uint8_t key[SHA256_LEN])
+static struct cache_buf image_inputs(const struct opts *o, struct program *p, const char *path,
+				     uint32_t first_file, size_t *options_start)
 {
 	struct cache_buf w = {.a = &p->a};
 	struct sha256 s;
 	uint8_t text[SHA256_LEN];
 	sha256_init(&s);
 	uint32_t nfiles = diag_file_count();
-	cache_put_u(&w, nfiles);
-	for (uint32_t i = 0; i < nfiles; i++) {
+	cache_put_u(&w, nfiles - first_file);
+	for (uint32_t i = first_file; i < nfiles; i++) {
 		const struct source_file *f = diag_file(i);
 		cache_put_str(&w, f->name);
 		cache_put_u(&w, f->len);
@@ -2469,13 +2486,17 @@ static void image_key(const struct opts *o, struct program *p, const char *path,
 	}
 	sha256_final(&s, text);
 	cache_put_bytes(&w, text, sizeof text);
+	if (options_start)
+		*options_start = w.n;
 	cache_put_u(&w, p->nmods);
 	for (uint32_t i = 0; i < p->nmods; i++)
 		cache_put_str(&w, p->mods[i]->name);
 	cache_put_str(&w, p->lock_deps);
+	cache_put_bytes(&w, p->core_full, sizeof p->core_full);
 	cache_put_bytes(&w, p->reads_sha, sizeof p->reads_sha);
 
-	const char *const names[] = {p->host_mf->name, p->family, p->gpu_backend, p->std, p->proj, p->root,
+	const char *const names[] = {p->host_mf ? p->host_mf->name : p->manifest ? p->manifest->name : NULL,
+				     p->family, p->arch, p->gpu_backend, p->std, p->proj, p->root,
 				     o->target, o->host, o->wake, o->shader_engine,
 				     strrchr(path, '/') ? strrchr(path, '/') + 1 : path};
 	for (size_t i = 0; i < sizeof names / sizeof *names; i++)
@@ -2487,6 +2508,41 @@ static void image_key(const struct opts *o, struct program *p, const char *path,
 			    o->prof_gpu, o->statics, o->sim, o->strict_timing, o->strict_events, o->locked};
 	for (size_t i = 0; i < sizeof nums / sizeof *nums; i++)
 		cache_put_i(&w, nums[i]);
+	return w;
+}
+
+/* A check always runs the front end (including compile-time reads and
+ * lockfile updates). Only the discarded, diagnostic-free IR can be skipped.
+ * A request for verifier work or additional output still runs the passes. */
+static void check_cached(const struct opts *o, struct program *p)
+{
+	if (!p->cache || (!p->manifest && !p->host_mf) || diag_error_count() ||
+	    diag_warning_count() || !has_entry(p) || o->verify || o->logs || o->pins ||
+	    o->emit_shaders || o->verbose) {
+		driver_check_lower(o, p);
+		return;
+	}
+	struct cache_buf w = image_inputs(o, p, "check", 0, NULL);
+	uint8_t key[SHA256_LEN];
+	cache_key(p->cache, CACHE_KIND_CHECK, w.b, w.n, key);
+	const uint8_t *b;
+	size_t n;
+	int hit = cache_lookup(p->cache, &p->a, CACHE_KIND_CHECK, key, &b, &n) == CACHE_HIT &&
+		  n == 1 && b[0] == 1;
+	if (o->cache)
+		printf("lowering: %s\n", hit ? "hit" : "miss");
+	if (hit && !want_verify(o))
+		return;
+	driver_check_lower(o, p);
+	if (!hit && !diag_error_count() && !diag_warning_count()) {
+		const uint8_t ok = 1;
+		cache_store(p->cache, CACHE_KIND_CHECK, key, &ok, 1);
+	}
+}
+
+static void image_key(const struct opts *o, struct program *p, const char *path, uint8_t key[SHA256_LEN])
+{
+	struct cache_buf w = image_inputs(o, p, path, 0, NULL);
 	cache_key(p->cache, CACHE_KIND_IMAGE, w.b, w.n, key);
 }
 
@@ -7187,6 +7243,7 @@ int cmd_flash(const struct opts *o)
 struct test_fn {
 	const struct node *fn;
 	const struct node *script;   /* #[test(i2c = SCRIPT)]: SCRIPT, or NULL */
+	uint32_t selector;           /* case in the image before --affected selection */
 };
 
 struct test_set {
@@ -7364,6 +7421,7 @@ static void test_hook(struct program *p, void *ctx)
 				continue;
 			if (ts->filter && strcmp(ts->filter, x->name))
 				continue;
+			ts->t[ts->n].selector = ts->n;
 			ts->t[ts->n].fn = x;
 			ts->t[ts->n++].script = script;
 		}
@@ -8007,7 +8065,8 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 				uint32_t nhw = 0;
 				for (uint32_t k = 0; k < ts->n; k++) {
 					struct host_test_run r;
-					host_test_run(o, path, dir, "test", container, k, limit, hm->arch == HOST_ARCH_WASM32, &r);
+					host_test_run(o, path, dir, "test", container, ts->t[k].selector, limit,
+						      hm->arch == HOST_ARCH_WASM32, &r);
 					for (uint32_t s = 0; s < r.nstacks; s++)   /* docs/host.md §13.1 */
 						if (r.stacks[s] > hw[s])
 							hw[s] = r.stacks[s];
@@ -8172,6 +8231,67 @@ static void measure_device(struct measurement *m, uint32_t flash, const struct s
 	}
 }
 
+/* A suite builds a single harness. Resolve it as usual to catch added,
+ * removed and shadowed modules and reevaluate compile-time reads. The
+ * source map also holds every earlier suite, hence first_file. Keep one
+ * result per suite and target, replacing it even on a failed run. */
+struct test_stamp {
+	uint8_t key[SHA256_LEN];
+	struct cache_buf record;
+};
+
+static int test_unchanged(const struct opts *o, struct program *p, const char *label,
+			  uint32_t first_file, struct test_stamp *stamp, struct test_set *ts)
+{
+	char cwd[CACHE_PATH_MAX];
+	if (!o->affected || o->test_filter || !p->cache || image_uncached(o, p) ||
+	    (p->c && p->c->nshared) || o->nwasi || !getcwd(cwd, sizeof cwd))
+		return 0;
+	struct cache_buf id = {.a = &p->a};
+	cache_put_str(&id, cwd);
+	cache_put_str(&id, label);
+	cache_put_str(&id, p->host_mf ? p->host_mf->name : p->manifest->name);
+	cache_key(p->cache, CACHE_KIND_TEST, id.b, id.n, stamp->key);
+	size_t options;
+	struct cache_buf w = image_inputs(o, p, "test", first_file, &options);
+	cache_put_str(&w, o->until);
+	if (p->host_mf && !host_is_native(p->host_mf))
+		cache_put_str(&w, host_container(p));
+	uint8_t inputs[SHA256_LEN], settings[SHA256_LEN];
+	sha256(w.b, w.n, inputs);
+	const uint8_t *old = NULL;
+	size_t n = 0;
+	if (cache_lookup(p->cache, &p->a, CACHE_KIND_TEST, stamp->key, &old, &n) != CACHE_HIT)
+		n = 0;
+	if (n >= 2 * SHA256_LEN && n % SHA256_LEN == 0 && !memcmp(old, inputs, SHA256_LEN))
+		return 1;
+	/* Only an exact match may skip compilation. A changed image must
+	 * still fit the target and pass all the backend checks. */
+	sha256(w.b + options, w.n - options, settings);
+	stamp->record.a = &p->a;
+	cache_put_bytes(&stamp->record, inputs, sizeof inputs);
+	cache_put_bytes(&stamp->record, settings, sizeof settings);
+	if (ts->n > 1) {
+		const struct node **tests = arena_alloc(&p->a, ts->n * sizeof *tests);
+		uint8_t *skip = arena_alloc(&p->a, ts->n);
+		for (uint32_t i = 0; i < ts->n; i++)
+			tests[i] = ts->t[i].fn;
+		size_t prefix = stamp->record.n;
+		if (n < prefix || memcmp(old + SHA256_LEN, settings, SHA256_LEN))
+			n = 0;
+		calls_affected(p, first_file, &stamp->record, n ? old + prefix : NULL,
+			       n ? n - prefix : 0, tests, ts->n, skip);
+		uint32_t keep = 0;
+		for (uint32_t i = 0; i < ts->n; i++)
+			if (!skip[i])
+				ts->t[keep++] = ts->t[i];
+		if (keep < ts->n)
+			printf("skip      %s (%u of %u tests): unchanged\n", label, ts->n - keep, ts->n);
+		ts->n = keep;
+	}
+	return 0;
+}
+
 static int test_root(const struct opts *o, const char *label, const char *const *files, int nfiles,
 		     uint32_t *passed, uint32_t *failed, struct measurement *report, int run)
 {
@@ -8187,7 +8307,11 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 	d.hook_ctx = &ts;
 	struct program p;
 	int rc, res = -1;
+	struct test_stamp stamp = {0};
+	uint32_t first_file = diag_file_count(), before = *passed;
+	int errors = diag_error_count();
 	int fe = front_end_files(&d, &p, &rc, 0, files, nfiles);
+	int warnings = diag_warning_count();
 	char toml[1100], why[384];
 	if (fe && report)
 		report->data = p.stacks ? (int64_t)p.stacks->region : 0;
@@ -8205,6 +8329,10 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 		else
 			printf("skip      %s (%s, %u test%s): %s\n", label, p.host_mf ? p.host_mf->name :
 		       p.manifest ? p.manifest->name : "?", ts.n, ts.n == 1 ? "" : "s", why);
+		res = 0;
+	} else if (fe && run && !report && test_unchanged(&d, &p, label, first_file, &stamp, &ts)) {
+		printf("skip      %s (%s, %u test%s): unchanged\n", label,
+		       p.host_mf ? p.host_mf->name : p.manifest->name, ts.n, ts.n == 1 ? "" : "s");
 		res = 0;
 	} else if (fe && p.host_mf) {
 		res = test_host(o, &p, &ts, label, passed, failed, report, run);
@@ -8239,7 +8367,7 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 					width = (int)strlen(ts.t[k].fn->name);
 			for (uint32_t k = 0; k < ts.n; k++) {
 				struct test_run r;
-				test_run_cm(img, &m, k, limit, &r);
+				test_run_cm(img, &m, ts.t[k].selector, limit, &r);
 				if (test_verdict(&sites, ts.t[k].fn, &r, limit, m.clock_hz, report ? -1 : width))
 					(*passed)++;
 				else
@@ -8287,7 +8415,7 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 								img->traps[i].sp};
 			for (uint32_t k = 0; k < ts.n; k++) {
 				struct test_run r;
-				test_run(img, &dev, w, nw, k, limit, &r);
+				test_run(img, &dev, w, nw, ts.t[k].selector, limit, &r);
 				if (test_verdict(&sites, ts.t[k].fn, &r, limit, dev.clock_hz, report ? -1 : width))
 					(*passed)++;
 				else
@@ -8299,6 +8427,14 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 		}
 		avr_free(img);
 		ir_free(ir);
+	}
+	if (stamp.record.n) {
+		int pass = !rc && !res && diag_error_count() == errors && diag_warning_count() == warnings &&
+			   *passed - before == ts.n;
+		if (cache_store(p.cache, CACHE_KIND_TEST, stamp.key, stamp.record.b, pass ? stamp.record.n : 0))
+			warning_plain("test: cannot record --affected result for %s: %s", label, p.cache->last_error);
+		else
+			prune_after(p.cache, o->cache);
 	}
 	types_reset();
 	program_free(&p);

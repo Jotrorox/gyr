@@ -64,6 +64,9 @@ int opt_ranges_at(const struct opt_ranges *g, uint32_t b, uint32_t i, uint32_t r
 		  int64_t *hi);
 int pass_inline(struct ir_program *ir);   /* inline.c */
 int pass_flatten(struct ir_program *ir);  /* inline.c: before async (§9.1) */
+/* True when flatten cannot promote a store through address register r,
+ * even after inlining its function into a caller. */
+int opt_stays_in_memory(const struct ir_func *f, uint32_t r);
 
 /* What a run of the constant folding of pass_mconst did. */
 struct opt_fold {

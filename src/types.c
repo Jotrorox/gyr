@@ -17,6 +17,7 @@ static struct {
 	struct type **slots;
 	uint32_t cap, count;
 	arena a;
+	int has_owned;  /* declaration fact needed when rechecking one body */
 } tab;
 
 struct type *t_error, *t_unit, *t_never, *t_bool, *t_intlit, *t_usize, *t_u8, *t_type;
@@ -179,6 +180,11 @@ void types_reset(void)
 	memset(&tab, 0, sizeof tab);
 	t_error = NULL;
 	nvarenums = 0;
+}
+
+uint32_t types_count(void)
+{
+	return tab.count;
 }
 
 static struct type *t_simple(int kind)
@@ -3590,6 +3596,7 @@ int types_check(struct program *p, int dump, FILE *out)
 	c.inst_tail = &c.insts;
 	reflect_begin(p);
 	each_item(&c, decl_field_types);
+	tab.has_owned = c.has_owned;
 	each_item(&c, stage_decls);
 	varmode_checks();
 	if (diag_error_count() == before) {
@@ -3611,4 +3618,28 @@ int types_check(struct program *p, int dump, FILE *out)
 			}
 	}
 	return diag_error_count() - before;
+}
+
+int types_recheck_fn(struct program *p, struct node *old, struct node *fn)
+{
+	if (!t_error || names != &p->names || p->logs || old->kind != N_FN || fn->kind != N_FN ||
+	    !old->decl || !old->decl->ty || old->decl->ty->kind != TY_FN || old->decl->ty->a == t_type ||
+	    old->a || fn->a || !old->c || !fn->c || old->name != fn->name || old->flags != fn->flags)
+		return 0;
+	if (!program_resolve_fn(p, old, fn) || diag_error_count() || diag_warning_count())
+		return 0;
+	struct tc c = {.p = p, .mod = old->decl->mod, .underscore = intern_cstr(&p->names, "_"),
+		       .has_owned = tab.has_owned};
+	c.inst_tail = &c.insts;
+	uint32_t nvar = nvarenums, ncpu = p->ncpu_req;
+	int fmt = p->format_used;
+	/* Fill the new parameter declarations and verify the signature still
+	 * denotes exactly the type that the callers were checked against. */
+	if (fn_sig(&c, fn) != old->decl->ty || diag_error_count())
+		return 0;
+	stage_bodies(&c, fn);
+	/* A new reflection copy, log site or other program-wide fact requires
+	 * the whole-program passes. The caller drops this program on failure. */
+	return !diag_error_count() && !diag_warning_count() && !c.insts && !p->logs &&
+	       nvar == nvarenums && ncpu == p->ncpu_req && fmt == p->format_used;
 }

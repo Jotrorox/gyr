@@ -173,6 +173,14 @@ void types_set_layout(unsigned bytes, int host);
  * struct's and enum's layout to out. Returns the number of errors. */
 int types_check(struct program *p, int dump, FILE *out);
 
+/* For a clean checked program and an edit confined to a function body.
+ * The replacement must be parsed using p->names. Returns 1 if it resolved
+ * and checked against the existing program. On failure discard the
+ * program. Interned types can hold AST references, so also discard it
+ * if types_count() changed while using a temporary syntax arena. */
+int types_recheck_fn(struct program *p, struct node *old, struct node *fn);
+uint32_t types_count(void);
+
 /* Writes t as Gyr spells it into buf (always NUL-terminated). */
 const char *type_str(const struct type *t, char *buf, size_t n);
 

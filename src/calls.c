@@ -12,6 +12,7 @@
  * arena. */
 
 #include "calls.h"
+#include "cache.h"
 #include "cores.h"
 #include "manifest.h"
 #include "threads.h"
@@ -80,6 +81,7 @@ struct cg {
 	struct node **keys;   /* open addressing: fn node -> index */
 	uint32_t *vals, mask;
 	int errors;
+	int selecting;          /* include compile-time dependencies for test selection */
 	struct node *cur_call;  /* the walk: the call whose arguments it is in */
 	int spawn;              /* the walk: the next call is a spawn's */
 	uint8_t cond;           /* the walk: inside an `if` on a folded built-in (§7): its kind << 1 | the branch */
@@ -290,12 +292,18 @@ static void walk_call(struct cg *g, struct cfn *F, struct node *x, int depth)
 	int spawn = g->spawn;
 	g->spawn = 0;
 	struct node *callee = unparen(x->a), *base = callee;
+	if (g->selecting && callee && callee->kind == N_INST)
+		for (uint32_t i = 0; i < callee->n; i++)
+			walk(g, F, callee->list[i], depth + 1);
 	if (base && base->kind == N_INST)
 		base = unparen(base->a);
 	struct decl *d = base && (base->kind == N_IDENT || base->kind == N_MEMBER)
 		? real(base->decl) : NULL;
-	if (d && d->kind == DK_BUILTIN && !strcmp(d->name, "is_reachable"))
+	if (d && d->kind == DK_BUILTIN && !strcmp(d->name, "is_reachable")) {
+		if (g->selecting)
+			g->errors++;  /* depends on reachability in the entire image */
 		return;  /* the argument is a declaration, not a function value */
+	}
 	if (d && d->kind == DK_FN && d->node) {
 		add_fn_site(g, F, S_CALL, d, x->sp, x);
 		F->s[F->ns - 1].spawn = (uint8_t)spawn;
@@ -349,8 +357,13 @@ static void walk_call(struct cg *g, struct cfn *F, struct node *x, int depth)
 /* Bounded by the AST, which the parser bounds (MAX_DEPTH). */
 static void walk(struct cg *g, struct cfn *F, struct node *x, int depth)
 {
-	if (!x || depth > 1000)
+	if (!x)
 		return;
+	if (depth > 1000) {
+		if (g->selecting)
+			g->errors++;
+		return;
+	}
 	switch (x->kind) {
 	case N_IF: {
 		/* if event.executor() / exec_full() / prio(): the lowering keeps
@@ -368,11 +381,11 @@ static void walk(struct cg *g, struct cfn *F, struct node *x, int depth)
 		break;
 	}
 	case N_UNARY:
-		if (x->op == TOK_KW_COMPTIME)
+		if (!g->selecting && x->op == TOK_KW_COMPTIME)
 			return;  /* run by the compiler, not by the program */
 		break;
 	case N_BINDING:
-		if (x->op == TOK_KW_CONST || x->op == TOK_KW_STATIC)
+		if (!g->selecting && (x->op == TOK_KW_CONST || x->op == TOK_KW_STATIC))
 			return;  /* a constant initialiser */
 		break;
 	case N_CALL:
@@ -416,7 +429,9 @@ static void walk(struct cg *g, struct cfn *F, struct node *x, int depth)
 	}
 	case N_TY_ARRAY: case N_TY_REF: case N_TY_OPT: case N_TY_TUPLE: case N_TY_FN:
 	case N_TY_BITS: case N_TY_SHARED: case N_TY_VARMODE:
-		return;
+		if (!g->selecting)
+			return;
+		break;
 	default:
 		break;
 	}
@@ -461,7 +476,7 @@ static void collect(struct cg *g)
 	}
 }
 
-static void build(struct cg *g)
+static void index_functions(struct cg *g)
 {
 	collect(g);  /* count */
 	uint32_t n = g->n, cap = 16;
@@ -473,6 +488,11 @@ static void build(struct cg *g)
 	g->mask = cap - 1;
 	g->n = 0;
 	collect(g);  /* fill */
+}
+
+static void build(struct cg *g)
+{
+	index_functions(g);
 	for (uint32_t i = 0; i < g->n; i++)
 		walk(g, &g->f[i], g->f[i].fn->c, 0);
 }
@@ -792,6 +812,146 @@ static void build_rev(struct cg *g)
 	for (uint32_t i = 0; i < g->n; i++)
 		for (uint32_t k = 0; k < g->f[i].ns; k++)
 			site_edges(g, i, &g->f[i].s[k], fill);
+}
+
+/* ---- gyr test --affected -------------------------------------------------
+ *
+ * A passing suite records a common digest and one digest per body, in
+ * declaration order. The common text includes all function signatures,
+ * attributes, globals, imports and everything other than body
+ * spans. Keep the lengths of its pieces, so moving a body boundary cannot
+ * give the same digest. Edits may change the lengths of the bodies. */
+static void hash_piece(struct sha256 *s, const char *text, size_t len)
+{
+	sha256_update(s, &len, sizeof len);
+	sha256_update(s, text, len);
+}
+
+static int body_digests(struct cg *g, uint32_t first, struct cache_buf *record)
+{
+	uint32_t n = diag_file_count() - first;
+	uint32_t *offset = arena_alloc(&g->a, n * sizeof *offset);
+	struct sha256 common;
+	sha256_init(&common);
+	if (g->n >= (CACHE_MAX_ENTRY - CACHE_HEADER_LEN - record->n) / SHA256_LEN)
+		return 0;  /* still cache the exact suite */
+	size_t start = record->n;
+	cache_reserve(record, (size_t)(1 + g->n) * SHA256_LEN);
+	record->n += SHA256_LEN;
+	for (uint32_t i = 0; i < g->n; i++) {
+		span sp = g->f[i].fn->c->sp;
+		uint32_t id = sp.file - first;
+		const struct source_file *f = id < n ? diag_file(sp.file) : NULL;
+		if (!f || sp.start < offset[id] || sp.end <= sp.start || sp.end > f->len ||
+		    (g->f[i].fn->decl && g->f[i].fn->decl->tmpl)) {
+			/* E.g. overlapping spans from reflection or generated code. */
+			record->n = start;
+			return 0;
+		}
+		sha256_update(&common, &id, sizeof id);
+		hash_piece(&common, f->text + offset[id], sp.start - offset[id]);
+		offset[id] = sp.end;
+		sha256(f->text + sp.start, sp.end - sp.start, record->b + record->n);
+		record->n += SHA256_LEN;
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		const struct source_file *f = diag_file(first + i);
+		hash_piece(&common, f->name, strlen(f->name));
+		hash_piece(&common, f->text + offset[i], f->len - offset[i]);
+	}
+	sha256_final(&common, record->b + start);
+	return 1;
+}
+
+/* The generated main represents shared inputs. Omit its dispatch to the tests,
+ * but keep the test runtime and add references from globals and signatures. */
+static void shared_inputs(struct cg *g, struct cfn *main_fn)
+{
+	uint32_t keep = 0;
+	for (uint32_t k = 0; k < main_fn->ns; k++) {
+		struct site *s = &main_fn->s[k];
+		if (s->kind == S_CALL && s->to != UINT32_MAX && attr(g->f[s->to].fn, ATTR_TEST))
+			continue;
+		main_fn->s[keep++] = *s;
+	}
+	main_fn->ns = keep;
+	for (uint32_t i = 0; i < g->p->nmods; i++) {
+		struct module *m = g->p->mods[i];
+		main_fn->mod = m;
+		for (uint32_t j = 0; j < m->nfiles; j++) {
+			struct node *root = m->files[j].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				struct node *x = root->list[k];
+				walk(g, main_fn, x->attrs, 0);
+				if (x->kind != N_FN) {
+					walk(g, main_fn, x, 0);
+					continue;
+				}
+				walk(g, main_fn, x->a, 0);
+				walk(g, main_fn, x->b, 0);
+				for (uint32_t t = 0; t < x->n; t++)
+					walk(g, main_fn, x->list[t], 0);
+			}
+		}
+	}
+	main_fn->mod = g->p->mods[0];
+}
+
+/* Walk the current graph backwards. Removing a call always changes the
+ * caller's own body, so the former edge is not needed. */
+static void affected_callers(struct cg *g, const uint8_t *now, const uint8_t *old,
+			     const struct node *const *tests, uint32_t count, uint8_t *skip)
+{
+	uint32_t *queue = arena_alloc(&g->a, g->n * sizeof *queue), tail = 0;
+	int harness = 0;
+	for (uint32_t i = 0; i < g->n; i++) {
+		struct cfn *F = &g->f[i];
+		walk(g, F, F->fn->c, 0);
+		if (F->mod == g->p->mods[0] && !strcmp(fn_name(F), "main")) {
+			shared_inputs(g, F);
+			harness = 1;
+		}
+		for (uint32_t k = 0; k < F->ns; k++)
+			if (F->s[k].kind == S_INDIRECT)
+				return;  /* a function value may have escaped */
+		if (memcmp(now + i * SHA256_LEN, old + i * SHA256_LEN, SHA256_LEN)) {
+			F->reached = 1;
+			queue[tail++] = i;
+		}
+	}
+	if (!harness || g->errors)
+		return;
+	build_rev(g);
+	for (uint32_t head = 0; head < tail; head++) {
+		uint32_t i = queue[head];
+		struct cfn *F = &g->f[i];
+		if (entry_point(g, F) || attr(F->fn, ATTR_C_CALLBACK) || attr(F->fn, ATTR_DISPATCH))
+			return;
+		for (uint32_t k = g->rev[i]; k < g->rev[i + 1]; k++) {
+			uint32_t from = g->re[k].from;
+			if (!g->f[from].reached) {
+				g->f[from].reached = 1;
+				queue[tail++] = from;
+			}
+		}
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t v = index_of(g, tests[i]);
+		skip[i] = v != UINT32_MAX && !g->f[v].reached;
+	}
+}
+
+void calls_affected(struct program *p, uint32_t first_file, struct cache_buf *record,
+		    const uint8_t *old, size_t nold, const struct node *const *tests,
+		    uint32_t count, uint8_t *skip)
+{
+	struct cg g = {.p = p, .selecting = 1};
+	index_functions(&g);
+	size_t start = record->n;
+	if (body_digests(&g, first_file, record) && record->n - start == nold &&
+	    !memcmp(record->b + start, old, SHA256_LEN))
+		affected_callers(&g, record->b + start + SHA256_LEN, old + SHA256_LEN, tests, count, skip);
+	arena_free(&g.a);
 }
 
 /* "main -> g -> h": from v down the walk to the function that returns. */

@@ -12,5 +12,9 @@
 {"jsonrpc":"2.0","id":8,"result":{"uri":"$STD/hal/devices/attiny85/attiny85.gyr","range":{"start":{"line":160,"character":8},"end":{"line":160,"character":14}}}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.gyr","diagnostics":[{"range":{"start":{"line":19,"character":12},"end":{"line":19,"character":25}},"severity":1,"source":"gyr","message":"mismatched types: u16 + bool"}]}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","id":"warm","result":{"contents":{"kind":"markdown","value":"```gyr\nlet r: &ram [u8; 4]\n```\nroot: local 'samples'"},"range":{"start":{"line":18,"character":8},"end":{"line":18,"character":9}}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.gyr","diagnostics":[{"range":{"start":{"line":8,"character":1},"end":{"line":8,"character":3}},"severity":1,"source":"gyr","message":"cannot return a reference to local 'x' from 'bad': it ends when 'bad' returns"}]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","id":"repair","result":{"contents":{"kind":"markdown","value":"```gyr\nlet r: &ram [u8; 4]\n```\nroot: local 'samples'"},"range":{"start":{"line":18,"character":8},"end":{"line":18,"character":9}}}}
 {"jsonrpc":"2.0","id":9,"result":null}
 --- exit 0

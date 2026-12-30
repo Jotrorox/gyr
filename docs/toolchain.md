@@ -191,7 +191,7 @@ for multi-file modules are included in their module totals. See the
 | `gyr build --lib FILE -o LIB` | Builds a C-ABI library and generated C header for `pub extern "C"` functions. The target determines supported outputs. Both iOS targets support [Mach-O objects and static archives](ios.md#use-gyr-from-an-existing-xcode-project). On Wasm, builds a module exporting those functions. |
 | `gyr check [FILE] [--target PART \| --host HOST]` | [Checks the program](#what-gyr-check-covers) without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--pins`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
 | `gyr run [--host HOST] [FILE] [-- ARGS...]` | Builds and executes a host program, by default for the native host unless `gyr.toml` names a target. Supports `--watch` to rebuild on file save, `--until TIME` for a timeout, `--statics` to print static byte contents on exit, and `--check-roots` for runtime root verification on AArch64 hosts. A trap names its source location (`gyr: trap: overflow at x.gyr:4:23`), see [Trap locations](#trap-locations). |
-| `gyr test [PATH] [--filter NAME] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or as isolated processes for hosts, including through a WASI runner. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
+| `gyr test [PATH] [--affected] [--filter NAME] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or as isolated processes for hosts, including through a WASI runner. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
 | `gyr clean [DIR] [--prune]` | Empties the build cache of the project at or above `DIR` (default: the current directory), its `.gyr/cache`, or the directory `$GYR_CACHE` names, and prints what it removed. `--prune` removes only the entries the limits below do not keep. Only the cache's own files go: `.gyr/bench` and `.gyr/stacks` stay. |
 | `gyr fmt FILE` | Formats `.gyr` source files in place. Use `--check` to verify formatting without editing, or `-o -` to write to stdout. |
 | `gyr doc [PATH ...] [-o FILE] [--format html \| md \| json] [--private]` | Writes a [single-file API reference](#generating-api-documentation) for source files, directories or projects. |
@@ -225,6 +225,31 @@ still require a build.
 Discovery uses an iterative walk with no fixed nesting depth. On POSIX it skips links back to ancestor directories. On Windows it skips directory reparse points. Suites with up to 256 cases use a one-byte selector. Larger suites use a 32-bit selector and still build one image, which must fit the target's flash and RAM. Operating system path and command-line limits still apply.
 
 `gyr test --filter selected test/testing/filter.gyr` runs the test whose function name exactly matches `selected`. With a directory, the filter applies to each suite. No runnable matches produce an error. Each suite is still parsed and checked, including the signatures of the other tests.
+
+Use `gyr test --affected std` during development. The first run tests each
+suite. After a successful run, editing just a function body reruns the tests
+that reach it. This includes editing a test itself, a method it calls or a
+helper several imports away. Gyr follows the compiler's call graph back to
+the tests. Unchanged cases print a `skip` count and contribute nothing to
+the pass count.
+
+Gyr discovers and checks every suite and still builds the entire image when
+its inputs change. Editing a signature, a global, text outside function
+bodies or the set of tests reruns the suite. Gyr also runs the suite in full
+after a failed test or when it cannot narrow down the callers, for example on
+an indirect call. An unchanged suite skips code generation and execution.
+Gyr compares the loaded sources, manifests, headers, resolved
+dependencies, compile-time file reads, target, compiler, build options,
+runner command and time limit. Results live in the [compilation cache](#incremental-compilation-cache).
+Suites without a project use `.gyr/cache` in the working directory unless
+`GYR_CACHE` selects another location. A missing, invalid or disabled cache
+causes a full run. Use `gyr clean` to clear the records.
+
+Plain `gyr test` and explicit `--filter NAME` always run the selected tests
+and leave the `--affected` records alone. Suites linking C files or
+declaring shared libraries, and runs with WASI grants or `-v`, also run in
+full. Use plain `gyr test` for changes outside the compiler inputs, such as
+fixtures read at runtime, environment variables or external services.
 
 `gyr check --target attiny85 --pins test/manifest/pins.gyr` lists each pin by port and bit. A claimed pin includes the owning binding when available, the function making the claim and the source location. Duplicate claims produce the compiler's diagnostics. Add `--manifest` to see register addresses, fields and access modes too.
 
@@ -521,7 +546,17 @@ It writes `NAME.app` (default: beside the binary, named after it) with `Contents
 
 ## Incremental compilation cache
 
-Gyr stores module analysis and IR cache entries under `.gyr/cache` of a project (a directory with a `gyr.toml`), or in the directory `$GYR_CACHE` names for any program; `GYR_CACHE=off` turns it off. Pass `--cache` to print per-module cache hits and misses, or `--no-cache` to bypass the cache without reading or writing it.
+Gyr stores root inference summaries, successful lowering checks and affected-test records under `.gyr/cache` of a project (a directory with a `gyr.toml`), or in the directory `$GYR_CACHE` names for any program; `GYR_CACHE=off` turns it off. Pass `--cache` to print per-module cache hits and misses, or `--no-cache` to bypass the cache without reading or writing it.
+
+`gyr check` still loads and checks sources, evaluates compile-time expressions
+and updates the lockfile. For a program with an entry point it can skip the
+IR passes through async lowering after a diagnostic-free check with the same
+inputs. The key covers the compiler, target, loaded sources, manifests,
+headers, compile-time reads and options. `--cache` reports `lowering: hit` or
+`lowering: miss` when eligible. Verification, `--pins`, `--logs`,
+`--emit-shaders` and verbose checks run the passes. Debug compilers verify
+hits. The [language server](lsp.md#41-project-roots) keeps separate caches
+in memory.
 
 `gyr build` also caches desktop executables. On an unchanged rebuild, Gyr parses and checks the program, evaluates compile-time expressions and writes the cached executable. It skips optimization and code generation. The cache key includes source files, headers, project manifests, compile-time reads in evaluation order, build options, the output file name and the compiler. An edit that changes the key triggers a full build unless an earlier build already matches. Use `--cache` to see the result on the `image:` line.
 

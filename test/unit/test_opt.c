@@ -81,6 +81,60 @@ static int verifies(struct ir_program *ir)
 	return rc == 0;
 }
 
+/* Once a caller requires a proof of check elimination, constant
+ * propagation into it must run again. Both paths must leave the
+ * baseline tree untouched. */
+static void test_relower(void)
+{
+	struct loaded l;
+	CHECK(load(&l, "inline.gyr", 1) == 0);
+	if (l.ir && pass_reach(l.ir) == 0) {
+		struct node *old = fn(l.ir, "looping")->fn;
+		struct node *init = old->c->list[0]->c;
+		const char *text = "fn looping(n: u8) -> u8 {\n"
+			"var s: u8 = 1\nvar i: u8 = 0\n"
+			"while i < n {\ns = s +% i\ni = i +% 1\n}\ns\n}";
+		uint32_t file = diag_add_file("<edit>", text, strlen(text)), n;
+		struct token *t = lex(&l.p.a, file, &n);
+		struct node *fresh = parse_file(&l.p.a, &l.p.names, file, t, n)->list[0];
+		CHECK(types_recheck_fn(&l.p, old, fresh));
+		CHECK(ir_relower_fn(&l.p, old, fresh));
+		CHECK(init->sp.file == old->sp.file);
+		fn(l.ir, "main")->flags |= IRF_CHECKFREE;
+		CHECK(pass_reach(l.ir) == 0);
+		CHECK(!ir_relower_fn(&l.p, old, fresh));
+		CHECK(init->sp.file == old->sp.file);
+		CHECK(!diag_error_count());
+	}
+	unload(&l);
+}
+
+/* A store to the first field of a tuple. A sibling array prevents
+ * promotion, whereas two integers can become two registers. */
+static void test_stored_field(void)
+{
+	struct loaded l;
+	CHECK(load(&l, "inline.gyr", 0) == 0);
+	if (l.ir) {
+		struct type *el[] = {t_u8, t_u8};
+		struct ir_func *f = ir_func_new(l.ir, "fields");
+		uint32_t b = ir_block_new(l.ir, f);
+		uint32_t p = ir_reg_new(l.ir, f, t_ref(t_tuple(el, 2), 1, NULL, NULL), "p");
+		uint32_t r = ir_reg_new(l.ir, f, t_ref(t_u8, 1, NULL, NULL), "r");
+		f->nparams = 1;
+		struct ir_opnd base = {IRO_REG, p, 0};
+		struct ir_insn field = {.op = IR_FIELD, .dst = r, .a = &base, .n = 1, .sret = IR_NONE};
+		ir_append(l.ir, f, b, &field);
+		CHECK(!opt_stays_in_memory(f, r));
+		el[1] = t_array(t_u8, ARR_FIXED, 2, NULL);
+		f->regs[p].ty = t_ref(t_tuple(el, 2), 1, NULL, NULL);
+		CHECK(opt_stays_in_memory(f, r));
+		ir_append(l.ir, f, b, &field);
+		CHECK(!opt_stays_in_memory(f, r));
+	}
+	unload(&l);
+}
+
 /* why.gyr lowered eagerly: unused is there until pass_reach. */
 static void test_reach_eager(void)
 {
@@ -241,6 +295,8 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	testdir = argv[1];
+	test_relower();
+	test_stored_field();
 	test_reach_eager();
 	test_merge();
 	test_range_limit();

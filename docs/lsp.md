@@ -50,7 +50,43 @@ loads them. Every open buffer overrides the file on disk. A change runs the
 same checks as `gyr check` for the open roots, including lowering when the
 target and entry point are known. It publishes changed diagnostics by URI,
 including errors in callers of an edited module. The server keeps up to
-64 documents open. Synchronization is incremental, compilation is per root.
+64 documents open.
+
+The server discovers the files of each root after an edit, including new
+siblings and changes to imported modules on disk. Within the session it
+reuses parsed files with identical bytes and root inference summaries whose
+control flow, reference operations and callee summaries still match. It
+binds names against the current program. An error in root inference runs
+the analysis again to report it at the current source locations.
+
+For a previously clean root, the server can also reuse the diagnostic
+result when the loaded inputs match. Replacing a whole-line `//` comment
+with another of the same byte length preserves source positions and keeps
+that result valid. Checks with warnings, errors,
+compile-time file reads or additional inputs discovered after loading
+do not qualify. A query that needs a checked tree, such as hover, obtains
+one for the current text even after reusing a clean result.
+
+For edits inside one or more functions, the server can keep the last clean
+program and resolve, type check and lower just the edited functions. It
+compares each edit with that program, so a sequence of edits to different
+functions includes every body that still differs. This works for scalar
+calculations with local variables and branches, and for changes to literal
+values stored in larger functions. For example, changing a UI field from
+`0.20` to `0.25` can leave all the other functions untouched.
+
+The server checks the module graph and source inputs again on each edit.
+It runs the full check when a signature or call changes, the edited file
+supplied a function evaluated at compile time, or a new value could change
+a whole-program diagnostic such as a `#[checkfree]` violation. It also
+repeats the full check if a local check reports an error or warning, so
+diagnostic locations and related notes come from the current program.
+
+These caches are bounded and live only for the session. Use
+`gyr lsp --no-cache` to disable reuse. With `--profile`, each check reports
+its time, peak memory, syntax and root summary hits, and either the number
+of functions rechecked, `reused` for a clean result or `checked` for a
+full check.
 
 For a [reflective function](concept.md#compile-time-reflection), diagnostics
 can point to both a statement in the generic body and a call that selects
@@ -102,4 +138,10 @@ checks. See `test/lsp.sh` for the transcript format.
 
 Run `bench/lsp.sh` to measure repeated full replacements of a generated
 2,000-line file. The benchmark measures frontend checks and throughput.
-It does not measure workspace search or interactive request latency.
+Run `bench/lsp-projects.sh` for range edits in the Code and Studio projects.
+It reports opening time and separate medians for comment and function body
+edits. It verifies that the body edits took the single-function path and
+that a type error appears and clears after repair.
+Set `GYR` to use an existing compiler and `EDITS` to change the number of
+edits per kind. Both benchmarks time diagnostics only. Editor queries and
+workspace searches have separate costs.

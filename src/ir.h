@@ -550,6 +550,14 @@ struct ir_func *ir_lower_entry(struct ir_program *ir, struct decl *fn);
 struct ir_func *ir_lower_like(struct ir_program *ir, struct decl *fn, const struct ir_func *like);
 int ir_lower_body(struct ir_program *ir, struct ir_func *g);
 
+/* Editor checks on a clean program. The caller has rechecked fresh_fn
+ * and excluded edits visible to comptime, roots and stack inference.
+ * The first accepts runtime literal edits, the second a pure scalar
+ * leaf expression. Return 0 to repeat the whole check. Neither retains
+ * the temporary IR or lowers any callee's body. */
+int ir_relower_fn(struct program *p, struct node *old_fn, struct node *fresh_fn);
+int ir_relower_leaf(struct program *p, struct node *fresh_fn);
+
 /* The closer fn (docs/async.md §7: `close` or `release` of a struct's
  * module, one parameter) for a value of type t, which may be an instance
  * of a generic struct: fn's type arguments unified from t, the instance

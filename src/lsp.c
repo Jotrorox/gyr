@@ -15,8 +15,10 @@
 #endif
 
 #include "driver.h"
+#include "cache.h"
 #include "diag.h"
 #include "json.h"
+#include "ir.h"
 #include "manifest.h"
 #include "path.h"
 #include "resolve.h"
@@ -78,9 +80,8 @@ struct diagnostic {
 	uint32_t nrel, caprel;
 };
 
-/* A file the live program loaded: its diag id and canonical path. */
+/* Files of the live program, indexed by source map ID. */
 struct loaded {
-	uint32_t id;
 	const char *real;
 	const char *uri;
 };
@@ -118,13 +119,19 @@ struct server {
 	arena live_a;
 	const char *live_root;  /* live arena */
 	struct loaded *files;
-	uint32_t nfiles;
+	uint32_t nfiles, capfiles;
 	struct rootinfo *roots;
 	uint32_t nroots, caproots;
 	/* What is published now. */
 	struct published *pub;
 	uint32_t npub, cappub;
 	uint32_t checks;
+	/* Recent successful diagnostic checks, never pointers into an old tree. */
+	uint8_t clean[LSP_MAX_DOCS][SHA256_LEN], key[SHA256_LEN];
+	uint32_t nclean, next_clean, keyed_files;
+	int keyed, reused, baseline, query;
+	uint8_t graph[SHA256_LEN];
+	size_t baseline_names;
 };
 
 /* ---- small helpers ------------------------------------------------------- */
@@ -456,22 +463,17 @@ static const char *overlay(void *ctx, const char *path, size_t *len)
 /* The URI of diag file f, from the live arena's cache. */
 static const char *file_uri(struct server *s, uint32_t f)
 {
-	for (uint32_t i = 0; i < s->nfiles; i++)
-		if (s->files[i].id == f)
-			return s->files[i].uri;
-	char *real = canonical(diag_file(f)->name);
-	const char *uri = real_uri(s, &s->live_a, real);
-	uint32_t cap = s->nfiles;  /* exact: grown one at a time, rarely */
-	struct loaded *nf = arena_alloc(&s->live_a, (cap + 1) * sizeof *nf);
-	if (s->nfiles)
-		memcpy(nf, s->files, s->nfiles * sizeof *nf);
-	nf[s->nfiles].id = f;
-	nf[s->nfiles].real = arena_strndup(&s->live_a, real, strlen(real));
-	nf[s->nfiles].uri = uri;
-	s->files = nf;
-	s->nfiles++;
-	free(real);
-	return uri;
+	/* Diagnostics can arrive out of order. Populate through f once so
+	 * completing the source map after a check stays linear. */
+	while (s->nfiles <= f) {
+		s->files = grow(&s->live_a, s->files, s->nfiles, &s->capfiles, sizeof *s->files);
+		char *real = canonical(diag_file(s->nfiles)->name);
+		struct loaded *file = &s->files[s->nfiles++];
+		file->real = arena_strndup(&s->live_a, real, strlen(real));
+		file->uri = real_uri(s, &s->live_a, real);
+		free(real);
+	}
+	return s->files[f].uri;
 }
 
 static void sink(void *ctx, const char *level, span sp, const char *msg)
@@ -538,6 +540,7 @@ static void observe_root(void *ctx, struct decl *d, const char *roots)
 
 static void drop_live(struct server *s)
 {
+	s->baseline = 0;
 	if (s->live) {
 		types_reset();
 		program_free(&s->prog);
@@ -545,7 +548,7 @@ static void drop_live(struct server *s)
 	}
 	arena_free(&s->live_a);
 	s->files = NULL;
-	s->nfiles = 0;
+	s->nfiles = s->capfiles = 0;
 	s->roots = NULL;
 	s->nroots = s->caproots = 0;
 	s->live_root = NULL;
@@ -577,30 +580,436 @@ static char *project_main(const char *real)
 	return NULL;
 }
 
+/* Fingerprint after discovery, including the files loaded for target selection,
+ * dependency manifests and headers. Repeating discovery detects new files and
+ * changes to module lookup, even for files the editor does not have open.
+ * A whole-line // comment cannot be inside a Gyr literal. Retain its
+ * width since program and shader engines can inspect byte offsets. */
+static void check_source(struct sha256 *hash, const struct source_file *f)
+{
+	uint32_t from = 0;
+	if (f->gyr) {
+		for (uint32_t i = 0; i < f->nlines; i++) {
+			uint32_t a = f->line_starts[i];
+			uint32_t b = i + 1 < f->nlines ? f->line_starts[i + 1] - 1 : f->len;
+			while (a < b && (f->text[a] == ' ' || f->text[a] == '\t'))
+				a++;
+			if (b - a >= 2 && f->text[a] == '/' && f->text[a + 1] == '/') {
+				sha256_update(hash, f->text + from, a + 2 - from);
+				uint32_t width = b - a;
+				sha256_update(hash, &width, sizeof width);
+				from = b;
+			}
+		}
+	}
+	sha256_update(hash, f->text + from, f->len - from);
+}
+
+static void input_graph(struct cache_buf *w, const char *root, const struct program *p, uint32_t first)
+{
+	cache_put_str(w, root);
+	cache_put_str(w, p->family);
+	cache_put_str(w, p->arch);
+	cache_put_str(w, p->gpu_backend);
+	cache_put_str(w, p->proj);
+	cache_put_str(w, p->root);
+	cache_put_str(w, p->lock_deps);
+	cache_put_u(w, p->nmods);
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		const struct module *m = p->mods[i];
+		cache_put_str(w, m->name);
+		cache_put_str(w, m->dir);
+		cache_put_u(w, m->nfiles);
+		for (uint32_t j = 0; j < m->nfiles; j++) {
+			uint32_t id = m->files[j].root->sp.file;
+			cache_put_u(w, id - first);
+		}
+	}
+}
+
+/* Options are constant for the session. Only a check with no diagnostics
+ * and no external compile-time inputs can populate this ring. */
+static int reuse_check(void *ctx, const struct program *p)
+{
+	struct server *s = ctx;
+	if (diag_error_count() || diag_warning_count())
+		return 0;
+	struct cache_buf w = {.a = &s->live_a};
+	input_graph(&w, s->live_root, p, 0);
+	sha256(w.b, w.n, s->graph);
+	uint32_t n = diag_file_count();
+	for (uint32_t i = 0; i < n; i++) {
+		const struct source_file *f = diag_file(i);
+		cache_put_str(&w, f->name);
+		struct sha256 hash;
+		uint8_t digest[SHA256_LEN];
+		sha256_init(&hash);
+		check_source(&hash, f);
+		sha256_final(&hash, digest);
+		cache_put_bytes(&w, digest, sizeof digest);
+	}
+	sha256(w.b, w.n, s->key);
+	s->keyed = 1;
+	s->keyed_files = n;
+	for (uint32_t i = 0; !s->query && i < s->nclean; i++)
+		if (!memcmp(s->key, s->clean[i], SHA256_LEN)) {
+			s->reused = 1;
+			return 1;
+		}
+	return 0;
+}
+
+/* A second pass can load extra imports from a generated shader. Only
+ * reuse when every file read after keying was already in the graph. */
+static int covered_inputs(const struct server *s)
+{
+	if (!s->keyed || diag_error_count() || diag_warning_count() || s->prog.external_inputs)
+		return 0;
+	for (uint32_t i = s->keyed_files; i < diag_file_count(); i++) {
+		const struct source_file *f = diag_file(i);
+		if (!f->loaded)
+			continue;
+		uint32_t j = 0;
+		for (; j < s->keyed_files; j++) {
+			const struct source_file *g = diag_file(j);
+			if (g->loaded && f->len == g->len && !strcmp(f->name, g->name) &&
+			    !memcmp(f->text, g->text, f->len))
+				break;
+		}
+		if (j == s->keyed_files)
+			return 0;
+	}
+	return 1;
+}
+
+/* A scalar leaf can change its entire computation without changing
+ * callees, static touches or aliases. Screen fresh syntax before resolving
+ * it, then check the resolved bindings and types in both versions. */
+static int scalar_expr(const struct node *x, int typed)
+{
+	if (!x)
+		return 0;
+	switch (x->kind) {
+	case N_BLOCK:
+		for (uint32_t i = 0; i < x->n; i++)
+			if (!scalar_expr(x->list[i], typed))
+				return 0;
+		return 1;
+	case N_BINDING:
+		return (x->op == TOK_KW_LET || x->op == TOK_KW_VAR) && x->a->kind == N_IDENT &&
+		       (!x->b || x->b->kind == N_IDENT) && !x->d && scalar_expr(x->c, typed);
+	case N_ASSIGN:
+		return x->a->kind == N_IDENT && scalar_expr(x->a, typed) && scalar_expr(x->b, typed);
+	case N_RETURN:
+		return !x->b && scalar_expr(x->a, typed);
+	case N_IF:
+		return scalar_expr(x->a, typed) && scalar_expr(x->b, typed) &&
+		       (!x->c || scalar_expr(x->c, typed));
+	default: break;
+	}
+	if (typed && (!x->ty || (x->ty->kind != TY_INT && x->ty->kind != TY_INTLIT &&
+				 x->ty->kind != TY_FLOAT && x->ty->kind != TY_BOOL)))
+		return 0;
+	switch (x->kind) {
+	case N_IDENT:
+		return !typed || (x->decl && (x->decl->kind == DK_PARAM || x->decl->kind == DK_LOCAL));
+	case N_INT: case N_BYTE: case N_DECIMAL: case N_BOOL:
+		return 1;
+	case N_UNARY:
+		if (x->op == TOK_KW_COMPTIME)
+			return 0;
+		/* fall through */
+	case N_PAREN:
+		return scalar_expr(x->a, typed);
+	case N_BINARY:
+		return scalar_expr(x->a, typed) && scalar_expr(x->b, typed);
+	default:
+		return 0;
+	}
+}
+
+static int scalar_leaf(const struct node *fn)
+{
+	return !fn->attrs && !(fn->flags & NF_ASYNC) && scalar_expr(fn->c, 1);
+}
+
+/* In a larger body admit only literals assigned directly to runtime
+ * storage. In particular never change a type, index, range, argument,
+ * pattern or comptime expression. Lowering checks the resulting IR too. */
+static int stored_literal(const struct node *x, span at)
+{
+	if (!x || at.start < x->sp.start || at.end > x->sp.end)
+		return 0;
+	const struct node *v = NULL;
+	switch (x->kind) {
+	case N_FIELD_INIT: v = x->a; break;
+	case N_ASSIGN: v = x->b; break;
+	case N_BINDING:
+		if (x->op != TOK_KW_LET && x->op != TOK_KW_VAR)
+			return 0;
+		v = x->c;
+		break;
+	case N_ARRAY:
+		for (uint32_t i = 0; i < x->n; i++)
+			if (x->list[i]->sp.start == at.start) {
+				v = x->list[i];
+				break;
+			}
+		break;
+	case N_BLOCK: case N_STRUCT_LIT:
+		for (uint32_t i = 0; i < x->n; i++)
+			if (stored_literal(x->list[i], at))
+				return 1;
+		return 0;
+	default: return 0;
+	}
+	if (!v)
+		return 0;
+	if (v->kind == N_STRUCT_LIT || v->kind == N_ARRAY)
+		return stored_literal(v, at);
+	return v->sp.start == at.start && v->sp.end == at.end &&
+	       (v->kind == N_DECIMAL || v->kind == N_INT || v->kind == N_BOOL || v->kind == N_BYTE);
+}
+
+/* Compare tokens between bodies, including newlines. Ignoring trivia is
+ * safe only at the same relative offsets outside a body. */
+struct cursor {
+	const char *text;
+	const struct token *t;
+	uint32_t n, pos;
+};
+
+static int compare_region(struct cursor *a, struct cursor *b, uint32_t end, uint32_t next,
+			  const struct node *body)
+{
+	if (!body && end - a->pos != next - b->pos)
+		return 0;
+	while (a->n && a->t->sp.start < end) {
+		if (!b->n || b->t->sp.start >= next)
+			return 0;
+		span x = a->t->sp, y = b->t->sp;
+		if (!body && x.start - a->pos != y.start - b->pos)
+			return 0;
+		if (a->t->kind != b->t->kind || x.end - x.start != y.end - y.start ||
+		    memcmp(a->text + x.start, b->text + y.start, x.end - x.start)) {
+			if (!body || !stored_literal(body, y) ||
+			    (a->t->kind != b->t->kind && a->t->kind != TOK_KW_TRUE && a->t->kind != TOK_KW_FALSE))
+				return 0;
+		}
+		a->t++;
+		b->t++;
+		a->n--;
+		b->n--;
+	}
+	a->pos = end;
+	b->pos = next;
+	return !b->n || b->t->sp.start >= next;
+}
+
+static void skip_region(struct cursor *c, uint32_t end)
+{
+	while (c->n && c->t->sp.start < end) {
+		c->n--;
+		c->t++;
+	}
+	c->pos = end;
+}
+
+static int recheck_file(struct program *p, struct node *old, uint32_t file, uint32_t *count)
+{
+	uint32_t id = old->sp.file;
+	struct cursor a = {.text = diag_file(id)->text}, b = {.text = diag_file(file)->text};
+	uint32_t len = diag_file(id)->len, size = diag_file(file)->len;
+	a.t = lex(&p->a, id, &a.n);
+	b.t = lex(&p->a, file, &b.n);
+	/* Parsing can split a token in place. Keep the original stream. */
+	struct token *t = arena_alloc(&p->a, b.n * sizeof *t);
+	memcpy(t, b.t, b.n * sizeof *t);
+	struct node *root = parse_file(&p->a, &p->names, file, t, b.n);
+	if (diag_error_count() || diag_warning_count() || root->n != old->n)
+		return 0;
+	for (uint32_t i = 0; i < root->n; i++) {
+		struct node *x = old->list[i], *y = root->list[i];
+		if (x->kind != y->kind)
+			return 0;
+		if (x->kind == N_SHADER || x->kind == N_PROGRAM || x->kind == N_OPAQUE)
+			return 0;  /* engines may inspect source spans */
+		if (x->kind != N_FN || !x->c || !y->c)
+			continue;
+		span before = x->c->sp, after = y->c->sp;
+		if (before.file != id || after.file != file || before.start < a.pos || after.start < b.pos ||
+		    !compare_region(&a, &b, before.start, after.start, NULL))
+			return 0;
+		if (before.end - before.start == after.end - after.start &&
+		    !memcmp(a.text + before.start, b.text + after.start, before.end - before.start)) {
+			skip_region(&a, before.end);
+			skip_region(&b, after.end);
+			continue;
+		}
+		int leaf = !p->ir_value_dependent && scalar_leaf(x) && scalar_expr(y->c, 0);
+		if (!leaf && !compare_region(&a, &b, before.end, after.end, y->c))
+			return 0;
+		if (!types_recheck_fn(p, x, y))
+			return 0;
+		if (leaf) {
+			if (!scalar_leaf(y) || !ir_relower_leaf(p, y))
+				return 0;
+			skip_region(&a, before.end);
+			skip_region(&b, after.end);
+		} else if (!ir_relower_fn(p, x, y))
+			return 0;
+		(*count)++;
+	}
+	return compare_region(&a, &b, len, size, NULL);
+}
+
+struct discovery {
+	struct server *s;
+	uint32_t first;
+	int match;
+};
+
+/* Stop the temporary front end before it could reset the live type table.
+ * File IDs are relative to the start of this discovery. */
+static int compare_graph(void *ctx, const struct program *p)
+{
+	struct discovery *d = ctx;
+	struct cache_buf w = {.a = &d->s->cycle};
+	input_graph(&w, d->s->live_root, p, d->first);
+	uint8_t digest[SHA256_LEN];
+	sha256(w.b, w.n, digest);
+	d->match = diag_file_count() - d->first == d->s->keyed_files &&
+		   !memcmp(digest, d->s->graph, sizeof digest);
+	return 1;
+}
+
+static int recheck_inputs(struct server *s, uint32_t first, uint32_t *count)
+{
+	struct program *p = &s->prog;
+	for (uint32_t i = 0; i < s->keyed_files; i++) {
+		const struct source_file *a = diag_file(i), *b = diag_file(first + i);
+		if (strcmp(a->name, b->name) || a->gyr != b->gyr || a->loaded != b->loaded)
+			return 0;
+		if (a->len == b->len && !memcmp(a->text, b->text, a->len))
+			continue;
+		if (!a->gyr || !b->overlay)
+			return 0;
+		/* A family or shader reload may register the same file several
+		 * times. Only one checked tree must own this source. */
+		struct node *old = NULL;
+		for (uint32_t k = 0; k < p->nmods; k++) {
+			struct module *m = p->mods[k];
+			for (uint32_t j = 0; j < m->nfiles; j++) {
+				struct node *r = m->files[j].root;
+				if (!strcmp(diag_file(r->sp.file)->name, a->name)) {
+					if (old)
+						return 0;
+					old = r;
+				}
+			}
+		}
+		if (!old)
+			return 0;
+		int seen = 0;
+		for (uint32_t j = 0; j < first; j++) {
+			const struct source_file *f = diag_file(j);
+			if (strcmp(f->name, a->name))
+				continue;
+			if (f->evaluated || f->len != a->len || memcmp(f->text, a->text, a->len))
+				return 0;
+			if (j < i) {
+				const struct source_file *g = diag_file(first + j);
+				if (g->len != b->len || memcmp(g->text, b->text, b->len))
+					return 0;
+				seen = 1;
+			}
+		}
+		if (!seen && !recheck_file(p, old, first + i, count))
+			return 0;
+	}
+	return 1;
+}
+
+/* Revalidate discovery against the last clean, fully checked program.
+ * Temporary files have distinct IDs so old and edited spans can be read
+ * together. Never retain edited declarations or diagnostics on a miss. */
+static int incremental_check(struct server *s, struct opts o, uint32_t *count)
+{
+	struct diag_held held;
+	struct diag_scope scope;
+	diag_hold(&held);
+	diag_scope_begin(&scope);
+	struct discovery d = {.s = s, .first = scope.first};
+	o.reuse_check = compare_graph;
+	o.hook_ctx = &d;
+	struct program tmp;
+	int loaded;
+	diag_set_reader(overlay, s);
+	module_cache_discovery(1);
+	driver_front_end(&o, &tmp, &loaded);
+	module_cache_discovery(0);
+	diag_set_reader(NULL, NULL);
+	program_free(&tmp);
+	arena saved = s->prog.a;
+	s->prog.a = (arena){0};
+	uint32_t types = types_count();
+	int ok = d.match && !diag_error_count() && !diag_warning_count() &&
+		 recheck_inputs(s, scope.first, count) && !diag_error_count() &&
+		 !diag_warning_count() && types == types_count() &&
+		 arena_used(&s->prog.names.strings) - s->baseline_names <= 1024 * 1024;
+	arena_free(&s->prog.a);
+	s->prog.a = saved;
+	diag_scope_end(&scope);
+	diag_unhold(&held, 1);
+	return ok;
+}
+
 /* Runs the front end on root, collecting its diagnostics into the cycle;
  * the program stays live. */
-static void check(struct server *s, const char *root)
+static void check(struct server *s, const char *root, int query)
 {
+	uint32_t parsed = module_cache_hits(), units = roots_cache_hits(), count = 0;
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	struct opts o = *s->o;
+	o.cmd = CMD_CHECK;
+	o.ninputs = 1;
+	o.inputs[0] = root;
+	o.no_lock = 1;
+	o.need_part = 0;
+	o.load_hook = NULL;
+	if (!query && s->baseline && !strcmp(root, s->live_root) && incremental_check(s, o, &count)) {
+		s->reused = 1;
+		goto done;
+	}
+	count = 0;
 	drop_live(s);
 	diag_reset();
 	s->live_root = arena_strndup(&s->live_a, root, strlen(root));
 	s->cur_root = s->live_root;
 	s->cur_root_uri = real_uri(s, &s->cycle, root);
-	struct opts o = *s->o;
-	o.cmd = CMD_CHECK;
-	o.ninputs = 1;
 	o.inputs[0] = s->live_root;
-	o.no_lock = 1;
-	o.need_part = 0;
-	o.load_hook = NULL;
-	struct timespec t0, t1;
-	clock_gettime(CLOCK_MONOTONIC, &t0);
+	s->keyed = s->reused = 0;
+	s->query = query;
+	if (!o.no_cache) {
+		o.reuse_check = reuse_check;
+		o.hook_ctx = s;
+	}
 	diag_set_sink(sink, s);
 	diag_set_reader(overlay, s);
 	roots_observe(observe_root, s);
 	int loaded;
-	if (driver_front_end(&o, &s->prog, &loaded))
+	if (driver_front_end(&o, &s->prog, &loaded)) {
 		driver_check_lower(&o, &s->prog);
+		if (covered_inputs(s)) {
+			s->baseline = 1;
+			s->baseline_names = arena_used(&s->prog.names.strings);
+			memcpy(s->clean[s->next_clean], s->key, SHA256_LEN);
+			s->next_clean = (s->next_clean + 1) % LSP_MAX_DOCS;
+			if (s->nclean < LSP_MAX_DOCS)
+				s->nclean++;
+		}
+	}
 	s->live = 1;
 	/* Every file it loaded, for the cover of other documents and for
 	 * hover's routing. */
@@ -609,6 +1018,7 @@ static void check(struct server *s, const char *root)
 	roots_observe(NULL, NULL);
 	diag_set_reader(NULL, NULL);
 	diag_set_sink(NULL, NULL);
+done:
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	s->checks++;
 	if (s->profile) {
@@ -619,10 +1029,14 @@ static void check(struct server *s, const char *root)
 		kb /= 1024;  /* bytes there, kilobytes elsewhere */
 #endif
 		const char *slash = strrchr(root, '/');
-		fprintf(stderr, "lsp: check %u of %s: %.3f ms, peak RSS %ld KB\n", s->checks,
+		char result[64];
+		if (count)
+			snprintf(result, sizeof result, "%u function%s rechecked", count, count == 1 ? "" : "s");
+		fprintf(stderr, "lsp: check %u of %s: %.3f ms, peak RSS %ld KB, %u syntax hits, %u root hits, %s\n", s->checks,
 			slash ? slash + 1 : root,
 			(double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6,
-			kb);
+			kb, module_cache_hits() - parsed, roots_cache_hits() - units,
+			count ? result : s->reused ? "reused" : "checked");
 	}
 }
 
@@ -832,7 +1246,7 @@ static void cycle(struct server *s)
 					skip = !strcmp(done[t], roots[k]);
 				if (skip)
 					continue;
-				check(s, roots[k]);
+				check(s, roots[k], 0);
 				for (int i = 0; i < s->ndocs; i++) {
 					struct doc *x = &s->docs[i];
 					if (!x->real || !strcmp(x->real, roots[k]) || !live_loaded(s, x->real))
@@ -1201,7 +1615,7 @@ static void query_check(struct server *s, const char *root)
 	arena_free(&s->cycle);
 	s->diags = NULL;
 	s->ndiags = s->capdiags = 0;
-	check(s, root);
+	check(s, root, 1);
 }
 
 /* The live program for document d, checking its root when the live one
@@ -1210,19 +1624,17 @@ static int64_t live_file(struct server *s, struct doc *d)
 {
 	if (!d->real)
 		return -1;
-	if (!live_loaded(s, d->real)) {
+	if (s->reused || !live_loaded(s, d->real)) {
 		char *r = doc_root(s, d);
 		query_check(s, r);
 		free(r);
 	}
 	/* A target-family or shader reload registers the same source again.
-	 * Only the last load owns the live AST. Diagnostic order can differ
-	 * from load order, so compare file IDs, not cache positions. */
-	int64_t last = -1;
-	for (uint32_t i = 0; i < s->nfiles; i++)
-		if (s->files[i].id > last && !strcmp(s->files[i].real, d->real))
-			last = s->files[i].id;
-	return last;
+	 * Only the last load owns the live AST. */
+	for (uint32_t i = s->nfiles; i; i--)
+		if (!strcmp(s->files[i - 1].real, d->real))
+			return i - 1;
+	return -1;
 }
 
 /* The body of a #[reflect] function has its types in its copies, one per
@@ -1657,7 +2069,7 @@ static void workspace_symbols(struct query *q, const char *pattern)
 			char *root = project_main(path);
 			if (!root)
 				continue;
-			if (!live_loaded(s, root))
+			if (s->reused || !live_loaded(s, root))
 				query_check(s, root);
 			free(root);
 		} else if (live_file(s, &s->docs[k]) < 0)
@@ -2877,6 +3289,8 @@ int cmd_lsp(const struct opts *o)
 		abort();
 	s->o = o;
 	s->profile = o->profile;
+	module_cache_enable(!o->no_cache);
+	roots_cache_enable(!o->no_cache);
 	arena a = {0};
 	int rc = -1;
 	while (rc < 0) {
@@ -2897,6 +3311,8 @@ int cmd_lsp(const struct opts *o)
 	}
 	arena_free(&a);
 	drop_live(s);
+	module_cache_enable(0);
+	roots_cache_enable(0);
 	diag_reset();
 	arena_free(&s->cycle);
 	for (int i = 0; i < s->ndocs; i++)

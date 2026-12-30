@@ -53,6 +53,11 @@ struct root_sites {
 /* The site of the assignment at, or NULL. */
 const struct root_site *roots_site(const struct program *p, const struct node *at);
 
+/* The language server's session-local summary store. Disabling releases
+ * it. Hits count modules reused since enabling, including cycle members. */
+void roots_cache_enable(int on);
+uint32_t roots_cache_hits(void);
+
 /* gyr lsp's hover (docs/lsp.md §6): when set, the reporting pass calls
  * fn for every binding of a local that holds references and every
  * assignment to one, with the local's decl and the roots it holds there,

@@ -202,12 +202,13 @@ static void test_split_module(void)
 	snprintf(p4, sizeof p4, "%s/main.gyr", root);
 	write_file(p1, "");
 	CHECK(mkdir(dir, 0700) == 0);
-	write_file(p2, "pub fn f() -> u8 { g() }\n");
+	write_file(p2, "pub fn f() -> u8 { g() }\nprogram blink { wait 2 }\n");
 	write_file(p3, "fn g() -> u8 { K }\nconst K: u8 = 1\n");
 	write_file(p4, "use m\nfn main() { m.f() }\n");
 
 	const char *files[] = {p4};
 	struct program p;
+	module_cache_enable(1);
 	int before = diag_error_count();
 	CHECK(program_load(&p, files, 1, NULL) == 0);
 	program_resolve(&p);
@@ -220,6 +221,39 @@ static void test_split_module(void)
 	CHECK(g.seen == 1 && !g.wrong);
 	program_free(&p);
 
+	/* A discovery load needs the signature and imports but no bodies.
+	 * The next ordinary load must still see the complete snapshots. */
+	CHECK(module_cache_hits() == 0);
+	module_cache_discovery(1);
+	CHECK(program_load(&p, files, 1, NULL) == 0);
+	module_cache_discovery(0);
+	CHECK(module_cache_hits() == 3 && p.nmods == 2);
+	struct node *sig = p.mods[1]->files[0].root->list[0];
+	CHECK(sig->kind == N_FN && sig->b && !sig->c);
+	program_free(&p);
+
+	/* The edit leaves two snapshots reusable. Resolve their names anew,
+	 * including the reference in a.gyr to the changed sibling b.gyr. */
+	write_file(p3, "fn g() -> u8 { K }\nconst K: u8 = 2\n");
+	uint32_t old_files = diag_file_count();
+	CHECK(program_load(&p, files, 1, NULL) == 0);
+	CHECK(module_cache_hits() == 5);
+	program_resolve(&p);
+	CHECK(diag_error_count() == before);
+	g.seen = 0;
+	walk_program(&p, check_named, &g);
+	CHECK(g.seen == 1 && !g.wrong);
+	struct node *a = p.mods[1]->files[0].root->list[0];
+	struct node *b = p.mods[1]->files[1].root->list[0];
+	CHECK(a->sp.file >= old_files && a->nsp.file == a->sp.file);
+	struct decl *callee = a->c->list[0]->a->decl;
+	CHECK(callee && callee->node == b);
+	struct node *blink = p.mods[1]->files[0].root->list[1];
+	CHECK(blink->aux.file == a->sp.file && blink->ntoks == 4);
+	for (uint32_t i = 0; i < blink->ntoks; i++)
+		CHECK(blink->toks[i].sp.file == a->sp.file);
+	program_free(&p);
+
 	/* The same name in both files of m is one duplicate. */
 	write_file(p3, "fn g() -> u8 { 1 }\nfn f() {}\n");
 	fprintf(stderr, "(one duplicate-definition error expected below)\n");
@@ -227,7 +261,10 @@ static void test_split_module(void)
 	CHECK(program_load(&p, files, 1, NULL) == 0);
 	program_resolve(&p);
 	CHECK(diag_error_count() == before + 1);
+	CHECK(module_cache_hits() == 7);
 	program_free(&p);
+	module_cache_enable(0);
+	CHECK(module_cache_hits() == 0);
 
 	unlink(p1);
 	unlink(p2);
@@ -354,7 +391,13 @@ int main(int argc, char **argv)
 		fprintf(stderr, "usage: test_resolve DIR\n");
 		return 2;
 	}
+	module_cache_enable(1);
 	test_ok(argv[1]);
+	CHECK(module_cache_hits() == 0);
+	diag_reset();
+	test_ok(argv[1]);
+	CHECK(module_cache_hits() >= 5);
+	module_cache_enable(0);
 	test_split_module();
 	test_pub_use(argv[1]);
 	return CHECK_DONE();

@@ -22,5 +22,12 @@ open proj/src/main.gyr
 # an edit that breaks the program, then the one that fixes it
 change proj/src/main.gyr "let n = sum(r) + 1" "let n = sum(r) + true"
 change proj/src/main.gyr "let n = sum(r) + true" "let n = sum(r) + 1"
+# Reuse the root CFG after a literal edit. A root error must rerun the
+# reporting pass with live spans and leave hover correct after repair.
+change proj/src/main.gyr "let n = sum(r) + 1" "let n = sum(r) + 2"
+{"jsonrpc":"2.0","id":"warm","method":"textDocument/hover","params":{"textDocument":{"uri":"$DIR/proj/src/main.gyr"},"position":{"line":18,"character":8}}}
+change proj/src/main.gyr "fn sum" "fn bad() -> &u8 { let x: u8 = 1\n &x }\nfn sum"
+change proj/src/main.gyr "fn bad() -> &u8 { let x: u8 = 1\n &x }\nfn sum" "fn sum"
+{"jsonrpc":"2.0","id":"repair","method":"textDocument/hover","params":{"textDocument":{"uri":"$DIR/proj/src/main.gyr"},"position":{"line":18,"character":8}}}
 {"jsonrpc":"2.0","id":9,"method":"shutdown"}
 {"jsonrpc":"2.0","method":"exit"}

@@ -18,7 +18,8 @@
 #      an edit, a file read at compile time, another option or another name
 #      builds it again; a poisoned image is refused; what reports more than
 #      the image, or warns, is not cached;
-#   7. nothing is written into the tree.
+#   7. test --affected selects changed tests and their dependencies;
+#   8. nothing is written into the tree.
 #
 #   sh test/cache/run.sh GYR ROOT
 
@@ -88,7 +89,7 @@ build3 synth "$tmp/synth"
 p=$tmp/synth
 c=$tmp/poison
 "$gyr" build "$p" --no-cache -o "$tmp/p0.elf" >/dev/null 2>&1 || bad "poison: the first build failed"
-GYR_CACHE=$c "$gyr" check "$p" >/dev/null 2>&1 || bad "poison: the first check failed"   # no image yet
+GYR_CACHE=$c "$gyr" check --verify "$p" >/dev/null 2>&1 || bad "poison: the first check failed"   # no image yet
 # Pick both modules now. The build adds an image that can sort ahead
 # of the first module, moving that same module into second place.
 set -- "$c"/*/*.mcache
@@ -151,10 +152,12 @@ GYR_CACHE=$c "$gyr" check "$s" >/dev/null 2>&1
 what="nothing changed"
 GYR_CACHE=$c "$gyr" check "$s" --cache >"$tmp/s.out" 2>&1
 computed
+grep -q '^lowering: hit$' "$tmp/s.out" || bad "lowering: unchanged program missed"
 what="a line inserted at the top of m5"
 { echo "// moved"; cat "$s/src/m5/m5.gyr"; } >"$tmp/m5.gyr" && cp "$tmp/m5.gyr" "$s/src/m5/m5.gyr"
 GYR_CACHE=$c "$gyr" check "$s" --cache >"$tmp/s.out" 2>&1
 computed m5
+grep -q '^lowering: miss$' "$tmp/s.out" || bad "lowering: changed module hit"
 what="the same, again"
 GYR_CACHE=$c "$gyr" check "$s" --cache >"$tmp/s.out" 2>&1
 computed
@@ -309,6 +312,45 @@ fn main() {
     process.exit(sum(&LETTER) as i32)
 }
 EOF
+# Lowering must use the value read, even when the path and size stay
+# the same. A malformed record never justifies skipping the checks.
+lowering() {
+	if ! GYR_CACHE=$tmp/lowercache "$gyr" check --cache "$i" >"$tmp/lower.out" 2>&1 ||
+	   ! grep -q "^lowering: $1$" "$tmp/lower.out"; then
+		bad "lowering: expected $1: $(tail -n 3 "$tmp/lower.out")"
+	fi
+}
+lowering miss
+lowering hit
+find "$tmp/lowercache" -name '*.mcache' | while IFS= read -r entry; do
+	[ "$(dd if="$entry" bs=1 skip=8 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')" = 4 ] || continue
+	printf 'bad' >"$entry"
+done
+lowering miss
+printf 'B' >"$i/letter.txt"
+lowering miss
+printf 'A' >"$i/letter.txt"
+lowering hit
+
+# A successful lowering cannot suppress an event error from an edit.
+events=$root/test/exec/full/events
+mkdir "$tmp/check-events"
+cp "$events/gyr.toml" "$tmp/check-events/"
+source_file=$tmp/check-events/main.gyr
+cp "$events/ok_stored.gyr" "$source_file"
+GYR_CACHE=$tmp/lowercache "$gyr" check "$source_file" || bad "lowering: valid waiters rejected"
+sed 's/sig: &T/sig: \&S/' "$events/ok_stored.gyr" >"$source_file"
+for attempt in 1 2; do
+	GYR_CACHE=$tmp/lowercache "$gyr" check "$source_file" >"$tmp/events.out" 2>&1
+	if [ "$?" != 1 ] || ! grep -q 'has two waiters' "$tmp/events.out"; then
+		bad "lowering: missing waiter error on check $attempt: $(cat "$tmp/events.out")"
+	fi
+	if ! GYR_CACHE=$tmp/lowercache "$gyr" check "$events/warn_unfollowed.gyr" >"$tmp/events.out" 2>&1 ||
+	   ! grep -q 'warning: the two-waiters check' "$tmp/events.out"; then
+		bad "lowering: missing waiter warning on check $attempt"
+	fi
+done
+
 # image WANT WHAT ARGS...: builds $i with the cache and without; the report's
 # image line starts with WANT, and both files are the same
 image() {
@@ -380,14 +422,195 @@ fi
 for attempt in 1 2; do
 	GYR_CACHE=$c "$gyr" build --cache --host linux-aarch64 "$root/test/exec/full/events/warn_unfollowed.gyr" \
 		-o "$tmp/warn" >"$tmp/warn.out" 2>"$tmp/warn.err" || bad "image: warning build $attempt failed"
-	grep -q '^image: not cached (the build warns)' "$tmp/warn.out" &&
-		grep -q 'warning: the two-waiters check' "$tmp/warn.err" || bad "image: warning build $attempt"
+	if ! grep -q '^image: not cached (the build warns)' "$tmp/warn.out" ||
+	   ! grep -q 'warning: the two-waiters check' "$tmp/warn.err"; then
+		bad "image: warning build $attempt"
+	fi
 done
 
-# ---- 7. nothing in the tree --------------------------------------------------------
+# ---- 7. affected-test selection ---------------------------------------------------
+# Two suites share a manifest. Only the first uses nested -> helper and
+# input.txt. Its source map must not leak into the second suite's key.
+a=$tmp/affected
+mkdir -p "$a/src/helper" "$a/src/nested" "$a/a/tests" "$a/b/tests"
+printf '[project]\nname = "affected"\n[target]\ndevice = "attiny85"\n' >"$a/gyr.toml"
+printf 'pub fn value() -> u8 { 1 }\n' >"$a/src/helper/helper.gyr"
+printf 'use helper\npub fn value() -> u8 { helper.value() }\n' >"$a/src/nested/nested.gyr"
+printf 'X' >"$a/input.txt"
+cat >"$a/a/tests/first.gyr" <<'EOF'
+use nested
+
+const DATA = comptime io.read_bytes("input.txt")
+
+#[test]
+fn first() {
+    assert(nested.value() != 0 && DATA[0] != 0)
+}
+EOF
+printf '#[test]\nfn second() { assert(true) }\n' >"$a/b/tests/second.gyr"
+c=$tmp/testcache
+affected() {
+	want=$1
+	skipped=$2
+	shift 2
+	GYR_CACHE=$c "$gyr" test --affected "$a" "$@" >"$tmp/tests.out" 2>&1
+	status=$?
+	got=$(awk '/^(ok|FAIL) / {print $2}' "$tmp/tests.out" | paste -sd ' ' -)
+	unchanged=$(grep -c '^skip .*: unchanged$' "$tmp/tests.out")
+	if [ "$got" != "$want" ] || [ "$unchanged" != "$skipped" ] || [ "$status" != 0 ]; then
+		bad "affected $*: wanted '$want', $skipped skipped: $(cat "$tmp/tests.out")"
+	fi
+}
+affected "first second" 0
+affected "" 2
+case "$(uname -s) $(uname -m)" in
+"Darwin arm64" | "Linux aarch64" | "Linux x86_64")
+	affected "first second" 0 --host native
+	affected "" 2 --host native
+	;;
+esac
+find "$c" -name '*.mcache' | while IFS= read -r entry; do
+	[ "$(dd if="$entry" bs=1 skip=8 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')" = 3 ] || continue
+	printf 'bad' >"$entry"
+done
+affected "first second" 0
+affected first 0 --filter first
+affected "first second" 0 --no-cache
+affected "" 2
+printf 'pub fn value() -> u8 { 2 }\n' >"$a/src/helper/helper.gyr"
+affected first 1
+affected "" 2
+printf 'Y' >"$a/input.txt"
+affected first 1
+printf '#[test]\nfn third() { assert(true) }\n' >"$a/b/tests/third.gyr"
+affected "second third" 1
+rm "$a/b/tests/third.gyr"
+affected second 1
+echo '# manifest edit' >>"$a/gyr.toml"
+affected "first second" 0
+affected "first second" 0 --target rp2040
+affected "" 2 --target rp2040
+affected "" 2
+affected "first second" 0 --until 2s
+affected "" 2 --until 2s
+affected "first second" 0
+printf 'pub fn value() -> u8 { 0 }\n' >"$a/src/helper/helper.gyr"
+for attempt in 1 2; do
+	GYR_CACHE=$c "$gyr" test --affected "$a" >"$tmp/tests.out" 2>&1
+	if [ "$?" != 1 ] || ! grep -q '^result .*0 passed, 1 failed' "$tmp/tests.out"; then
+		bad "affected: failed test on try $attempt: $(cat "$tmp/tests.out")"
+	fi
+done
+printf 'pub fn value() -> u8 { 2 }\n' >"$a/src/helper/helper.gyr"
+affected first 1
+affected "" 2
+if ! GYR_CACHE=$c "$gyr" test "$a" >"$tmp/tests.out" 2>&1 ||
+   ! grep -q '^result .*2 passed, 0 failed' "$tmp/tests.out"; then
+	bad "affected: skipped plain test"
+fi
+if "$gyr" check --affected "$a/a/tests/first.gyr" >"$tmp/tests.out" 2>&1; then
+	bad "affected: accepted --affected on check"
+fi
+mkdir "$tmp/standalone"
+cp "$a/b/tests/second.gyr" "$tmp/standalone/"
+(
+	unset GYR_CACHE
+	cd "$tmp/standalone" || exit 1
+	"$gyr" test --affected second.gyr && "$gyr" test --affected second.gyr >out &&
+		grep -q '^skip .*: unchanged$' out && "$gyr" clean && [ ! -d .gyr/cache ]
+) >"$tmp/tests.out" 2>&1 || bad "affected: projectless test or clean failed: $(cat "$tmp/tests.out")"
+
+# One image with three selectors. Changing the length of one body must
+# not mark later bodies as changed. The middle selector calls through a
+# method and two modules. The last shares just the local helper with it.
+mkdir -p "$a/tests"
+rm -rf "$a/a" "$a/b"
+cases=$a/tests/cases.gyr
+cat >"$cases" <<'EOF'
+use nested
+
+fn initial() -> u8 { 1 }
+const VALUE: u8 = comptime initial()
+struct Data { field: u8 }
+fn adjust(x: u8) -> u8 { x + 1 }
+fn read(d: &Data) -> u8 { adjust(d.field) }
+
+#[test]
+fn first() { assert(VALUE > 0) }
+#[test]
+fn middle() {
+    let d = Data { field: nested.value() }
+    assert(d.read() > 0)
+}
+#[test]
+fn last() { assert(adjust(1) > 0) }
+EOF
+edit_cases() {
+	sed "$1" "$cases" >"$tmp/edited" && cp "$tmp/edited" "$cases"
+}
+selectors() {
+	affected "first middle last" 0 "$@"
+	affected "" 1 "$@"
+	edit_cases 's/adjust(1)/adjust(11)/'
+	affected last 1 "$@"
+	affected "" 1 "$@"
+	edit_cases 's/adjust(11)/adjust(1)/'
+	affected first 0 "$@" --filter first
+	affected last 1 "$@"
+	# A failing last test catches a runner that re-numbers it to zero.
+	edit_cases 's/adjust(1) > 0/adjust(1) == 0/'
+	GYR_CACHE=$c "$gyr" test --affected "$a" "$@" >"$tmp/tests.out" 2>&1
+	if [ "$?" != 1 ] || ! grep -q '^FAIL *last ' "$tmp/tests.out" ||
+	   ! grep -q '^result .*0 passed, 1 failed' "$tmp/tests.out"; then
+		bad "affected $*: wrong selector: $(cat "$tmp/tests.out")"
+	fi
+	edit_cases 's/adjust(1) == 0/adjust(1) > 0/'
+	affected "first middle last" 0 "$@"
+}
+selectors
+selectors --target rp2040
+case "$(uname -s) $(uname -m)" in
+"Darwin arm64" | "Linux aarch64" | "Linux x86_64") selectors --host native ;;
+esac
+edit_cases 's/x + 1/x + 11/'
+affected "middle last" 1
+edit_cases 's/adjust(d.field)/adjust(d.field + 1)/'
+affected middle 1
+printf 'pub fn value() -> u8 { 3 }\n' >"$a/src/helper/helper.gyr"
+affected middle 1
+affected "" 1
+edit_cases 's/initial() -> u8 { 1 }/initial() -> u8 { 2 }/'
+affected "first middle last" 0
+edit_cases 's/field: u8/pub field: u8/'
+affected "first middle last" 0
+sed '/^fn last/d' "$cases" | sed '$d' >"$tmp/edited" && cp "$tmp/edited" "$cases"
+affected "first middle" 0
+affected "" 1
+# is_reachable observes the entire image. Changing the other test can
+# change this test's answer even though it never calls read itself.
+edit_cases 's/assert(VALUE > 0)/assert(VALUE > 0 \&\& is_reachable(read))/'
+affected "first middle" 0
+edit_cases 's/adjust(d.field + 1)/adjust(d.field + 2)/'
+affected "first middle" 0
+affected "" 1
+
+# The 32-bit selector must survive narrowing the run list to one case.
+awk 'BEGIN { for (i = 0; i < 257; i++) printf "#[test]\nfn case_%d() { assert(true) }\n", i }' >"$cases"
+if ! GYR_CACHE=$c "$gyr" test --affected "$a" --target rp2040 >"$tmp/tests.out" 2>&1 ||
+   ! grep -q '^result .*257 passed, 0 failed' "$tmp/tests.out"; then
+	bad "affected: wide suite failed: $(tail "$tmp/tests.out")"
+fi
+edit_cases '/case_256/s/true/false/'
+GYR_CACHE=$c "$gyr" test --affected "$a" --target rp2040 >"$tmp/tests.out" 2>&1
+if [ "$?" != 1 ] || ! grep -q '^FAIL *case_256 ' "$tmp/tests.out" ||
+   ! grep -q '^result .*0 passed, 1 failed' "$tmp/tests.out"; then
+	bad "affected: wrong wide selector: $(tail "$tmp/tests.out")"
+fi
+
+# ---- 8. nothing in the tree --------------------------------------------------------
 
 find "$root/test" "$root/std" "$root/bench" -name .gyr -type d 2>/dev/null | sort >"$tmp/dot.after"
 cmp -s "$tmp/dot.before" "$tmp/dot.after" || { bad "a .gyr directory appeared in the tree:"; diff "$tmp/dot.before" "$tmp/dot.after" >&2; }
 
-[ "$fail" = 0 ] && echo "cache: $n programs cold, warm and without the cache alike; poisoning, stale keys, a root error, clean and prune, executables"
+[ "$fail" = 0 ] && echo "cache: $n programs cold, warm and without the cache alike; poisoning, stale keys, a root error, clean and prune, executables, affected tests"
 exit "$fail"

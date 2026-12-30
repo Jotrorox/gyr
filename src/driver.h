@@ -106,6 +106,7 @@ struct opts {
 	int mpu;             /* --mpu: gyr size prints the guards' region table (docs/security.md §7) */
 	const char *script;  /* --script FILE: gyr sim's script (docs/sim.md §9.1) */
 	const char *test_filter; /* --filter NAME: run one named test */
+	int affected;        /* test --affected: skip unchanged passing suites */
 	const char *until;   /* --until TIME: how long gyr sim runs */
 	const char *vcd;     /* --vcd FILE: gyr sim writes the pin timeline ("-": stdout) */
 	const char *regions; /* --regions FILE: gyr sim's write-hook side table */
@@ -228,6 +229,8 @@ struct opts {
 	 * resolved (it adds the harness, docs/tools.md §2.2) */
 	void (*load_hook)(struct program *p, void *ctx);
 	void *hook_ctx;
+	/* LSP diagnostics only. Stop before resolution on a known clean graph. */
+	int (*reuse_check)(void *ctx, const struct program *p);
 	/* test and bench take arbitrarily many paths as one suite or tree. */
 	int nsuite_paths;
 	const char **suite_paths;

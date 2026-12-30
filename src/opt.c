@@ -330,6 +330,10 @@ static void walk(struct ir_program *ir, int mode, arena *a, struct walk *w)
 		}
 	while (head < n) {
 		struct ir_func *g = q[head++];
+		/* Record this before constant propagation can drop a branch.
+		 * Calls in generic instances first appear in the mono walk. */
+		if (g->flags & (IRF_ASYNC | IRF_CHECKFREE))
+			ir->p->ir_value_dependent = 1;
 		if (!(g->flags & (IRF_LOWERED | IRF_FAILED))) {
 			if (mode == WALK_REACH && is_instance(g)) {
 				w->pending++;

@@ -42,6 +42,26 @@ uint32_t diag_file_count(void)
 	return nfiles;
 }
 
+void diag_scope_begin(struct diag_scope *scope)
+{
+	scope->first = nfiles;
+	scope->saved = diag_arena;
+	diag_arena = (arena){0};
+}
+
+void diag_scope_end(const struct diag_scope *scope)
+{
+	arena_free(&diag_arena);
+	diag_arena = scope->saved;
+	nfiles = scope->first;
+}
+
+void diag_mark_evaluated(uint32_t file)
+{
+	if (file < nfiles)
+		files[file].evaluated = 1;
+}
+
 DIAG_PRINTF(3, 0)
 static void to_sink(const char *level, span sp, const char *fmt, va_list ap)
 {
@@ -76,6 +96,7 @@ uint32_t diag_add_file(const char *name, const char *text, size_t len)
 	f->line_starts = arena_alloc(&diag_arena, n * sizeof *f->line_starts);
 	f->line_starts[0] = 0;
 	f->nlines = 1;
+	f->loaded = f->gyr = f->overlay = f->evaluated = 0;
 	for (size_t i = 0; i < len; i++)
 		if (text[i] == '\n')
 			f->line_starts[f->nlines++] = (uint32_t)i + 1;
@@ -83,13 +104,24 @@ uint32_t diag_add_file(const char *name, const char *text, size_t len)
 	return nfiles++;
 }
 
+int diag_load_gyr(const char *path)
+{
+	int id = diag_load_file(path);
+	if (id >= 0)
+		files[id].gyr = 1;
+	return id;
+}
+
 int diag_load_file(const char *path)
 {
 	if (reader) {
 		size_t olen;
 		const char *text = reader(reader_ctx, path, &olen);
-		if (text)
-			return (int)diag_add_file(path, text, olen);
+		if (text) {
+			uint32_t id = diag_add_file(path, text, olen);
+			files[id].loaded = files[id].overlay = 1;
+			return (int)id;
+		}
 	}
 	FILE *fp = fopen(path, "rb");
 	if (!fp) {
@@ -119,6 +151,7 @@ int diag_load_file(const char *path)
 	}
 
 	uint32_t id = diag_add_file(path, buf, len);
+	files[id].loaded = 1;
 	free(buf);
 	return (int)id;
 }

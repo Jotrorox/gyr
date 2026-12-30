@@ -121,13 +121,26 @@ static int ls_empty(const lset *s)
 	return 1;
 }
 
+/* Roots held by a location are typically sparse. Visit each location
+ * once in index order, even when both its whole and interior bits are
+ * set. ROOTS_MAX is the sentinel, including for a full last word. */
+static int rs_next(const rset *r, int from)
+{
+	for (int k = from / 32; k < RW; k++) {
+		uint64_t bits = r->w[k] & (~0ull << (2 * from & 63));
+		if (bits)
+			return k * 32 + __builtin_ctzll(bits) / 2;
+		from = 0;
+	}
+	return ROOTS_MAX;
+}
+
 /* The locations a root set names. */
 static lset rs_idx(const rset *r, int n)
 {
 	lset s = {{0}};
-	for (int i = 0; i < n; i++)
-		if (rs_has(r, i))
-			ls_put(&s, i);
+	for (int i = rs_next(r, 0); i < n; i = rs_next(r, i + 1))
+		ls_put(&s, i);
 	return s;
 }
 
@@ -257,7 +270,15 @@ struct event {
 
 struct lctx;
 
+struct observation {
+	struct decl *local;
+	const char *roots;
+};
+
 struct rctx {
+	struct observation *obs;   /* deferred until the speculative round succeeds */
+	uint32_t nobs, capobs;
+	int defer_obs;
 	struct program *p;
 	arena a, scratch;
 	struct rfn *fns;
@@ -2404,8 +2425,8 @@ static rset closure(struct an *A, const rset *v)
 				continue;
 			rset c = content(A, i);
 			rs_or(&res, &c);
-			for (int j = 0; j < n; j++)
-				if (rs_has(&c, j) && !ls_get(&seen, j)) {
+			for (int j = rs_next(&c, 0); j < n; j = rs_next(&c, j + 1))
+				if (!ls_get(&seen, j)) {
 					ls_put(&seen, j);
 					ls_put(&next, j);
 				}
@@ -2572,7 +2593,7 @@ static void s1(struct an *A, const rset *v, int d, span sp, const struct via *vi
 {
 	struct cfg *g = A->g;
 	int kd = g->ent[d].kind;
-	for (int i = 0; i < g->nent; i++) {
+	for (int i = rs_next(v, 0); i < g->nent; i = rs_next(v, i + 1)) {
 		for (int in = 0; in < 2; in++) {
 			if (!rs_get(v, i, in))
 				continue;
@@ -2651,10 +2672,10 @@ static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 			continue;
 		const rset *h = &s->loc[l].held;
 		int hit = -1, anyext = 0;
-		for (int t = 0; t < g->nent; t++) {
-			if (ls_get(T, t) && (moved ? rs_has(h, t) : rs_get(h, t, 1)) && hit < 0)
+		for (int t = rs_next(h, 0); t < g->nent; t = rs_next(h, t + 1)) {
+			if (ls_get(T, t) && (moved || rs_get(h, t, 1)) && hit < 0)
 				hit = t;
-			if (rs_has(h, t) && is_extish(g->ent[t].kind))
+			if (is_extish(g->ent[t].kind))
 				anyext = 1;
 		}
 		if (hit >= 0) {
@@ -2824,9 +2845,7 @@ static rset call(struct an *A, struct op *o)
 		struct sentry *e = &S->st[i];
 		rset src = image(A, &e->a, av), dst = image(A, &e->b, av);
 		struct via via = {o->what, e->sp, e->why};
-		for (int d = 0; d < g->nent; d++) {
-			if (!rs_has(&dst, d))
-				continue;
+		for (int d = rs_next(&dst, 0); d < g->nent; d = rs_next(&dst, d + 1)) {
 			s1(A, &src, d, o->sp, &via, e->why == SE_LINK);
 			store_effect(A, d, &src);
 		}
@@ -2932,11 +2951,20 @@ void roots_observe(roots_observer_fn fn, void *ctx)
 	observer_ctx = ctx;
 }
 
+/* Only locals of open buffers can be queried by the language server. */
+static int editor_local(const struct entry *e)
+{
+	return e->kind == E_LOCAL && e->decl && e->decl->sp.file < diag_file_count() &&
+	       diag_file(e->decl->sp.file)->overlay;
+}
+
 /* Tells the observer what local ent holds after a binding or store. */
 static void observe(struct an *A, int ent, const rset *v)
 {
 	struct cfg *g = A->g;
 	if (!observer || !A->report || ent < 0 || g->ent[ent].kind != E_LOCAL || !g->ent[ent].decl)
+		return;
+	if (A->R->defer_obs && !editor_local(&g->ent[ent]))
 		return;
 	char buf[512];
 	size_t n = 0;
@@ -2946,7 +2974,14 @@ static void observe(struct an *A, int ent, const rset *v)
 			if (rs_get(v, i, in) && n < sizeof buf)
 				n += (size_t)snprintf(buf + n, sizeof buf - n, "%s%s%s", n ? ", " : "",
 						      desc(g, i), in ? " (interior)" : "");
-	observer(observer_ctx, g->ent[ent].decl, buf);
+	struct rctx *R = A->R;
+	if (R->defer_obs) {
+		R->obs = grow(&R->a, R->obs, R->nobs, &R->capobs, sizeof *R->obs);
+		const char *roots = arena_strndup(&R->a, buf, strlen(buf));
+		R->obs[R->nobs++] = (struct observation){g->ent[ent].decl, roots};
+	} else {
+		observer(observer_ctx, g->ent[ent].decl, buf);
+	}
 }
 
 /* O_SITE in the reporting round: the roots of the locations a store
@@ -3055,9 +3090,7 @@ static void exec(struct an *A, struct op *o)
 	case O_LOAD:
 		w = read_temp(A, o->a, o->sp);
 		v = rs_none;
-		for (int i = 0; i < g->nent; i++) {
-			if (!rs_has(&w, i))
-				continue;
+		for (int i = rs_next(&w, 0); i < g->nent; i = rs_next(&w, i + 1)) {
 			check_read(A, i, o->sp, o->flag);
 			rset c = content(A, i);
 			rs_or(&v, &c);
@@ -3084,9 +3117,7 @@ static void exec(struct an *A, struct op *o)
 			return;
 		}
 		w = read_temp(A, o->a, o->sp);
-		for (int d = 0; d < g->nent; d++) {
-			if (!rs_has(&w, d))
-				continue;
+		for (int d = rs_next(&w, 0); d < g->nent; d = rs_next(&w, d + 1)) {
 			s1(A, &v, d, o->sp, NULL, o->flag);
 			store_effect(A, d, &v);
 		}
@@ -3109,9 +3140,7 @@ static void exec(struct an *A, struct op *o)
 		return;
 	case O_RET:
 		v = read_temp(A, o->a, o->sp);
-		for (int i = 0; i < g->nent; i++) {
-			if (!rs_has(&v, i))
-				continue;
+		for (int i = rs_next(&v, 0); i < g->nent; i = rs_next(&v, i + 1)) {
 			if (is_localish(g->ent[i].kind)) {
 				if (A->report && !A->op_reported) {
 					A->op_reported = 1;
@@ -3427,6 +3456,40 @@ static struct rfn **callee_order(struct rctx *R)
  * gives the summaries and the report round's events and specialisations,
  * which are replayed in place of the analysis. */
 
+/* The editor keeps the normal encoded payloads in memory only. Replace
+ * previous versions of a unit on edits. A collision just costs a miss,
+ * since lookup still checks the full key. */
+#define ROOTS_CACHE_BYTES_MAX (8u * 1024u * 1024u)
+#define ROOTS_CACHE_SLOTS 1024
+struct root_entry {
+	arena a;
+	uint8_t key[SHA256_LEN];
+	size_t n, cap;
+	uint8_t *bytes;
+};
+static struct {
+	int enabled;
+	struct ir_cache cache;
+	struct root_entry slot[ROOTS_CACHE_SLOTS];
+	size_t used;
+} session;
+
+void roots_cache_enable(int on)
+{
+	if (!on) {
+		cache_close(&session.cache);
+		for (uint32_t i = 0; i < ROOTS_CACHE_SLOTS; i++)
+			arena_free(&session.slot[i].a);
+		memset(&session, 0, sizeof session);
+	}
+	session.enabled = on;
+}
+
+uint32_t roots_cache_hits(void)
+{
+	return session.cache.stats.hits;
+}
+
 struct rinst {          /* a specialisation a function's report round made */
 	uint32_t callee;    /* rfn index */
 	const char *key;
@@ -3486,6 +3549,46 @@ static uint32_t str_hash(const char *s)
 	for (; *s; s++)
 		h = (h ^ (uint8_t)*s) * 16777619u;
 	return h;
+}
+
+static struct root_entry *session_slot(struct rc *C, uint32_t u)
+{
+	uint32_t m = C->umem[C->ustart[u]];
+	return &session.slot[str_hash(C->R->p->mods[m]->name) % ROOTS_CACHE_SLOTS];
+}
+
+static enum cache_status session_lookup(struct rc *C, uint32_t u, const uint8_t **b, size_t *n)
+{
+	struct root_entry *e = session_slot(C, u);
+	if (!e->bytes || memcmp(e->key, C->ukey[u], SHA256_LEN))
+		return CACHE_MISS;
+	*b = e->bytes;
+	*n = e->n;
+	return CACHE_HIT;
+}
+
+static int session_store(struct rc *C, uint32_t u, const uint8_t *b, size_t n)
+{
+	struct root_entry *e = session_slot(C, u);
+	if (n > e->cap || !e->bytes) {
+		if (n > ROOTS_CACHE_BYTES_MAX)
+			return -1;
+		size_t cap = 256;
+		while (cap < n)
+			cap *= 2;
+		if (session.used - e->cap + cap > ROOTS_CACHE_BYTES_MAX)
+			return -1;
+		session.used = session.used - e->cap + cap;
+		arena_free(&e->a);
+		arena_init(&e->a, cap);
+		e->bytes = arena_alloc(&e->a, cap);
+		e->cap = cap;
+	}
+	memcpy(e->key, C->ukey[u], SHA256_LEN);
+	e->n = n;
+	if (n)
+		memcpy(e->bytes, b, n);
+	return 0;
 }
 
 static uint32_t rc_mod_index(struct rc *C, const struct module *m)
@@ -3955,7 +4058,10 @@ static int rc_store(struct rc *C, uint32_t u)
 			}
 		}
 	}
-	int rc = e.bad ? -1 : cache_store(C->c, CACHE_KIND_ROOTS, C->ukey[u], e.w.b, e.w.n);
+	int rc = -1;
+	if (!e.bad)
+		rc = C->c == &session.cache ? session_store(C, u, e.w.b, e.w.n)
+					    : cache_store(C->c, CACHE_KIND_ROOTS, C->ukey[u], e.w.b, e.w.n);
 	arena_free(&a);
 	return rc;
 }
@@ -4391,7 +4497,9 @@ static void rc_summaries(struct rc *C, struct rfn **order)
 		} else {
 			const uint8_t *b;
 			size_t n;
-			enum cache_status st = cache_lookup(C->c, &C->a, CACHE_KIND_ROOTS, C->ukey[u], &b, &n);
+			enum cache_status st = C->c == &session.cache
+					     ? session_lookup(C, u, &b, &n)
+					     : cache_lookup(C->c, &C->a, CACHE_KIND_ROOTS, C->ukey[u], &b, &n);
 			if (st == CACHE_HIT && rc_load(C, u, b, n) == 0) {
 				C->ustate[u] = RU_HIT;
 				continue;
@@ -4415,12 +4523,25 @@ static void rc_summaries(struct rc *C, struct rfn **order)
 	}
 }
 
+/* Only locals of open buffers can be hovered. Their current declarations
+ * need fresh observations even on a hit. The final reporting round can
+ * use the cached summaries directly without redoing the fixpoint. */
+static int needs_hover(const struct cfg *g)
+{
+	for (int i = 0; g && i < g->nent; i++)
+		if (editor_local(&g->ent[i]))
+			return 1;
+	return 0;
+}
+
 static int roots_run(struct program *p, int dump, FILE *out, struct ir_cache *cache, int *over)
 {
 	int before = diag_error_count();
 	arena ctx = {0};  /* holds the context itself; R->a and R->scratch the rest */
 	struct rctx *R = arena_alloc(&ctx, sizeof *R);
 	R->p = p;
+	R->defer_obs = cache && observer;
+	int warnings = diag_warning_count();
 	R->L = arena_alloc(&R->a, sizeof *R->L);
 	R->nfns = collect(R);
 	R->fns = arena_alloc(&R->a, (R->nfns ? R->nfns : 1) * sizeof *R->fns);
@@ -4475,7 +4596,10 @@ static int roots_run(struct program *p, int dump, FILE *out, struct ir_cache *ca
 		R->report = 1;
 		for (uint32_t i = 0; i < R->nfns; i++) {
 			if (use && C.ustate[C.unit[C.f[i].mod]] == RU_HIT) {
-				rc_replay(&C, i);
+				if (observer && needs_hover(R->fns[i].g))
+					analyse(R, &R->fns[i]);
+				else
+					rc_replay(&C, i);
 				continue;
 			}
 			if (use) {
@@ -4495,7 +4619,7 @@ static int roots_run(struct program *p, int dump, FILE *out, struct ir_cache *ca
 	if (use) {
 		/* stored only from a pass that reported nothing: the caller runs
 		 * one that did again, without the cache (§3.4) */
-		if (diag_error_count() == before && !C.replay_over)
+		if (diag_error_count() == before && diag_warning_count() == warnings && !C.replay_over)
 			for (uint32_t u = 0; u < C.nunits; u++)
 				if (C.ustate[u] == RU_COMPUTE && rc_store(&C, u) != 0) {
 					C.ustate[u] = RU_UNCACHED;
@@ -4509,6 +4633,9 @@ static int roots_run(struct program *p, int dump, FILE *out, struct ir_cache *ca
 		R->rc = NULL;
 		arena_free(&C.a);
 	}
+	if (R->defer_obs && diag_error_count() == before && diag_warning_count() == warnings && !*over)
+		for (uint32_t i = 0; i < R->nobs; i++)
+			observer(observer_ctx, R->obs[i].local, R->obs[i].roots);
 	if (dump && diag_error_count() == before)
 		for (uint32_t i = 0; i < R->nfns; i++)
 			dump_fn(out, &R->fns[i]);
@@ -4524,12 +4651,19 @@ static int roots_run(struct program *p, int dump, FILE *out, struct ir_cache *ca
  * held; one that reports nothing is the result, and its new units are
  * stored. One that reports anything is forgotten and run again without
  * the cache, so that every message comes from the analysis itself. Not for
- * a dump, gyr lsp's observer, --no-root-check or --check-roots (whose
- * sites only the analysis records). */
+ * a dump, --no-root-check or --check-roots (whose sites only the analysis
+ * records). */
 int roots_check(struct program *p, int dump, FILE *out)
 {
 	struct ir_cache *c = p->cache;
-	if (c && !dump && !observer && !quiet && !p->check_roots) {
+	if (observer) {
+		/* A standalone file has no other module whose summary could be
+		 * reused when its own root CFG changes. */
+		c = session.enabled && p->nmods > 1 ? &session.cache : NULL;
+	}
+	if (c && !dump && !quiet && !p->check_roots) {
+		if (c == &session.cache)
+			cache_close(c);   /* release the previous check's report */
 		uint32_t lines = c->nlines;
 		struct cache_stats stats = c->stats;
 		struct diag_held h;

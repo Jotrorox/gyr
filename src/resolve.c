@@ -945,7 +945,7 @@ static void item(struct resolver *r, struct node *x)
 	unused_locals(r);
 }
 
-void program_resolve(struct program *p)
+static struct resolver *resolver_for(struct program *p)
 {
 	static struct resolver r;  /* 64 KB of locals: not on the stack */
 	memset(&r, 0, sizeof r);
@@ -961,13 +961,39 @@ void program_resolve(struct program *p)
 	}
 	if (ndev != 1)
 		r.dev = NULL;  /* two devices: the manifest pass reports it */
+	return &r;
+}
+
+void program_resolve(struct program *p)
+{
+	struct resolver *r = resolver_for(p);
 	for (uint32_t i = 0; i < p->nmods; i++) {
-		r.mod = p->mods[i];
-		for (uint32_t j = 0; j < r.mod->nfiles; j++) {
-			r.file = &r.mod->files[j];
-			struct node *root = r.file->root;
+		r->mod = p->mods[i];
+		for (uint32_t j = 0; j < r->mod->nfiles; j++) {
+			r->file = &r->mod->files[j];
+			struct node *root = r->file->root;
 			for (uint32_t k = 0; k < root->n; k++)
-				item(&r, root->list[k]);
+				item(r, root->list[k]);
 		}
 	}
+}
+
+int program_resolve_fn(struct program *p, struct node *old, struct node *fn)
+{
+	struct resolver *r = resolver_for(p);
+	r->mod = old->decl->mod;
+	for (uint32_t j = 0; j < r->mod->nfiles; j++) {
+		r->file = &r->mod->files[j];
+		if (r->file->root->sp.file != old->sp.file)
+			continue;
+		/* Keep the original module bindings intact, including recursive
+		 * references. Only the new declaration owns the edited body. */
+		fn->decl = arena_alloc(&p->a, sizeof *fn->decl);
+		*fn->decl = *old->decl;
+		fn->decl->sp = fn->nsp;
+		fn->decl->node = fn;
+		item(r, fn);
+		return 1;
+	}
+	return 0;
 }

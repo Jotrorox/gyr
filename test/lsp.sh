@@ -221,6 +221,22 @@ if [ -n "$frames_only" ]; then
 	exit
 fi
 
+# Check that the intended edits exercised the fast paths. Compare the
+# protocol separately so these counters cannot hide stale diagnostics.
+profile_hits() {
+	case $1 in
+	session.lsp)
+		grep -Eq ', [1-9][0-9]* syntax hits, [1-9][0-9]* root hits, checked$' "$2" &&
+			grep -q ', reused$' "$2" ;;
+	reload.lsp)
+		grep -q ', reused$' "$2" ;;
+	incremental.lsp)
+		grep -q '^lsp: check 2 of .*, 1 function rechecked$' "$2" &&
+			grep -q '^lsp: check 3 of .*, 2 functions rechecked$' "$2" &&
+			[ "$(grep -c ', 1 function rechecked$' "$2")" -ge 2 ] ;;
+	esac
+}
+
 pass=0
 fail=0
 while IFS= read -r case_; do
@@ -242,6 +258,31 @@ while IFS= read -r case_; do
 	# shellcheck disable=SC2086
 	(cd "$dir" && exec "$gyr" lsp --std "$std" $args) <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
 	code=$?
+	# The entire protocol stream (including the queries after a hit) must
+	# match a fresh analysis. Profile separately from the golden stderr.
+	case $base in
+	session.lsp | files.lsp | reload.lsp | incremental.lsp)
+		# shellcheck disable=SC2086
+		(cd "$dir" && exec "$gyr" lsp --std "$std" --no-cache $args) <"$tmp/in" >"$tmp/cold" 2>"$tmp/cold.err"
+		if [ "$?" != "$code" ] || ! cmp -s "$tmp/out" "$tmp/cold" || ! cmp -s "$tmp/err" "$tmp/cold.err"; then
+			echo "FAIL $rel: cached session differs from --no-cache"
+			fail=$((fail + 1))
+			continue
+		fi
+		;;
+	esac
+	case $base in
+	session.lsp | reload.lsp | incremental.lsp)
+		# shellcheck disable=SC2086
+		(cd "$dir" && exec "$gyr" lsp --std "$std" --profile $args) <"$tmp/in" >"$tmp/warm" 2>"$tmp/stats"
+		if [ "$?" != "$code" ] || ! cmp -s "$tmp/out" "$tmp/warm" || ! profile_hits "$base" "$tmp/stats"; then
+			echo "FAIL $rel: unexpected profile or protocol output"
+			cat "$tmp/stats"
+			fail=$((fail + 1))
+			continue
+		fi
+		;;
+	esac
 	{
 		unframe <"$tmp/out" | sed "s|file://$ustd|\$STD|g; s|file://$udir|\$DIR|g"
 		if [ -s "$tmp/err" ]; then

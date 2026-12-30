@@ -1,0 +1,5 @@
+task main: 1 instance
+task child: 1 instance, spawned at ok_nested_no_wait.gyr:12:25
+task leaf: 1 instance, spawned at ok_nested_no_wait.gyr:6:21
+3 tasks, 0 waits on events
+--- exit 0

@@ -83,6 +83,7 @@ static const char usage_opts[] =
 	"                  (test: --until is each test's wall-clock limit, default 10s;\n"
 	"                  bench: each run's, default 60s)\n"
 	"  --filter NAME   test: run only tests whose name exactly matches NAME\n"
+	"  --affected      test: skip unchanged tests that passed with --affected\n"
 	"  --runs N        bench: runs (default: [bench] runs or 5)\n"
 	"  --diff          bench: compare medians\n"
 	"  --check-regression PCT  bench: gate against last run (5+ runs)\n"
@@ -653,6 +654,8 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 				o->comptime = 1;
 			} else if (strcmp(a, "--pins") == 0) {
 				o->pins = 1;
+			} else if (strcmp(a, "--affected") == 0) {
+				o->affected = 1;
 			} else if (strcmp(a, "--filter") == 0) {
 				if (i + 1 >= argc || !argv[i + 1][0])
 					return bad_usage("missing argument for option", a);
@@ -848,6 +851,8 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 	}
 	if (o->test_filter && o->cmd != CMD_TEST)
 		return bad_usage("option only for test", "--filter");
+	if (o->affected && o->cmd != CMD_TEST)
+		return bad_usage("option only for test", "--affected");
 	if (o->pins && o->cmd != CMD_CHECK)
 		return bad_usage("option only for check", "--pins");
 	return -1;

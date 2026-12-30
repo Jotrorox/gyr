@@ -3,6 +3,7 @@
  * typed AST with the builder functions here. */
 
 #include "ir.h"
+#include "opt.h"
 #include "simd.h"
 #include "calls.h"
 #include "comptime.h"
@@ -2681,13 +2682,31 @@ static int mp_find(const struct mpair *mp, uint32_t n, const struct ir_func *g)
 	return -1;
 }
 
-static int same_opnds(const struct ir_insn *a, const struct ir_insn *b)
+enum body_match { MATCH_EXACT, MATCH_SCALARS, MATCH_STORES };
+
+/* mconst propagates registers, arguments and results across calls. When
+ * that can affect checkfree, events or async, only admit writes it does
+ * not propagate and flatten leaves in memory. */
+static int edit_immediate(const struct ir_func *f, const struct ir_insn *in, uint32_t i,
+			  enum body_match match)
+{
+	if (match == MATCH_EXACT)
+		return 0;
+	if (in->op == IR_STORE && in->space == IRS_RAM && i == 1)
+		return match == MATCH_SCALARS || opt_stays_in_memory(f, in->a[0].reg);
+	return match == MATCH_SCALARS && ((ir_op_flags(in->op) & (IR_BIN | IR_CMP | IR_CHECK)) ||
+	       in->op == IR_COPY || in->op == IR_RET || in->op == IR_CAST || in->op == IR_NEG ||
+	       in->op == IR_NOT || in->op == IR_SHL || in->op == IR_SHR || in->op == IR_CALL);
+}
+
+static int same_opnds(const struct ir_func *f, const struct ir_insn *a, const struct ir_insn *b,
+		      enum body_match match)
 {
 	if (a->n != b->n)
 		return 0;
 	for (uint32_t i = 0; i < a->n; i++)
 		if (a->a[i].kind != b->a[i].kind || a->a[i].reg != b->a[i].reg ||
-		    a->a[i].imm != b->a[i].imm)
+		    (a->a[i].imm != b->a[i].imm && !edit_immediate(f, a, i, match)))
 			return 0;
 	return 1;
 }
@@ -2695,7 +2714,7 @@ static int same_opnds(const struct ir_insn *a, const struct ir_insn *b)
 /* f's body and g's, instruction by instruction, the same: a callee the
  * same function or a pair still alive, a static the same one. */
 static int same_body(const struct ir_func *f, const struct ir_func *g, const struct mpair *mp,
-		     uint32_t n)
+		     uint32_t n, enum body_match match)
 {
 	if (f->nparams != g->nparams || f->sret != g->sret || f->ret != g->ret ||
 	    f->nregs != g->nregs || f->nslots != g->nslots || f->nblocks != g->nblocks ||
@@ -2719,7 +2738,7 @@ static int same_body(const struct ir_func *f, const struct ir_func *g, const str
 			if (p->op != q->op || p->space != q->space || p->aux != q->aux || p->dst != q->dst ||
 			    p->ty != q->ty || p->k != q->k || p->j != q->j || p->mask != q->mask ||
 			    p->keep != q->keep || p->sret != q->sret || p->nsucc != q->nsucc ||
-			    p->glob != q->glob || !same_opnds(p, q) ||
+			    p->glob != q->glob || !same_opnds(f, p, q, match) ||
 			    (p->name != q->name && (!p->name || !q->name || strcmp(p->name, q->name))))
 				return 0;
 			for (uint32_t s = 0; s < p->nsucc; s++)
@@ -2765,7 +2784,7 @@ uint32_t ir_merge_copies(struct ir_program *ir)
 	for (int changed = 1; changed;) {
 		changed = 0;
 		for (uint32_t i = 0; i < n; i++)
-			if (mp[i].alive && !same_body(mp[i].f, mp[i].g, mp, n)) {
+			if (mp[i].alive && !same_body(mp[i].f, mp[i].g, mp, n, MATCH_EXACT)) {
 				mp[i].alive = 0;
 				changed = 1;
 			}
@@ -2808,4 +2827,84 @@ uint32_t ir_merge_copies(struct ir_program *ir)
 	ir->nchecks = m;
 	arena_free(&a);
 	return merged;
+}
+
+/* ---- checking an edited body --------------------------------------------- */
+
+static int lower_checked(struct ir_program *ir, struct ir_func *f)
+{
+	char why[256];
+	return f && ir_lower_body(ir, f) == 0 && !diag_error_count() &&
+	       ir_verify(ir, f, why, sizeof why) == 0;
+}
+
+int ir_relower_leaf(struct program *p, struct node *fresh_fn)
+{
+	if (p->ir_value_dependent)
+		return 0;
+	struct ir_program *ir = ir_lower_start(p);
+	struct ir_func *f = ir_lower_entry(ir, fresh_fn->decl);
+	int ok = lower_checked(ir, f) && ir->nfuncs == 1 && !ir->nstatics;
+	ir_free(ir);
+	return ok;
+}
+
+/* Data-stack and store-root summaries are keyed by identity of a checked
+ * node. Keep those identities while lowering the rechecked body's literal
+ * values. Each replacement is undone even when lowering reports an error. */
+struct literal_edit {
+	struct node *node;
+	span sp;
+	uint16_t op;
+	struct literal_edit *next;
+};
+
+static int edit_literals(arena *a, struct literal_edit **undo, struct node *x,
+			 const struct node *y)
+{
+	if (!x || !y)
+		return x == y;
+	if (x->kind != y->kind || x->ty != y->ty || x->flags != y->flags || x->name != y->name ||
+	    x->n != y->n || (x->op != y->op && x->kind != N_BOOL))
+		return 0;
+	if (x->kind == N_INT || x->kind == N_DECIMAL || x->kind == N_BOOL || x->kind == N_BYTE) {
+		struct literal_edit *e = arena_alloc(a, sizeof *e);
+		*e = (struct literal_edit){x, x->sp, x->op, *undo};
+		*undo = e;
+		x->sp = y->sp;
+		x->op = y->op;
+		return 1;
+	}
+	for (uint32_t i = 0; i < x->n; i++)
+		if (!edit_literals(a, undo, x->list[i], y->list[i]))
+			return 0;
+	return edit_literals(a, undo, x->a, y->a) && edit_literals(a, undo, x->b, y->b) &&
+	       edit_literals(a, undo, x->c, y->c) && edit_literals(a, undo, x->d, y->d);
+}
+
+int ir_relower_fn(struct program *p, struct node *old_fn, struct node *fresh_fn)
+{
+	struct ir_program *ir = ir_lower_start(p);
+	struct ir_func *f = ir_lower_entry(ir, old_fn->decl);
+	int ok = 0;
+	if (f) {
+		/* Lower the two bodies from the same signature in the same
+		 * scratch program so globals and callees compare by identity.
+		 * Never share writable register capacity between the bodies. */
+		struct ir_func signature = *f;
+		signature.capregs = signature.nregs;
+		struct literal_edit *undo = NULL;
+		if (lower_checked(ir, f) && edit_literals(&ir->a, &undo, old_fn->c, fresh_fn->c)) {
+			struct ir_func before = *f;
+			*f = signature;
+			ok = lower_checked(ir, f) && same_body(&before, f, NULL, 0,
+				p->ir_value_dependent ? MATCH_STORES : MATCH_SCALARS);
+		}
+		for (; undo; undo = undo->next) {
+			undo->node->sp = undo->sp;
+			undo->node->op = undo->op;
+		}
+	}
+	ir_free(ir);
+	return ok;
 }

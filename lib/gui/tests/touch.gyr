@@ -1,0 +1,167 @@
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use win
+use win.{Event, Button, Key}
+
+#[test]
+fn safe_area_preserves_window_coordinates_and_bounds_popups() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    ui.touch_input = true
+    ui.safe = win.Insets { left: 40.0, right: 12.0, top: 100.0, bottom: 60.0 }
+    gui.frame_dt(&mut ui, &f, 600.0, 900.0, 2.0, 0.0)
+    let (w, h) = gui.content_size(&ui)
+    assert(w == 548.0 && h == 740.0 && ui.theme.row_h == 88.0)
+    let id = gui.button(&mut ui, "Tap")
+    let popup: u32 = 12345
+    gui.open_popup(&mut ui, popup)
+    assert(gui.popup_begin(&mut ui, popup, 599.0, 899.0))
+    let p = gui.button(&mut ui, "Action")
+    gui.popup_end(&mut ui)
+    gui.arrange(&mut ui)
+    let (x, y, _, height) = gui.rect(&ui, id)
+    assert(x == 40.0 && y == 100.0 && height == 88.0)
+    let (px, py, pw, ph) = gui.rect(&ui, p)
+    assert(px + pw <= 588.0 && py + ph <= 840.0)
+    click(&mut ui, x + 5.0, y - 1.0)
+    assert(!gui.clicked(&ui, id))
+    click(&mut ui, x + 5.0, y + 5.0)
+    assert(gui.clicked(&ui, id) && !gui.hovered(&ui, id))
+}
+
+fn touch_list(ui: &mut gui.Ui, f: &Font) -> (u32, u32) {
+    gui.frame_dt(ui, f, 300.0, 200.0, 1.0, 0.016)
+    let list = gui.scroll(ui, &layout.col(0.0).grow())
+    let item = gui.button(ui, "Item")
+    gui.spacer(ui, 600.0)
+    gui.end(ui)
+    gui.arrange(ui)
+    gui.interact_with(ui, clip_get, clip_set)
+    (list, item)
+}
+
+#[test]
+fn a_swipe_scrolls_without_clicking_and_coasts_until_interrupted() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    ui.touch_input = true
+    press(&mut ui, 15.0, 40.0)
+    let (list, item) = touch_list(&mut ui, &f)
+    move_to(&mut ui, 15.0, 30.0)
+    let _ = touch_list(&mut ui, &f)
+    assert(gui.scroll_offset(&ui, list) == 10.0 && ui.active == 0)
+    release(&mut ui, 15.0, 20.0)
+    let _ = touch_list(&mut ui, &f)
+    assert(!gui.clicked(&ui, item) && gui.scroll_offset(&ui, list) == 20.0)
+    let _ = touch_list(&mut ui, &f)
+    let offset = gui.scroll_offset(&ui, list)
+    assert(offset > 20.0 && gui.animating(&ui))
+    press(&mut ui, 20.0, 100.0)
+    let _ = touch_list(&mut ui, &f)
+    let _ = touch_list(&mut ui, &f)
+    assert(gui.scroll_offset(&ui, list) == offset)
+    move_to(&mut ui, 20.0, 80.0)
+    let _ = touch_list(&mut ui, &f)
+    let dragged = gui.scroll_offset(&ui, list)
+    assert(dragged > offset)
+    gui.feed(&mut ui, Event.MouseUp { button: Button.Left, x: -1.0, y: -1.0, clicks: 0, mods: win.NO_MODS })
+    let _ = touch_list(&mut ui, &f)
+    let _ = touch_list(&mut ui, &f)
+    assert(gui.scroll_offset(&ui, list) == dragged)
+}
+
+#[test]
+fn a_touch_scroll_keeps_the_pointer_only_through_release() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    ui.touch_input = true
+    press(&mut ui, 15.0, 40.0)
+    let (_, item) = touch_list(&mut ui, &f)
+    move_to(&mut ui, 310.0, 20.0)
+    let _ = touch_list(&mut ui, &f)
+    assert(gui.wants_mouse(&ui))
+    release(&mut ui, 15.0, 10.0)
+    let _ = touch_list(&mut ui, &f)
+    assert(gui.wants_mouse(&ui) && !gui.clicked(&ui, item))
+    let _ = touch_list(&mut ui, &f)
+    assert(!gui.wants_mouse(&ui))
+}
+
+#[test]
+fn a_second_finger_cancels_the_pressed_row() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    ui.touch_input = true
+    press(&mut ui, 15.0, 20.0)
+    let (list, item) = touch_list(&mut ui, &f)
+    ui.gestures.count = 2
+    let _ = touch_list(&mut ui, &f)
+    ui.gestures.count = 1
+    move_to(&mut ui, 15.0, 10.0)
+    let _ = touch_list(&mut ui, &f)
+    ui.gestures.count = 0
+    release(&mut ui, 15.0, 10.0)
+    let _ = touch_list(&mut ui, &f)
+    assert(!gui.clicked(&ui, item) && gui.scroll_offset(&ui, list) == 0.0)
+}
+
+#[test]
+fn touch_scroll_obeys_reduce_motion_and_keeps_taps() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    ui.touch_input = true
+    gui.reduce_motion(&mut ui, true)
+    press(&mut ui, 15.0, 40.0)
+    release(&mut ui, 15.0, 39.0)
+    let (list, item) = touch_list(&mut ui, &f)
+    assert(gui.clicked(&ui, item) && gui.scroll_offset(&ui, list) == 0.0)
+    press(&mut ui, 15.0, 40.0)
+    release(&mut ui, 15.0, 10.0)
+    let _ = touch_list(&mut ui, &f)
+    assert(!gui.clicked(&ui, item))
+    let _ = touch_list(&mut ui, &f)
+    assert(gui.scroll_offset(&ui, list) == 30.0 && !gui.animating(&ui))
+}
+
+#[test]
+fn software_keyboard_follows_enabled_text_focus_and_return() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    ui.touch_input = true
+    gui.frame_dt(&mut ui, &f, 320.0, 480.0, 1.0, 0.0)
+    let text = gui.text_input(&mut ui, "Type")
+    let other = gui.button(&mut ui, "OK")
+    let tilt = gui.checkbox(&mut ui, "Tilt")
+    gui.arrange(&mut ui)
+    click(&mut ui, 10.0, 10.0)
+    assert(gui.focused(&ui, text) && gui.wants_text_input(&ui))
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Return, mods: win.NO_MODS, repeat: false })
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.wants_text_input(&ui))
+    gui.set_focus(&mut ui, other)
+    assert(!gui.wants_text_input(&ui))
+    let (x, y, _, _) = gui.rect(&ui, tilt)
+    click(&mut ui, x + 5.0, y + 5.0)
+    assert(gui.focused(&ui, tilt) && !gui.wants_text_input(&ui))
+    gui.set_focus(&mut ui, text)
+    gui.frame_dt(&mut ui, &f, 320.0, 480.0, 1.0, 0.0)
+    let _ = gui.text_input(&mut ui, "Type")
+    gui.with_disabled(&mut ui, true)
+    gui.arrange(&mut ui)
+    assert(!gui.wants_text_input(&ui))
+}

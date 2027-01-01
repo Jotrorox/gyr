@@ -117,6 +117,9 @@ async fn main() -> u8 {
         }
     }
     var g = game.headless(r, &target)
+    assert(!game.haptics_supported(&g))
+    assert(!game.prepare_haptic(&g, game.Haptic.Rigid))
+    assert(!game.haptic(&g, game.Haptic.Impact(0.75)))
     var tb: [u8; >..] = []
     testfont.ttc(&mut tb)
     let f = font.parse(&tb, 0).unwrap()

@@ -12,13 +12,6 @@ pub affine struct Window {
     slot: usize,
 }
 
-pub struct Insets c {
-    pub top: f32,
-    pub left: f32,
-    pub bottom: f32,
-    pub right: f32,
-}
-
 struct Display c {
     width: u32,
     height: u32,
@@ -33,7 +26,7 @@ struct Display c {
 
 const OFF: Display = Display {
     width: 0, height: 0, scale: 1.0,
-    safe: Insets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 },
+    safe: NO_INSETS,
     active: false, dark: false, reduce: false, contrast: false, fullscreen: false,
 }
 
@@ -126,17 +119,12 @@ pub fn dropped(w: &Window) -> u32 { SLOTS[w.slot].q.dropped }
 pub fn scale(w: &Window) -> f32 { let _ = w; SCREEN.scale }
 pub fn metal_layer(w: &Window) -> usize { SLOTS[w.slot].layer }
 
-// The insets from each edge to the unobstructed area, in drawable pixels.
-// Re-read them on Resize, even if the drawable itself kept its dimensions.
-pub fn safe_area(w: &Window) -> Insets { let _ = w; SCREEN.safe }
 pub fn is_fullscreen(w: &Window) -> bool { let _ = w; SCREEN.fullscreen }
 pub fn is_borderless_fullscreen(w: &Window) -> bool { is_fullscreen(w) }
 pub fn is_dark_mode() -> bool { SCREEN.dark }
 pub fn reduce_motion() -> bool { SCREEN.reduce }
 pub fn high_contrast() -> bool { SCREEN.contrast }
 pub fn set_title(w: &Window, title: &[u8]) { let _ = w; gyr_ios_title(title) }
-pub fn set_status_bar(w: &Window, light: bool) { let _ = w; gyr_ios_status_bar(light) }
-pub fn set_keyboard(w: &Window, visible: bool) { let _ = w; gyr_ios_keyboard(visible) }
 pub fn clipboard_set(text: &[u8]) { gyr_ios_clipboard_set(text) }
 pub fn clipboard_get(out: &mut [u8]) -> usize { gyr_ios_clipboard_get(out) }
 // UIKit opens URLs asynchronously. True means the request was submitted.
@@ -177,14 +165,6 @@ fn ios_display(d: &Display) {
 // The first touch emulates a left button. A second finger can participate
 // in a gesture without hijacking an in-progress drag. No raw UIKit address
 // escapes into Touch: its id lasts from a begin through a move to an end.
-pub const TOUCHES_MAX: usize = 16
-pub struct Touch {
-    pub id: u32,
-    pub x: f32,
-    pub y: f32,
-}
-pub const NO_TOUCH: Touch = Touch { id: 0, x: 0.0, y: 0.0 }
-
 struct Contact {
     token: usize,
     touch: Touch,
@@ -192,13 +172,6 @@ struct Contact {
 static var CONTACTS: [Contact; ..TOUCHES_MAX] = []
 static var PRIMARY: usize = 0
 static var SERIAL: u32 = 0
-
-pub fn touches(w: &Window, out: &mut [Touch]) -> usize {
-    let _ = w
-    let n = CONTACTS.len().min(out.len())
-    for i in 0..n { out[i] = CONTACTS[i].touch }
-    n
-}
 
 pub fn pointer_in(w: &Window) -> Option<(f32, f32)> {
     let _ = w

@@ -1,0 +1,16 @@
+// No mobile device services on this target.
+pub fn device() -> Option<Device> { None }
+pub fn battery_level() -> Option<f32> { None }
+pub fn battery_state() -> BatteryState { BatteryState.Unknown }
+pub fn low_power_mode() -> bool { false }
+pub fn orientation() -> Orientation { Orientation.Unknown }
+pub fn interface_orientation() -> Orientation { Orientation.Unknown }
+pub fn brightness() -> Option<f32> { None }
+pub fn set_brightness(level: f32) -> bool { let _ = level; false }
+pub fn restore_brightness() -> bool { false }
+pub fn keep_screen_awake(enabled: bool) -> bool { let _ = enabled; false }
+pub fn accelerometer_status() -> SensorStatus { SensorStatus.Unavailable }
+pub fn gyroscope_status() -> SensorStatus { SensorStatus.Unavailable }
+pub fn accelerometer() -> Option<Motion> { None }
+pub fn gyroscope() -> Option<Motion> { None }
+pub fn stop_motion() {}

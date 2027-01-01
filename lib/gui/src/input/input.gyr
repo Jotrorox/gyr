@@ -54,6 +54,7 @@ pub struct Input {
     pub down: bool,             // the left button
     pub pressed: bool,          // it went down this frame
     pub released: bool,         // it came up this frame
+    pub cancelled: bool,        // UIKit cancelled the primary contact
     pub right_pressed: bool,    // the right button went down this frame
     pub right_x: f32,
     pub right_y: f32,
@@ -99,6 +100,7 @@ pub const EMPTY: Input = Input {
     down: false,
     pressed: false,
     released: false,
+    cancelled: false,
     right_pressed: false,
     right_x: 0.0,
     right_y: 0.0,
@@ -153,6 +155,7 @@ pub fn clear(i: &mut Input) {
     i.dy = 0.0
     i.pressed = false
     i.released = false
+    i.cancelled = false
     i.right_pressed = false
     i.wheel_x = 0.0
     i.wheel_y = 0.0
@@ -333,12 +336,13 @@ pub fn feed(i: &mut Input, e: Event) {
                 i.right_y = y
             }
         }
-        Event.MouseUp { button, x, y, mods, .. } => {
+        Event.MouseUp { button, x, y, mods, clicks } => {
             move_to(i, x, y)
             i.mods = shortcut_mods(mods, win.CTRL_SHORTCUTS)
             if let Button.Left = button {
                 i.down = false
                 i.released = true
+                i.cancelled = clicks == 0
                 i.release_x = x
                 i.release_y = y
             }

@@ -8,7 +8,7 @@ root=$2
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-ios.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-export GYR_STD="$root/std" XDG_CONFIG_HOME="$tmp/private config"
+export GYR_STD="$root/std" GYR_LIB="$root/lib" XDG_CONFIG_HOME="$tmp/private config"
 unset GYR_IOS_SIMULATOR GYR_IOS_TEAM GYR_IOS_PROFILE GYR_IOS_SIGN_IDENTITY GYR_IOS_HEADLESS GYR_IOS_DEVICE
 fail() { echo "FAIL  iOS: $*" >&2; exit 1; }
 reject() {
@@ -39,6 +39,47 @@ reject 'iOS device app' "$gyr" package Mobile_Example --target ios-sim-aarch64
 reject 'iOS device app' "$gyr" package Mobile_Example --target wasm32
 echo 'ok    mobile starter, command selection and executor'
 
+"$gyr" new Checklist --template mobile-gui
+"$gyr" new Rally --target ios-aarch64 --template game2d
+grep -q '^host = "ios-sim-aarch64"$' Checklist/gyr.toml
+grep -q '^gui = { lib = "gui" }$' Checklist/gyr.toml
+grep -q '^host = "ios-aarch64"$' Rally/gyr.toml
+grep -q '^game = { lib = "game" }$' Rally/gyr.toml
+grep -q '^audio = { lib = "audio" }$' Rally/gyr.toml
+reject 'mobile-gui needs' "$gyr" new Wrong --template mobile-gui --host linux-aarch64
+for project in Checklist Rally; do
+	grep -q "^identifier = \"com.example.$project\"$" "$project/gyr.toml"
+	"$gyr" fmt --check "$project/src/main.gyr"
+	for target in ios-aarch64 ios-sim-aarch64; do
+		"$gyr" size --verify --release --target "$target" "$project" >sizes
+		grep -q '^imports: .*_gyr_ios_open' sizes
+		grep -q '^imports: .*_gyr_ios_haptic' sizes
+		grep -q '^imports: .*_MTLCreateSystemDefaultDevice' sizes
+		if [ "$project" = Checklist ]; then
+			grep -q '^imports: .*_gyr_ios_keyboard' sizes
+			! grep -q '_AudioQueue' sizes || fail 'GUI starter pulled in audio'
+		else
+			grep -q '^imports: .*_AudioQueueNewOutput' sizes
+			grep -q '^imports: .*_gyr_ios_audio_prepare' sizes
+			! grep -q '_AudioQueueNewInput' sizes || fail 'game starter pulled in recording'
+		fi
+	done
+done
+"$gyr" check --verify --target ios-sim-aarch64 "$root/examples/hud"
+echo 'ok    GUI and game starters for iOS device and Simulator'
+
+"$gyr" new Sound --template mobile
+printf '\n[deps]\naudio = { lib = "audio" }\n' >>Sound/gyr.toml
+cp "$root/test/ios/audio.gyr.in" Sound/src/main.gyr
+"$gyr" fmt --check Sound/src/main.gyr
+for target in ios-aarch64 ios-sim-aarch64; do
+	"$gyr" size --verify --release --target "$target" Sound >sizes
+	for symbol in AudioQueueNewOutput AudioQueueNewInput gyr_ios_microphone gyr_ios_audio_queue; do
+		grep -q "^imports: .*_$symbol" sizes || fail "$target missing $symbol"
+	done
+done
+echo 'ok    iOS AudioQueue playback, microphone and session imports'
+
 "$gyr" new Phone --target ios_aarch64
 grep -q '^host = "ios-aarch64"$' Phone/gyr.toml
 echo 'pub extern "C" fn gyr_frame() {}' >Phone/src/main.gyr
@@ -60,6 +101,18 @@ bad_config 'at least one orientation' 'orientations = []'
 bad_config 'duplicate orientation' 'orientations = ["portrait", "portrait"]'
 bad_config 'unknown orientation' 'orientations = ["up"]'
 bad_config 'orientations' 'orientations = "portrait"'
+bad_config 'a string' 'microphone_usage = true'
+bad_config 'nonblank text' 'microphone_usage = "  "'
+bad_config 'nonblank text' 'microphone_usage = "first\nsecond"'
+bad_config 'IOS_USAGE_MAX' "microphone_usage = \"$(printf '%0513d' 1)\""
+bad_config 'duplicate [ios] key' 'microphone_usage = "A"
+microphone_usage = "B"'
+bad_config 'a string' 'motion_usage = false'
+bad_config 'motion_usage needs nonblank text' 'motion_usage = "  "'
+bad_config 'motion_usage needs nonblank text' 'motion_usage = "first\nsecond"'
+bad_config 'IOS_USAGE_MAX' "motion_usage = \"$(printf '%0513d' 1)\""
+bad_config 'duplicate [ios] key' 'motion_usage = "A"
+motion_usage = "B"'
 cat >Phone/gyr.toml <<'TOML'
 [target]
 host = "ios-sim-aarch64"
@@ -128,6 +181,30 @@ JSON
 	export DEVELOPER_DIR="$tmp/Selected Xcode.app/Contents/Developer"
 	mkdir -p "$DEVELOPER_DIR/Applications/Simulator.app"
 	: >log
+	"$gyr" build Sound -o Playback.app
+	grep -q '^GYR_LDFLAGS=.*,-framework,AudioToolbox' log
+	grep -q '^GYR_LDFLAGS=.*,-framework,AVFAudio' log
+	grep -qx 'GCC_PREPROCESSOR_DEFINITIONS=GYR_AUDIO=1' log
+	! grep -q 'NSMicrophoneUsageDescription' Playback.app/Info.plist || fail 'unexpected microphone usage'
+	! grep -Eq 'CoreMotion|GYR_MOTION' log || fail 'unexpected motion bridge'
+	! grep -q 'NSMotionUsageDescription' Playback.app/Info.plist || fail 'unexpected motion usage'
+	sed '/^\[ios\]/a\
+motion_usage = "Tilt & steer $(PRODUCT_NAME)"\
+microphone_usage = "Record voice & $(PRODUCT_NAME)"
+' Sound/gyr.toml >manifest
+	mv manifest Sound/gyr.toml
+	"$gyr" build Sound -o Capture.app
+	grep -qx 'GCC_PREPROCESSOR_DEFINITIONS=GYR_AUDIO=1 GYR_MICROPHONE=1 GYR_MOTION=1' log
+	grep -q '^GYR_LDFLAGS=.*,-framework,CoreMotion' log
+	grep -Fq '<key>NSMotionUsageDescription</key><string>Tilt &amp; steer $(GYR_DOLLAR)(PRODUCT_NAME)</string>' Capture.app/Info.plist
+	grep -Fq '<key>NSMicrophoneUsageDescription</key><string>Record voice &amp; $(GYR_DOLLAR)(PRODUCT_NAME)</string>' Capture.app/Info.plist
+	: >log
+	"$gyr" build --target ios-aarch64 --bundle "$root/examples/hud" -o Tilt.app
+	grep -qx 'GCC_PREPROCESSOR_DEFINITIONS=GYR_MOTION=1' log
+	grep -q '^GYR_LDFLAGS=.*,-framework,CoreMotion' log
+	grep -q 'NSMotionUsageDescription' Tilt.app/Info.plist
+	! grep -q 'NSMicrophoneUsageDescription' Tilt.app/Info.plist || fail 'unexpected microphone usage'
+	: >log
 	for cmd in build run package; do
 		reject 'dry-run is for flash' "$gyr" "$cmd" Phone --dry-run
 		reject 'GYR_IOS_TEAM' "$gyr" "$cmd" Phone --identity 'Example'
@@ -140,6 +217,7 @@ JSON
 	grep -q '^codesign$' log
 	grep -q '^IPHONEOS_DEPLOYMENT_TARGET=17.2$' log
 	grep -q '^PRODUCT_BUNDLE_IDENTIFIER=org.example.phone$' log
+	! grep -q 'GYR_AUDIO' log || fail 'unexpected audio bridge'
 	grep -Fq 'A &amp; B $(GYR_DOLLAR)(PRODUCT_NAME)' "$out/Info.plist"
 	grep -q 'GyrSceneDelegate' "$out/Info.plist"
 	grep -q 'org.example.phone.note' "$out/Info.plist"
@@ -309,6 +387,12 @@ TOML
 )
 if [ "$(uname -s)" = Darwin ] && xcrun --sdk iphonesimulator --show-sdk-path >/dev/null 2>&1 &&
    xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
+	bounded 180 "$gyr" build Sound --release --bundle -o Recording.app || exit $?
+	[ "$(plutil -extract NSMicrophoneUsageDescription raw Recording.app/Info.plist)" = 'Record voice & $(PRODUCT_NAME)' ]
+	[ "$(plutil -extract NSMotionUsageDescription raw Recording.app/Info.plist)" = 'Tilt & steer $(PRODUCT_NAME)' ]
+	xcrun otool -L Recording.app/Gyr >libraries
+	grep -q 'AudioToolbox.framework/AudioToolbox' libraries
+	grep -q 'AVFAudio.framework/AVFAudio' libraries
 	# The mock run pinned two empty files. Replace them with real native
 	# inputs and let this temporary project record their hashes afresh.
 	rm -f Phone/gyr.lock

@@ -1,0 +1,123 @@
+// Rally. Drag to move the paddle, pinch to resize it, hold to restart.
+// The simulation runs in points inside the safe area at 120 Hz.
+use audio
+use game
+use math
+use gfx
+use gfx.sysfont
+use fmt
+use win
+
+const STEP: f32 = 1.0 / 120.0
+
+// Load one short, fading note. Hits vary its pitch and stereo position.
+fn note(a: &mut audio.Audio) -> Option<audio.Sound> {
+    var samples: [f32; 4410] = undefined
+    for i in 0..samples.len() {
+        let t = i as f32 / samples.len() as f32
+        samples[i] = math.sin(math.TAU * 44.0 * t) * (1.0 - t) * (1.0 - t)
+    }
+    match audio.load_pcm(a, audio.OUTPUT_RATE, 1, &samples) {
+        Ok(s) => Some(s),
+        Err(_) => None,
+    }
+}
+
+async fn main() {
+    // The game can still run when another app has the audio device.
+    match audio.open() {
+        Ok(device) => {
+            var a = device
+            await play(Some(&mut a))
+            audio.close(a)
+        }
+        Err(_) => await play(None),
+    }
+}
+
+async fn play(sound: Option<&mut audio.Audio>) {
+    var bytes: [u8; >..] = []
+    let face = sysfont.text(&mut bytes)
+    var (w, dev) = (await gfx.open_window("Rally", 390, 844)).unwrap()
+    var g = game.new(gfx.new(&mut dev).unwrap(), &mut w)
+    game.set_font(&mut g, &face)
+    game.set_fixed_timestep(&mut g, STEP)
+    game.set_status_bar(&g, true)
+    var hit: Option<audio.Sound> = None
+    if let Some(a) = sound { hit = note(a) }
+    var score: u32 = 0
+    var paddle: f32 = 0.0
+    var radius: f32 = 50.0
+    var x: f32 = 0.0
+    var y: f32 = 0.0
+    var vx: f32 = 130.0
+    var vy: f32 = 260.0
+    var reset = true
+    while game.begin(&mut g) {
+        let scale = game.scale(&g)
+        let safe = game.safe_area(&g)
+        let (width, height) = game.size(&g)
+        let left = safe.left + 18.0 * scale
+        let top = safe.top + 60.0 * scale
+        let wide = ((width as f32 - safe.right - left) / scale - 18.0).max(40.0)
+        let floor = ((height as f32 - safe.bottom - top) / scale - 75.0).max(40.0)
+        if g.gestures.long_press.is_some() {
+            let _ = game.haptic(&g, game.Haptic.Rigid)
+            reset = true
+        }
+        if reset || g.input.resized {
+            paddle = wide * 0.5
+            x = paddle
+            y = floor * 0.25
+            vy = 260.0
+            score = 0
+            reset = false
+        }
+        if let Some(p) = g.gestures.pinch { radius *= p.scale }
+        radius = radius.max(30.0).min(95.0).min(wide * 0.5)
+        var fingers: [win.Touch; 2] = [win.NO_TOUCH; 2]
+        if game.touches(&g, &mut fingers) == 1 { paddle = (fingers[0].x - left) / scale }
+        paddle = paddle.max(radius).min(wide - radius)
+        for _ in 0..game.fixed_steps(&mut g) {
+            x += vx * STEP
+            y += vy * STEP
+            if x < 9.0 || x > wide - 9.0 {
+                x = x.max(9.0).min(wide - 9.0)
+                vx = -vx
+            }
+            if y < 9.0 { y = 9.0; vy = vy.abs() }
+            if y >= floor - 9.0 && vy > 0.0 {
+                if (x - paddle).abs() <= radius {
+                    y = floor - 9.0
+                    vy = -(vy + 15.0).min(520.0)
+                    score += 1
+                    let _ = game.haptic(&g, game.Haptic.Impact(-vy / 520.0))
+                    if let Some(a) = sound {
+                        if let Some(s) = hit {
+                            let pitch = 1.0 + (score % 8) as f32 * 0.1
+                            let _ = audio.play_sound_ex(a, s, 0.22, pitch, x * 2.0 / wide - 1.0, false)
+                        }
+                    }
+                } else {
+                    reset = true
+                    break
+                }
+            }
+        }
+
+        game.clear_background(&mut g, game.rgb(0x101C29))
+        let mint = game.rgb(0x6CEAC0)
+        let gold = game.rgb(0xFFCA72)
+        var line: [u8; 32] = undefined
+        let n = fmt.write(&mut line, "Rally   {}", score).unwrap()
+        game.draw_text(&mut g, &line[0..n], left, safe.top + 12.0 * scale, 26.0 * scale, mint)
+        game.draw_rect_lines(&mut g, left, top, wide * scale, floor * scale, scale, game.rgb(0x304350))
+        game.draw_circle_lines(&mut g, left + wide * scale * 0.5, top + floor * scale * 0.5, 48.0 * scale, scale, game.rgb(0x304350))
+        game.draw_circle(&mut g, left + x * scale, top + y * scale, 9.0 * scale, gold)
+        game.draw_rect(&mut g, left + (paddle - radius) * scale, top + floor * scale, radius * 2.0 * scale, 8.0 * scale, mint)
+        game.draw_text(&mut g, "Drag to move   /   Pinch to resize", left, top + (floor + 32.0) * scale, 15.0 * scale, game.rgb(0xA7BECF))
+        await game.end(&mut g)
+    }
+    game.close(g)
+    gfx.close_window(dev, w)
+}

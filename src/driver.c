@@ -202,10 +202,11 @@ int driver_run(const struct opts *o)
 	if (host_ios_name(d.host))
 		d.host = host_ios_name(d.host);
 	if (d.cmd == CMD_NEW) {
-		if (!d.host && !d.target && d.mobile_template)
+		if (!d.host && !d.target &&
+		    (d.project_template == TEMPLATE_MOBILE || d.project_template == TEMPLATE_MOBILE_GUI))
 			d.host = "ios-sim-aarch64";
-		if (host_ios_name(d.host) && !d.desktop_template && !d.game_template)
-			d.mobile_template = 1;
+		if (host_ios_name(d.host) && !d.project_template)
+			d.project_template = TEMPLATE_MOBILE;
 	}
 	if (d.cmd == CMD_PACKAGE) {
 		if (!d.target && !d.host)
@@ -6267,12 +6268,16 @@ static int new_fail(void)
 
 int cmd_new(const struct opts *o)
 {
-	if ((o->game_template || o->desktop_template) && (o->target || host_ios_name(o->host))) {
-		error_plain("new: %s needs a desktop host", o->game_template ? "game2d" : "desktop");
+	int ios = host_ios_name(o->host) != NULL;
+	int game = o->project_template == TEMPLATE_GAME2D;
+	int desktop = o->project_template == TEMPLATE_DESKTOP;
+	int gui = o->project_template == TEMPLATE_MOBILE_GUI;
+	if ((game && o->target) || (desktop && (o->target || ios))) {
+		error_plain("new: %s", game ? "game2d needs a desktop host or iOS" : "desktop needs a desktop host");
 		return new_fail();
 	}
-	if (o->mobile_template && !host_ios_name(o->host)) {
-		error_plain("new: mobile needs --target ios-sim-aarch64 or ios-aarch64");
+	if ((gui || o->project_template == TEMPLATE_MOBILE) && !ios) {
+		error_plain("new: %s needs --target ios-sim-aarch64 or ios-aarch64", gui ? "mobile-gui" : "mobile");
 		return new_fail();
 	}
 	if (o->ninputs != 1) {
@@ -6384,7 +6389,7 @@ int cmd_new(const struct opts *o)
 	const char *main_text = is_device ? "fn main() -> never {\n    loop {}\n}\n"
 					  : "use fmt\n\nfn main() {\n    fmt.println(\"hello, world\")\n}\n";
 	char desktop_main[1024];
-	if (o->desktop_template || o->mobile_template) {
+	if (desktop || ios) {
 		char slug[sizeof name];
 		memcpy(slug, name, nl + 1);
 		for (size_t i = 0; i < nl; i++)
@@ -6393,12 +6398,18 @@ int cmd_new(const struct opts *o)
 		size_t len = strlen(text);
 		snprintf(text + len, sizeof text - len,
 			 "\n[app]\nname = \"%s\"\nidentifier = \"com.example.%s\"\nversion = \"1.0.0\"\n%s", name, slug,
-			 o->mobile_template ? "\n[ios]\nminimum_version = \"17.0\"\norientations = [\"portrait\"]\n"
-					     : "\n[deps]\ngui = { lib = \"gui\" }\n");
+			 ios ? "\n[ios]\nminimum_version = \"17.0\"\norientations = [\"portrait\"]\n" : "");
 	}
-	if (o->mobile_template) {
+	if (desktop || gui || game) {
+		const char *lib = game ? "game" : "gui";
+		size_t len = strlen(text);
+		snprintf(text + len, sizeof text - len, "\n[deps]\n%s = { lib = \"%s\" }\n%s", lib, lib,
+			 ios && game ? "audio = { lib = \"audio\" }\n" : "");
+	}
+	if (ios) {
+		const char *starter = gui ? "gui" : game ? "game2d" : "main";
 		char path[BUNDLE_PATH_MAX];
-		if (!std || snprintf(path, sizeof path, "%s/hal/ios/main.gyr.in", std) >= (int)sizeof path) {
+		if (!std || snprintf(path, sizeof path, "%s/hal/ios/%s.gyr.in", std, starter) >= (int)sizeof path) {
 			error_plain("new: cannot locate the mobile template under std/hal/ios");
 			return new_fail();
 		}
@@ -6407,7 +6418,7 @@ int cmd_new(const struct opts *o)
 			return new_fail();
 		main_text = diag_file((uint32_t)file)->text;
 	}
-	if (o->desktop_template) {
+	if (desktop) {
 		snprintf(desktop_main, sizeof desktop_main,
 			 "use gui\n"
 			 "use gui.app\n"
@@ -6434,9 +6445,7 @@ int cmd_new(const struct opts *o)
 			 "}\n", name);
 		main_text = desktop_main;
 	}
-	if (o->game_template) {
-		size_t len = strlen(text);
-		snprintf(text + len, sizeof text - len, "\n[deps]\ngame = { lib = \"game\" }\n");
+	if (game && !ios) {
 		main_text =
 			"use game\n"
 			"use game.Key\n"
@@ -6471,7 +6480,7 @@ int cmd_new(const struct opts *o)
 	if (new_write(toml, text) != 0 || new_write(main_path, main_text) != 0)
 		return new_fail();
 	printf("created %s\ncreated %s\n", toml, main_path);
-	int ios_device = o->mobile_template && !strcmp(o->host, "ios-aarch64");
+	int ios_device = ios && !strcmp(o->host, "ios-aarch64");
 	printf("next: gyr %s %s%s\n", is_device || ios_device ? "build" : "run", dpath, ios_device ? " --bundle" : "");
 	return 0;
 }

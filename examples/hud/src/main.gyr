@@ -17,6 +17,7 @@ use game
 use game.Key
 use gpu
 use hal.host
+use mobile
 use win
 use win.Event
 use gfx
@@ -30,6 +31,8 @@ struct Ball {
     x: f32,
     y: f32,
     paused: bool,
+    tilt: bool,
+    can_tilt: bool,
     speed: f32,
     label: [u8; ..32],
     resets: u32,
@@ -42,8 +45,13 @@ fn panel(ui: &mut gui.Ui, r: &mut gfx.Renderer, ball: &mut Ball, width: f32, hei
     gui.frame(ui, f, width, height, scale)
     // the panel in the top left corner: a column that grows down from it
     let p = gui.panel(ui, "debug")
-    gui.label(ui, "arrows move the ball")
-    let _ = gui.checkbox_bind(ui, "paused", &mut ball.paused)
+    gui.label(ui, if win.TOUCH_INPUT { "drag to move the ball" } else { "arrows move the ball" })
+    let pause_changed = gui.checkbox_bind(ui, "paused", &mut ball.paused)
+    if win.TOUCH_INPUT {
+        let changed = gui.checkbox_bind(ui, if ball.can_tilt { "tilt to move" } else { "tilt unavailable" }, &mut ball.tilt)
+        gui.with_disabled(ui, !ball.can_tilt)
+        if (changed && !ball.tilt) || (pause_changed && ball.paused) { mobile.stop_motion() }
+    }
     let _ = gui.slider_bind(ui, "speed", &mut ball.speed, 0.0, 400.0)
     let _ = gui.text_input_bind(ui, "label", &mut ball.label)
     let reset = gui.button(ui, "reset")
@@ -82,7 +90,12 @@ async fn main() -> u8 {
     game.set_font(&mut g, &f)
     var ui = gui.new()
     let (w0, h0) = game.size(&g)
-    var ball = Ball { x: w0 as f32 * 0.5, y: h0 as f32 * 0.5, paused: false, speed: 200.0, label: [], resets: 0 }
+    let status = mobile.accelerometer_status()
+    let can_tilt = status == mobile.SensorStatus.Available || status == mobile.SensorStatus.Undetermined
+    var ball = Ball {
+        x: w0 as f32 * 0.5, y: h0 as f32 * 0.5, paused: false,
+        tilt: false, can_tilt: can_tilt, speed: 200.0, label: [], resets: 0,
+    }
     while game.begin(&mut g) {
         let (width, height) = game.size(&g)
         let scale = game.scale(&g)
@@ -93,11 +106,22 @@ async fn main() -> u8 {
         if ball.label.len() > 0 {
             game.draw_text(&mut g, &ball.label[0..ball.label.len()], ball.x + 30.0 * scale, ball.y - 8.0 * scale, 16.0 * scale, game.rgb(0xABB2BF))
         }
-        // the arrow keys move the ball, unless the panel paused it or its
-        // text field has the keyboard (the focus the last frame left)
-        let typing = gui.focus(&ui) != 0
+        // A tap leaves the checkbox focused. Only an active text editor
+        // should suspend tilt. On desktop keep arrow keys with the panel.
+        let typing = if win.TOUCH_INPUT { gui.wants_text_input(&ui) } else { gui.focus(&ui) != 0 }
         if !ball.paused && !typing {
             let step = ball.speed * game.dt(&g)
+            // In portrait, positive device Y points up the screen.
+            if ball.tilt {
+                if let Some(a) = mobile.accelerometer() {
+                    ball.x += a.x * step * scale
+                    ball.y -= a.y * step * scale
+                } else if mobile.accelerometer_status() == mobile.SensorStatus.Denied {
+                    ball.tilt = false
+                    ball.can_tilt = false
+                    mobile.stop_motion()
+                }
+            }
             if game.is_key_down(&g, Key.Left) {
                 ball.x -= step
             }
@@ -131,7 +155,19 @@ async fn main() -> u8 {
         if quit {
             break
         }
+        if win.TOUCH_INPUT {
+            ui.safe = game.safe_area(&g)
+            ui.gestures = g.gestures
+        }
         panel(&mut ui, game.renderer(&mut g), &mut ball, fw, fh, scale, game.fps(&g), &f)
+        if win.TOUCH_INPUT {
+            game.set_keyboard(&g, gui.wants_text_input(&ui))
+            if !ball.paused && !gui.wants_mouse(&ui) && game.is_mouse_button_down(&g, win.Button.Left) {
+                let (x, y) = game.mouse_pos(&g)
+                ball.x = x
+                ball.y = y
+            }
+        }
         await game.end(&mut g)
     }
     game.close(g)

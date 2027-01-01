@@ -1,0 +1,63 @@
+use game.gestures
+use win
+use game.clock
+
+#[test]
+fn pinch_tracks_the_same_two_fingers() {
+    var g = gestures.EMPTY
+    let a = win.Touch { id: 1, x: 8.0, y: 20.0 }
+    let b = win.Touch { id: 2, x: 18.0, y: 20.0 }
+    let c = win.Touch { id: 3, x: 35.0, y: 20.0 }
+    gestures.update(&mut g, &[a, b], 2.0, 0)
+    assert(g.pinch.is_none())
+    let moved = win.Touch { x: 28.0, ..b }
+    gestures.update(&mut g, &[moved, a], 2.0, 16_000)
+    let pinch = g.pinch.unwrap()
+    assert(pinch.x == 18.0 && pinch.y == 20.0 && pinch.scale == 2.0)
+    gestures.update(&mut g, &[a, c], 2.0, 32_000)
+    assert(g.pinch.is_none())
+    gestures.update(&mut g, &[a, b, c], 2.0, 48_000)
+    gestures.update(&mut g, &[a, c], 2.0, 64_000)
+    assert(g.pinch.is_none())
+    gestures.update(&mut g, &[a, win.Touch { x: 8.0, ..c }], 2.0, 80_000)
+    gestures.update(&mut g, &[a, c], 2.0, 96_000)
+    assert(g.pinch.is_none())
+    gestures.update(&mut g, &[a], 2.0, 900_000)
+    assert(g.pinch.is_none() && g.long_press.is_none())
+}
+
+#[test]
+fn long_press_fires_once_and_cancels_when_dragged() {
+    var g = gestures.EMPTY
+    let a = win.Touch { id: 1, x: 1.0, y: 2.0 }
+    gestures.update(&mut g, &[a], 2.0, 0)
+    gestures.update(&mut g, &[a], 2.0, 499_999)
+    assert(g.long_press.is_none())
+    gestures.update(&mut g, &[win.Touch { x: 11.0, ..a }], 2.0, 500_000)
+    assert(g.long_press.unwrap().id == 1)
+    gestures.update(&mut g, &[a], 2.0, 1_000_000)
+    assert(g.long_press.is_none())
+    gestures.update(&mut g, &[], 2.0, 1_500_000)
+    assert(g.count == 0)
+    gestures.update(&mut g, &[a], 2.0, 2_000_000)
+    gestures.update(&mut g, &[win.Touch { y: 20.0, ..a }], 2.0, 2_100_000)
+    gestures.update(&mut g, &[a], 2.0, 2_500_000)
+    assert(g.long_press.is_none())
+    gestures.update(&mut g, &[win.Touch { id: 3, ..a }], 2.0, 3_000_000)
+    assert(g.long_press.is_none())
+    gestures.update(&mut g, &[win.Touch { id: 3, ..a }], 2.0, 3_500_000)
+    assert(g.long_press.unwrap().id == 3)
+}
+
+#[test]
+fn resuming_skips_the_suspended_interval_and_keeps_partial_steps() {
+    var c = clock.new()
+    clock.set_fixed(&mut c, 0.016)
+    clock.tick(&mut c, ms(100))
+    clock.tick(&mut c, ms(110))
+    clock.resume(&mut c, ms(10_000))
+    clock.tick(&mut c, ms(10_000))
+    assert(c.dt == 0.0 && c.time == 0.01 && clock.steps(&mut c) == 0)
+    clock.tick(&mut c, ms(10_010))
+    assert(clock.steps(&mut c) == 1)
+}

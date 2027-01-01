@@ -1,0 +1,25 @@
+// Opening a recorder never prompts. Ask for access from a user action.
+use hal.timer
+
+pub enum Permission { MissingDescription, Undetermined, Denied, Granted }
+
+extern "C" fn gyr_ios_microphone(request: bool) -> u32
+
+pub fn permission() -> Permission {
+    match gyr_ios_microphone(false) {
+        1 => Permission.Undetermined,
+        2 => Permission.Denied,
+        3 => Permission.Granted,
+        _ => Permission.MissingDescription,
+    }
+}
+
+// UIKit owns the permission alert. Yield to it while awaiting the answer.
+pub async fn request_permission() -> bool {
+    var status = gyr_ios_microphone(true)
+    while status == 1 {
+        await timer.after(50.ms())
+        status = gyr_ios_microphone(false)
+    }
+    status == 3
+}

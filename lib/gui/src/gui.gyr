@@ -113,6 +113,7 @@
 use gfx.font.Font
 use gfx.grapheme
 use game.input as game_input
+use game.gestures
 use gui.anim
 use gui.layout
 use gui.layout.Kind
@@ -139,7 +140,7 @@ use fmt
 use os.clock as sysclock
 use win
 use win.{Key, Window}
-pub use win.{Cursor, Event}
+pub use win.{Cursor, Event, Haptic, haptic, haptics_supported, prepare_haptic}
 
 // The theme a frame's metrics follow when the program sets none of its
 // own: dark or light, rebuilt whenever the window's backing scale changes.
@@ -155,6 +156,10 @@ pub struct Ui {
     pub tree: layout.Tree,
     pub st: state.Table,
     pub inp: input.Input,
+    pub safe: win.Insets,
+    pub gestures: gestures.Gestures,
+    pub touch_input: bool,
+    pub pan: hit.Pan,
     pub theme: Theme,
     pub theme_kind: u8,
     pub theme_scale: f32,
@@ -213,6 +218,10 @@ pub const EMPTY: Ui = Ui {
     tree: layout.EMPTY,
     st: state.EMPTY,
     inp: input.EMPTY,
+    safe: win.NO_INSETS,
+    gestures: gestures.EMPTY,
+    touch_input: win.TOUCH_INPUT,
+    pan: hit.NO_PAN,
     theme: theme.BASE,
     theme_kind: THEME_DARK,
     theme_scale: 1.0,
@@ -299,6 +308,12 @@ pub fn set_theme(ui: &mut Ui, kind: u8) {
     } else if kind == THEME_LIGHT {
         ui.theme = theme.light(ui.theme_scale)
     }
+    if ui.touch_input && kind != THEME_OWN {
+        ui.theme.row_h = (44.0 * ui.theme_scale).round()
+        ui.theme.font_size = (17.0 * ui.theme_scale).round()
+        ui.theme.check = (22.0 * ui.theme_scale).round()
+        ui.theme.radius = (10.0 * ui.theme_scale).round()
+    }
 }
 
 // ---- the frame ----------------------------------------------------------------------
@@ -363,13 +378,19 @@ pub fn frame_fonts_dt(ui: &mut Ui, fonts: &Fonts, width: f32, height: f32, scale
     ui.frame += 1
     ui.dt = if dt > 0.0 { dt } else { 0.0 }
     ui.time += ui.dt
-    if ui.theme_kind != THEME_OWN && scale != ui.theme_scale {
+    if ui.theme_kind != THEME_OWN && (scale != ui.theme_scale || (ui.frame == 1 && ui.touch_input)) {
         ui.theme_scale = scale
         set_theme(ui, ui.theme_kind)
     }
     state.begin(&mut ui.st, ui.frame)
     layout.begin(&mut ui.tree, fonts.text, width, height, scale, ui.theme.font_size)
     layout.fonts(&mut ui.tree, fonts.text_fallback, fonts.mono, fonts.mono_fallback)
+    let left = ui.safe.left.max(0.0).min(width)
+    let top = ui.safe.top.max(0.0).min(height)
+    let right = (width - ui.safe.right.max(0.0)).max(left)
+    let bottom = (height - ui.safe.bottom.max(0.0)).max(top)
+    ui.tree.nodes[0].clip = [left, top, right, bottom]
+    ui.tree.nodes[0].clips = left > 0.0 || top > 0.0 || right < width || bottom < height
     input.size(&mut ui.inp, width, height, scale)
     ui.inp.answered = [0; 2]
     ui.changed = false
@@ -379,6 +400,14 @@ pub fn frame_fonts_dt(ui: &mut Ui, fonts: &Fonts, width: f32, height: f32, scale
     ui.ime = [0.0; 4]
     ui.laid_out = false
     ui.answered = false
+}
+
+// Usable size for a responsive layout. Pixel positions still include the
+// insets, so pointer events and the renderer need no translation.
+pub fn content_size(ui: &Ui) -> (f32, f32) {
+    if ui.tree.nodes.len() == 0 { return (0.0, 0.0) }
+    let b = ui.tree.nodes[0].clip
+    (b[2] - b[0], b[3] - b[1])
 }
 
 // One event of std.win into the frame (any time before interact).
@@ -2291,9 +2320,25 @@ pub fn accessibility_text(ui: &Ui, items: &[win.Accessible], out: &mut [u8; >..]
     }
 }
 
-// The last frame's pointer shape and input method rectangle to the window,
-// and the events of the frame before it forgotten.
+// Whether the focused widget can accept text from the system keyboard.
+pub fn wants_text_input(ui: &Ui) -> bool {
+    if ui.st.focus == 0 || !ui.inp.focused { return false }
+    let i = node_of(&ui.tree, ui.st.focus)
+    if i == layout.NONE { return false }
+    let b = &ui.tree.nodes[i as usize]
+    if b.flags & (layout.DISABLED | layout.READ_ONLY) != 0 || (ui.tree.has_modal && b.layer != 2) { return false }
+    match b.kind {
+        Kind.TextInput | Kind.TextArea | Kind.Editor => true,
+        _ => false,
+    }
+}
+
+// Apply the last frame's input preferences and forget the older events.
 fn host_begin(h: &mut Host, ui: &mut Ui, w: &Window) {
+    if win.TOUCH_INPUT {
+        win.set_keyboard(w, wants_text_input(ui))
+        if ui.theme_kind != THEME_OWN { win.set_status_bar(w, ui.theme_kind == THEME_DARK) }
+    }
     if win.ACCESSIBILITY && ui.laid_out {
         var items: [win.Accessible; >..] = []
         accessibility_snapshot(ui, &mut items)
@@ -2323,6 +2368,14 @@ pub fn frame_owed(h: &mut Host, ui: &Ui) -> bool {
     due
 }
 
+fn host_end(h: &mut Host, ui: &mut Ui, w: &Window) {
+    h.native_menu = native_menu(w)
+    if win.TOUCH_INPUT {
+        ui.safe = win.safe_area(w)
+        gestures.poll(&mut ui.gestures, w, sysclock.monotonic_us())
+    }
+}
+
 // Waits until a frame is worth drawing and feeds the GUI every event that
 // came: false once the window asked to close (or h.quit was set).
 pub async fn wait(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
@@ -2331,7 +2384,9 @@ pub async fn wait(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
         return false
     }
     if !frame_owed(h, ui) {
-        if ui.animating {
+        // A stationary finger can become a long press, and the second
+        // finger of a pinch sends no mouse moves. Present yields to UIKit.
+        if ui.animating || ui.gestures.count > 0 {
             // still easing or coasting: a few milliseconds for what comes,
             // then the next step
             let _ = win.wait_event(4000)
@@ -2349,7 +2404,7 @@ pub async fn wait(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
     while let Some(e) = win.poll(w) {
         let _ = take_event(h, ui, e)
     }
-    h.native_menu = native_menu(w)
+    host_end(h, ui, w)
     !h.quit
 }
 
@@ -2359,12 +2414,12 @@ pub async fn wait(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
 // it asked to close: see h.quit).
 pub fn pump(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
     host_begin(h, ui, w)
-    var due = frame_owed(h, ui) || ui.animating
+    var due = frame_owed(h, ui) || ui.animating || ui.gestures.count > 0
     while let Some(e) = win.poll(w) {
         if take_event(h, ui, e) {
             due = true
         }
     }
-    h.native_menu = native_menu(w)
+    host_end(h, ui, w)
     due && !h.quit
 }

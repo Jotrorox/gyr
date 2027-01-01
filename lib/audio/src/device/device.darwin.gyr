@@ -1,9 +1,10 @@
-// audio.device on macOS: CoreAudio AudioQueue output via extern "C" to
+// audio.device on macOS and iOS: CoreAudio AudioQueue output via extern "C" to
 // AudioToolbox.framework (zero external dependencies).
 // Runs a real-time callback on CoreAudio's internal thread, pulling stereo
 // f32 frames from audio.mixer synchronized by an Atomic<u32> spinlock.
 use hal.host
 use os.sys
+use audio.session
 use audio.effects
 use audio.mixer
 use audio.mixer.{Mixer, Sound, Voice}
@@ -60,7 +61,6 @@ pub enum Error {
 
 pub affine struct Device {
     queue: usize,
-    bufs: [usize; 3],
 }
 
 // Shared state between the main thread and CoreAudio's callback thread.
@@ -77,7 +77,7 @@ fn acquire() {
 
 fn release() { LOCK.store(0) }
 
-// AudioQueueBuffer offsets on macOS arm64:
+// AudioQueueBuffer offsets on Apple ARM64:
 //   0: mAudioDataBytesCapacity (u32)
 //   8: mAudioData (void*)
 //  16: mAudioDataByteSize (u32)
@@ -128,6 +128,20 @@ pub fn open() -> Result<Device, Error> {
     OPEN = true
     release()
 
+    if !session.prepare(false) {
+        release_pool()
+        return Err(Error.System)
+    }
+    let queue = start_output()
+    session.queue(false, queue)
+    if queue == 0 {
+        release_pool()
+        return Err(Error.System)
+    }
+    Ok(Device { queue: queue })
+}
+
+fn start_output() -> usize {
     let fmt = AudioStreamBasicDescription {
         sample_rate: OUTPUT_RATE as f64,
         format_id: K_AUDIO_FORMAT_LINEAR_PCM,
@@ -140,73 +154,49 @@ pub fn open() -> Result<Device, Error> {
         reserved: 0,
     }
     var aq: usize = 0
-    if AudioQueueNewOutput(&fmt, aq_callback, 0, 0, 0, 0, &mut aq) != 0 || aq == 0 {
-        acquire()
-        let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
-        POOL_ADDR = 0
-        POOL = mixer.EMPTY_POOL
-        OPEN = false
-        release()
-        return Err(Error.System)
-    }
-
-    var bufs: [usize; 3] = [0; 3]
-    RUNNING.store(1)
-    for i in 0..NUM_BUFFERS {
+    if AudioQueueNewOutput(&fmt, aq_callback, 0, 0, 0, 0, &mut aq) != 0 || aq == 0 { return 0 }
+    for _ in 0..NUM_BUFFERS {
         var b: usize = 0
-        if AudioQueueAllocateBuffer(aq, BUFFER_BYTES, &mut b) != 0 || b == 0 {
-            RUNNING.store(0)
+        if AudioQueueAllocateBuffer(aq, BUFFER_BYTES, &mut b) != 0 || b == 0 || host.mem_word(b + 8) == 0 {
             let _ = AudioQueueDispose(aq, 1)
-            acquire()
-            let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
-            POOL_ADDR = 0
-            POOL = mixer.EMPTY_POOL
-            OPEN = false
-            release()
-            return Err(Error.System)
+            return 0
         }
-        bufs[i] = b
-        // Prime each buffer with silence and enqueue
-        let data_ptr = host.mem_word(b + 8)
-        if data_ptr != 0 {
-            let out: &mut [f32] = host.view_mut_as<f32, usize>(&mut b, data_ptr, BUFFER_FRAMES * 2)
-            for k in 0..BUFFER_FRAMES * 2 {
-                out[k] = 0.0
-            }
-        }
+        let data = host.mem_word(b + 8)
+        let out: &mut [f32] = host.view_mut_as<f32, usize>(&mut b, data, BUFFER_FRAMES * 2)
+        for k in 0..BUFFER_FRAMES * 2 { out[k] = 0.0 }
         let sz: &mut [u32] = host.view_mut_as<u32, usize>(&mut b, b + 16, 1)
         sz[0] = BUFFER_BYTES
-        let _ = AudioQueueEnqueueBuffer(aq, b, 0, 0)
+        if AudioQueueEnqueueBuffer(aq, b, 0, 0) != 0 {
+            let _ = AudioQueueDispose(aq, 1)
+            return 0
+        }
     }
+    RUNNING.store(1)
     if AudioQueueStart(aq, 0) != 0 {
         RUNNING.store(0)
         let _ = AudioQueueDispose(aq, 1)
-        acquire()
-        let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
-        POOL_ADDR = 0
-        POOL = mixer.EMPTY_POOL
-        OPEN = false
-        release()
-        return Err(Error.System)
+        return 0
     }
-    Ok(Device { queue: aq, bufs: bufs })
+    aq
 }
 
-pub fn close(d: Device) {
-    let Device { queue, bufs } = d
-    let _ = bufs
-    RUNNING.store(0)
-    let _ = AudioQueueStop(queue, 1)
-    let _ = AudioQueueDispose(queue, 1)
+fn release_pool() {
     acquire()
-    if POOL_ADDR != 0 {
-        let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
-        POOL_ADDR = 0
-    }
+    let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
+    POOL_ADDR = 0
     POOL = mixer.EMPTY_POOL
     MIX = mixer.DEFAULT
     OPEN = false
     release()
+}
+
+pub fn close(d: Device) {
+    let Device { queue } = d
+    RUNNING.store(0)
+    let _ = AudioQueueStop(queue, 1)
+    let _ = AudioQueueDispose(queue, 1)
+    session.queue(false, 0)
+    release_pool()
 }
 
 pub fn load_pcm(d: &mut Device, sample_rate: u32, channels: u16, samples: &[f32]) -> Result<Sound, Error> {

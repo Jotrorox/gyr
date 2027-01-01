@@ -1,0 +1,14 @@
+// The UIKit host owns a single AVAudioSession for both queues. All three
+// calls run on the main thread, never inside a real-time callback.
+extern "C" {
+    fn gyr_ios_audio_prepare(input: bool) -> bool
+    fn gyr_ios_audio_queue(input: bool, handle: usize)
+    fn gyr_ios_audio_resume() -> bool
+}
+
+pub fn prepare(input: bool) -> bool { gyr_ios_audio_prepare(input) }
+pub fn queue(input: bool, handle: usize) { gyr_ios_audio_queue(input, handle) }
+
+// Call from a user action if iOS ended an interruption without granting
+// permission to resume automatically. This leaves paused voices alone.
+pub fn resume() -> bool { gyr_ios_audio_resume() }

@@ -1,0 +1,30 @@
+// Exercise the iOS implementation against deterministic device readings.
+use str
+
+pub extern "C" fn check_mobile() {
+    let d = device().unwrap()
+    assert(!d.simulator && str.eq(&d.model, "iPhone"))
+    assert(str.eq(&d.system, "iOS") && str.eq(&d.version, "17.3"))
+    assert(battery_level().unwrap() == 0.0 && battery_state() == BatteryState.Charging)
+    assert(low_power_mode())
+    assert(orientation() == Orientation.FaceDown && interface_orientation() == Orientation.LandscapeLeft)
+    let zero: f32 = 0.0
+    assert(!set_brightness(-0.1) && !set_brightness(1.1) && !set_brightness(zero / zero))
+    assert(brightness().unwrap() == 0.4)
+    for level in [zero, 0.75, 1.0] {
+        assert(set_brightness(level) && brightness().unwrap() == level)
+    }
+    assert(restore_brightness() && brightness().unwrap() == 0.4)
+    assert(keep_screen_awake(true) && keep_screen_awake(false))
+
+    assert(accelerometer_status() == SensorStatus.Available)
+    assert(gyroscope_status() == SensorStatus.Undetermined)
+    assert(accelerometer().is_none())
+    let a = accelerometer().unwrap()
+    assert(a.timestamp_us == 5_000_000_001 && a.x == -0.5 && a.y == 0.25 && a.z == 1.0)
+    let r = gyroscope().unwrap()
+    assert(r.timestamp_us == 5_000_000_002 && r.x == 1.5 && r.y == -2.0 && r.z == 3.25)
+    stop_motion()
+    assert(gyroscope_status() == SensorStatus.Denied && gyroscope().is_none())
+    assert(accelerometer_status() == SensorStatus.MissingDescription && accelerometer().is_none())
+}

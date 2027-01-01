@@ -80,7 +80,7 @@ my-sensor = { path = "../my-sensor" }
 |---|---|---|
 | `[project]` | Application metadata (`requires`: what a test project's suite needs of the part, in `[package]`'s grammar; `gyr test` skips the suite on a part without it) | `name`, `gyr`, `requires` |
 | `[app]` | [Desktop](#desktop-applications) and [iPhone](ios.md) bundles and Windows GUI resources | `name`, `identifier`, `version`, `icon`, `extensions`, `schemes` |
-| `[ios]` | [iOS deployment target and interface orientations](ios.md#configure-the-app) | `minimum_version`, `orientations` |
+| `[ios]` | [iOS deployment target, orientations and purpose strings](ios.md#configure-the-app) | `minimum_version`, `orientations`, `microphone_usage`, `motion_usage` |
 | `[package]` | Library or driver metadata | `name`, `version`, `tier`, `requires`, `features` |
 | `[target]` | Default device or host target (`host = "native"`: the machine gyr runs on; a `[project]` without `device` or `host` is native too; `device = "none"`, like a `[package]`, names no part, the ATtiny85 where a simulator needs one) | `device`, `host`, `clock`, `opt` (`size`, `speed`, `debug`), `link` (`static`, `dynamic`), `wake` (`io_uring`, `epoll`, `kqueue`), `arch` |
 | `[target.<name>]` | Per-target overrides | `clock`, `opt` |
@@ -181,11 +181,12 @@ for multi-file modules are included in their module totals. See the
 | `gyr build [FILE] [--target PART \| --host HOST] [-o OUT]` | Compiles to an Intel HEX, UF2, ESP32 `.bin`, raw `.bin`, ELF64, Mach-O 64, PE32+ executable, or WebAssembly core module. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host (as for `gyr run`), so `gyr build hello.gyr` on Windows writes `hello.exe`; a file that uses a part's HAL (`use hal.gpio`, anything under `hal.` but `hal.host`) and names no part is an error instead. Prints a one-line flash, RAM, and stack bar. Native debug builds support DWARF. Wasm builds with `--debug` or `-O0` include a name section. Use `--strip` to omit debug information. |
 | `gyr new NAME --template desktop` | Creates a [GUI application](#desktop-applications) with a window, an event-driven counter and packaging metadata. Accepts an optional host. |
 | `gyr new NAME --template mobile` | Creates a [UIKit and Metal application](ios.md) targeting `ios-sim-aarch64`. |
+| `gyr new NAME --template mobile-gui` | Creates a [touch checklist](ios.md#widgets-and-touch-input) with text input and scrolling. Defaults to `ios-sim-aarch64`. |
 | `gyr run PROJECT --target ios-sim-aarch64 [-- ARGS...]` | Builds, installs and launches the app on a compatible iPhone simulator. |
 | `gyr run PROJECT --target ios-aarch64 [-- ARGS...]` | Builds, signs, installs and launches the app on a [configured iPhone](ios.md#run-on-an-iphone). |
 | `gyr build PROJECT --target ios-aarch64 --release --bundle [-o NAME.app]` | Builds an iPhone app with Xcode. Device signing requires a team in the project's local settings or `GYR_IOS_TEAM`. |
 | `gyr package [PROJECT] [--target ios-aarch64] [-o NAME.ipa]` | Builds a device IPA with the release profile by default. See [signing](ios.md#build-and-sign). |
-| `gyr new NAME --template game2d` | Creates a desktop [2D game](game.md) with a window, a fixed timestep and keyboard movement. Accepts an optional host. |
+| `gyr new NAME --template game2d` | Creates a [2D game](game.md) with a fixed timestep. Desktop hosts use keyboard movement. Add `--target ios-sim-aarch64` or `--target ios-aarch64` for a touch-controlled paddle game. |
 | `gyr build --release --bundle [PROJECT] [-o DIR]` | Selects speed optimizations and packages a [desktop application](#desktop-applications) or game and its assets in a new directory. Both options can be used independently. If a function exceeds the range analysis budget, Gyr keeps its runtime checks. Use `-v` to see which functions exceeded the budget. See [desktop releases](game.md#desktop-releases). |
 | `gyr build --asm FILE` | Prints the generated listing. For Wasm, it emits WAT and can also write the binary with `-o FILE.wasm`. |
 | `gyr build --lib FILE -o LIB` | Builds a C-ABI library and generated C header for `pub extern "C"` functions. The target determines supported outputs. Both iOS targets support [Mach-O objects and static archives](ios.md#use-gyr-from-an-existing-xcode-project). On Wasm, builds a module exporting those functions. |

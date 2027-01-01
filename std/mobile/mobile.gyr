@@ -1,0 +1,24 @@
+// Foreground device services. Call from the app's main task. Apps can
+// use this module without opening a window or loading the renderer.
+
+// Model family (e.g. "iPhone"), OS name and version as UTF-8. These
+// strings do not include a user-assigned name or a device identifier.
+pub struct Device {
+    pub model: [u8; ..64],
+    pub system: [u8; ..64],
+    pub version: [u8; ..64],
+    pub simulator: bool,
+}
+
+pub enum BatteryState { Unknown, Unplugged, Charging, Full }
+pub enum Orientation { Unknown, Portrait, PortraitUpsideDown, LandscapeLeft, LandscapeRight, FaceUp, FaceDown }
+pub enum SensorStatus { Unavailable, MissingDescription, Undetermined, Denied, Available }
+
+// Raw device axes, independent of interface rotation. Acceleration is
+// in g (including gravity), angular velocity in radians per second.
+pub struct Motion c {
+    pub timestamp_us: u64, // microseconds since boot
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}

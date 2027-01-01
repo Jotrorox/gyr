@@ -212,7 +212,7 @@ static const char usage_opts3[] =
 	"  --wasi-dir MAP  run, test, bench, lib matrix: preopen PATH or PATH::GUEST (repeatable)\n"
 	"  --wasi-env VAR  run, test, bench, lib matrix: pass NAME=VALUE to WASI (repeatable)\n"
 	"  --bundle        build: package a desktop or iOS app and its assets (-o DIR)\n"
-	"  --template NAME new: desktop (GUI app), game2d (fixed timestep) or mobile (iOS)\n"
+	"  --template NAME new: desktop, game2d, mobile (iOS shader) or mobile-gui (iOS widgets)\n"
 	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
 	"  --mpu           size: the guards' region table and the MPU's registers\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
@@ -755,14 +755,16 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 			} else if (o->cmd == CMD_NEW && strcmp(a, "--template") == 0) {
 				if (++i == argc)
 					return bad_usage("missing argument for option", a);
-				if (o->desktop_template || o->game_template || o->mobile_template)
+				if (o->project_template)
 					return bad_usage("multiple project templates", argv[i]);
 				if (!strcmp(argv[i], "desktop"))
-					o->desktop_template = 1;
+					o->project_template = TEMPLATE_DESKTOP;
 				else if (!strcmp(argv[i], "game2d"))
-					o->game_template = 1;
+					o->project_template = TEMPLATE_GAME2D;
 				else if (!strcmp(argv[i], "mobile"))
-					o->mobile_template = 1;
+					o->project_template = TEMPLATE_MOBILE;
+				else if (!strcmp(argv[i], "mobile-gui"))
+					o->project_template = TEMPLATE_MOBILE_GUI;
 				else
 					return bad_usage("unknown project template", argv[i]);
 			} else if (strcmp(a, "--watch") == 0) {

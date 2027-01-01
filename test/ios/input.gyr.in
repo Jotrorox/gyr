@@ -6,7 +6,16 @@ extern "C" {
 }
 
 pub extern "C" fn check_input() {
+    assert(haptics_supported() && !haptic(Haptic.Light))
     var w = open("Test", 1, 1).unwrap()
+    let zero: f32 = 0.0
+    for strength in [zero, -0.5, 1.01, zero / zero] {
+        assert(!haptic(Haptic.Impact(strength)) && !prepare_haptic(Haptic.Impact(strength)))
+    }
+    assert(prepare_haptic(Haptic.Selection))
+    for effect in [Haptic.Selection, Haptic.Light, Haptic.Medium, Haptic.Heavy, Haptic.Soft, Haptic.Rigid, Haptic.Impact(0.625), Haptic.Success, Haptic.Warning, Haptic.Error] {
+        assert(haptic(effect))
+    }
     assert(metal_layer(&w) == 42 && scale(&w) == 3.0)
     assert(safe_area(&w).top == 141.0 && safe_area(&w).bottom == 102.0)
     match poll(&mut w).unwrap() {
@@ -52,12 +61,15 @@ pub extern "C" fn check_input() {
     }
 
     send_events(2)
+    assert(!prepare_haptic(Haptic.Light) && !haptic(Haptic.Light))
     assert(pointer_in(&w).is_none())
     match poll(&mut w).unwrap() { Event.MouseDown { .. } => {}, _ => assert(false) }
     match poll(&mut w).unwrap() { Event.MouseUp { .. } => {}, _ => assert(false) }
     match poll(&mut w).unwrap() { Event.KeyUp { key: Key.A, .. } => {}, _ => assert(false) }
     match poll(&mut w).unwrap() { Event.Focus(false) => {}, _ => assert(false) }
     send_events(3)
+    assert(prepare_haptic(Haptic.Impact(1.0)))
+    assert(haptic(Haptic.Impact(1.0)))
     assert(reduce_motion() && safe_area(&w).top == 0.0)
     match poll(&mut w).unwrap() { Event.Resize { .. } => {}, _ => assert(false) }
     match poll(&mut w).unwrap() { Event.AppearanceChanged => {}, _ => assert(false) }
@@ -71,7 +83,11 @@ pub extern "C" fn check_input() {
     assert(poll(&mut w).is_none())
     send_events(0)
     close(w)
+    assert(!prepare_haptic(Haptic.Heavy) && !haptic(Haptic.Heavy))
     var reopened = open("Test", 1, 1).unwrap()
+    assert(haptic(Haptic.Light))
+    send_events(5)
+    assert(!haptics_supported() && !haptic(Haptic.Medium) && !prepare_haptic(Haptic.Medium))
     assert(touches(&reopened, &mut fingers) == 0 && pointer_in(&reopened).is_none())
     match poll(&mut reopened).unwrap() { Event.Resize { .. } => {}, _ => assert(false) }
     close(reopened)

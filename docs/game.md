@@ -15,7 +15,12 @@ intact while editing content. For a full example run `gyr run examples/relay`
 from the repository root. See [Night Relay](../examples/relay/README.md) for
 controls and automated gameplay checks.
 
-Add `game = { lib = "game" }` under `[deps]`. Add `audio = { lib = "audio" }` for playback. The [game loop](stdlib.md#libgame) owns the current renderer, input and frame clock. The following modules keep their state in values owned by the application. This lets a simulation test run without a window or GPU.
+For iPhone, run `gyr new rally --template game2d --target ios-sim-aarch64`
+and `gyr run rally`. Drag to move the paddle, pinch to resize it and hold to
+restart. See [iOS games and overlays](ios.md#games-and-overlays) for touch
+coordinates, gestures and safe-area layout.
+
+Add `game = { lib = "game" }` under `[deps]`. Add `audio = { lib = "audio" }` for playback on desktop or [iOS](ios.md#audio-playback). The [game loop](stdlib.md#libgame) owns the current renderer, input and frame clock. The following modules keep their state in values owned by the application. This lets a simulation test run without a window or GPU.
 
 ## Input and fixed steps
 
@@ -52,6 +57,12 @@ profile. Call `win.set_rumble(index, low, high)` with u16 motor strengths.
 Stop with two zeroes when feedback ends, on pause and before closing.
 SDL on Linux limits a request to 60 seconds. Windows uses XInput.
 macOS and embedded backends currently return false.
+
+For [iPhone haptics](ios.md#haptic-feedback), call
+`game.haptic(&g, game.Haptic.Impact(0.7))` once at the moment of collision.
+`game.prepare_haptic(&g, game.Haptic.Impact(0.7))` can reduce latency if
+called as the objects approach. Both return `false` on desktop, in
+Simulator and in headless games. Controller rumble is independent.
 
 Call `clock.pause`, `clock.set_rate` and `clock.single_step` on `&mut g.clock`.
 They affect fixed simulation ticks only. A paused single step is consumed
@@ -269,6 +280,10 @@ For source-rate PCM, `codec.decode_file(path, &mut samples)` appends interleaved
 `codec.write(path, format, rate, channels, &samples)` creates or replaces a file. Choose `codec.Format.Flac` for lossless storage of 16-bit PCM or `Mp3`, `Vorbis` or `Opus` for lossy encoding. Supply complete frames at a rate supported by the encoder. The Opus encoder requires 48 kHz. Encoding clamps floats to the range −1 to 1. For long recordings use `codec.create`, `codec.append` and `codec.finish` to write in blocks.
 
 ## Recording and effects
+
+On iOS, set [the microphone purpose string](ios.md#microphone-input)
+and wait for `record.request_permission()` to return true before opening
+the recorder. Playback works without microphone access.
 
 `use audio.record` gives access to the default microphone. Request microphone permission in the host application before opening it. macOS app bundles need an `NSMicrophoneUsageDescription`. One recorder can run independently of playback. Its nonblocking FIFO holds 32,768 mono samples at 44.1 kHz, about 743 ms. Drain it every frame. When full, it drops incoming samples and counts them in `record.dropped`. `record.failed` indicates a backend error.
 

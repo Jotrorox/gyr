@@ -1,0 +1,68 @@
+// The Simulator host drives real AudioQueue callbacks. Keep the test
+// inaudible, and never request microphone access from the host.
+use audio
+use audio.record
+use hal.timer
+use os.file
+use os.path
+use win
+use win.Event
+
+async fn drain(a: &mut audio.Audio) {
+    var pcm: [f32; 8192] = [0.0; 8192]
+    let s = audio.load_pcm(a, audio.OUTPUT_RATE, 1, &pcm).unwrap()
+    let v = audio.play_sound(a, s)
+    assert(audio.queue_pcm(a, &pcm) == pcm.len())
+    for _ in 0..200 {
+        if audio.queued(a) == 0 && !audio.is_playing(a, v) { break }
+        await timer.after(25.ms())
+    }
+    assert(audio.queued(a) == 0 && !audio.is_playing(a, v))
+    audio.unload(a, s)
+}
+
+async fn main() {
+    var home: [u8; >..] = []
+    var marker: [u8; >..] = []
+    path.home_dir(&mut home).unwrap()
+    path.join(&mut marker, &home, "Documents/audio")
+    var w = win.open("Audio", 390, 844).unwrap()
+    file.write_all(&marker, "started\n").unwrap()
+    var a = audio.open().unwrap()
+    match audio.open() {
+        Err(audio.Error.Busy) => {}
+        Err(_) => assert(false),
+        Ok(other) => { audio.close(other); assert(false) }
+    }
+    // A missing purpose string must fail before attempting to open a mic.
+    assert(record.permission() == record.Permission.MissingDescription)
+    assert(!await record.request_permission())
+    match record.open() {
+        Err(record.Error.System) => {}
+        Err(_) => assert(false),
+        Ok(mic) => { record.close(mic); assert(false) }
+    }
+    let offline = record.buffered().unwrap()
+    record.close(offline)
+    file.append_all(&marker, "opened\n").unwrap()
+    await drain(&mut a)
+    file.append_all(&marker, "ready\n").unwrap()
+
+    // simulator.sh sends this app to the background and activates it again.
+    var inactive = false
+    loop {
+        match await win.next(&mut w) {
+            Event.Focus(false) => { inactive = true }
+            Event.Focus(true) => { if inactive { break } }
+            _ => {}
+        }
+    }
+    await drain(&mut a)
+    audio.close(a)
+    file.append_all(&marker, "resumed\n").unwrap()
+    var next = audio.open().unwrap()
+    await drain(&mut next)
+    audio.close(next)
+    win.close(w)
+    file.append_all(&marker, "closed\n").unwrap()
+}

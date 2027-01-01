@@ -2043,7 +2043,8 @@ static void toml_ios_key(struct toml *t, struct ios_config *ios, unsigned *seen)
 	uint32_t ka, kb;
 	if (toml_key(t, key, sizeof key, &ka, &kb, "ios") != 0)
 		return;
-	unsigned bit = !strcmp(key, "minimum_version") ? 1u : !strcmp(key, "orientations") ? 2u : 0;
+	unsigned bit = !strcmp(key, "minimum_version") ? 1u : !strcmp(key, "orientations") ? 2u :
+		       !strcmp(key, "microphone_usage") ? 4u : !strcmp(key, "motion_usage") ? 8u : 0;
 	if (!bit || (*seen & bit)) {
 		error_at(tspan(t, ka, kb), bit ? "duplicate [ios] key '%s'" : "unknown key '%s' in [ios]", key);
 		t->errors++;
@@ -2052,6 +2053,20 @@ static void toml_ios_key(struct toml *t, struct ios_config *ios, unsigned *seen)
 	}
 	*seen |= bit;
 	uint32_t start = t->i;
+	if (bit == 4 || bit == 8) {
+		char v[IOS_USAGE_MAX + 2];
+		if (toml_str_value(t, v, sizeof v, "ios", key, "a string") != 0)
+			return;
+		if (strlen(v) > IOS_USAGE_MAX || memchr(t->s + start, 0, t->i - start) || !ios_usage_valid(v)) {
+			error_at(tspan(t, start, t->i), "[ios] %s needs nonblank text without "
+				 "control characters (IOS_USAGE_MAX = %d bytes)", key, IOS_USAGE_MAX);
+			t->errors++;
+		} else {
+			strcpy(bit == 4 ? ios->microphone_usage : ios->motion_usage, v);
+		}
+		toml_eol(t, "ios");
+		return;
+	}
 	if (bit == 1) {
 		char v[24];
 		if (toml_str_value(t, v, sizeof v, "ios", key, "a string such as \"17.0\"") != 0)

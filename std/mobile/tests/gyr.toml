@@ -1,0 +1,6 @@
+[project]
+name = "mobile_tests"
+requires = ["fpu32"]
+
+[target]
+device = "rp2350"

@@ -131,7 +131,7 @@ options:
   --wasi-dir MAP  run, test, bench, lib matrix: preopen PATH or PATH::GUEST (repeatable)
   --wasi-env VAR  run, test, bench, lib matrix: pass NAME=VALUE to WASI (repeatable)
   --bundle        build: package a desktop or iOS app and its assets (-o DIR)
-  --template NAME new: desktop (GUI app), game2d (fixed timestep) or mobile (iOS)
+  --template NAME new: desktop, game2d, mobile (iOS shader) or mobile-gui (iOS widgets)
   --accel         size: what each accelerated trait resolved to, and its bytes
   --mpu           size: the guards' region table and the MPU's registers
   --driver NAME   size: build a driver's examples for each part of its [size]

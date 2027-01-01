@@ -36,10 +36,12 @@
 #     [deps]
 #     gui = { lib = "gui" }      # in the source tree also { path = "../lib/gui" }
 [package]
-description = "Desktop GUI widgets, layout, drawing and interaction"
+description = "GUI widgets, layout, drawing and interaction"
 name = "gui"
 version = "0.1.0"
-tier = 3
+# Windowed rendering needs a host and a GPU, but no worker threads.
+tier = 2
+requires = ["ram >= 1 MB", "mmu", "os", "fpu32", "fpu64", "gpu"]
 
 [deps]
 gfx = { path = "../gfx" }

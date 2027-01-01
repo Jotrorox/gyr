@@ -1,0 +1,72 @@
+// A pocket packing list. The header and composer stay above the list as
+// the keyboard opens. Check off a row or swipe to scroll.
+use gui
+use gui.app
+use gui.layout
+use gui.Size
+use gui.theme
+use str
+
+const LIMIT: usize = 64
+
+struct List {
+    items: [[u8; ..48]; ..LIMIT],
+    packed: [bool; LIMIT],
+    draft: [u8; ..48],
+    add: u32,
+}
+
+pub fn declare(m: &mut List, ui: &mut gui.Ui) {
+    let point = ui.tree.scale
+    let (width, _) = gui.content_size(ui)
+    let margin = if width < 360.0 * point { 14.0 * point } else { 22.0 * point }
+    let page = gui.open(ui, &layout.col(12.0 * point).grow().padded(margin))
+    gui.label(ui, "Packing list")
+    gui.with_font_size(ui, 32.0 * point)
+    let row = gui.open(ui, &layout.row(8.0 * point).grow_w())
+    let _ = gui.text_input_bind(ui, "New item", &mut m.draft)
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    m.add = gui.button(ui, "Add")
+    gui.with_bg(ui, theme.accent(&ui.theme))
+    gui.with_fg(ui, theme.bg(&ui.theme))
+    gui.with_disabled(ui, m.items.len() == LIMIT || str.trim(&m.draft).len() == 0)
+    gui.end_of(ui, row)
+
+    let list = gui.scroll(ui, &layout.col(4.0 * point).grow())
+    var count: usize = 0
+    for i in 0..m.items.len() {
+        gui.push_id(ui, i as u32)
+        if gui.checkbox_bind(ui, &m.items[i], &mut m.packed[i]) {
+            let _ = gui.haptic(gui.Haptic.Selection)
+        }
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+        if m.packed[i] {
+            gui.with_fg(ui, theme.dim(&ui.theme))
+            count += 1
+        }
+        gui.pop_id(ui)
+        gui.separator(ui)
+    }
+    gui.end_of(ui, list)
+    gui.labelf(ui, "{} of {} packed", count, m.items.len())
+    gui.with_fg(ui, theme.accent(&ui.theme))
+    gui.end_of(ui, page)
+}
+
+pub fn update(m: &mut List, ui: &gui.Ui) -> bool {
+    if !gui.clicked(ui, m.add) || m.items.len() == LIMIT { return false }
+    let _ = m.items.push(m.draft)
+    m.draft.clear()
+    let _ = gui.haptic(gui.Haptic.Success)
+    true
+}
+
+async fn main() -> u8 {
+    var m = List { items: [], packed: [false; LIMIT], draft: [], add: 0 }
+    for name in ["Passport", "Wallet", "Headphones", "Charger", "Sunglasses", "Water bottle", "Book", "Camera", "Jacket", "Walking shoes", "Toothbrush", "Sunscreen", "Adapter", "Notebook", "Pen"] {
+        var item: [u8; ..48] = []
+        for c in name { let _ = item.push(c) }
+        let _ = m.items.push(item)
+    }
+    await app.run("Packing list", 390, 844, &mut m)
+}

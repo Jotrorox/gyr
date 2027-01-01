@@ -1,6 +1,13 @@
 use win
 
 #[test]
+fn desktop_has_no_device_haptics() {
+    assert(!win.haptics_supported())
+    assert(!win.prepare_haptic(win.Haptic.Selection))
+    assert(!win.haptic(win.Haptic.Impact(0.5)))
+}
+
+#[test]
 fn desktop_changes_are_kept_in_order() {
     var q = win.queue()
     win.push(&mut q, win.Event.AppearanceChanged)

@@ -1,0 +1,16 @@
+use mobile
+
+#[test]
+fn non_mobile_targets_report_unavailable() {
+    assert(mobile.device().is_none())
+    assert(mobile.battery_level().is_none() && mobile.battery_state() == mobile.BatteryState.Unknown)
+    assert(!mobile.low_power_mode())
+    assert(mobile.orientation() == mobile.Orientation.Unknown)
+    assert(mobile.interface_orientation() == mobile.Orientation.Unknown)
+    assert(mobile.brightness().is_none() && !mobile.set_brightness(0.5))
+    assert(!mobile.restore_brightness() && !mobile.keep_screen_awake(true))
+    assert(mobile.accelerometer_status() == mobile.SensorStatus.Unavailable)
+    assert(mobile.gyroscope_status() == mobile.SensorStatus.Unavailable)
+    assert(mobile.accelerometer().is_none() && mobile.gyroscope().is_none())
+    mobile.stop_motion()
+}

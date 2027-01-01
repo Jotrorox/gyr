@@ -1,0 +1,69 @@
+// One sample per displayed frame. Coordinates are drawable pixels and
+// scale is relative to the preceding sample of the same two fingers.
+use win
+
+pub struct Pinch {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+}
+
+pub struct Gestures {
+    pub pinch: Option<Pinch>,
+    pub long_press: Option<win.Touch>,
+    pub count: usize,
+    first: win.Touch,
+    second: u32,
+    distance: f32,
+    since: u64,
+    held: bool,
+}
+
+pub const EMPTY: Gestures = Gestures {
+    pinch: None, long_press: None, count: 0, first: win.NO_TOUCH,
+    second: 0, distance: 0.0, since: 0, held: false,
+}
+
+pub fn poll(g: &mut Gestures, w: &win.Window, now_us: u64) {
+    var fingers: [win.Touch; win.TOUCHES_MAX] = [win.NO_TOUCH; win.TOUCHES_MAX]
+    let n = win.touches(w, &mut fingers)
+    update(g, &fingers[0..n], win.scale(w), now_us)
+}
+
+pub fn update(g: &mut Gestures, fingers: &[win.Touch], scale: f32, now_us: u64) {
+    if fingers.len() == 0 { g = EMPTY; return }
+    g.pinch = None
+    g.long_press = None
+    let a = fingers[0]
+    let previous = g.count
+    g.count = fingers.len()
+    if fingers.len() == 1 {
+        if previous == 0 || (previous == 1 && g.first.id != a.id) {
+            g.first = a
+            g.since = now_us
+            g.held = true
+        }
+        let dx = a.x - g.first.x
+        let dy = a.y - g.first.y
+        let reach = 8.0 * scale
+        if dx * dx + dy * dy > reach * reach { g.held = false }
+        if g.held && now_us >= g.since && now_us - g.since >= 500_000 {
+            g.long_press = Some(a)
+            g.held = false
+        }
+        return
+    }
+    g.held = false
+    if fingers.len() != 2 { return }
+    let b = fingers[1]
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let d = (dx * dx + dy * dy).sqrt()
+    let same = (g.first.id == a.id && g.second == b.id) || (g.first.id == b.id && g.second == a.id)
+    if previous == 2 && same && g.distance >= scale && d >= scale && g.distance > 0.0 {
+        g.pinch = Some(Pinch { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, scale: d / g.distance })
+    }
+    g.first = a
+    g.second = b.id
+    g.distance = d
+}

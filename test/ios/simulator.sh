@@ -21,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 cd "$tmp"
-export GYR_STD="$root/std" GYR_IOS_HEADLESS=1
+export GYR_STD="$root/std" GYR_LIB="$root/lib" GYR_IOS_HEADLESS=1
 bounded 60 xcrun simctl create "Gyr smoke $$" com.apple.CoreSimulator.SimDeviceType.iPhone-15 >device || exit $?
 id=$(cat device)
 export GYR_IOS_SIMULATOR="$id"
@@ -74,6 +74,34 @@ compile "$root/test/ios/timers.c" timers.o -o drive-clock
 bounded 60 xcrun simctl spawn "$id" "$PWD/drive-clock" || exit $?
 echo 'ok    iOS timers after suspension and executor shutdown'
 
+wait_for() {
+	i=0
+	while ! grep -qx "$2" "$1" 2>/dev/null; do
+		if [ "$i" -ge 30 ]; then
+			echo "iOS: missing event '$2' in $1" >&2
+			cat "$1" >&2 || :
+			exit 1
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+}
+
+"$gyr" new Sound --template mobile
+printf '\n[deps]\naudio = { lib = "audio" }\n' >>Sound/gyr.toml
+cp "$root/test/ios/record.gyr.in" Sound/src/main.gyr
+"$gyr" build --lib --release --target ios-sim-aarch64 Sound -o record.o
+compile -DGYR_AUDIO=1 -I"$root/std/hal/ios" "$root/test/ios/record.c" record.o -o record-test
+bounded 60 xcrun simctl spawn "$id" "$PWD/record-test" || exit $?
+echo 'ok    iOS synthetic microphone callback, failed start and retry'
+
+cp "$root/test/ios/audio.gyr.in" Sound/src/main.gyr
+bounded 180 "$gyr" run Sound --release || exit $?
+bounded 60 xcrun simctl get_app_container "$id" com.example.Sound data >container || exit $?
+sound=$(cat container)/Documents/audio
+wait_for "$sound" ready
+# Launching Events suspends the playing app. Bring it back without
+# relaunching it to check the original queues and a fresh open.
 "$gyr" new Events --template mobile
 cp "$root/test/ios/scene.gyr" Events/src/main.gyr
 sed '/^\[app\]/a\
@@ -89,27 +117,25 @@ bounded 180 "$gyr" run Events --target ios-sim-aarch64 --release -- 'two words' 
 bounded 60 xcrun simctl get_app_container "$id" com.example.Events data >container || exit $?
 data=$(cat container)
 events=$data/Documents/events
-wait_for() {
-	i=0
-	while ! grep -qx "$1" "$events" 2>/dev/null; do
-		if [ "$i" -ge 30 ]; then
-			echo "iOS: missing event '$1' in $events" >&2
-			cat "$events" >&2 || :
-			exit 1
-		fi
-		i=$((i + 1))
-		sleep 1
-	done
-}
-wait_for ready
+wait_for "$events" ready
+bounded 60 xcrun simctl launch "$id" com.example.Sound || exit $?
+wait_for "$sound" resumed
+wait_for "$sound" closed
+echo 'ok    iOS audio callbacks, microphone guard, foreground resume and reopen'
 # The CLI launch has already run the timer, socket and asset checks.
 # A fresh launch through XCTest exercises the cold-start URL queue.
 bounded 30 xcrun simctl terminate "$id" com.example.Events || exit $?
+"$gyr" new Controls --template mobile-gui
+cp "$root/test/ios/controls.gyr.in" Controls/src/main.gyr
+bounded 180 "$gyr" run Controls --release || exit $?
+bounded 60 xcrun simctl get_app_container "$id" com.example.Controls data >container || exit $?
+controls=$(cat container)/Documents/controls
+wait_for "$controls" ready
 cp -R "$root/test/ios/ui" .
 bounded 240 xcodebuild -quiet -project ui/UITests.xcodeproj -scheme UITests -configuration Debug \
 	-destination "id=$id" -derivedDataPath "$PWD/dd" -parallel-testing-enabled NO test >ui.log 2>&1 ||
-	{ cat ui.log; cat "$events"; exit 1; }
-wait_for resumed
+	{ cat ui.log; cat "$events" "$controls"; exit 1; }
+wait_for "$events" resumed
 for event in ready reopened url down move up k inactive resumed; do
 	grep -ixq "$event" "$events" || { cat "$events"; exit 1; }
 done
@@ -117,4 +143,7 @@ done
 bounded 30 xcrun simctl spawn "$id" launchctl list >processes || exit $?
 grep -Eq '^[0-9]+[[:space:]].*UIKitApplication:com.example.Events\[' processes
 echo 'ok    UIKit touch, keyboard, lifecycle, URL, timer, kqueue, UDP, bundle assets and app data'
+wait_for "$controls" edited
+wait_for "$controls" held
+echo 'ok    GUI safe area, touch scrolling, keyboard focus and game long press'
 sh "$root/test/ios/gfx.sh" "$gyr" "$root" live

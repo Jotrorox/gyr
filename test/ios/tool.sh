@@ -13,6 +13,8 @@ xcodebuild)
 	work=${3%/*}
 	[ -s "$3/project.pbxproj" ]
 	[ -s "$work/main.m" ]
+	[ -s "$work/audio.m" ]
+	[ -s "$work/mobile.m" ]
 	[ -s "$work/bridge.h" ]
 	[ -s "$work/Gyr.o" ]
 	[ -s "$work/Info.plist" ]

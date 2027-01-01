@@ -36,6 +36,7 @@ use fmt
 use gfx
 use gfx.shape
 use gpu
+use win
 use gfx.font.Font
 use gfx.mono.Mono
 use gui
@@ -2063,6 +2064,8 @@ pub fn begin(ui: &mut gui.Ui, r: &mut gfx.Renderer, h: &gui.Host, font: &Font) {
 // begin with the frame's faces (gui.frame_fonts).
 pub fn begin_fonts(ui: &mut gui.Ui, r: &mut gfx.Renderer, h: &gui.Host, fonts: &gui.Fonts) {
     gfx.begin(r)
+    // A rotation can reach the window one frame ahead of the swapchain.
+    if win.TOUCH_INPUT { gfx.target_size(r, h.width, h.height) }
     clear(ui, r)
     gui.frame_fonts(ui, fonts, h.width, h.height, h.scale)
     gui.application_menu(ui, h.native_menu)

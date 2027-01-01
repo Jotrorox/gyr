@@ -1,0 +1,3 @@
+// macOS AudioQueue needs no session or foreground management.
+pub fn prepare(input: bool) -> bool { let _ = input; true }
+pub fn queue(input: bool, handle: usize) { let _ = (input, handle) }

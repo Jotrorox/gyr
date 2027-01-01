@@ -9,6 +9,7 @@
 #define APP_ICON_PATH_MAX 512
 #define APP_ICON_BYTES_MAX (1024u * 1024u)
 #define IOS_ICON_BYTES_MAX (8u * 1024u * 1024u)
+#define IOS_USAGE_MAX 512
 #define APP_ASSOC_MAX 16
 #define APP_TOKEN_MAX 32
 #define BUNDLE_PATH_MAX 4096
@@ -35,6 +36,8 @@ struct ios_config {
 	uint32_t minimum;  /* packed Mach-O version, 0 for the platform default */
 	uint32_t count;
 	enum ios_orientation orientations[IOS_ORIENTATION_COUNT];
+	char microphone_usage[IOS_USAGE_MAX + 1];
+	char motion_usage[IOS_USAGE_MAX + 1];
 };
 
 struct host_manifest;
@@ -42,6 +45,7 @@ struct pe_extra_sect;
 
 int desktop_validate(struct desktop_app *app);
 uint32_t ios_minimum(const char *text);
+int ios_usage_valid(const char *text);
 int app_icon(struct desktop_app *app, const uint8_t *png, size_t n, int ios);
 void desktop_win_resources(arena *a, const struct desktop_app *app, uint32_t rva, struct pe_extra_sect *out);
 int desktop_bundle_paths(const struct desktop_app *app, const struct host_manifest *host, const char *output,

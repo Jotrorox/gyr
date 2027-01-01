@@ -1,0 +1,22 @@
+// Feed a known mono signal through the native input callback. The first
+// queue start fails on purpose. The slot must be reusable immediately.
+use audio.record
+
+pub extern "C" fn record_probe() -> u32 {
+    match record.open() {
+        Err(record.Error.System) => {}
+        Err(_) => return 1,
+        Ok(r) => { record.close(r); return 2 }
+    }
+    var r = match record.open() {
+        Ok(mic) => mic,
+        Err(_) => return 3,
+    }
+    var out: [f32; 4] = [1.0; 4]
+    let n = record.read(&mut r, &mut out)
+    let ok = !record.failed(&r) && record.available(&r) == 0
+    record.close(r)
+    if n != 3 || !ok { return 4 }
+    if out[0] != 0.25 || out[1] != -0.5 || out[2] != 0.75 || out[3] != 1.0 { return 5 }
+    0
+}

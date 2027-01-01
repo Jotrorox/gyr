@@ -1834,7 +1834,14 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
     let mx = ui.inp.x
     let my = ui.inp.y
 
-    let over = hit(ui, mx, my)
+    if ui.touch_input && touch_pan(ui) {
+        ui.active = 0
+        ui.drag_pending = 0
+        ui.drag_src = 0
+        ui.drag_over = 0
+        ui.inp.pressed = false
+    }
+    let over = if ui.touch_input && (!ui.inp.down || ui.pan.moving || ui.pan.blocked) { n } else { hit(ui, mx, my) }
     let hover = if over < n { ui.tree.nodes[over].id } else { 0 }
     ui.hovered = hover
     if hover != 0 {
@@ -2262,8 +2269,11 @@ fn interact_post(ui: &mut gui.Ui) {
     }
     ui.animating = moving
 
-    let over_ui = ui.hovered != 0 || ui.active != 0 || ui.tree.has_modal || ui.drag_src != 0 || ui.drag_pending != 0 || over_blocking(ui, mx, my)
-    ui.wants_mouse_flag = over_ui
+    // A scroll keeps its finger when it leaves the panel. After release,
+    // the last touch position must not keep blocking the game underneath.
+    let captured = ui.touch_input && (ui.let_go != 0 || ui.inp.wheel_taken)
+    let over_panel = (!ui.touch_input || ui.inp.down || ui.inp.released) && over_blocking(ui, mx, my)
+    ui.wants_mouse_flag = ui.hovered != 0 || ui.active != 0 || ui.tree.has_modal || ui.drag_src != 0 || ui.drag_pending != 0 || captured || over_panel
     ui.wants_keyboard_flag = ui.st.focus != 0 || ui.tree.has_modal || key_consumed
 
     // the inspector's key (gui.set_inspector_key) turns it on and off
@@ -2411,6 +2421,10 @@ pub fn interact_begin_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn
                     }
                     if let Key.Escape = key {
                         continue
+                    }
+                    if ui.touch_input && !multiline && key == Key.Return {
+                        state.set_focus(&mut ui.st, 0)
+                        break
                     }
                     if edit_key_clip(ui, e, key, mods, multiline, get, set) || edit_key_plain(ui, e, key, mods, multiline) {
                         moved = true

@@ -1,0 +1,11 @@
+// Hosts without UIKit use the entire drawable and their physical keyboard.
+pub const TOUCH_INPUT: bool = false
+
+pub fn safe_area(w: &Window) -> Insets { let _ = w; NO_INSETS }
+pub fn set_status_bar(w: &Window, light: bool) { let _ = (w, light) }
+pub fn set_keyboard(w: &Window, visible: bool) { let _ = (w, visible) }
+pub fn touches(w: &Window, out: &mut [Touch]) -> usize { let _ = (w, out); 0 }
+
+pub fn haptics_supported() -> bool { false }
+pub fn prepare_haptic(effect: Haptic) -> bool { let _ = effect; false }
+pub fn haptic(effect: Haptic) -> bool { let _ = effect; false }

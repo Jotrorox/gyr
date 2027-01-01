@@ -51,7 +51,7 @@ use win.Window
 // what a game's own calls take, re-exported so that `use game.{Key, ...}`
 // is the one import a game needs for them
 pub use gpu.Blend
-pub use win.{Button, Event, GamepadAxis, GamepadButton, GamepadState, Key}
+pub use win.{Button, Event, GamepadAxis, GamepadButton, GamepadState, Haptic, Key}
 use gfx
 use gfx.font
 use gfx.font.Font
@@ -59,6 +59,7 @@ use gfx.layout
 use gfx.xform
 use gfx.xform.Transform
 use img
+use game.gestures
 use game.input
 use game.input.Input
 use game.clock
@@ -101,6 +102,7 @@ pub affine struct Game {
     target: Option<&Texture>,   // with no window: the texture frames render into
     pub input: Input,
     pub clock: Clock,
+    pub gestures: gestures.Gestures,
     font: Option<&Font>,        // the font draw_text draws with; None until set_font
     modes: [Transform; ..MODES_MAX],   // the cameras open, outermost first
     over: usize,                   // pushes past MODES_MAX, to be popped first
@@ -122,6 +124,7 @@ pub fn new(r: gfx.Renderer, window: &mut Window) -> Game {
         target: None,
         input: input.new(px.width, px.height, sc),
         clock: clock.new(),
+        gestures: gestures.EMPTY,
         font: None,
         modes: [],
         over: 0,
@@ -149,6 +152,7 @@ pub fn headless(r: gfx.Renderer, target: &Texture) -> Game {
         target: Some(target),
         input: input.new(d.width, d.height, 1.0),
         clock: clock.new(),
+        gestures: gestures.EMPTY,
         font: None,
         modes: [],
         over: 0,
@@ -163,8 +167,8 @@ pub fn headless(r: gfx.Renderer, target: &Texture) -> Game {
 // Closes the game: its renderer. The device, the window and a headless
 // game's texture stay the program's: close them after this.
 pub fn close(g: Game) {
-    let Game { r, window, target, input: i, clock: c, font: f, modes, over, blends, blend_over, clear, clear_was, dropped } = g
-    let _ = (window, target, i, c, f, modes, over, blends, blend_over, clear, clear_was, dropped)
+    let Game { r, window, target, input: i, clock: c, gestures: touch, font: f, modes, over, blends, blend_over, clear, clear_was, dropped } = g
+    let _ = (window, target, i, c, touch, f, modes, over, blends, blend_over, clear, clear_was, dropped)
     gfx.close(r)
 }
 
@@ -178,16 +182,23 @@ pub fn close(g: Game) {
 // loop tests begin's answer, not a flag from the frame before.
 pub fn begin(g: &mut Game) -> bool {
     input.begin(&mut g.input)
+    var suspended = false
     if let Some(w) = &mut g.window {
         while let Some(e) = win.poll(w) {
+            if win.TOUCH_INPUT {
+                if let Event.Focus(false) = e { suspended = true }
+            }
             input.feed(&mut g.input, e)
         }
         input.poll_gamepads(&mut g.input)
+        if win.TOUCH_INPUT { gestures.poll(&mut g.gestures, w, sysclock.monotonic_us()) }
     }
     if g.input.closed {
         return false
     }
-    clock.tick(&mut g.clock, sysclock.monotonic_ns())
+    let now = sysclock.monotonic_ns()
+    if suspended { clock.resume(&mut g.clock, now) }
+    clock.tick(&mut g.clock, now)
     g.dropped = 0
     g.modes.clear()
     g.over = 0
@@ -225,6 +236,39 @@ pub fn size(g: &Game) -> (u32, u32) { (g.input.width, g.input.height) }
 
 // Pixels a point (2 on a Retina display).
 pub fn scale(g: &Game) -> f32 { g.input.scale }
+
+// The renderer still covers the full screen. Inset controls and HUDs
+// by these pixels so they clear the status bar and home indicator.
+pub fn safe_area(g: &Game) -> win.Insets {
+    match &g.window {
+        Some(w) => win.safe_area(w),
+        None => win.NO_INSETS,
+    }
+}
+
+pub fn touches(g: &Game, out: &mut [win.Touch]) -> usize {
+    match &g.window {
+        Some(w) => win.touches(w, out),
+        None => 0,
+    }
+}
+
+// Device feedback is only available to a windowed game.
+pub fn haptics_supported(g: &Game) -> bool { g.window.is_some() && win.haptics_supported() }
+
+pub fn prepare_haptic(g: &Game, effect: Haptic) -> bool {
+    g.window.is_some() && win.prepare_haptic(effect)
+}
+
+pub fn haptic(g: &Game, effect: Haptic) -> bool { g.window.is_some() && win.haptic(effect) }
+
+pub fn set_keyboard(g: &Game, visible: bool) {
+    if let Some(w) = &g.window { win.set_keyboard(w, visible) }
+}
+
+pub fn set_status_bar(g: &Game, light: bool) {
+    if let Some(w) = &g.window { win.set_status_bar(w, light) }
+}
 
 // The window's title.
 pub fn set_title(g: &Game, title: &[u8]) {

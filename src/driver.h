@@ -64,6 +64,10 @@ struct program;
 /* Checked gyr fmt output for a registered source file. */
 int driver_format_text(uint32_t id, arena *a, char **out, size_t *outlen);
 
+enum project_template {
+	TEMPLATE_NONE, TEMPLATE_DESKTOP, TEMPLATE_GAME2D, TEMPLATE_MOBILE, TEMPLATE_MOBILE_GUI,
+};
+
 struct opts {
 	enum cmd cmd;
 	const char *target;  /* --target NAME (a device), NULL if not given */
@@ -201,9 +205,7 @@ struct opts {
 	} wasi[OPTS_MAX_WASI]; /* runtime grants, never part of the compiled image */
 	int nwasi;
 	int wasm_import_memory, wasm_initial_pages, wasm_max_pages;
-	int game_template;   /* new --template game2d */
-	int desktop_template; /* new --template desktop */
-	int mobile_template; /* new --template mobile */
+	enum project_template project_template; /* new --template */
 	int watch;           /* --watch: re-run on file changes */
 	const char *check_regression; /* bench: allowed slowdown in percent */
 	int diff;            /* --diff: gyr bench against the last run (docs/tools.md §2.9) */

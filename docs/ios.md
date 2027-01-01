@@ -32,6 +32,23 @@ The template selects `ios-sim-aarch64`, so subsequent runs can use
 `gyr new myapp --target ios-aarch64` selects the same starter with a device
 default. Both targets accept `--host` as well as `--target`.
 
+For a widget app or a 2D game, choose one of the following projects.
+
+```sh
+gyr new checklist --template mobile-gui
+gyr run checklist
+
+gyr new rally --template game2d --target ios-sim-aarch64
+gyr run rally
+```
+
+The checklist lets you type a new item, check off rows and swipe the list.
+In Rally, drag to move the paddle, pinch to resize it and hold to restart.
+Each successful return plays a short note panned to the ball's position.
+On a supported iPhone both starters also provide [haptic feedback](#haptic-feedback).
+`mobile-gui` defaults to Simulator. For `game2d`, specify an iOS target to
+select the touch game. Both accept `--target ios-aarch64` for a device.
+
 For Simulator, the driver prefers an already booted compatible iPhone, then a newer runtime.
 It waits for the device to boot, installs the app, launches it and prints
 the process ID. It opens the selected iPhone in [Device Hub](https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub)
@@ -79,6 +96,11 @@ orientations = ["portrait", "landscape-left", "landscape-right"]
 - Optional `[app] schemes = ["myapp"]` and `extensions = ["note"]` register
   URL and document types. Read the next launch item with `win.next_launch`
   on `Event.Launch`. Files open as copies.
+- For [microphone input](#microphone-input), put a purpose string in
+  `[ios] microphone_usage`. Leave it out for playback-only apps.
+- To read the [accelerometer or gyroscope](#device-information-and-motion),
+  explain the feature in `[ios] motion_usage`. Other device services work
+  without this setting.
 - Files in `assets/` are copied under the same name in the bundle. Keep
   regular files and directories there. Symlinks and output paths nested in
   the asset tree are rejected.
@@ -175,7 +197,7 @@ development profile can include your team and device identifiers.
 `gyr run` removes its staged bundle after installation.
 
 The driver creates a private temporary Xcode project containing the
-generated object, `std/hal/ios/main.m`, its bridge header, the plist and
+generated object, the native sources in `std/hal/ios`, the plist and
 resources. Xcode compiles the Objective-C bridge, links the selected SDK
 and performs signing. The temporary project is removed after the command.
 `gyr check`, `gyr ir --verify`, `gyr size` and `gyr build --asm` work
@@ -234,6 +256,15 @@ are 1 for macOS, 2 for iOS, and 7 for iOS Simulator. Gyr reserves x18 and calls
 libSystem through external symbols. The compiler emits indexed BSD
 archives directly. See [Apple's ARM64 calling convention](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms).
 
+If an embedded archive uses `audio.open` or `record.open`, include
+[`audio.m`](../std/hal/ios/audio.m) and [`bridge.h`](../std/hal/ios/bridge.h)
+in your Xcode target. Enable ARC, define `GYR_AUDIO=1` and link AudioToolbox
+and AVFAudio. Call `gyr_ios_audio_active(true)` on scene activation and
+`gyr_ios_audio_active(false)` when the scene resigns active. Open and
+close devices on the main thread. To enable recording, also define
+`GYR_MICROPHONE=1` and supply `NSMicrophoneUsageDescription` in your
+target's Info.plist. Gyr-built apps handle this setup automatically.
+
 ## Link native code into a Gyr app
 
 Put precompiled objects and archives in the app project. List the files
@@ -285,6 +316,7 @@ your own app, your native code owns startup and calls its exports.
   not wake `win.next`.
 - Use `win.set_keyboard(&w, true)` to request text input. Read UTF-8
   `Event.Text` and key events. Pass `false` to dismiss the keyboard.
+  While editing, the bottom safe inset includes a docked keyboard.
   `win.set_status_bar(&w, true)` selects light status bar text.
 - The display link pauses when the scene becomes inactive. On return,
   the event queue reports focus loss and regain. Elapsed timers resume
@@ -293,8 +325,9 @@ your own app, your native code owns startup and calls its exports.
 - The Metal backend uses the scene's `CAMetalLayer`. The template shows how
   to load a Gyr shader, update a uniform, draw and present. Use
   `gpu.open_compute()` for offscreen work. The `gfx` library can draw text
-  with Core Text system fonts. Libraries that require tier 3, including
-  `gui` and `game`, are unavailable on these targets.
+  with Core Text system fonts. The `gui` and `game` libraries share this
+  renderer. Use the [audio library](#audio-playback) for sound effects,
+  streamed music and recording.
 - The bundle is read-only. Read resources with `os.path.asset` and write
   under the sandbox paths obtained through `os.path.home_dir` and
   `os.path.temp_dir`. Gyr starts the app in its bundle resource directory.
@@ -302,6 +335,234 @@ your own app, your native code owns startup and calls its exports.
   `os.roots.system_roots` requires `SSL_CERT_FILE` pointing to a readable
   PEM bundle. Both targets are tier 2. Child processes and Gyr `#[thread]`
   workers are unavailable.
+
+## Widgets and touch input
+
+Use `gui.app.run` for a model with `declare` and `update` methods. An
+existing project can add `gui = { lib = "gui" }` under `[deps]`.
+The built-in themes use 44-point rows and 17-point text on iOS.
+`gui.wait` and `gui.pump` update `ui.safe`, request the keyboard for
+focused editable fields and refresh `ui.gestures`. Return dismisses a
+single-line field. The root layout, popups and modals use the safe area,
+including after a rotation or a keyboard change.
+
+Call `gui.content_size(ui)` during declaration to get the usable width
+and height in pixels. Divide by `ui.tree.scale` to choose a layout in
+points. Widget rectangles and touches remain in window pixels. A drag
+inside `gui.scroll` moves the content and cancels the pressed row.
+Reduce Motion disables the glide after release.
+
+## Games and overlays
+
+Add `game = { lib = "game" }` under `[deps]` for a [game loop](game.md).
+`game.begin` polls contacts and skips time spent suspended on return
+to the foreground. Draw to the full window and use `game.safe_area(&g)`
+to position controls. `game.scale(&g)` gives pixels per point.
+
+- `game.touches(&g, &mut fingers)` copies active `win.Touch` values
+  and returns the number copied. The first finger also drives mouse input.
+- `g.gestures.pinch` supplies the midpoint in pixels and a scale ratio
+  relative to the preceding frame with the same two fingers. Multiply
+  the current zoom by that ratio once per frame.
+- `g.gestures.long_press` supplies a contact once after half a second
+  within eight points of its start. A second finger cancels the hold.
+
+For a GUI over a game, feed the events from `game.next_event` into
+`gui.feed`. Before `gui.frame`, assign `ui.safe = game.safe_area(&g)`
+and `ui.gestures = g.gestures`. After `gui.draw.frame`, call
+`game.set_keyboard(&g, gui.wants_text_input(&ui))`. Present once with
+`await game.end(&mut g)`. See [the HUD example](../examples/hud/src/main.gyr)
+for a panel that lets the player edit a label and drag the ball outside
+the panel. Run `gyr run examples/hud --target ios-sim-aarch64` from the
+repository root. On a [configured iPhone](#run-on-an-iphone), run
+`gyr run examples/hud --target ios-aarch64`, enable **tilt to move** and
+tilt the phone from a flat position. Pausing stops sampling.
+
+## Device information and motion
+
+Import `mobile` from the standard library. The functions run on the app's
+main task and work before `win.open`. No GUI or game dependency is needed.
+
+| Call | Result |
+|---|---|
+| `mobile.device()` | An optional `Device` with UTF-8 `model`, `system` and `version` fields and a `simulator` flag. The model is a family such as "iPhone". |
+| `mobile.battery_level()` | An optional `f32` from 0 to 1. An empty battery reads `Some(0.0)`. |
+| `mobile.battery_state()` | `BatteryState.Unplugged`, `Charging`, `Full` or `Unknown`. |
+| `mobile.low_power_mode()` | Whether Low Power Mode is on. |
+| `mobile.orientation()` | Physical orientation, including `FaceUp` and `FaceDown`. The first reading can be `Unknown`. |
+| `mobile.interface_orientation()` | The scene's orientation, which can stay fixed while the phone rotates. Use this for layout. |
+
+Both orientation calls return `mobile.Orientation`. The four upright values
+are `Portrait`, `PortraitUpsideDown`, `LandscapeLeft` and `LandscapeRight`.
+The landscape names follow UIKit's device and interface conventions,
+respectively.
+
+### Reading motion
+
+For either sensor, add a purpose string to the app's existing `[ios]`
+table. Gyr includes Core Motion and writes
+[`NSMotionUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsmotionusagedescription)
+in the app's Info.plist. Use up to 512 UTF-8 bytes of nonblank text without
+control characters.
+
+```toml
+[ios]
+motion_usage = "Move the ball by tilting your phone."
+```
+
+Read only the sensors you need, starting when the user enables the
+feature. Poll once per frame. For example, in a portrait game you can
+map the horizontal component of acceleration to the speed of a ball.
+
+```gyr
+use mobile
+
+fn tilt_speed() -> f32 {
+    if let Some(a) = mobile.accelerometer() {
+        return a.x * 200.0
+    }
+    0.0
+}
+```
+
+The first read starts updates at a requested 60 Hz. Both
+`mobile.accelerometer()` and `mobile.gyroscope()` return `Option<mobile.Motion>`
+immediately. A sample has `x`, `y` and `z` components in device coordinates
+and a `timestamp_us` in microseconds since boot. Consecutive reads can
+return the same sample. Acceleration includes gravity and is measured
+in g. Rotation rate is in radians per second.
+
+`None` may mean the first sample hasn't arrived. Check
+`mobile.accelerometer_status()` or `mobile.gyroscope_status()` without
+starting updates. `SensorStatus` distinguishes `Unavailable`,
+`MissingDescription`, `Undetermined`, `Denied` and `Available`.
+On systems that report motion authorization, the initial status can be
+`Undetermined` until the first request.
+
+Call `mobile.stop_motion()` when finished. It stops both sensors and
+physical orientation monitoring. Leaving the foreground or closing the
+window also stops these services and battery monitoring. Reading again
+starts the requested service.
+
+### Display controls
+
+- `mobile.keep_screen_awake(true)` disables the idle timer while the app
+  is active. Pass `false` when done. An active request resumes after a
+  temporary interruption and ends when the window closes.
+- `mobile.brightness()` returns an optional fraction. `mobile.set_brightness(0.8)`
+  accepts finite values from 0 to 1. `mobile.restore_brightness()` restores
+  the preceding setting if the user hasn't changed it. Gyr also attempts
+  this restoration when the scene becomes inactive or the window closes.
+
+The setters return `false` when unavailable. Simulator supports device
+information, interface orientation and the idle timer. It reports no
+physical battery, backlight control or raw motion samples. On other Gyr
+targets the same API returns `None`, `Unknown`, `Unavailable` or `false`.
+
+## Haptic feedback
+
+Request a short pulse when an action takes effect. For example, the
+checklist uses a selection tick when a row changes and a success pattern
+when the user adds an item. Scrolling past a row produces no feedback.
+
+```gyr
+if gui.checkbox_bind(ui, &m.items[i], &mut m.packed[i]) {
+    let _ = gui.haptic(gui.Haptic.Selection)
+}
+```
+
+`win.haptic(effect)` and `gui.haptic(effect)` act on the foreground scene.
+In a game use `game.haptic(&g, effect)`. All three modules expose the same
+`Haptic` type.
+
+- Use `Selection` for a change of selection.
+- Use `Light`, `Medium`, `Heavy`, `Soft` or `Rigid` for an impact with a
+  preset feel. For variable strength, pass `Impact(strength)` with an
+  `f32` greater than zero and at most one. Invalid values return `false`.
+- Use `Success`, `Warning` or `Error` to signal the outcome of an action.
+
+If you can anticipate an impact, call `game.prepare_haptic(&g, game.Haptic.Heavy)`
+as the objects approach. Call `game.haptic(&g, game.Haptic.Heavy)` once
+when they collide. Preparation is optional and silent. The app releases
+prepared generators when the scene loses focus or the window closes.
+`win.prepare_haptic(effect)` and `gui.prepare_haptic(effect)` work the same way.
+
+`win.haptics_supported()`, `gui.haptics_supported()` and
+`game.haptics_supported(&g)` report hardware support. Simulator, desktop
+hosts and headless games return `false`. You can skip the check and request
+feedback directly. Preparation and playback return `false` when unavailable
+or inactive. A `true` result means the app sent the request to UIKit.
+System settings can suppress the pulse, so keep visual feedback too.
+
+To check the feel on a phone, [run Rally on the device](#run-on-an-iphone).
+The impact grows stronger as the ball speeds up. Holding to restart
+produces a separate rigid tap. These effects work even if audio fails to open.
+
+## Audio playback
+
+The iOS game starter includes `audio`. For an existing app, add the
+dependency under `[deps]`.
+
+```toml
+[deps]
+audio = { lib = "audio" }
+```
+
+Open the device once from your main task. Load a clip from the bundle,
+play it on each hit, and close the device when the game ends. The mixer
+continues to play between frames, including while a GUI waits for input.
+
+```gyr
+var a = audio.open().unwrap()
+let hit = audio.load_wav(&mut a, "assets/hit.wav").unwrap()
+while game.begin(&mut g) {
+    while let Some(e) = game.next_event(&mut g) {
+        if let win.Event.MouseDown { button: win.Button.Left, .. } = e {
+            let _ = audio.play_sound(&mut a, hit)
+        }
+    }
+    await game.end(&mut g)
+}
+audio.close(a)
+```
+
+Gyr links AudioToolbox and AVFAudio. The same 44.1 kHz stereo mixer
+supports [effects, PCM and compressed music](game.md#streaming-audio)
+on iOS and desktop. AudioQueue pulls samples on a system thread. Continue
+pumping file streams from the application as described in the game guide.
+
+Playback uses the ambient category, which mixes with other apps and
+respects Silent Mode. The app pauses its queues while its scene is
+inactive. It resumes them in the foreground unless an [audio interruption](https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions)
+prevents automatic resumption. If the user chooses to play again after
+an interruption, call `session.resume()` with `use audio.session`. It
+returns whether the session and queues restarted. Individually paused
+voices stay paused. Background playback is outside this app lifecycle.
+
+## Microphone input
+
+Provide a specific explanation for the iOS permission alert. The text
+must be nonblank, at most 512 UTF-8 bytes and free of control characters.
+Gyr writes it to `NSMicrophoneUsageDescription` in the app's Info.plist.
+
+```toml
+[ios]
+microphone_usage = "Record a voice note for this game."
+```
+
+With `use audio.record`, call `await record.request_permission()` from
+a user action such as tapping Record. It yields to UIKit and returns
+true only when access is granted. To check without prompting, use
+`record.permission()`. It returns `Permission.MissingDescription`,
+`Undetermined`, `Denied` or `Granted`.
+
+`record.open()` never prompts. If access is missing, it returns
+`Err(record.Error.System)` and leaves playback alone. A running recorder
+switches the session to play-and-record, which can play through Silent
+Mode. Closing it restores ambient output if a player remains open. See
+[recording and effects](game.md#recording-and-effects) for reading mono
+samples and saving them to a file. `record.buffered()` accepts samples
+from the caller without requiring microphone permission.
 
 ## Test the integration
 
@@ -311,9 +572,15 @@ GYR_IOS_SMOKE=1 ./test/run.sh ios
 ```
 
 The first command checks the objects, header, archive, manifests, app
-driver and input queue. It also links with real Apple SDKs when installed.
+driver, input queue and haptic requests. Synthetic device readings check
+the motion, battery and display APIs. The tests compile both starters
+for device and Simulator and link with real Apple SDKs when installed.
 The second requires Apple silicon, Xcode and an iOS 17 or newer simulator
 runtime compatible with iPhone 15. It creates a temporary iPhone, tests
 the C ABI and Metal readback, and uses XCTest to drive a Gyr app. The
-live checks cover URL delivery, UDP, sandbox files and font rendering.
+live checks cover URL delivery, UDP, sandbox files, font rendering,
+GUI scrolling, keyboard focus, a long press in a game, the fallback when
+haptics are unavailable, device information, orientation, the idle timer,
+audio playback, foreground resumption and reopening the audio device. A synthetic
+microphone checks input callbacks and failure recovery without prompting.
 The script shuts down and deletes its own device on exit.

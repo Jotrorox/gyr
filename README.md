@@ -73,8 +73,18 @@ file associations, signing and distribution.
 
 ## iPhone applications
 
-On an Apple silicon Mac with Xcode and an iOS Simulator runtime, try the
-interactive Metal starter. Drag the sun to change the lighting.
+On an Apple silicon Mac with Xcode and an iOS Simulator runtime, try a
+scrollable packing list or a touch-controlled paddle game.
+
+```sh
+build/gyr new checklist --template mobile-gui
+build/gyr run checklist
+build/gyr new rally --template game2d --target ios-sim-aarch64
+build/gyr run rally
+```
+
+For a Metal shader example, use the mobile starter. Drag the sun to
+change the lighting.
 
 ```sh
 build/gyr new myapp --template mobile
@@ -86,8 +96,10 @@ build/gyr package myapp --target ios-aarch64
 To [run on an iPhone](docs/ios.md#run-on-an-iphone), set the team and device
 for that project outside the repository and run `build/gyr run myapp --target ios-aarch64`.
 Device bundles and IPAs are unsigned until you select a signing team.
-The [iOS guide](docs/ios.md) covers signing, UIKit events, sandbox paths and
-building native ARM64 objects and archives without Xcode.
+The [iOS guide](docs/ios.md) covers signing, UIKit events,
+[device information and motion](docs/ios.md#device-information-and-motion),
+[haptics](docs/ios.md#haptic-feedback), audio, sandbox paths and building
+native ARM64 objects and archives without Xcode.
 
 ## Documentation
 

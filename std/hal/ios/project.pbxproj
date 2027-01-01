@@ -1,5 +1,5 @@
 // !$*UTF8*$!
-// Staged as Gyr.xcodeproj beside Gyr.o, main.m, bridge.h, Info.plist and
+// Staged as Gyr.xcodeproj beside Gyr.o, main.m, audio.m, mobile.m, bridge.h, Info.plist and
 // assets/. Gyr supplies the SDK, deployment target, bundle ID and signing
 // settings to xcodebuild. GYR_DOLLAR quotes literal dollars in plist names.
 // Reserve an 8 MiB main stack for UIKit and Gyr's bounded renderer frames.
@@ -19,12 +19,14 @@
 		};
 		ROOT_GROUP = {
 			isa = PBXGroup;
-			children = (MAIN, BRIDGE, OBJECT, PLIST, ASSETS, ICONS, PRODUCTS);
+			children = (MAIN, AUDIO, MOBILE, BRIDGE, OBJECT, PLIST, ASSETS, ICONS, PRODUCTS);
 			sourceTree = "<group>";
 		};
 		PRODUCTS = { isa = PBXGroup; children = (APP); name = Products; sourceTree = "<group>"; };
 		APP = { isa = PBXFileReference; explicitFileType = wrapper.application; path = Gyr.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		MAIN = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		AUDIO = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = audio.m; sourceTree = "<group>"; };
+		MOBILE = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = mobile.m; sourceTree = "<group>"; };
 		BRIDGE = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bridge.h; sourceTree = "<group>"; };
 		OBJECT = { isa = PBXFileReference; lastKnownFileType = compiled.mach-o.objfile; path = Gyr.o; sourceTree = "<group>"; };
 		PLIST = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -40,10 +42,12 @@
 			productReference = APP;
 			productType = "com.apple.product-type.application";
 		};
-		SOURCES = { isa = PBXSourcesBuildPhase; files = (COMPILE_MAIN); };
+		SOURCES = { isa = PBXSourcesBuildPhase; files = (COMPILE_MAIN, COMPILE_AUDIO, COMPILE_MOBILE); };
 		LINK = { isa = PBXFrameworksBuildPhase; files = (LINK_OBJECT); };
 		RESOURCES = { isa = PBXResourcesBuildPhase; files = (COPY_ASSETS, COPY_ICONS); };
 		COMPILE_MAIN = { isa = PBXBuildFile; fileRef = MAIN; };
+		COMPILE_AUDIO = { isa = PBXBuildFile; fileRef = AUDIO; };
+		COMPILE_MOBILE = { isa = PBXBuildFile; fileRef = MOBILE; };
 		LINK_OBJECT = { isa = PBXBuildFile; fileRef = OBJECT; };
 		COPY_ASSETS = { isa = PBXBuildFile; fileRef = ASSETS; };
 		COPY_ICONS = { isa = PBXBuildFile; fileRef = ICONS; };
@@ -88,6 +92,7 @@
 				INFOPLIST_FILE = Info.plist;
 				OTHER_LDFLAGS = (
 					"-framework", UIKit, "-framework", QuartzCore, "-framework", CoreGraphics,
+					"-framework", CoreHaptics,
 					"-framework", Foundation, "-Wl,-stack_size,0x800000", "$(GYR_LDFLAGS)",
 				);
 				PRODUCT_NAME = Gyr;
@@ -102,6 +107,7 @@
 				INFOPLIST_FILE = Info.plist;
 				OTHER_LDFLAGS = (
 					"-framework", UIKit, "-framework", QuartzCore, "-framework", CoreGraphics,
+					"-framework", CoreHaptics,
 					"-framework", Foundation, "-Wl,-stack_size,0x800000", "$(GYR_LDFLAGS)",
 				);
 				PRODUCT_NAME = Gyr;

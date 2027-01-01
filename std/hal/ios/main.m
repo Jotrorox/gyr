@@ -2,6 +2,7 @@
 // std.win's queue, and each display tick gives the Gyr executor one turn.
 // All references into UIKit are borrowed and stay on this thread.
 #import <UIKit/UIKit.h>
+#import <CoreHaptics/CoreHaptics.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include "bridge.h"
@@ -43,10 +44,32 @@ static void openURL(NSURL *url)
 }
 
 @interface GyrView : UIView <UIKeyInput>
+@property(nonatomic) CGRect keyboardFrame;
 @end
 
 @implementation GyrView
 + (Class)layerClass { return CAMetalLayer.class; }
+
+// Keep the end frame in screen coordinates. Convert it on every display
+// update, including rotations that change the view while editing.
+- (void)didMoveToWindow
+{
+	[super didMoveToWindow];
+	NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+	[center removeObserver:self name:UIKeyboardWillChangeFrameNotification object:nil];
+	[center removeObserver:self name:UIKeyboardWillHideNotification object:nil];
+	self.keyboardFrame = CGRectZero;
+	if (self.window) {
+		[center addObserver:self selector:@selector(keyboardChanged:) name:UIKeyboardWillChangeFrameNotification object:nil];
+		[center addObserver:self selector:@selector(keyboardChanged:) name:UIKeyboardWillHideNotification object:nil];
+	}
+}
+
+- (void)keyboardChanged:(NSNotification *)note
+{
+	self.keyboardFrame = [note.name isEqualToString:UIKeyboardWillHideNotification]
+		? CGRectZero : [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+}
 
 - (void)layoutSubviews
 {
@@ -144,14 +167,108 @@ static void openURL(NSURL *url)
 // remains alive. Keep its view (and the layer borrowed by gpu) across both.
 static GyrController *controller;
 
+bool gyr_ios_haptics_supported(void)
+{
+#if TARGET_OS_SIMULATOR
+	return false;
+#else
+	return CHHapticEngine.capabilitiesForHardware.supportsHaptics;
+#endif
+}
+
+// Keep the generator we prepared. All three notification types share one.
+static UIFeedbackGenerator *feedback[GYR_HAPTIC_SUCCESS + 1];
+
+static UIFeedbackGenerator *makeFeedback(uint32_t slot, UIView *view)
+{
+	if (slot >= GYR_HAPTIC_LIGHT && slot <= GYR_HAPTIC_RIGID) {
+		static const UIImpactFeedbackStyle styles[] = {
+			[GYR_HAPTIC_LIGHT] = UIImpactFeedbackStyleLight,
+			[GYR_HAPTIC_MEDIUM] = UIImpactFeedbackStyleMedium,
+			[GYR_HAPTIC_HEAVY] = UIImpactFeedbackStyleHeavy,
+			[GYR_HAPTIC_SOFT] = UIImpactFeedbackStyleSoft,
+			[GYR_HAPTIC_RIGID] = UIImpactFeedbackStyleRigid,
+		};
+		UIImpactFeedbackStyle style = styles[slot];
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 170500
+		if (@available(iOS 17.5, *))
+			return [UIImpactFeedbackGenerator feedbackGeneratorWithStyle:style forView:view];
+#endif
+		return [[UIImpactFeedbackGenerator alloc] initWithStyle:style];
+	}
+	// A custom intensity uses an unstyled impact generator.
+	Class type = slot == GYR_HAPTIC_SELECTION ? UISelectionFeedbackGenerator.class :
+		slot == GYR_HAPTIC_SUCCESS ? UINotificationFeedbackGenerator.class : UIImpactFeedbackGenerator.class;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 170500
+	if (@available(iOS 17.5, *))
+		return [type feedbackGeneratorForView:view];
+#else
+	(void)view;
+#endif
+	return [type new];
+}
+
+static void resetHaptics(void)
+{
+	for (size_t i = 0; i < sizeof(feedback) / sizeof(feedback[0]); i++) {
+		if (!feedback[i])
+			continue;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 170500
+		if (@available(iOS 17.5, *))
+			[controller.view removeInteraction:feedback[i]];
+#endif
+		feedback[i] = nil;
+	}
+}
+
+bool gyr_ios_haptic(uint32_t effect, float intensity, bool prepare)
+{
+	if (effect > GYR_HAPTIC_ERROR || ![NSThread isMainThread] || !display || !gyr_ios_haptics_supported())
+		return false;
+	if (effect == GYR_HAPTIC_IMPACT && !(intensity > 0 && intensity <= 1))
+		return false;
+	UIView *view = controller.view;
+	UIWindowScene *scene = view.window.windowScene;
+	if (!scene || scene.activationState != UISceneActivationStateForegroundActive)
+		return false;
+	uint32_t slot = effect >= GYR_HAPTIC_SUCCESS ? GYR_HAPTIC_SUCCESS : effect;
+	if (!feedback[slot])
+		feedback[slot] = makeFeedback(slot, view);
+	UIFeedbackGenerator *generator = feedback[slot];
+	if (!generator)
+		return false;
+	if (prepare) {
+		[generator prepare];
+	} else if (effect == GYR_HAPTIC_SELECTION) {
+		[(UISelectionFeedbackGenerator *)generator selectionChanged];
+	} else if (effect >= GYR_HAPTIC_SUCCESS) {
+		UINotificationFeedbackType type = effect == GYR_HAPTIC_SUCCESS ? UINotificationFeedbackTypeSuccess :
+			effect == GYR_HAPTIC_WARNING ? UINotificationFeedbackTypeWarning : UINotificationFeedbackTypeError;
+		[(UINotificationFeedbackGenerator *)generator notificationOccurred:type];
+	} else if (effect == GYR_HAPTIC_IMPACT) {
+		[(UIImpactFeedbackGenerator *)generator impactOccurredWithIntensity:intensity];
+	} else {
+		[(UIImpactFeedbackGenerator *)generator impactOccurred];
+	}
+	return true;
+}
+
 static void updateDisplay(bool active)
 {
 	if (!display)
 		return;
-	UIView *view = controller.view;
+	GyrView *view = (GyrView *)controller.view;
 	CGSize size = ((CAMetalLayer *)view.layer).drawableSize;
 	CGFloat scale = view.contentScaleFactor;
 	UIEdgeInsets safe = view.safeAreaInsets;
+	if (view.isFirstResponder && !CGRectIsEmpty(view.keyboardFrame)) {
+		id<UICoordinateSpace> screen = view.window.windowScene.screen.coordinateSpace;
+		CGRect keys = [view convertRect:view.keyboardFrame fromCoordinateSpace:screen];
+		CGRect overlap = CGRectIntersection(view.bounds, keys);
+		// A floating keyboard does not define an edge inset.
+		if (!CGRectIsEmpty(overlap) && CGRectGetMaxY(overlap) >= CGRectGetMaxY(view.bounds))
+			safe.bottom = MAX(safe.bottom, CGRectGetHeight(overlap));
+	}
 	GyrDisplay d = {
 		(uint32_t)size.width, (uint32_t)size.height, scale,
 		safe.top * scale, safe.left * scale, safe.bottom * scale, safe.right * scale,
@@ -181,6 +298,8 @@ uintptr_t gyr_ios_open(GyrDisplayFn d, GyrTouchFn t, GyrKeyFn k, GyrTextFn input
 
 void gyr_ios_keyboard(bool visible)
 {
+	if (visible == controller.view.isFirstResponder)
+		return;
 	if (visible)
 		[controller.view becomeFirstResponder];
 	else
@@ -189,6 +308,8 @@ void gyr_ios_keyboard(bool visible)
 
 void gyr_ios_close(void)
 {
+	gyr_ios_mobile_reset();
+	resetHaptics();
 	display = NULL;
 	touch = NULL;
 	key = NULL;
@@ -199,7 +320,10 @@ void gyr_ios_close(void)
 
 void gyr_ios_status_bar(bool light)
 {
-	controller.barStyle = light ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+	UIStatusBarStyle style = light ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+	if (controller.barStyle == style)
+		return;
+	controller.barStyle = style;
 	[controller setNeedsStatusBarAppearanceUpdate];
 }
 
@@ -287,6 +411,10 @@ size_t gyr_ios_clipboard_get(uint8_t *out, size_t cap)
 
 - (void)sceneDidBecomeActive:(UIScene *)scene
 {
+	gyr_ios_mobile_active(self.window.windowScene);
+#if GYR_AUDIO
+	gyr_ios_audio_active(true);
+#endif
 	updateDisplay(true);
 	self.link.paused = NO;
 }
@@ -294,11 +422,19 @@ size_t gyr_ios_clipboard_get(uint8_t *out, size_t cap)
 - (void)sceneWillResignActive:(UIScene *)scene
 {
 	self.link.paused = YES;
+	gyr_ios_mobile_active(nil);
+	resetHaptics();
+#if GYR_AUDIO
+	gyr_ios_audio_active(false);
+#endif
 	updateDisplay(false);
 }
 
 - (void)sceneDidDisconnect:(UIScene *)scene
 {
+	gyr_ios_mobile_active(nil);
+	gyr_ios_mobile_reset();
+	resetHaptics();
 	[self.link invalidate];
 	self.link = nil;
 	self.window.rootViewController = nil;

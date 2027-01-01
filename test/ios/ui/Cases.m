@@ -6,6 +6,20 @@
 @end
 
 @implementation MobileTests
+- (void)testControls
+{
+	XCUIApplication *app = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.example.Controls"];
+	[app activate];
+	XCTAssertTrue([app waitForState:XCUIApplicationStateRunningForeground timeout:15]);
+	XCUICoordinate *a = [app coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.75)];
+	XCUICoordinate *b = [app coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.35)];
+	[a pressForDuration:0.1 thenDragToCoordinate:b];
+	[[app coordinateWithNormalizedOffset:CGVectorMake(0.3, 0.12)] tap];
+	(void)[app.keyboards.firstMatch waitForExistenceWithTimeout:5];
+	[app typeText:@"k"];
+	[b pressForDuration:1.0];
+}
+
 - (void)testEvents
 {
 	XCUIApplication *app = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.example.Events"];

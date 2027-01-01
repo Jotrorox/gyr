@@ -313,13 +313,32 @@ See [GPU diagnostics and live editing](graphics.md#gpu-diagnostics), [named rend
 - Render targets, depth, and MSAA: `gpu.viewport(g, x, y, w, h)` and `gpu.scissor(g, x, y, w, h)` set the viewport and hardware scissor (pixels from the target's top left, y down; `viewport_reset` and `scissor_reset` restore the full target). `gpu.load(g, gpu.Load.Keep)` keeps the target's contents across passes instead of clearing. `gpu.target(g, &t)` redirects draws to a texture (`target_window` restores the window); `gpu.target_add(g, &t)` appends up to 4 colour attachments for multiple render targets (MRT, matching a fragment stage returning a `struct ... gpu` G-buffer). `gpu.target_depth(g, &depth)` attaches a readable `Format.Depth32F` depth texture alongside colour targets, `gpu.target_depth_only(g, &depth)` renders depth only (shadow maps, depth prepasses), and `gpu.target_depth_reset(g)` restores the internal depth buffer. `gpu.msaa(g, samples)` enables 2x or 4x multisample anti-aliasing with automatic resolve (`1` disables).
 - Texture formats, mipmaps, and samplers: `gpu.Format` covers `F32x4`, `U8x4`, `F32`, `U32`, `R8` (one-byte `texture<u8>`), `F16x4` (RGBA16F HDR), `F16` (R16F), and `Depth32F` (readable 32-bit float depth). `gpu.texture_mipmapped(g, w, h, format)` allocates a full mipmap chain, `gpu.generate_mipmaps(&t, g)` builds all levels from level 0 on the GPU, and `gpu.sampler(g, gpu.Filter.{Nearest, Linear, Trilinear}, gpu.Wrap.{Clamp, Repeat, Mirror})` creates samplers (with `Filter.Trilinear` interpolating across mip levels).
 
+### `std.mobile`
+
+Use `mobile` for [iPhone device services](ios.md#device-information-and-motion).
+`mobile.device()` reports the model family, system name and version and
+whether the app runs in Simulator. Read battery and power state, physical
+and interface orientation, brightness and raw motion samples. Use
+`mobile.keep_screen_awake(true)` during an activity and pass `false` to
+release it. Accelerometer and gyroscope access require an `[ios] motion_usage`
+description. The module works without a window and reports unavailable
+hardware on other targets.
+
 ### `std.win`
 
 On [iOS](ios.md#write-a-uikit-driven-app), `win.open` attaches to one UIKit
 scene. The first touch produces mouse events, and `win.touches` reports
-all active contacts. `win.safe_area` gives the insets in drawable pixels.
-Request keyboard input with `win.set_keyboard(&w, true)`. The display link
-drives the full executor and `await dev.present()` yields to UIKit.
+up to 16 active contacts. `win.safe_area` gives the insets in drawable
+pixels, including a docked keyboard while editing. Request keyboard
+input with `win.set_keyboard(&w, true)`. The display link drives the full
+executor and `await dev.present()` yields to UIKit. On desktop hosts
+`win.TOUCH_INPUT` is false, contacts and insets are empty, and the keyboard
+and status bar requests have no effect.
+
+For [iPhone haptics](ios.md#haptic-feedback), use `win.haptics_supported()`
+to check the hardware and `win.haptic(win.Haptic.Selection)` to request
+a tick. Optionally call `win.prepare_haptic(effect)` shortly before a
+likely event. All three return `false` on other hosts and in Simulator.
 
 The desktop version of `std.win` (Tier 3) uses AppKit on macOS, Win32 on Windows and SDL 3.2+ on Linux. See [desktop backends and validation](desktop.md) for runtime dependencies, accessibility and platform limitations. On macOS (`app.macos.gyr`) that is AppKit, reached through the Objective-C runtime (`gpu.objc`), with the view, window delegate, and application subclasses made at run time and their methods written as `#[c_callback]` functions. On Windows (`app.windows.gyr`) it is Win32: a window class whose `WndProc` is a `#[c_callback]`, per-monitor DPI awareness, keys from set 1 scan codes (`win.win_key`, `scancodes.gyr`), UTF-16 text and clipboard, raw input for a locked pointer, XInput gamepads, the IMM32 candidate window, common dialogs, a menu bar with accelerators, and a Vulkan surface (`vkCreateWin32SurfaceKHR`). The events and the API are the same; `win.CTRL_SHORTCUTS` says a host's shortcuts are Ctrl's (Windows and Linux), and `win.wait_event(us)` waits for the next event of any window.
 
@@ -389,7 +408,7 @@ See [2D graphics](graphics.md) for vector paths and SVG icons, sprite sheets, fo
 
 The CPU font, text shaping and rasterization modules also work on [WebAssembly](wasm.md).
 
-On Tier 3 hosts, `lib/gfx` is a 2D engine for GUIs and 2D games and the text layer under them, in Gyr with no external library (no CoreText, FreeType or HarfBuzz):
+On desktop and iOS, `lib/gfx` provides 2D rendering and text for GUIs and games. It draws glyphs in Gyr and can load system fonts through Core Text on Apple platforms.
 
 - `gfx.font` reads TrueType, CFF1 and CFF2 outlines, font collections, `cmap` formats 0, 4, 6, 12, 13 and 14, horizontal and OS/2 metrics, `kern` format 0 and GSUB types 1–8. Select a face with `font.parse(data, index)` or a variable instance with `font.instance(data, index, axes)`. Each `font.Axis` pairs a four-byte tag packed as a big-endian `u32` with an `f32` design coordinate. The reader applies `avar` mappings, `gvar` point interpolation, CFF2 blends and HVAR and MVAR deltas. `font.advance` uses horizontal metrics including HVAR. The PDF writer uses `font.instance_advance` to also account for phantom points in fonts without HVAR. The glyphs of the 128 ASCII code points are looked up once, when the font is parsed, so measuring and drawing ASCII text takes no `cmap` search for each character. Every read is bounds-checked: a malformed font gives an `Error`, never a trap. Fixed caps (`OUTLINE_POINTS_MAX`, `COMPOSITE_DEPTH_MAX`, `CFF_STACK_MAX`, `CFF_CALL_DEPTH_MAX`, …) give `Error.Limit` naming the cap. Legacy CFF1 `seac` accented glyphs return `Unsupported`.
 - `gfx.raster` turns an outline into 8-bit coverage by signed-area accumulation (as font-rs and stb_truetype do), curves flattened to about 0.05 px, at one of `SUBPIXELS` (4) x offsets; `RASTER_DIM_MAX` (256) bounds a glyph. `raster.dump` prints coverage as ASCII art or hex (`test/gfx/dump`).
@@ -425,7 +444,9 @@ Call `canvas.request_screenshot(&mut c)` before presenting a frame and `canvas.s
 
 See [2D game development](game.md) for action bindings, asset ownership, scene transitions, particles, 2D collision response, Tiled and LDtk imports, audio streaming, debugging and the sprite benchmark.
 
-`lib/game` (Tier 3) is a Raylib-style game layer on `std.win`, `std.gpu` and `lib/gfx`. Raylib's polling loop needs no closures, callbacks or vtables, which Gyr does not have: a program asks for its events and draws.
+On [iOS](ios.md#games-and-overlays), `game.begin` samples multitouch gestures and accounts for suspension. Use `game.touches` for individual contacts, `g.gestures` for pinch and long press, and `game.safe_area` for HUD placement. Call `game.haptic(&g, game.Haptic.Heavy)` for [impact feedback](ios.md#haptic-feedback).
+
+`lib/game` (Tier 2 with a GPU and OS) is a Raylib-style game layer on `std.win`, `std.gpu` and `lib/gfx`. Raylib's polling loop needs no closures, callbacks or vtables, which Gyr does not have: a program asks for its events and draws.
 
 ```gyr
 var (w, dev) = await gfx.open_window("demo", 800, 600)?
@@ -584,19 +605,21 @@ Run `gyr test lib/img/tests` for the codec and operation tests. `sh bench/img/ru
 
 ### `lib/audio`
 
-`lib/audio` (Tier 3) uses CoreAudio on macOS, waveOut and waveIn on Windows and [SDL 3.2+](desktop.md) on Linux. The mixer produces 44.1 kHz stereo floats.
+`lib/audio` uses Core Audio on macOS and [iOS](ios.md#audio-playback), waveOut and waveIn on Windows and [SDL 3.2+](desktop.md) on Linux. It runs on OS hosts with an MMU and floating-point support, including the Tier 2 iOS targets. The mixer produces 44.1 kHz stereo floats.
 
 - `audio.wav` decodes RIFF/WAVE files (PCM 8/16/24/32-bit and IEEE float 32-bit, mono or stereo) into interleaved `f32` samples and encodes 16-bit PCM WAVs.
 - `audio.mixer` is a pure Gyr 32-voice resampling software mixer with linear interpolation, volume, pitch shifting, stereo panning, looping, pause/resume, and a dedicated music channel.
-- `audio` wraps device output (`audio.open`, `audio.load_wav`, `audio.load_wav_bytes`, `audio.load_pcm`, `audio.unload`, `audio.play_sound`, `audio.play_sound_ex`, `audio.play_music`, `audio.set_volume`, `audio.set_pitch`, `audio.set_pan`, `audio.set_looping`, `audio.set_master_volume`, `audio.close`) and links `AudioToolbox` automatically on macOS via `[c.macos] shared` (`winmm` on Windows via `[c.windows] shared`, `libSDL3.so.0` on Linux via the host manifest). Sample memory is managed by a coalescing free-list pool (reclaimed on `unload`), and `load_pcm` copies sample data outside the device lock before publishing the clip.
+- `audio` wraps device output (`audio.open`, `audio.load_wav`, `audio.load_wav_bytes`, `audio.load_pcm`, `audio.unload`, `audio.play_sound`, `audio.play_sound_ex`, `audio.play_music`, `audio.set_volume`, `audio.set_pitch`, `audio.set_pan`, `audio.set_looping`, `audio.set_master_volume`, `audio.close`) and links `AudioToolbox` on macOS and iOS, `AVFAudio` for the iOS session, `winmm` on Windows and `libSDL3.so.0` on Linux. Sample memory is managed by a coalescing free-list pool (reclaimed on `unload`), and `load_pcm` copies sample data outside the device lock before publishing the clip.
 - `audio.codec` reads and writes mono or stereo FLAC, MP3, Ogg Vorbis and Ogg Opus. `audio.music` streams these formats with resampling and looping. All four codecs are written in Gyr. See [compressed audio](game.md#compressed-audio) for format limits and examples.
-- `audio.record` captures the default microphone as mono 44.1 kHz floats. Read samples without blocking and check for overflow with `record.dropped`.
+- `audio.record` captures the default microphone as mono 44.1 kHz floats. Read samples without blocking and check for overflow with `record.dropped`. On iOS, configure [microphone access](ios.md#microphone-input) and await `record.request_permission()` first.
 - `audio.set_effects` controls saturation, a low-pass filter and stereo echo on the master mix. `audio.effects` can also process stereo blocks offline. See [recording and effects](game.md#recording-and-effects).
 - `audio.stream` reads PCM16 WAV tracks incrementally. For a custom decoder, feed interleaved stereo floats through `audio.queue_pcm` and check `audio.queued` for the pending sample count. See [streaming and playback](game.md).
 
 ### `lib/gui`
 
-`lib/gui` (Tier 3) is a GUI layer on `std.win`, `std.gpu` and `lib/gfx`. Gyr has no heap allocator and no dyn trait objects, so there is no OOP widget tree: a frame's widgets are a flat, bounded array of boxes and what each widget keeps between frames is an entry of a small fixed table keyed by its id. A frame takes two passes.
+On [iOS](ios.md#widgets-and-touch-input), `gui.app.run` manages safe-area layout, touch scrolling and the software keyboard. Use `gui.content_size` to lay out widgets within the available space. Call `gui.haptic(gui.Haptic.Selection)` for [a tick when a selection changes](ios.md#haptic-feedback).
+
+`lib/gui` (Tier 2 with a GPU and OS) is a GUI layer on `std.win`, `std.gpu` and `lib/gfx`. Gyr has no heap allocator and no dyn trait objects, so there is no OOP widget tree: a frame's widgets are a flat, bounded array of boxes and what each widget keeps between frames is an entry of a small fixed table keyed by its id. A frame takes two passes.
 
 ```gyr
 var ui = gui.new()

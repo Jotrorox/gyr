@@ -1,0 +1,49 @@
+pub const TOUCH_INPUT: bool = true
+
+extern "C" {
+    fn gyr_ios_haptics_supported() -> bool
+    fn gyr_ios_haptic(effect: u32, intensity: f32, prepare: bool) -> bool
+}
+
+// Hardware capability is independent of whether the scene is active.
+pub fn haptics_supported() -> bool { gyr_ios_haptics_supported() }
+
+// Prepare ahead of a likely interaction without playing the effect.
+pub fn prepare_haptic(effect: Haptic) -> bool { feedback(effect, true) }
+
+// True means UIKit accepted the request. System settings can suppress it.
+pub fn haptic(effect: Haptic) -> bool { feedback(effect, false) }
+
+fn feedback(effect: Haptic, prepare: bool) -> bool {
+    if !SCREEN.active || SLOTS[0].layer == 0 { return false }
+    // Match GyrHaptic in hal/ios/bridge.h without relying on enum layout.
+    let kind: u32 = match effect {
+        Haptic.Selection => 0,
+        Haptic.Light => 1,
+        Haptic.Medium => 2,
+        Haptic.Heavy => 3,
+        Haptic.Soft => 4,
+        Haptic.Rigid => 5,
+        Haptic.Impact(strength) => {
+            if !(strength > 0.0 && strength <= 1.0) { return false }
+            return gyr_ios_haptic(6, strength, prepare)
+        }
+        Haptic.Success => 7,
+        Haptic.Warning => 8,
+        Haptic.Error => 9,
+    }
+    gyr_ios_haptic(kind, 0.0, prepare)
+}
+
+// The insets from each edge to the unobstructed area, in drawable pixels.
+// Re-read them on Resize, even if the drawable itself kept its dimensions.
+pub fn safe_area(w: &Window) -> Insets { let _ = w; SCREEN.safe }
+pub fn set_status_bar(w: &Window, light: bool) { let _ = w; gyr_ios_status_bar(light) }
+pub fn set_keyboard(w: &Window, visible: bool) { let _ = w; gyr_ios_keyboard(visible) }
+
+pub fn touches(w: &Window, out: &mut [Touch]) -> usize {
+    let _ = w
+    let n = CONTACTS.len().min(out.len())
+    for i in 0..n { out[i] = CONTACTS[i].touch }
+    n
+}

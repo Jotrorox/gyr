@@ -1,0 +1,66 @@
+// XCTest swipes the list, edits the field and then holds a finger in the
+// game. Both loops use the same scene and Metal renderer.
+use game
+use gfx
+use gfx.sysfont
+use gui
+use gui.app
+use gui.draw
+use gui.layout
+use gui.Size
+use os.file
+use os.path
+use win
+
+async fn main() {
+    var home: [u8; >..] = []
+    var marker: [u8; >..] = []
+    path.home_dir(&mut home).unwrap()
+    path.join(&mut marker, &home, "Documents/controls")
+    var bytes: [u8; >..] = []
+    let face = sysfont.text(&mut bytes)
+    var (w, dev) = (await gfx.open_window("Controls", 390, 844)).unwrap()
+    // Simulator has no haptic hardware. Feedback must be safe to request anyway.
+    assert(!gui.haptics_supported() && !gui.prepare_haptic(gui.Haptic.Selection))
+    assert(!gui.haptic(gui.Haptic.Success))
+    var (ui, host, r) = app.init(&mut dev, &w).unwrap()
+    var first = true
+    while await app.begin(&mut ui, &mut host, &mut r, &mut w, &face) {
+        let field = gui.text_input(&mut ui, "Type")
+        gui.with_size(&mut ui, Size.Grow(1.0), Size.Fixed(88.0 * host.scale))
+        let list = gui.scroll(&mut ui, &layout.col(0.0).grow())
+        gui.spacer(&mut ui, host.height * 2.0)
+        gui.end(&mut ui)
+        await draw.end(&mut ui, &mut r)
+        if first {
+            let (_, y, _, _) = gui.rect(&ui, field)
+            assert(y == ui.safe.top && y > 0.0)
+            file.write_all(&marker, "ready\n").unwrap()
+            first = false
+        }
+        if gui.text(&ui, field).len() > 0 {
+            assert(gui.wants_text_input(&ui) && gui.scroll_offset(&ui, list) > 0.0)
+            file.append_all(&marker, "edited\n").unwrap()
+            break
+        }
+    }
+    win.set_keyboard(&w, false)
+    var g = game.new(r, &mut w)
+    while game.begin(&mut g) {
+        var fingers: [win.Touch; 2] = [win.NO_TOUCH; 2]
+        let n = game.touches(&g, &mut fingers)
+        game.clear_background(&mut g, game.rgb(0x102030))
+        if n == 1 { game.draw_circle(&mut g, fingers[0].x, fingers[0].y, 36.0, game.rgb(0xffcc00)) }
+        await game.end(&mut g)
+        if let Some(touch) = g.gestures.long_press {
+            assert(!game.haptics_supported(&g) && !game.prepare_haptic(&g, game.Haptic.Heavy))
+            assert(!game.haptic(&g, game.Haptic.Impact(0.5)))
+            assert(n == 1 && fingers[0].id == touch.id && game.safe_area(&g).top > 0.0)
+            assert(g.dropped == 0)
+            file.append_all(&marker, "held\n").unwrap()
+            break
+        }
+    }
+    game.close(g)
+    gfx.close_window(dev, w)
+}

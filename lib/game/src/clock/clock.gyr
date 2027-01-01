@@ -68,6 +68,17 @@ pub fn tick(c: &mut Clock, now: u64) {
     }
 }
 
+// Skip the gap between the last active frame and a resumed UIKit
+// scene. Preserve any fractional step and the game's own pause state.
+pub fn resume(c: &mut Clock, now: u64) {
+    if c.frame == 0 || now <= c.last { return }
+    c.start += now - c.last
+    c.last = now
+    c.window = now
+    c.counted = 0
+    c.fps = 0
+}
+
 // Frames per second over the last half second; 0 until half a second has
 // passed since the first tick.
 pub fn fps(c: &Clock) -> u32 { c.fps }

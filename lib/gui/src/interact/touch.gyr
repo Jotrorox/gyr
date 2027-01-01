@@ -1,0 +1,117 @@
+// A finger belongs to the pressed control until it crosses the drag
+// threshold. Remember the scroll area's id, not its index in a past tree.
+use gui
+use gui.layout
+use gui.layout.{Dir, Kind}
+use gui.state
+use gui.anim
+
+pub struct Pan {
+    id: u32,
+    last: f32,
+    moving: bool,
+    blocked: bool,
+}
+
+pub const NO_PAN: Pan = Pan { id: 0, last: 0.0, moving: false, blocked: false }
+
+// Choose the innermost scroll under the press. A popup blocks its
+// background, even in a gap between the popup's controls.
+fn pan_target(ui: &gui.Ui) -> u32 {
+    let x = ui.inp.press_x
+    let y = ui.inp.press_y
+    let n = ui.tree.nodes.len()
+    let at = hit(ui, x, y)
+    if at < n {
+        let b = &ui.tree.nodes[at]
+        if b.flags & layout.DRAG != 0 { return 0 }
+        match b.kind {
+            Kind.Slider | Kind.DragFloat | Kind.ColorPicker | Kind.Split | Kind.Editor |
+                Kind.Scroll | Kind.TreeView | Kind.Viewport => return 0,
+            _ => {}
+        }
+    }
+    var layer: u8 = 2
+    loop {
+        var i = n
+        while i > 0 {
+            i -= 1
+            let b = &ui.tree.nodes[i]
+            if b.layer != layer || !inside(&b.clip, x, y) { continue }
+            if x < b.x || x >= b.x + b.w || y < b.y || y >= b.y + b.h { continue }
+            if let Kind.Modal | Kind.Overlay = b.kind { return 0 }
+            if let Kind.Scroll | Kind.TreeView = b.kind {
+                if b.flags & layout.DISABLED != 0 { continue }
+                let (_, _, view, content, _, _, _) = scroll_geom(ui, b)
+                if view > 0.0 && content > view { return b.id }
+            }
+        }
+        if layer == 0 || (layer == 2 && ui.tree.has_modal) { return 0 }
+        layer -= 1
+    }
+}
+
+// Return true once the gesture owns the press, including the release
+// frame. Even a complete swipe between display ticks must not click.
+fn touch_pan(ui: &mut gui.Ui) -> bool {
+    if ui.inp.pressed {
+        ui.pan = NO_PAN
+        ui.pan.id = pan_target(ui)
+    }
+    if ui.gestures.count > 1 || ui.inp.cancelled || !ui.inp.focused {
+        ui.pan.blocked = true
+    }
+    if ui.pan.blocked {
+        if ui.pan.id != 0 {
+            let e = state.find(&ui.st, ui.pan.id)
+            if e != state.STATE_MAX {
+                ui.st.entries[e].vel = 0.0
+                ui.st.entries[e].run = 0
+            }
+        }
+        ui.pan.id = 0
+        if !ui.inp.down { ui.pan = NO_PAN }
+        return true
+    }
+    if ui.pan.id == 0 { return false }
+    for i in 0..ui.tree.nodes.len() {
+        let b = &ui.tree.nodes[i]
+        if b.id != ui.pan.id || b.flags & layout.DISABLED != 0 { continue }
+        if ui.tree.has_modal && b.layer != 2 { break }
+        let horizontal = b.dir == Dir.Row
+        let pos = if horizontal { ui.inp.x } else { ui.inp.y }
+        if ui.inp.pressed { ui.pan.last = if horizontal { ui.inp.press_x } else { ui.inp.press_y } }
+        let delta = ui.pan.last - pos
+        let e = state.slot(&mut ui.st, b.id)
+        let entry = &mut ui.st.entries[e]
+        if ui.inp.pressed {
+            entry.vel = 0.0
+            entry.run = 0
+        }
+        if !ui.pan.moving && delta.abs() >= anim.DRAG_REACH * ui.tree.scale {
+            ui.pan.moving = true
+        }
+        if ui.pan.moving {
+            ui.pan.last = pos
+            let (_, _, view, content, _, _, _) = scroll_geom(ui, b)
+            let next = (entry.value + delta).max(0.0).min((content - view).max(0.0))
+            if delta != 0.0 || ui.inp.down {
+                entry.vel = if ui.dt > 0.0 && !ui.reduced_motion { (next - entry.value) / ui.dt } else { 0.0 }
+                entry.run = anim.COAST_MIN
+            }
+            if next != entry.value {
+                entry.value = next
+                entry.changed = true
+                ui.changed = true
+            }
+            ui.wheel_id = b.id
+            ui.inp.wheel_taken = true
+        }
+        let moving = ui.pan.moving
+        if !ui.inp.down { ui.pan = NO_PAN }
+        return moving
+    }
+    let moving = ui.pan.moving
+    ui.pan = NO_PAN
+    moving
+}

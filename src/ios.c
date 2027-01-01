@@ -151,7 +151,7 @@ static int prepare(struct program *p, const char *dir, const uint8_t *object, si
 		return -1;
 	}
 	const char *src = lib_join(&p->a, p->std, "hal/ios");
-	static const char *const files[] = {"main.m", "bridge.h", "project.pbxproj"};
+	static const char *const files[] = {"main.m", "audio.m", "mobile.m", "bridge.h", "project.pbxproj"};
 	for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
 		int id = diag_load_file(lib_join(&p->a, src, files[i]));
 		if (id < 0)
@@ -176,7 +176,7 @@ static const char *env(const char *name)
 /* Use the selected SDK's link stubs. The manifest contains runtime
  * install names, not files from the build machine. Only validated names
  * can enter the comma-separated clang linker argument. */
-static const char *link_flags(struct program *p)
+static const char *link_flags(struct program *p, int *audio)
 {
 	static const char base[] = "GYR_LDFLAGS=-Wl,-dead_strip_dylibs";
 	static const char files[] = ",-filelist,NativeInputs";
@@ -187,11 +187,13 @@ static const char *link_flags(struct program *p)
 	/* A system library can also have a dotted version, as in libz.1. */
 	static const char names[] = ".abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+-";
 	const struct host_manifest *h = p->host_mf;
-	size_t cap = sizeof base + sizeof files;
+	int session = 0, queues = 0;
+	const char *motion = p->cfg.ios.motion_usage[0] ? ",-framework,CoreMotion" : "";
+	size_t cap = sizeof base + sizeof files + strlen(motion);
 	for (uint32_t i = 0; i < h->nneeded; i++)
 		cap += strlen(h->needed[i]);   /* each flag is shorter than its install name */
 	char *flags = arena_alloc(&p->a, cap);
-	size_t used = (size_t)snprintf(flags, cap, "%s%s", base, p->c && p->c->nfiles ? files : "");
+	size_t used = (size_t)snprintf(flags, cap, "%s%s%s", base, motion, p->c && p->c->nfiles ? files : "");
 	for (uint32_t i = 0; i < h->nneeded; i++) {
 		const char *path = h->needed[i];
 		if (!strcmp(path, h->boundary_lib))
@@ -203,6 +205,8 @@ static const char *link_flags(struct program *p)
 			if (n && strlen(name) == binary + n && !memcmp(name + n, framework, sizeof framework - 1) &&
 			    !memcmp(name, name + binary, n)) {
 				used += (size_t)snprintf(flags + used, cap - used, ",-framework,%.*s", (int)n, name);
+				session |= !strcmp(name + binary, "AVFAudio");
+				queues |= !strcmp(name + binary, "AudioToolbox");
 				continue;
 			}
 		} else if (!strncmp(path, libraries, sizeof libraries - 1)) {
@@ -216,6 +220,7 @@ static const char *link_flags(struct program *p)
 		error_plain("iOS: '%s' is not an SDK framework or system library install name (docs/ios.md)", path);
 		return NULL;
 	}
+	*audio = session && queues;
 	return flags;
 }
 
@@ -318,7 +323,8 @@ static int xcode(struct program *p, const char *dir, const char *product, uint32
 {
 	arena *a = &p->a;
 	const char *team = s->team;
-	const char *flags = link_flags(p);
+	int audio = 0;
+	const char *flags = link_flags(p, &audio);
 	if (!flags)
 		return -1;
 	char minimum[24];
@@ -337,6 +343,14 @@ static int xcode(struct program *p, const char *dir, const char *product, uint32
 	int n = 0;
 	while (args[n])
 		n++;
+	int motion = p->cfg.ios.motion_usage[0] != 0;
+	if (audio || motion) {
+		char defs[sizeof "GYR_AUDIO=1 GYR_MICROPHONE=1 GYR_MOTION=1"];
+		snprintf(defs, sizeof defs, "%s%s%s%s", audio ? "GYR_AUDIO=1" : "",
+			 audio && p->cfg.ios.microphone_usage[0] ? " GYR_MICROPHONE=1" : "",
+			 audio && motion ? " " : "", motion ? "GYR_MOTION=1" : "");
+		args[n++] = setting(a, "GCC_PREPROCESSOR_DEFINITIONS", defs);
+	}
 	if (sim) {
 		args[n++] = "CODE_SIGNING_ALLOWED=YES";
 		args[n++] = "CODE_SIGN_IDENTITY=-";

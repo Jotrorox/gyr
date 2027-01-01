@@ -2,6 +2,7 @@
 // The simulator test inspects this file in the app's sandbox after using
 // XCUITest to dispatch real UIKit events.
 use hal.timer
+use mobile
 use os.clock
 use os.env
 use os.file
@@ -25,6 +26,20 @@ async fn send(port: u16) {
 
 async fn main() {
     assert(add_points(40, 2) == 42)
+    // The device API works before win.open. Simulator has no physical
+    // battery, motion sensors or controllable display backlight.
+    let phone = mobile.device().unwrap()
+    assert(phone.simulator && phone.model.len() > 0 && phone.system.len() > 0 && phone.version.len() > 0)
+    assert(mobile.interface_orientation() == mobile.Orientation.Portrait)
+    assert(mobile.battery_level().is_none() && mobile.battery_state() == mobile.BatteryState.Unknown)
+    assert(mobile.brightness().is_none() && !mobile.set_brightness(0.5) && !mobile.restore_brightness())
+    assert(mobile.accelerometer_status() == mobile.SensorStatus.Unavailable)
+    assert(mobile.gyroscope_status() == mobile.SensorStatus.Unavailable)
+    assert(mobile.accelerometer().is_none() && mobile.gyroscope().is_none())
+    let _ = mobile.orientation()
+    let _ = mobile.low_power_mode()
+    mobile.stop_motion()
+    assert(mobile.keep_screen_awake(true))
     var w = win.open("Events", 390, 844).unwrap()
     assert(win.size(&w).width > 0 && win.scale(&w) > 0.0)
     var resource: [u8; >..<] = []
@@ -88,6 +103,8 @@ async fn main() {
             }
             Event.Focus(true) => {
                 if lost_focus {
+                    assert(mobile.interface_orientation() == mobile.Orientation.Portrait)
+                    assert(mobile.keep_screen_awake(false))
                     file.append_all(&marker, "resumed\n").unwrap()
                     w.close()
                     return

@@ -100,6 +100,18 @@ static int association(const char *s, int scheme)
 	return 1;
 }
 
+int ios_usage_valid(const char *text)
+{
+	int visible = 0;
+	while (*text) {
+		uint32_t u = scalar(&text);
+		if (u < 32 || (u >= 127 && u <= 159))
+			return 0;
+		visible |= u != ' ';
+	}
+	return visible;
+}
+
 int desktop_validate(struct desktop_app *app)
 {
 	int before = diag_error_count();
@@ -469,11 +481,10 @@ static void big32(FILE *f, uint32_t n)
 
 /* Xcode expands build settings inside the plist. Preserve literal dollar
  * signs in user text, even when a name contains the spelling of a setting. */
-static void apple_plist(FILE *f, const struct desktop_app *app, int ios)
+static void escape_setting(char *out, const char *text)
 {
-	char escaped[APP_NAME_MAX * (sizeof "$(GYR_DOLLAR)" - 1) + 1], *out = escaped;
-	for (const char *p = app->name; *p; p++) {
-		if (ios && *p == '$') {
+	for (const char *p = text; *p; p++) {
+		if (*p == '$') {
 			memcpy(out, "$(GYR_DOLLAR)", sizeof "$(GYR_DOLLAR)" - 1);
 			out += sizeof "$(GYR_DOLLAR)" - 1;
 		} else {
@@ -481,6 +492,15 @@ static void apple_plist(FILE *f, const struct desktop_app *app, int ios)
 		}
 	}
 	*out = 0;
+}
+
+static void apple_plist(FILE *f, const struct desktop_app *app, int ios)
+{
+	char escaped[APP_NAME_MAX * (sizeof "$(GYR_DOLLAR)" - 1) + 1];
+	if (ios)
+		escape_setting(escaped, app->name);
+	else
+		strcpy(escaped, app->name);
 	fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n", f);
 	plist(f, "CFBundlePackageType", "APPL");
 	plist(f, "CFBundleInfoDictionaryVersion", "6.0");
@@ -552,6 +572,15 @@ int ios_resources(const struct desktop_app *app, const struct ios_config *ios, c
 	if (!f)
 		return -1;
 	apple_plist(f, app, 1);
+	char usage[IOS_USAGE_MAX * (sizeof "$(GYR_DOLLAR)" - 1) + 1];
+	if (ios->microphone_usage[0]) {
+		escape_setting(usage, ios->microphone_usage);
+		plist(f, "NSMicrophoneUsageDescription", usage);
+	}
+	if (ios->motion_usage[0]) {
+		escape_setting(usage, ios->motion_usage);
+		plist(f, "NSMotionUsageDescription", usage);
+	}
 	fputs("<key>LSRequiresIPhoneOS</key><true/>\n"
 	      "<key>UILaunchScreen</key><dict/>\n"
 	      "<key>UIApplicationSceneManifest</key><dict>\n"

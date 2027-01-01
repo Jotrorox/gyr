@@ -7,6 +7,7 @@ use gfx
 use gfx.colorfont
 use gfx.font
 use gfx.testfont
+use gfx.xform
 use gpu
 use img.png
 use std.bytes
@@ -88,6 +89,56 @@ fn describe_adapter(dev: &gpu.Gpu) {
     }
 }
 
+// A zoomed label and its native-pixel equivalent must have the same coverage.
+// Include fractional translations, a subpixel pen, oblique and COLR v0 masks.
+fn camera_text(dev: &mut gpu.Gpu, layers: &font.Font) {
+    var data: [u8; >..] = []
+    testfont.ttf(&mut data)
+    let f = font.parse(&data, 0).unwrap()
+    let target = gpu.texture(dev, 128, 128, gpu.Format.U8x4).unwrap()
+    assert(gpu.target(dev, &target))
+    var r = gfx.offscreen_with_capacity(dev, 64).unwrap()
+    gfx.begin(&mut r)
+    gfx.target_size(&mut r, 128.0, 128.0)
+    gfx.rect(&mut r, 0.0, 0.0, 128.0, 128.0, gfx.rgb(0))
+    let white = gfx.rgb(0xFFFFFF)
+    let zoom: [f32; 4] = [1.0, 1.5, 0.75, 1.0]
+    for row in 0..4 {
+        let k = zoom[row]
+        let tx: f32 = if row == 0 { 0.0 } else { 0.375 }
+        let y: f32 = if row == 0 { 25.0 } else { 12.4375 }
+        let ty: f32 = if row == 0 { 0.0 } else { row as f32 * 32.0 + 24.75 - y * k }
+        gfx.camera(&mut r, &xform.then(&xform.translate(tx, ty), &xform.scale(k, k)))
+        let _ = gfx.text(&mut r, &f, 24.0 / k, (2.25 - tx) / k, y, "HiAo", white)
+        let _ = gfx.text_oblique_fb(&mut r, &f, &f, 24.0 / k, (78.5 - tx) / k, y, "H", white)
+        let _ = gfx.text(&mut r, layers, 24.0 / k, (103.25 - tx) / k, y, "A", white)
+    }
+    gfx.end(&mut r)
+    assert(r.dropped == 0)
+    gpu.finish(dev)
+    var pixels: [u8; 65536] = [0; 65536]
+    gpu.read_texture(&target, dev, &mut pixels)
+    // At 480 pixels per em H exceeds the rasterizer's scratch space.
+    // Its visible portion should still be drawn from a smaller mask.
+    gfx.begin(&mut r)
+    assert(gpu.target(dev, &target))
+    gfx.target_size(&mut r, 128.0, 128.0)
+    gfx.camera(&mut r, &xform.scale(24.0, 24.0))
+    let _ = gfx.text(&mut r, &f, 20.0, 0.0, 5.0, "H", white)
+    gfx.end(&mut r)
+    assert(r.dropped == 0 && gfx.stats(&r).quads == 1)
+    gfx.close(r)
+    gpu.finish(dev)
+    gpu.target_window(dev)
+    gpu.release_texture(target)
+    var ink: usize = 0
+    for i in 0..16384 {
+        if i % 4 == 0 && pixels[i] != 0 { ink += 1 }
+        for row in 1..4 { assert(pixels[i] == pixels[row * 16384 + i]) }
+    }
+    assert(ink > 0)
+}
+
 fn main() {
     var a: [u8; >..] = []
     var b: [u8; >..] = []
@@ -97,6 +148,7 @@ fn main() {
     let graph = vector(&mut c, true)
     var dev = gpu.open_compute().unwrap()
     describe_adapter(&dev)
+    camera_text(&mut dev, &layers)
     let target = gpu.texture(&dev, 128, 40, gpu.Format.U8x4).unwrap()
     assert(gpu.target(&mut dev, &target))
     var r = gfx.offscreen_with_capacity(&mut dev, 16).unwrap()

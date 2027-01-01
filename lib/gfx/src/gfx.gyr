@@ -1214,20 +1214,34 @@ fn cache_outline(r: &mut Renderer, key: &Key, o: &font.Outline, scale: f32, dx: 
     Ok(i)
 }
 
-// Glyph g of f at size px (pixels per em), its pen at (x, y) on the
-// baseline: x to the nearest quarter pixel (the subpixel offsets), y to
-// the pixel. A glyph that fails is dropped and counted.
-pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: Color) {
+// The atlas mask is sampled one texel per target pixel. With a uniform,
+// axis-aligned camera, snap in target pixels (including the camera's
+// translation) and map the mask origin back to the caller's coordinates.
+// Other transforms keep the original grid in the glyph's local axes.
+struct GlyphPen { x: f32, y: f32, sub: u32, density: f32 }
+
+fn glyph_pen(t: &Transform, x: f32, y: f32) -> GlyphPen {
+    if t.b == 0.0 && t.c == 0.0 && t.a == t.d && t.a > 0.0 {
+        let (ix, sub) = raster.snap(x * t.a + t.tx)
+        let iy = (y * t.a + t.ty + 0.5).floor()
+        return GlyphPen { x: (ix as f32 - t.tx) / t.a, y: (iy - t.ty) / t.a, sub: sub, density: t.a }
+    }
     let (ix, sub) = raster.snap(x)
-    let iy = (y + 0.5).floor()
+    GlyphPen { x: ix as f32, y: (y + 0.5).floor(), sub: sub, density: 1.0 }
+}
+
+// Glyph g of f at size units per em, its pen at (x, y) on the baseline.
+// A glyph that fails is dropped and counted.
+pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: Color) {
+    let pen = glyph_pen(&r.xf, x, y)
     // wholly outside the clip by the font's bounds: neither rasterised nor
     // put in the atlas (a long list scrolled or a document's lines above
     // the view would else fill it)
-    if outside_clip(r, f, size, x, iy) {
+    if outside_clip(r, f, size, x, pen.y, 1.0 / pen.density) {
         return
     }
     if f.color {
-        match color_glyph(r, f, size, g, x, iy, c) {
+        match color_glyph(r, f, size, g, x, &pen, c) {
             Ok(true) => return,
             Ok(false) => {}
             Err(e) => {
@@ -1237,11 +1251,23 @@ pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: C
             }
         }
     }
-    outline_glyph(r, f, size, g, ix, sub, iy, c)
+    outline_glyph(r, f, size, g, &pen, c)
 }
 
-fn outline_glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, ix: i32, sub: u32, iy: f32, c: Color) {
-    let i = match cached(r, f, size, g, sub) {
+fn outline_glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, pen: &GlyphPen, c: Color) {
+    var x = pen.x
+    var density = pen.density
+    var entry = cached(r, f, size * density, g, pen.sub)
+    // At extreme zoom an otherwise drawable glyph can exceed the
+    // rasterizer's bounded scratch space. Reuse its original-size mask.
+    if density > 1.0 {
+        if let Err(Error.Raster(raster.Error.TooLarge)) = entry {
+            x += raster.offset(pen.sub) / density
+            density = 1.0
+            entry = cached(r, f, size, g, 0)
+        }
+    }
+    let i = match entry {
         Ok(i) => i,
         Err(e) => {
             r.dropped += 1
@@ -1249,7 +1275,7 @@ fn outline_glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, ix: i32, sub: u3
             return
         }
     }
-    mask(r, i, ix as f32, iy, 1.0, c)
+    mask(r, i, x, pen.y, density, c)
 }
 
 // A strike can be reused at many display sizes. Its pixels and
@@ -1351,7 +1377,8 @@ fn draw_paint(r: &mut Renderer, f: &Font, g: u32, ppem: usize, size: f32, x: f32
     Ok(true)
 }
 
-fn color_glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: Color) -> Result<bool, Error> {
+fn color_glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, pen: &GlyphPen, c: Color) -> Result<bool, Error> {
+    let y = pen.y
     let target = (size * stretch(&r.xf)).ceil().max(1.0).min(65535.0) as usize
     if f.bitmap {
         if let Ok(Some(strike)) = colorfont.strike(f, g, target) {
@@ -1370,10 +1397,9 @@ fn color_glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c:
     }
     var layers: [colorfont.Layer; ..colorfont.LAYERS_MAX] = []
     if colorfont.layers(f, g, &mut layers).is_err() || layers.len() == 0 { return Ok(false) }
-    let (ix, sub) = raster.snap(x)
     for layer in layers {
         let ink = if layer.palette == 65535 { c } else { rgba(layer.rgb, layer.alpha as f32 / 255.0 * c.a) }
-        outline_glyph(r, f, size, layer.glyph, ix, sub, y, ink)
+        outline_glyph(r, f, size, layer.glyph, pen, ink)
     }
     Ok(true)
 }
@@ -1436,7 +1462,7 @@ fn mask(r: &mut Renderer, i: u32, x: f32, y: f32, density: f32, c: Color) {
 // the clip: the font's bounding box (head's, every glyph within it) a
 // pixel wider each way, in the target's pixels whatever the camera. A box
 // that is no box (a font that does not fill it in) is two em each way.
-fn outside_clip(r: &Renderer, f: &Font, size: f32, x: f32, y: f32) -> bool {
+fn outside_clip(r: &Renderer, f: &Font, size: f32, x: f32, y: f32, pad: f32) -> bool {
     let k = font.scale(f, size)
     let bb = f.bbox
     var (x0, y0, x1, y1) = (-2.0 * size, -2.0 * size, 2.0 * size, 2.0 * size)
@@ -1450,7 +1476,7 @@ fn outside_clip(r: &Renderer, f: &Font, size: f32, x: f32, y: f32) -> bool {
         x0 -= y1 * OBLIQUE_SLOPE
         x1 -= y0 * OBLIQUE_SLOPE
     }
-    let (l, t, rr, b) = (x + x0 - 1.0, y + y0 - 1.0, x + x1 + 1.0, y + y1 + 1.0)
+    let (l, t, rr, b) = (x + x0 - pad, y + y0 - pad, x + x1 + pad, y + y1 + pad)
     let cl = clip_rect(r)
     let (ax, ay) = to_screen(r, l, t)
     let (bx, by) = to_screen(r, rr, t)

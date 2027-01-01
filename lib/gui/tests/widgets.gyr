@@ -832,6 +832,31 @@ fn push_id_gives_a_list_of_like_widgets_a_state_of_its_own() {
 }
 
 #[test]
+fn pushed_ids_stay_local_to_each_row() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    ui.touch_input = true
+    gui.frame(&mut ui, &f, 300.0, 200.0, 1.0)
+    var ids: [[u32; 2]; 2] = [[0; 2]; 2]
+    for row in 0..2 {
+        gui.row(&mut ui, 4.0)
+        for col in 0..2 {
+            gui.push_id(&mut ui, col as u32)
+            ids[row][col] = gui.button(&mut ui, "Pick")
+            gui.pop_id(&mut ui)
+        }
+        gui.end(&mut ui)
+    }
+    gui.arrange(&mut ui)
+    assert(ids[0][1] != ids[1][1])
+    let (x, y) = middle_of(&ui, ids[1][1])
+    click(&mut ui, x, y)
+    assert(gui.clicked(&ui, ids[1][1]) && !gui.clicked(&ui, ids[0][1]))
+}
+
+#[test]
 fn a_games_input_drives_a_frame() {
     var b: [u8; >..] = []
     testfont.ttc(&mut b)

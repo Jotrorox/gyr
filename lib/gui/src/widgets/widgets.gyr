@@ -383,9 +383,10 @@ pub fn pop_id(ui: &mut gui.Ui) {
     if ui.tree.saved_len == 0 {
         return
     }
+    let seed = ui.tree.saved.pop().unwrap()
     ui.tree.saved_len -= 1
     if ui.tree.open_len > 0 {
-        ui.tree.seeds[ui.tree.open_len - 1] = ui.tree.saved[ui.tree.saved_len]
+        ui.tree.seeds[ui.tree.open_len - 1] = seed
     }
 }
 

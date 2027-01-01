@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Gyr — Systems programming language</title>
+    <meta
+      name="description"
+      content="Gyr is a systems programming language for microcontrollers, desktop computers, iOS and WebAssembly. Build the compiler and run your first program."
+    />
+    <link rel="icon" href="gyr.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="copy.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1><img src="gyr.svg" alt="" width="40" height="40" /> Gyr</h1>
+      <p>
+        Gyr is a systems programming language for microcontrollers, desktop computers, iOS and WebAssembly.
+      </p>
+      <p>
+        It compiles your whole program at once and reports how much memory it needs. There’s no garbage
+        collector or language runtime.
+      </p>
+      <nav>
+        <a href="https://github.com/Jotrorox/gyr/blob/main/docs/concept.md">Language</a>
+        <a href="https://github.com/Jotrorox/gyr/blob/main/docs/toolchain.md">Toolchain</a>
+        <a href="https://github.com/Jotrorox/gyr/blob/main/docs/stdlib.md">Library</a>
+        <a href="https://github.com/Jotrorox/gyr">GitHub</a>
+      </nav>
+      <h2>Run your first program</h2>
+      <p>You’ll need Git, Meson 1.1 or later, Ninja and a C11 compiler.</p>
+      <div class="commands">
+        <pre id="install" tabindex="0">git clone https://github.com/Jotrorox/gyr.git
+cd gyr
+meson setup build
+meson compile -C build
+build/gyr run bench/host/hello.gyr</pre>
+        <button id="copy" type="button" aria-live="polite" hidden>Copy</button>
+      </div>
+      <small>Expected output &nbsp; <samp>hello, world</samp></small>
+    </main>
+  </body>
+</html>

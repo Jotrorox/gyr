@@ -1,0 +1,127 @@
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("plex.woff2") format("woff2");
+  font-display: swap;
+}
+
+body {
+  margin: 0;
+  color: #22272d;
+  background: #fff;
+  font: 17px/1.6 system-ui, sans-serif;
+  letter-spacing: -0.02em;
+  -webkit-font-smoothing: antialiased;
+}
+
+main {
+  width: min(90%, 560px);
+  margin: clamp(60px, 13svh, 200px) auto 60px;
+}
+
+h1 {
+  display: flex;
+  align-items: center;
+  gap: 0.32em;
+  margin: 0;
+  font-size: 32px;
+  font-weight: 650;
+  letter-spacing: -0.06em;
+  line-height: 1.04;
+}
+
+p {
+  margin: 24px 0 0;
+}
+
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  margin-top: 24px;
+  font-size: 16px;
+}
+
+a, button {
+  color: #2655ba;
+  text-decoration: underline 1px;
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 4px;
+}
+
+h2 {
+  margin: 44px 0 0;
+  font-size: 18px;
+  line-height: 1.04;
+  font-weight: 620;
+  letter-spacing: -0.025em;
+}
+
+h2 + p {
+  margin: 12px 0 17px;
+  font-size: 16px;
+  color: #565c65;
+}
+
+.commands {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+}
+
+pre, samp, button {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+pre {
+  margin: 0;
+  padding-left: 16px;
+  overflow: auto;
+  font-size: 14px;
+  line-height: 1.75;
+  letter-spacing: -0.03em;
+  border-left: 2px solid #dfe5ec;
+}
+
+button {
+  padding: 5px 8px;
+  border: none;
+  background: none;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+small {
+  display: block;
+  color: #65696f;
+  margin-top: 20px;
+  font-size: 14px;
+}
+
+@media (max-width: 550px) {
+  main {
+    width: 88%;
+  }
+  .commands {
+    display: block;
+  }
+  pre {
+    font-size: clamp(11px, 3.4vw, 12px);
+    padding-left: 9px;
+  }
+  button {
+    padding: 8px 10px 0;
+  }
+  small {
+    margin-top: 13px;
+  }
+}
+
+@media (max-width: 365px) {
+  main {
+    width: 92%;
+  }
+}

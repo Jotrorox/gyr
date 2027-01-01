@@ -1,0 +1,138 @@
+// A primary full-range, identity-matrix 4:4:4 item stores G, B and R.
+// Non-opaque images have a separate monochrome auxiliary AV1 item.
+use img.common
+use img.common.{Error, push_be32}
+use img.avif.av1
+
+fn begin(out: &mut [u8; >..], name: &[u8]) -> usize {
+    let at = out.len()
+    push_be32(out, 0)
+    out.extend(name)
+    at
+}
+
+fn patch(out: &mut [u8; >..], at: usize, n: usize) {
+    for i in 0..4 { out[at + i] = (n >> ((3 - i) as u32 * 8)) as u8 }
+}
+
+fn end(out: &mut [u8; >..], at: usize) { patch(out, at, out.len() - at) }
+
+fn property(out: &mut [u8; >..], tag: &[u8], bytes: &[u8]) {
+    let at = begin(out, tag)
+    out.extend(bytes)
+    end(out, at)
+}
+
+fn item(out: &mut [u8; >..], id: u8, name: &[u8]) {
+    let at = begin(out, "infe")
+    push_be32(out, 2 << 24)
+    out.push(0)
+    out.push(id)
+    out.extend(b"\0\0av01")
+    out.extend(name)
+    out.push(0)
+    end(out, at)
+}
+
+fn write_properties(out: &mut [u8; >..], w: u32, h: u32, alpha: bool) {
+    let iprp = begin(out, "iprp")
+    let ipco = begin(out, "ipco")
+    let ispe = begin(out, "ispe")
+    push_be32(out, 0)
+    push_be32(out, w)
+    push_be32(out, h)
+    end(out, ispe)
+    property(out, "pixi", b"\0\0\0\0\x03\x08\x08\x08")
+    property(out, "av1C", b"\x81\x3f\0\0")
+    property(out, "colr", b"nclx\0\x01\0\x0d\0\0\x80")
+    if alpha {
+        property(out, "pixi", b"\0\0\0\0\x01\x08")
+        property(out, "av1C", b"\x81\x1f\x1c\0")
+        let aux = begin(out, "auxC")
+        push_be32(out, 0)
+        out.extend(ALPHA_TYPE)
+        end(out, aux)
+    }
+    end(out, ipco)
+    let ipma = begin(out, "ipma")
+    push_be32(out, 0)
+    push_be32(out, if alpha { 2 } else { 1 })
+    out.extend(b"\0\x01\x04\x01\x02\x83\x04")
+    if alpha { out.extend(b"\0\x02\x04\x01\x05\x86\x07") }
+    end(out, ipma)
+    end(out, iprp)
+}
+
+fn container(w: u32, h: u32, color: &[u8], alpha: &[u8], out: &mut [u8; >..]) {
+    let base = out.len()
+    let count: u8 = if alpha.len() != 0 { 2 } else { 1 }
+    property(out, "ftyp", b"avif\0\0\0\0avifmif1miaf")
+    let meta = begin(out, "meta")
+    push_be32(out, 0)
+    let hdlr = begin(out, "hdlr")
+    out.extend(b"\0\0\0\0\0\0\0\0pict")
+    for _ in 0..13 { out.push(0) }
+    end(out, hdlr)
+    property(out, "pitm", b"\0\0\0\0\0\x01")
+    let iloc = begin(out, "iloc")
+    out.extend(b"\0\0\0\0\x44\0\0")
+    out.push(count)
+    let first = out.len() + 6
+    for i in 0..count as usize {
+        out.push(0)
+        out.push(i as u8 + 1)
+        push_be32(out, 1)
+        push_be32(out, 0)
+        push_be32(out, if i == 0 { color.len() as u32 } else { alpha.len() as u32 })
+    }
+    end(out, iloc)
+    let iinf = begin(out, "iinf")
+    push_be32(out, 0)
+    out.push(0)
+    out.push(count)
+    item(out, 1, "Color")
+    if count == 2 { item(out, 2, "Alpha") }
+    end(out, iinf)
+    if count == 2 {
+        let iref = begin(out, "iref")
+        push_be32(out, 0)
+        property(out, "auxl", b"\0\x02\0\x01\0\x01")
+        end(out, iref)
+    }
+    write_properties(out, w, h, count == 2)
+    end(out, meta)
+    let mdat = begin(out, "mdat")
+    patch(out, first, out.len() - base)
+    out.extend(color)
+    if count == 2 {
+        patch(out, first + 14, out.len() - base)
+        out.extend(alpha)
+    }
+    end(out, mdat)
+}
+
+pub fn encode(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    write(w, h, rgba, out, 0)
+}
+
+pub fn encode_lossy(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..], quality: u8) -> Result<(), Error> {
+    if quality > 100 { return Err(Error.BadHeader) }
+    write(w, h, rgba, out, 1 + (100 - quality as usize) * 2)
+}
+
+fn write(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..], q: usize) -> Result<(), Error> {
+    common.check_rgba(w, h, rgba)?
+    let n = w as usize * h as usize
+    var color: [u8; >..] = []
+    var alpha: [u8; >..] = []
+    av1.encode(w, h, rgba, false, q, &mut color)?
+    for i in 0..n {
+        if rgba[4 * i + 3] != 255 {
+            av1.encode(w, h, rgba, true, 0, &mut alpha)?
+            break
+        }
+    }
+    if !out.try_reserve(color.len() + alpha.len() + 512) { return Err(Error.Limit) }
+    container(w, h, &color, &alpha, out)
+    Ok(())
+}

@@ -1,0 +1,128 @@
+// VP8L reverse transforms. Packed pixels use ARGB numeric order.
+use img.common
+use img.common.Error
+
+fn add(a: u32, b: u32) -> u32 {
+    let mask: u32 = 0x00ff00ff
+    (((a & mask) + (b & mask)) & mask) | ((((a >> 8) & mask) + ((b >> 8) & mask)) << 8 & 0xff00ff00)
+}
+
+fn avg(a: u32, b: u32) -> u32 { (a & b) + (((a ^ b) >> 1) & 0x7f7f7f7f) }
+
+fn predict(mode: u32, l: u32, t: u32, tl: u32, tr: u32) -> u32 {
+    match mode {
+        0 => 0xff000000, 1 => l, 2 => t, 3 => tr, 4 => tl,
+        5 => avg(avg(l, tr), t), 6 => avg(l, tl), 7 => avg(l, t), 8 => avg(tl, t),
+        9 => avg(t, tr), 10 => avg(avg(l, tl), avg(t, tr)),
+        _ => {
+            var diff: i32 = 0
+            var p: u32 = 0
+            for i in 0..4 {
+                let s = i as u32 * 8
+                let a = ((l >> s) & 255) as i32
+                let b = ((t >> s) & 255) as i32
+                let c = ((tl >> s) & 255) as i32
+                if mode == 11 {
+                    diff += (b - c).abs() - (a - c).abs()
+                } else {
+                    let v = (a + b) / 2
+                    let q = if mode == 12 { a + b - c } else { v + (v - c) / 2 }
+                    p |= (q.max(0).min(255) as u32) << s
+                }
+            }
+            if mode == 11 { if diff < 0 { l } else { t } } else { p }
+        }
+    }
+}
+
+fn delta(a: u32, b: u32) -> u32 { (((a as i8 as i32) * (b as i8 as i32)) >> 5) as u32 }
+
+fn subimage(r: &mut Reader, w: usize, h: usize, data: &mut [u32; >..]) -> Result<(), Error> {
+    let n = cache_bits(r)?
+    let empty: [u32; 0] = []
+    pixels(r, w, h, n, &empty, 0, data)
+}
+
+struct Transform { kind: u32, shift: u32, start: usize, width: usize, count: usize }
+
+fn inverse(t: Transform, h: usize, data: &[u32], px: &mut [u32; >..]) -> Result<(), Error> {
+    let w = t.width
+    let cols = tiles(w, t.shift)
+    if t.kind == 3 {
+        let bits: u32 = 8 >> t.shift
+        if !px.try_reserve(w * h - px.len()) { return Err(Error.Limit) }
+        while px.len() < w * h { px.push(0) }
+        for j in 0..(w * h) {
+            let i = w * h - j - 1
+            let x = i % w
+            let p = px[(i / w) * cols + (x >> t.shift)]
+            let k = ((p >> (8 + ((x as u32 * bits) & 7))) & ((1 << bits) - 1)) as usize
+            px[i] = if k < t.count { data[t.start + k] } else { 0 }
+        }
+        return Ok(())
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            let p = px[i]
+            if t.kind == 2 {
+                px[i] = add(p, ((p >> 8) & 255) * 65537)
+                continue
+            }
+            let v = data[t.start + (y >> t.shift) * cols + (x >> t.shift)]
+            if t.kind == 1 {
+                let red = ((p >> 16) +% delta(v, p >> 8)) & 255
+                let blue = (p +% delta(v >> 8, p >> 8) +% delta(v >> 16, red)) & 255
+                px[i] = (p & 0xff00ff00) | (red << 16) | blue
+            } else if y == 0 {
+                px[i] = add(p, if x == 0 { 0xff000000 } else { px[i - 1] })
+            } else if x == 0 {
+                px[i] = add(p, px[i - w])
+            } else {
+                let mode = (v >> 8) & 15
+                if mode > 13 { return Err(Error.Corrupt) }
+                px[i] = add(p, predict(mode, px[i - 1], px[i - w], px[i - w - 1], px[i - w + 1]))
+            }
+        }
+    }
+    Ok(())
+}
+
+// The same stream syntax is used after a VP8L header and in ALPH.
+pub fn decode(b: &[u8], width: usize, h: usize, px: &mut [u32; >..]) -> Result<(), Error> {
+    if width > common.DIM_MAX as usize || h > common.DIM_MAX as usize { return Err(Error.Limit) }
+    common.check_dims(width as u32, h as u32)?
+    if px.len() != 0 { return Err(Error.BadHeader) }
+    var r = Reader { data: b, at: 0, bits: 0, word: 0, failed: false }
+    var data: [u32; >..] = []
+    var transforms: [Transform; ..4] = []
+    var used: u32 = 0
+    var w = width
+    while take(&mut r, 1) != 0 {
+        let kind = take(&mut r, 2)
+        if used & (1 << kind) != 0 { return Err(Error.Corrupt) }
+        used |= 1 << kind
+        var t = Transform { kind: kind, shift: 0, start: data.len(), width: w, count: 0 }
+        if kind < 2 {
+            t.shift = take(&mut r, 3) + 2
+            subimage(&mut r, tiles(w, t.shift), tiles(h, t.shift), &mut data)?
+        } else if kind == 3 {
+            t.count = take(&mut r, 8) as usize + 1
+            t.shift = if t.count <= 2 { 3 } else if t.count <= 4 { 2 } else if t.count <= 16 { 1 } else { 0 }
+            w = tiles(w, t.shift)
+            subimage(&mut r, t.count, 1, &mut data)?
+            for i in (t.start + 1)..data.len() { data[i] = add(data[i], data[i - 1]) }
+        }
+        let _ = transforms.push(t)
+    }
+    let bits = cache_bits(&mut r)?
+    var shift: u32 = 0
+    var meta: [u32; >..] = []
+    if take(&mut r, 1) != 0 {
+        shift = take(&mut r, 3) + 2
+        subimage(&mut r, tiles(w, shift), tiles(h, shift), &mut meta)?
+    }
+    pixels(&mut r, w, h, bits, &meta, shift, px)?
+    for i in 0..transforms.len() { inverse(transforms[transforms.len() - 1 - i], h, &data, px)? }
+    Ok(())
+}

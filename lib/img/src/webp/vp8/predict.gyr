@@ -1,0 +1,64 @@
+// Neighbours around a 4x4 block, in order from bottom left through
+// the corner at index 8 to the right end of the top overhang.
+fn clip(v: i32) -> u8 { v.max(0).min(255) as u8 }
+
+fn smooth(e: &[i32], i: usize) -> i32 { (e[i - 1] + e[i] * 2 + e[i + 1] + 2) >> 2 }
+
+fn angular(e: &[i32], mode: u8, x: usize, y: usize) -> i32 {
+    if mode == 2 { return smooth(e, 9 + x) }
+    if mode == 3 { return smooth(e, 7 - y) }
+    if mode == 4 { return smooth(e, 8 + x - y) }
+    if mode == 6 { return smooth(e, 10 + x + y) }
+    let horizontal = mode == 8 || mode == 9
+    let a = if horizontal { y } else { x }
+    let b = if horizontal { x } else { y }
+    let sign: i32 = if horizontal { -1 } else { 1 }
+    if mode == 7 || mode == 9 {
+        let v = 2 * a + b
+        if mode == 7 && v >= 8 { return smooth(e, 6 + v) }
+        let i = 8 + sign * (1 + (v / 2) as i32)
+        if v % 2 == 0 { return (e[i as usize] + e[(i + sign) as usize] + 1) >> 1 }
+        return smooth(e, (i + sign) as usize)
+    }
+    let v = 2 * a as i32 - b as i32
+    if v < 0 { return smooth(e, (8 + sign * (v + 1)) as usize) }
+    let i = 8 + sign * (v / 2)
+    if v % 2 == 0 { return (e[i as usize] + e[(i + sign) as usize] + 1) >> 1 }
+    smooth(e, (i + sign) as usize)
+}
+
+fn predict(px: &mut [u8], at: usize, pitch: usize, x: usize, y: usize, n: usize, mode: u8) {
+    var top: [i32; 16] = [127; 16]
+    var left: [i32; 16] = [129; 16]
+    let corner: i32 = if y == 0 { 127 } else if x == 0 { 129 } else { px[at - pitch - 1] as i32 }
+    var total: i32 = 0
+    var count: i32 = 0
+    for i in 0..n {
+        if y != 0 { top[i] = px[at - pitch + i] as i32 }
+        if x != 0 { left[i] = px[at + i * pitch - 1] as i32 }
+        if n == 4 || y != 0 { total += top[i]; count += 1 }
+        if n == 4 || x != 0 { total += left[i]; count += 1 }
+    }
+    let dc: i32 = if count == 0 { 128 } else { (total + count / 2) / count }
+    var e: [i32; 18] = [0; 18]
+    if n == 4 && mode >= 2 {
+        e[8] = corner
+        for i in 0..8 {
+            e[7 - i] = left[i.min(3)]
+            if i < 4 { e[9 + i] = top[i] } else {
+                // All four rightmost blocks share the overhang from the
+                // row above the macroblock, even on the last column.
+                let dy = if x % 16 == 12 { y % 16 } else { 0 }
+                let dx: usize = if x + i >= pitch { 3 } else { i }
+                e[9 + i] = if y == dy { 127 } else { px[at - (dy + 1) * pitch + dx] as i32 }
+            }
+        }
+        e[17] = e[16]
+    }
+    for j in 0..n {
+        for i in 0..n {
+            let v = if mode == 0 { dc } else if mode == 1 { top[i] + left[j] - corner } else if n == 4 { angular(&e, mode, i, j) } else if mode == 2 { top[i] } else { left[j] }
+            px[at + j * pitch + i] = clip(v)
+        }
+    }
+}

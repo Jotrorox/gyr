@@ -1,0 +1,77 @@
+// Shared compositor for GIF, APNG and animated WebP. The caller only
+// receives complete canvases after the entire requested sequence succeeds.
+use img.common
+use img.common.{Image, Error}
+use img.ops
+
+// Total plays, with zero meaning forever. Durations are in milliseconds.
+pub struct Animation { pub image: Image, pub loops: u32 }
+pub struct Rect { pub x: usize, pub y: usize, pub w: usize, pub h: usize }
+pub enum Dispose { Keep, Background, Previous }
+
+pub const FRAMES_MAX: usize = 65536
+pub const BYTES_MAX: usize = 256 * 1024 * 1024
+
+pub fn check(w: u32, h: u32, rgba: &[u8], ms: &[u32]) -> Result<usize, Error> {
+    common.check_dims(w, h)?
+    let stride = w as usize * h as usize * 4
+    if ms.len() > FRAMES_MAX || ms.len() > BYTES_MAX / stride { return Err(Error.Limit) }
+    if ms.len() == 0 || rgba.len() != stride * ms.len() { return Err(Error.BadHeader) }
+    Ok(stride)
+}
+
+pub fn rect(im: Image, x: u32, y: u32, w: u32, h: u32) -> Result<Rect, Error> {
+    if w == 0 || h == 0 || w > im.width || h > im.height || x > im.width - w || y > im.height - h { return Err(Error.Corrupt) }
+    Ok(Rect { x: x as usize, y: y as usize, w: w as usize, h: h as usize })
+}
+
+pub struct Frames {
+    pixels: [u8; >..],
+    delays: [u32; >..],
+    canvas: [u8; >..],
+}
+
+pub fn new() -> Frames { Frames { pixels: [], delays: [], canvas: [] } }
+
+// A previous-disposal frame only changes the snapshot. Otherwise update
+// the canvas after presenting, clearing just the disposed rectangle.
+pub fn display(f: &mut Frames, im: Image, r: Rect, src: &[u8], ms: u32, blend: bool, dispose: Dispose, bg: u32) -> Result<(), Error> {
+    common.check_dims(im.width, im.height)?
+    let width = im.width as usize
+    let size = width * im.height as usize * 4
+    if r.w > width || r.h > im.height as usize || r.x > width - r.w || r.y > im.height as usize - r.h ||
+        src.len() != r.w * r.h * 4 || (f.canvas.len() != 0 && f.canvas.len() != size) { return Err(Error.BadHeader) }
+    if f.delays.len() >= FRAMES_MAX || f.pixels.len() > BYTES_MAX - size { return Err(Error.Limit) }
+    if !f.pixels.try_reserve(size) || !f.delays.try_reserve(1) { return Err(Error.Limit) }
+    if f.canvas.len() == 0 {
+        if !f.canvas.try_reserve(size) { return Err(Error.Limit) }
+        for _ in 0..(size / 4) { common.push_le32(&mut f.canvas, bg) }
+    }
+    let base = f.pixels.len()
+    f.pixels.extend(&f.canvas)
+    for y in 0..r.h {
+        let p = ((y + r.y) * width + r.x) * 4
+        let n = 4 * r.w
+        let row = &src[y * n..(y + 1) * n]
+        if blend {
+            ops.over(&mut f.pixels[base + p..base + p + n], row)?
+        } else {
+            for i in 0..n { f.pixels[base + p + i] = row[i] }
+        }
+        if dispose != Dispose.Previous {
+            for i in 0..n {
+                f.canvas[p + i] = if dispose == Dispose.Keep { f.pixels[base + p + i] } else { (bg >> ((i % 4) as u32 * 8)) as u8 }
+            }
+        }
+    }
+    f.delays.push(ms)
+    Ok(())
+}
+
+pub fn finish(f: &Frames, im: Image, loops: u32, out: &mut [u8; >..], ms: &mut [u32; >..]) -> Result<Animation, Error> {
+    if f.delays.len() == 0 { return Err(Error.Corrupt) }
+    if !out.try_reserve(f.pixels.len()) || !ms.try_reserve(f.delays.len()) { return Err(Error.Limit) }
+    out.extend(&f.pixels)
+    for d in f.delays { ms.push(d) }
+    Ok(Animation { image: im, loops: loops })
+}

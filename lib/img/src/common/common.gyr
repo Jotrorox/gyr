@@ -25,16 +25,21 @@ pub enum Format {
     Tga,
     Jpeg,
     Jxl,
+    Gif,
+    Apng,
+    Webp,
+    Avif,
 }
 
 // What a decoder produced: always width * height packed RGBA8 pixels, top
 // row first. `channels` says how many of the four carry information:
 // 1 grey, 2 grey and alpha, 3 colour, 4 colour and alpha. A channel the
 // image lacks is still written (alpha 255, grey copied to R, G and B).
-// `orientation` is the EXIF Orientation tag (1-8, see img.orient): how the
-// stored pixels must be turned to display upright. Decoders never turn them,
-// so width and height are always those of the stored pixels; 1 (upright) when
-// the file has no such tag.
+// `orientation` uses EXIF values (1-8, see img.orient), including for AVIF
+// rotation and mirror properties. Animated images report
+// the logical canvas and can have transparency outside a frame rectangle.
+// Decoders keep the stored pixel order and dimensions. Orientation defaults
+// to 1 (upright) when the file has no such tag.
 pub struct Image {
     pub width: u32,
     pub height: u32,

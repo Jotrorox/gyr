@@ -1,0 +1,103 @@
+// Directional intra prediction, including optional AV1 edge filtering.
+// Tables and kernels adapted from dav1d's tables.c and ipred_tmpl.c.
+// Copyright © 2018-2021, VideoLAN and dav1d authors and © 2018, Two
+// Orioles, LLC. See LICENSE.
+const SLOPE: [i32; 44] = [
+    0, 1023, 0, 547, 372, 0, 0, 273, 215, 0, 178, 151, 0, 132, 116, 0, 102, 0, 90, 80, 0, 71,
+    64, 0, 57, 51, 0, 45, 0, 40, 35, 0, 31, 27, 0, 23, 19, 0, 15, 0, 11, 0, 7, 3,
+]
+
+fn angle(c: &mut Coder, mode: usize, w: usize, h: usize) -> i32 {
+    if mode == 0 || mode > 8 { return 0 }
+    let angles: [i32; 8] = [90, 180, 45, 135, 113, 157, 203, 67]
+    let delta = if w * h < 4 { 0 } else { symbol(c, false, ANGLE_DELTA + (mode - 1) * 7, 7, 3) as i32 - 3 }
+    angles[mode - 1] + 3 * delta
+}
+
+fn strength(n: usize, a: i32, smooth: bool) -> usize {
+    if smooth {
+        if n <= 8 { return if a >= 64 { 2 } else if a >= 40 { 1 } else { 0 } }
+        if n <= 16 { return if a >= 48 { 2 } else if a >= 20 { 1 } else { 0 } }
+        return if n <= 24 && a < 4 { 0 } else { 3 }
+    }
+    if n <= 8 { return if a >= 56 { 1 } else { 0 } }
+    if n <= 16 { return if a >= 40 { 1 } else { 0 } }
+    if n <= 24 { return if a >= 32 { 3 } else if a >= 16 { 2 } else if a >= 8 { 1 } else { 0 } }
+    if n <= 32 { return if a >= 32 { 3 } else if a >= 4 { 2 } else { 1 } }
+    3
+}
+
+// Index zero holds the corner. A doubled edge contains a half-sample
+// between every pair of original samples, including the corner.
+struct Line { v: [i32; 129], end: usize, scale: i32 }
+
+fn filter_line(edge: &mut Line, n: usize, distance: i32, smooth: bool, limit: usize) {
+    let src = edge.v
+    let end = edge.end
+    if distance < 40 && n <= (if smooth { 8 } else { 16 }) {
+        for i in 1..end + 1 {
+            let v = 9 * (src[i - 1] + src[i]) - src[i.max(2) - 2] - src[(i + 1).min(end)]
+            edge.v[2 * i - 1] = ((v + 8) >> 4).max(0).min(255)
+            edge.v[2 * i] = src[i]
+        }
+        edge.scale = 2
+        edge.end *= 2
+        return
+    }
+    let k = strength(n, distance, smooth)
+    if k == 0 { return }
+    for i in 1..limit.min(end) + 1 {
+        let near = src[i - 1] + src[(i + 1).min(end)]
+        let far = src[i.max(2) - 2] + src[(i + 2).min(end)]
+        let v = if k == 1 { 4 * near + 8 * src[i] } else if k == 2 { 5 * near + 6 * src[i] } else { 2 * far + 4 * near + 4 * src[i] }
+        edge.v[i] = (v + 8) >> 4
+    }
+}
+
+fn interpolate(edge: &Line, pos: i32) -> i32 {
+    let p = pos.max(0) * edge.scale
+    let i = (p >> 6) as usize
+    if i >= edge.end { return edge.v[edge.end] }
+    let f = p & 62
+    (edge.v[i] * (64 - f) + edge.v[i + 1] * f + 32) >> 6
+}
+
+fn directional(t: &mut Tile, pl: usize, x: usize, y: usize, w: usize, h: usize, degrees: i32, smooth: bool, cf: &[i32]) {
+    let pitch = stride(t, pl)
+    let off = base(t, pl) + y * pitch + x
+    let (nx, ny) = available(t, pl, x, y)
+    let a: i32 = if degrees < 90 && y == 0 { 90 } else if degrees > 180 && x == 0 { 180 } else { degrees }
+    var top = Line { v: [0; 129], end: w, scale: 1 }
+    var left = Line { v: [0; 129], end: h, scale: 1 }
+    if a < 90 { top.end += w.min(h) }
+    if a > 180 { left.end += w.min(h) }
+    let corner = if y > 0 && x > 0 { t.px[off - pitch - 1] as i32 } else if y > 0 { t.px[off - pitch] as i32 } else if x > 0 { t.px[off - 1] as i32 } else { 128 }
+    top.v[0] = corner
+    left.v[0] = corner
+    for i in 0..top.end {
+        top.v[i + 1] = if y == 0 { if x == 0 { 127 } else { corner } } else if i >= nx || (i >= w && t.top[(x + i) / 4].done[pl] != y) { top.v[i] } else { t.px[off - pitch + i] as i32 }
+    }
+    for i in 0..left.end {
+        left.v[i + 1] = if x == 0 { if y == 0 { 129 } else { corner } } else if i >= ny || (i >= h && t.left[(y + i) / 4 % 32].done[pl] != x) { left.v[i] } else { t.px[off - 1 + i * pitch] as i32 }
+    }
+    if t.cfg.edge_filter && a != 90 && a != 180 {
+        if a > 90 && a < 180 && w + h >= 24 {
+            let value = ((left.v[1] + top.v[1]) * 5 + corner * 6 + 8) >> 4
+            top.v[0] = value
+            left.v[0] = value
+        }
+        if a < 180 { filter_line(&mut top, w + h, (a - 90).abs(), smooth, if a < 90 { w + h } else { nx }) }
+        if a > 90 { filter_line(&mut left, w + h, (a - 180).abs(), smooth, if a > 180 { w + h } else { ny }) }
+    }
+    let dx = if a < 90 { SLOPE[a as usize / 2] } else if a > 90 && a < 180 { -SLOPE[(180 - a) as usize / 2] } else { 0 }
+    let dy = if a > 180 { SLOPE[(270 - a) as usize / 2] } else if a > 90 && a < 180 { -SLOPE[(a - 90) as usize / 2] } else { 0 }
+    for j in 0..h {
+        for i in 0..w {
+            let u = (i + 1) as i32
+            let v = (j + 1) as i32
+            let p = u * 64 + v * dx
+            let pred = if a < 180 && p >= 0 { interpolate(&top, p) } else { interpolate(&left, v * 64 + u * dy) }
+            t.px[off + j * pitch + i] = (pred + cf[j * w + i]).max(0).min(255) as u8
+        }
+    }
+}

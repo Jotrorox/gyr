@@ -1,0 +1,106 @@
+// AV1 multi-symbol arithmetic coding. Use the same probability updates
+// and interval boundaries in both directions. Based on dav1d's msac.c,
+// Copyright © 2018, VideoLAN and dav1d authors and Two Orioles, LLC.
+// See LICENSE.
+use img.common.Error
+
+struct Coder {
+    writing: bool, adapt: bool, span: u32, low: u32, pending: u32,
+    data: &[u8], pos: usize, out: [u8; >..],
+    modes: [u16; 1512], coefs: [u16; 2976],
+}
+
+fn input(c: &mut Coder) -> u32 {
+    let i = c.pos
+    c.pos += 1
+    if i / 8 >= c.data.len() { return 0 }
+    (c.data[i / 8] as u32 >> (7 - (i % 8) as u32)) & 1
+}
+
+fn start(c: &mut Coder, q: usize) {
+    if q > 120 { c.coefs = COEFS3 } else if q > 60 { c.coefs = COEFS2 } else if q > 20 { c.coefs = COEFS1 }
+    if !c.writing {
+        for _ in 0..15 { let bit = input(c); c.low = 2 * c.low + bit }
+    }
+}
+
+fn emit(c: &mut Coder, byte: u32) {
+    // A normalized interval can span two units in the previous byte.
+    var carry = byte >> 8
+    var i = c.out.len()
+    while carry != 0 && i != 0 {
+        i -= 1
+        carry += c.out[i] as u32
+        c.out[i] = carry as u8
+        carry >>= 8
+    }
+    c.out.push(byte as u8)
+}
+
+fn finish(c: &mut Coder) -> Result<(), Error> {
+    if c.writing {
+        // The terminating one bit selects an odd multiple of 2^14
+        // inside the last interval. Pad the rest of the byte with zeros.
+        let last = ((c.low + 16383) >> 15) * 2 + 1
+        emit(c, last << (7 - c.pending))
+    } else {
+        let bit = c.pos - 15
+        let p = bit / 8
+        if p >= c.data.len() { return Err(Error.Truncated) }
+        let marker = 128 >> ((bit % 8) as u32)
+        if c.data[p] as u32 & (marker * 2 - 1) != marker { return Err(Error.Corrupt) }
+        for i in p + 1..c.data.len() { if c.data[i] != 0 { return Err(Error.Corrupt) } }
+    }
+    Ok(())
+}
+
+fn interval(c: &mut Coder, a: u32, b: u32) {
+    if c.writing { c.low += a } else { c.low -= a }
+    c.span = b - a
+    while c.span < 32768 {
+        c.span <<= 1
+        c.low <<= 1
+        if c.writing {
+            c.pending += 1
+            if c.pending == 8 {
+                emit(c, c.low >> 15)
+                c.low &= 32767
+                c.pending = 0
+            }
+        } else {
+            let bit = input(c)
+            c.low += bit
+        }
+    }
+}
+
+fn binary(c: &mut Coder, prob: u32, val: bool) -> bool {
+    let mid = c.span - (((c.span >> 8) * (prob >> 6) >> 1) + 4)
+    let one = if c.writing { val } else { c.low >= mid }
+    if one { interval(c, mid, c.span) } else { interval(c, 0, mid) }
+    one
+}
+
+fn symbol(c: &mut Coder, coef: bool, base: usize, n: usize, val: usize) -> usize {
+    let row = if coef { &mut c.coefs[base..base + n] } else { &mut c.modes[base..base + n] }
+    var a: u32 = 0
+    var b = c.span
+    var v: usize = 0
+    while v + 1 < n {
+        b = c.span - (((c.span >> 8) * (row[v] as u32 >> 6) >> 1) + 4 * (n - v - 1) as u32)
+        if (c.writing && v == val) || (!c.writing && c.low < b) { break }
+        a = b
+        b = c.span
+        v += 1
+    }
+    if c.adapt {
+        let count = row[n - 1]
+        let rate = 4 + (count as u32 >> 4) + if n > 3 { 1 } else { 0 }
+        for i in 0..n - 1 {
+            if i < v { row[i] += (32768 - row[i]) >> rate } else { row[i] -= row[i] >> rate }
+        }
+        if count < 32 { row[n - 1] += 1 }
+    }
+    interval(c, a, b)
+    v
+}

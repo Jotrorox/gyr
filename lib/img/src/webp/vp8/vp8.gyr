@@ -1,0 +1,261 @@
+// VP8 key frames (RFC 6386). Adapted from golang.org/x/image/vp8.
+// Copyright 2011 The Go Authors. All rights reserved. See ../LICENSE.
+use img.common
+use img.common.Error
+
+struct Partition { at: usize, end: usize, span: u32, word: u32, bits: u32, failed: bool }
+
+fn partition(at: usize, end: usize) -> Partition {
+    Partition { at: at, end: end, span: 255, word: 0, bits: 0, failed: false }
+}
+
+fn bit(b: &[u8], r: &mut Partition, prob: u8) -> bool {
+    if r.bits < 8 {
+        if r.at >= r.end { r.failed = true; return false }
+        r.word |= (b[r.at] as u32) << (8 - r.bits)
+        r.at += 1
+        r.bits += 8
+    }
+    let cut = 1 + (((r.span - 1) * prob as u32) >> 8)
+    let one = r.word >= cut << 8
+    if one { r.span -= cut; r.word -= cut << 8 } else { r.span = cut }
+    while r.span < 128 { r.span <<= 1; r.word <<= 1; r.bits -= 1 }
+    one
+}
+
+fn read(b: &[u8], r: &mut Partition, n: usize) -> usize {
+    var v: usize = 0
+    for _ in 0..n { v *= 2; if bit(b, r, 128) { v += 1 } }
+    v
+}
+
+fn signed(b: &[u8], r: &mut Partition, n: usize) -> i32 {
+    if !bit(b, r, 128) { return 0 }
+    let v = read(b, r, n) as i32
+    if bit(b, r, 128) { -v } else { v }
+}
+
+struct Segment { quant: [i32; 6], level: i32 }
+struct Header {
+    map: bool,
+    prob: [u8; 3],
+    segments: [Segment; 4],
+    simple: bool,
+    sharp: i32,
+    delta: i32,
+    filter: bool,
+    skip: bool,
+    skip_prob: u8,
+    tokens: [u8; 1056],
+    parts: usize,
+    residual: [Partition; 8],
+}
+
+fn quantizers(v: i32, d: &[i32; 5]) -> [i32; 6] {
+    [
+        DC[(v + d[0]).max(0).min(127) as usize], AC[v.max(0).min(127) as usize],
+        DC[(v + d[1]).max(0).min(127) as usize] * 2, (AC[(v + d[2]).max(0).min(127) as usize] * 155 / 100).max(8),
+        DC[(v + d[3]).max(0).min(117) as usize], AC[(v + d[4]).max(0).min(127) as usize]]
+}
+
+fn parse(b: &[u8], r: &mut Partition, f: &mut Header) -> Result<(), Error> {
+    let _ = read(b, r, 2)
+    var q: [i32; 4] = [0; 4]
+    var level: [i32; 4] = [0; 4]
+    var absolute = false
+    f.map = false
+    if bit(b, r, 128) {
+        f.map = bit(b, r, 128)
+        if bit(b, r, 128) {
+            absolute = bit(b, r, 128)
+            for i in 0..4 { q[i] = signed(b, r, 7) }
+            for i in 0..4 { level[i] = signed(b, r, 6) }
+        }
+        if f.map {
+            for i in 0..3 { f.prob[i] = if bit(b, r, 128) { read(b, r, 8) as u8 } else { 255 } }
+        }
+    }
+    f.simple = bit(b, r, 128)
+    let strength = read(b, r, 6) as i32
+    f.filter = strength != 0
+    f.sharp = read(b, r, 3) as i32
+    var ref_delta: i32 = 0
+    f.delta = 0
+    if bit(b, r, 128) && bit(b, r, 128) {
+        for i in 0..8 {
+            let v = signed(b, r, 6)
+            if i == 0 { ref_delta = v }
+            if i == 4 { f.delta = v }
+        }
+    }
+    f.parts = 1 << (read(b, r, 2) as u32)
+    let table = 3 * (f.parts - 1)
+    if table > b.len() - r.end { return Err(Error.Truncated) }
+    var start = r.end + table
+    for i in 0..f.parts {
+        let p = r.end + i * 3
+        let n = if i + 1 == f.parts { b.len() - start } else { common.le16(b, p) as usize + ((b[p + 2] as usize) << 16) }
+        if n > b.len() - start { return Err(Error.Truncated) }
+        f.residual[i] = partition(start, start + n)
+        start += n
+    }
+    let base = read(b, r, 7) as i32
+    var d: [i32; 5] = [0; 5]
+    for i in 0..5 { d[i] = signed(b, r, 4) }
+    for i in 0..4 {
+        if !absolute { q[i] += base; level[i] += strength }
+        f.segments[i] = Segment { level: level[i] + ref_delta, quant: quantizers(q[i], &d) }
+    }
+    let _ = bit(b, r, 128)
+    for i in 0..1056 { f.tokens[i] = if bit(b, r, UPDATE[i]) { read(b, r, 8) as u8 } else { DEFAULT[i] } }
+    f.skip = bit(b, r, 128)
+    if f.skip { f.skip_prob = read(b, r, 8) as u8 }
+    if r.failed { return Err(Error.Truncated) }
+    Ok(())
+}
+
+struct Context { modes: [u8; 4], nz: [u8; 9] }
+const EMPTY: Context = Context { modes: [0; 4], nz: [0; 9] }
+
+fn mode4(b: &[u8], r: &mut Partition, a: u8, l: u8) -> u8 {
+    let i = (a as usize * 10 + l as usize) * 9
+    for j in 0..3 { if !bit(b, r, MODES[i + j]) { return j as u8 } }
+    if !bit(b, r, MODES[i + 3]) {
+        if !bit(b, r, MODES[i + 4]) { return 3 }
+        return if bit(b, r, MODES[i + 5]) { 5 } else { 4 }
+    }
+    for j in 6..9 { if !bit(b, r, MODES[i + j]) { return j as u8 } }
+    9
+}
+
+fn macroblock(b: &[u8], r: &mut Partition, f: &mut Header, above: &mut Context, left: &mut Context, x: usize, y: usize, stride: usize, size: usize, px: &mut [u8]) -> Result<u8, Error> {
+    var id: usize = 0
+    if f.map {
+        if bit(b, r, f.prob[0]) { id = 2 }
+        if bit(b, r, f.prob[1 + id / 2]) { id += 1 }
+    }
+    let skip = f.skip && bit(b, r, f.skip_prob)
+    let large = bit(b, r, 145)
+    var modes: [u8; 16] = [0; 16]
+    if large {
+        let m: u8 = if bit(b, r, 156) { if bit(b, r, 128) { 1 } else { 3 } } else if bit(b, r, 163) { 2 } else { 0 }
+        modes[0] = m
+        for i in 0..4 { above.modes[i] = m; left.modes[i] = m }
+    } else {
+        for i in 0..16 {
+            let m = mode4(b, r, above.modes[i % 4], left.modes[i / 4])
+            modes[i] = m
+            above.modes[i % 4] = m
+            left.modes[i / 4] = m
+        }
+    }
+    let uv: u8 = if !bit(b, r, 142) { 0 } else if !bit(b, r, 114) { 2 } else if !bit(b, r, 183) { 3 } else { 1 }
+    if r.failed { return Err(Error.Truncated) }
+    let q = f.segments[id].quant
+    let part = y % f.parts
+    var dc: [i32; 16] = [0; 16]
+    var inner = !large
+    if large {
+        let nz = if skip { 0 } else { coeffs(b, &mut f.residual[part], &f.tokens, 1, above.nz[8] + left.nz[8], q[2], q[3], &mut dc) }
+        above.nz[8] = nz
+        left.nz[8] = nz
+        if nz != 0 { transform(&mut dc, true); inner = true }
+    }
+    for plane in 0..3 {
+        let luma = plane == 0
+        let n: usize = if luma { 4 } else { 2 }
+        let pitch = if luma { stride } else { stride / 2 }
+        let start = if luma { 0 } else { size + (plane - 1) * (size / 4) }
+        let block = start + (y * pitch + x) * n * 4
+        if !luma || large { predict(px, block, pitch, x * n * 4, y * n * 4, n * 4, if luma { modes[0] } else { uv }) }
+        let base: usize = if luma { 0 } else { 2 + plane * 2 }
+        let typ: usize = if !luma { 2 } else if large { 0 } else { 3 }
+        let k: usize = if luma { 0 } else { 4 }
+        for i in 0..(n * n) {
+            let col = i % n
+            let row = i / n
+            let at = block + (row * pitch + col) * 4
+            if luma && !large { predict(px, at, pitch, x * 16 + col * 4, y * 16 + row * 4, 4, modes[i]) }
+            var c: [i32; 16] = [0; 16]
+            if luma && large { c[0] = dc[i] }
+            let ctx = above.nz[base + col] + left.nz[base + row]
+            let nz = if skip { 0 } else { coeffs(b, &mut f.residual[part], &f.tokens, typ, ctx, q[k], q[k + 1], &mut c) }
+            above.nz[base + col] = nz
+            left.nz[base + row] = nz
+            if nz != 0 { inner = true }
+            if nz != 0 || c[0] != 0 {
+                transform(&mut c, false)
+                for j in 0..16 {
+                    let p = at + (j / 4) * pitch + j % 4
+                    px[p] = clip(px[p] as i32 + c[j])
+                }
+            }
+        }
+    }
+    if f.residual[part].failed { return Err(Error.Truncated) }
+    var level = f.segments[id].level
+    if !large { level += f.delta }
+    Ok(level.max(0).min(63) as u8 | if inner { 128 } else { 0 })
+}
+
+// Bilinear 4:2:0 upsampling with edge replication and one rounding.
+fn chroma(px: &[u8], p: usize, q: usize, a: usize, b: usize) -> i32 {
+    (9 * px[p + a] as i32 + 3 * (px[p + b] as i32 + px[q + a] as i32) + px[q + b] as i32 + 8) >> 4
+}
+
+pub fn decode(b: &[u8], w: usize, h: usize, out: &mut [u8; >..]) -> Result<(), Error> {
+    if b.len() < 10 { return Err(Error.Truncated) }
+    if w > common.DIM_MAX as usize || h > common.DIM_MAX as usize { return Err(Error.Limit) }
+    common.check_dims(w as u32, h as u32)?
+    let end = 10 + ((common.le32(b, 0) as usize & 0xffffff) >> 5)
+    if end > b.len() { return Err(Error.Truncated) }
+    var r = partition(10, end)
+    var f: Header = undefined
+    parse(b, &mut r, &mut f)?
+    let cols = (w + 15) / 16
+    let rows = (h + 15) / 16
+    let stride = cols * 16
+    let size = cols * rows * 256
+    var planes: [u8; >..] = []
+    var levels: [u8; >..] = []
+    if !planes.try_reserve(size * 3 / 2) || !levels.try_reserve(cols * rows) { return Err(Error.Limit) }
+    for _ in 0..(size * 3 / 2) { planes.push(0) }
+    var above: [Context; >..] = []
+    for _ in 0..cols { above.push(EMPTY) }
+    for y in 0..rows {
+        var left = EMPTY
+        for x in 0..cols {
+            levels.push(macroblock(b, &mut r, &mut f, &mut above[x], &mut left, x, y, stride, size, &mut planes)?)
+        }
+    }
+    let v = size + size / 4
+    if f.filter {
+        for y in 0..rows {
+            for x in 0..cols {
+                let flags = levels[y * cols + x]
+                filter(&mut planes[0..size], flags, x, y, stride, 16, f.sharp, f.simple)
+                if !f.simple {
+                    filter(&mut planes[size..v], flags, x, y, stride / 2, 8, f.sharp, false)
+                    filter(&mut planes[v..planes.len()], flags, x, y, stride / 2, 8, f.sharp, false)
+                }
+            }
+        }
+    }
+    if !out.try_reserve(w * h * 4) { return Err(Error.Limit) }
+    for y in 0..h {
+        let p = size + (y / 2) * (stride / 2)
+        let q = if y == 0 || (y + 1 == h && y % 2 == 1) { p } else if y % 2 == 0 { p - stride / 2 } else { p + stride / 2 }
+        for x in 0..w {
+            let a = x / 2
+            let other = if x == 0 || (x + 1 == w && x % 2 == 1) { a } else if x % 2 == 0 { a - 1 } else { a + 1 }
+            let u = chroma(&planes, p, q, a, other)
+            let cr = chroma(&planes, p + size / 4, q + size / 4, a, other)
+            let l = (planes[y * stride + x] as i32 * 19077) >> 8
+            out.push(clip((l + ((cr * 26149) >> 8) - 14234) >> 6))
+            out.push(clip((l - ((u * 6419) >> 8) - ((cr * 13320) >> 8) + 8708) >> 6))
+            out.push(clip((l + ((u * 33050) >> 8) - 17685) >> 6))
+            out.push(255)
+        }
+    }
+    Ok(())
+}

@@ -653,6 +653,12 @@ pub fn encode<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u32, rgba
 
 // As encode, with a red/blue swap for BGRA capture buffers.
 pub fn encode_pixels<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], level: u8, bgra: bool) -> Result<(), Error> {
+    encode_data(z, width, height, rgba, out, level, bgra, None)
+}
+
+// APNG needs a single colour type across every frame. In that case
+// write just the RGBA8 data chunk, sharing filtering and compression.
+fn encode_data<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], level: u8, bgra: bool, frame: Option<u32>) -> Result<(), Error> {
     if level > flate.LEVEL_MAX { return Err(Error.BadHeader) }
     let red: usize = if bgra { 2 } else { 0 }
     let blue = 2 - red
@@ -661,10 +667,11 @@ pub fn encode_pixels<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u3
     let h = height as usize
     let npx = w * h
 
-    var opaque = true
-    var grey = true
-    var colors = Colors { keys: [0; COLOR_SLOTS], index: [0; COLOR_SLOTS], pal: [0; 256], count: 0, over: false }
+    var opaque = frame.is_none()
+    var grey = frame.is_none()
+    var colors = Colors { keys: [0; COLOR_SLOTS], index: [0; COLOR_SLOTS], pal: [0; 256], count: 0, over: frame.is_some() }
     for p in 0..npx {
+        if colors.over && !opaque && !grey { break }
         let o = p * 4
         if rgba[o + 3] != 255 {
             opaque = false
@@ -734,6 +741,14 @@ pub fn encode_pixels<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u3
             prev.clear()
             prev.extend(&raw)
         }
+    }
+
+    if let Some(seq) = frame {
+        let start = if seq == 0 { chunk_begin(out, 73, 68, 65, 84) } else { chunk_begin(out, 102, 100, 65, 84) }
+        if seq != 0 { common.push_be32(out, seq) }
+        flate.zlib_compress(z, &filtered, out, level)
+        chunk_end(out, start)
+        return Ok(())
     }
 
     // Signature

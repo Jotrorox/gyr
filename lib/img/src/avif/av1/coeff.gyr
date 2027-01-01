@@ -1,0 +1,159 @@
+// Coefficient levels and signs, following AV1 section 5.11 and dav1d's
+// recon_tmpl.c. Copyright © 2018-2021, VideoLAN and dav1d authors and
+// © 2018 Two Orioles, LLC. See LICENSE.
+use img.common.Error
+
+fn golomb(c: &mut Coder, v: usize) -> Result<usize, Error> {
+    let code = v + 1
+    let bits = 31 - (code as u32).leading_zeros() as usize
+    var i: usize = 0
+    while !binary(c, 16384, i == bits) {
+        i += 1
+        if i > 15 { return Err(Error.Corrupt) }
+    }
+    var x: usize = 1
+    while i > 0 {
+        i -= 1
+        x *= 2
+        if binary(c, 16384, (code >> (i as u32)) & 1 != 0) { x += 1 }
+    }
+    Ok(x - 1)
+}
+
+fn last_index(c: &mut Coder, chroma: usize, ctx: usize, size: usize, last: usize, line: bool) -> usize {
+    let bins: [usize; 7] = [BIN16, BIN32, BIN64, BIN128, BIN256, BIN512, BIN1024]
+    let group = if size < 5 { chroma * 2 + (if line { 1 } else { 0 }) } else { chroma }
+    let base = bins[size] + group * (size + 5)
+    let symbol_id = 32 - (last as u32).leading_zeros() as usize
+    let bin = symbol(c, true, base, size + 5, symbol_id)
+    if bin < 2 { return bin }
+    let extra = bin - 2
+    let p = EOB_HI_BIT + (ctx * 22 + chroma * 11 + bin) * 2
+    var v = 2 + symbol(c, true, p, 2, (last >> (extra as u32)) & 1)
+    var i = extra
+    while i > 0 {
+        i -= 1
+        v *= 2
+        if binary(c, 16384, (last >> (i as u32)) & 1 != 0) { v += 1 }
+    }
+    v
+}
+
+fn scan(w: usize, h: usize, order: &mut [u16; 1024]) {
+    var count: usize = 0
+    for d in 0..(w + h - 1) {
+        let start = (d + 1).max(h) - h
+        let end = (d + 1).min(w)
+        for i in start..end {
+            let x = if w < h || (w == h && d % 2 == 1) { end - 1 - (i - start) } else { i }
+            order[count] = ((d - x) * w + x) as u16
+            count += 1
+        }
+    }
+}
+
+fn base_ctx(x: usize, y: usize, w: usize, h: usize) -> usize {
+    if x == 0 && y == 0 { return 0 }
+    if w > h && x < 2 { return 16 }
+    if h > w && y < 2 { return 11 }
+    if x + y == 1 { return 1 }
+    if x + y < 4 { return 6 }
+    21
+}
+
+fn levels(c: &mut Coder, dst: &mut [i32], w: usize, h: usize, ctx: usize, chroma: usize, sign: usize, kind: usize) -> Result<u8, Error> {
+    let size = 31 - ((w * h / 16) as u32).leading_zeros() as usize
+    var order: [u16; 1024] = undefined
+    let line = kind == 1 || kind == 4
+    if line {
+        for i in 0..(w * h) { order[i] = (if kind == 1 { i } else { (i % h) * w + i / h }) as u16 }
+    } else { scan(w, h, &mut order) }
+    var last: usize = 0
+    if c.writing {
+        last = w * h - 1
+        while last > 0 && dst[order[last] as usize] == 0 { last -= 1 }
+    }
+    last = last_index(c, chroma, ctx, size, last, line)
+    let group = ctx * 2 + chroma
+    let stride = if line { 20 } else { w + 2 }
+    var mags: [u8; 1156] = [0; 1156]
+    for j in 0..last + 1 {
+        let i = last - j
+        let k = order[i] as usize
+        let x = k % w
+        let y = k / w
+        let p = if line { i % (if kind == 1 { w } else { h }) * stride + i / (if kind == 1 { w } else { h }) } else { y * stride + x }
+        let a = mags[p + 1] as usize
+        let b = mags[p + stride] as usize
+        let d = mags[p + (if line { 2 } else { stride + 1 })] as usize
+        var v = dst[k].abs() as usize
+        if i == last {
+            let index: usize = if i == 0 { 0 } else if i <= w * h / 8 { 1 } else if i <= w * h / 4 { 2 } else { 3 }
+            let at = EOB_BASE_TOK + (group * 4 + index) * 3
+            v = 1 + symbol(c, true, at, 3, v.max(1).min(3) - 1)
+        } else {
+            let sum = a.min(3) + b.min(3) + d.min(3) + mags[p + (if line { 3 } else { 2 })].min(3) as usize + mags[p + (if line { 4 } else { stride * 2 })].min(3) as usize
+            let offset = if line { 26 + 5 * (p % stride).min(2) } else { base_ctx(x, y, w, h) }
+            let index: usize = if !line && k == 0 { 0 } else { offset + ((sum + 1) / 2).min(4) }
+            v = symbol(c, true, BASE_TOK + (group * 41 + index) * 4, 4, v.min(3))
+        }
+        if v == 3 {
+            let index: usize = if k == 0 { 0 } else if (line && p % stride == 0) || (!line && x < 2 && y < 2) { 7 } else { 14 }
+            let br = index + ((a + b + d + 1) / 2).min(6)
+            let at = BR_TOK + ((ctx.min(3) * 2 + chroma) * 21 + br) * 4
+            for _ in 0..4 {
+                let more = symbol(c, true, at, 4, (dst[k].abs() as usize).max(v).min(v + 3) - v)
+                v += more
+                if more != 3 { break }
+            }
+        }
+        mags[p] = v as u8
+        if !c.writing { dst[k] = v as i32 }
+    }
+    var total: usize = 0
+    for i in 0..last + 1 {
+        let k = order[i] as usize
+        if dst[k] == 0 { continue }
+        var v = dst[k].abs() as usize
+        let neg = if k == 0 {
+            symbol(c, true, DC_SIGN + (chroma * 3 + sign) * 2, 2, if dst[k] < 0 { 1 } else { 0 }) != 0
+        } else { binary(c, 16384, dst[k] < 0) }
+        if v >= 15 { v = 15 + golomb(c, v - 15)? }
+        if v > 32767 { return Err(Error.Corrupt) }
+        total += v
+        dst[k] = if neg { -(v as i32) } else { v as i32 }
+    }
+    Ok(total.min(63) as u8 | if dst[0] == 0 { 64 } else if dst[0] < 0 { 0 } else { 128 })
+}
+
+// Reversible four-point Walsh-Hadamard lifting steps. Forward transforms
+// columns before rows. Inverse transforms run in reverse order.
+fn wht(a: &mut [i32], forward: bool) {
+    for pass in 0..2 {
+        let step: usize = if (pass == 0) == forward { 4 } else { 1 }
+        for i in 0..4 {
+            let p = i * (5 - step)
+            let x = a[p]
+            let y = a[p + step]
+            let z = a[p + 2 * step]
+            let w = a[p + 3 * step]
+            if forward {
+                let s = x + y
+                let t = w - z
+                let mid = (s - t) >> 1
+                a[p] = s - (mid - z)
+                a[p + step] = mid - z
+                a[p + 2 * step] = t + (mid - y)
+                a[p + 3 * step] = mid - y
+            } else {
+                let s = x + y
+                let t = z - w
+                let mid = (s - t) >> 1
+                a[p] = s - (mid - w)
+                a[p + step] = mid - w
+                a[p + 2 * step] = mid - y
+                a[p + 3 * step] = t + (mid - y)
+            }
+        }
+    }
+}

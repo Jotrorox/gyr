@@ -1,0 +1,106 @@
+// AV1 in-loop deblocking for intra frames with uniform quantization.
+// Adapted from dav1d's lf_mask.c and loopfilter_tmpl.c. Copyright © 2018,
+// VideoLAN and dav1d authors and Two Orioles, LLC. See LICENSE.
+
+// Each 4x4 cell records its transform dimensions and which of its top
+// and left edges are transform boundaries. Filtering runs after prediction.
+fn mark(t: &mut Tile, pl: usize, x: usize, y: usize, w: usize, h: usize) {
+    let pitch = stride(t, pl) / 4
+    let at = base(t, pl) / 16 + y / 4 * pitch + x / 4
+    let sizes = (log2(w / 4).min(2) + 4 * log2(h / 4).min(2)) as u8
+    for j in 0..h / 4 {
+        for i in 0..w / 4 {
+            var v = sizes
+            if i == 0 { v |= 16 }
+            if j == 0 { v |= 32 }
+            t.edges[at + j * pitch + i] = v
+        }
+    }
+}
+
+fn clipped(v: i32) -> i32 { v.max(-128).min(127) }
+
+fn filter_pixel(px: &mut [u8], at: usize, step: usize, radius: usize, limit: i32, level: i32) {
+    let p0 = px[at - step] as i32
+    let p1 = px[at - 2 * step] as i32
+    let q0 = px[at] as i32
+    let q1 = px[at + step] as i32
+    if 2 * (p0 - q0).abs() + (p1 - q1).abs() / 2 > 2 * (level + 2) + limit { return }
+    let edge = (p1 - p0).abs().max((q1 - q0).abs())
+    if edge > limit { return }
+    var flat: usize = 0
+    var samples: [i32; 14] = undefined
+    if radius > 2 {
+        var same = true
+        for i in 0..radius {
+            let p = px[at - (i + 1) * step] as i32
+            let q = px[at + i * step] as i32
+            if i > 0 && i < 4 && ((p - samples[7 - i]).abs() > limit || (q - samples[6 + i]).abs() > limit) { return }
+            samples[6 - i] = p
+            samples[7 + i] = q
+            if (p - p0).abs() > 1 || (q - q0).abs() > 1 { same = false }
+            if same && (i == 3 || i + 1 == radius) { flat = i + 1 }
+        }
+    }
+    if flat != 0 {
+        // The 6-, 8- and 14-sample kernels repeat the outer taps at
+        // either end and give the central one or three taps double weight.
+        let bias: i32 = if flat == 7 { 8 } else { 4 }
+        for i in (8 - flat)..(6 + flat) {
+            var v = samples[i]
+            if flat != 4 { v += samples[i - 1] + samples[i + 1] }
+            for j in 0..(2 * flat - 1) {
+                v += samples[((i + j + 1).max(7) - flat).min(6 + flat)]
+            }
+            px[at - (flat - 1) * step + (i + flat - 8) * step] = ((v + bias) / (bias * 2)) as u8
+        }
+        return
+    }
+    let sharp = edge > (level >> 4)
+    let f = clipped(3 * (q0 - p0) + if sharp { clipped(p1 - q1) } else { 0 })
+    let a = (f + 4).min(127) >> 3
+    let b = (f + 3).min(127) >> 3
+    px[at - step] = (p0 + b).max(0).min(255) as u8
+    px[at] = (q0 - a).max(0).min(255) as u8
+    if !sharp {
+        let d = (a + 1) >> 1
+        px[at - 2 * step] = (p1 + d).max(0).min(255) as u8
+        px[at + step] = (q1 - d).max(0).min(255) as u8
+    }
+}
+
+fn deblock(t: &mut Tile) {
+    let s = t.cfg
+    let planes: usize = if s.mono { 1 } else { 3 }
+    for pl in 0..planes {
+        let scale: usize = if s.sub && pl > 0 { 2 } else { 1 }
+        let cols = (s.w + 7) / 8 * (2 / scale)
+        let rows = (s.h + 7) / 8 * (2 / scale)
+        let off = base(t, pl)
+        let pitch = stride(t, pl)
+        for dir in 0..2 {
+            let level = s.lf[if pl == 0 { dir } else { pl + 1 }]
+            if level == 0 { continue }
+            var limit = level
+            if s.sharp != 0 { limit = (limit >> ((s.sharp + 3) >> 2)).min(9 - s.sharp as i32) }
+            let step = if dir == 0 { 1 } else { pitch }
+            let along = if dir == 0 { pitch } else { 1 }
+            let prev = if dir == 0 { 1 } else { pitch / 4 }
+            for j in dir..rows {
+                for i in (1 - dir)..cols {
+                    let k = off / 16 + j * (pitch / 4) + i
+                    let v = t.edges[k]
+                    if v & (16 << (dir as u32)) == 0 { continue }
+                    let shift = (2 * dir) as u32
+                    let n = ((v >> shift) & 3).min((t.edges[k - prev] >> shift) & 3)
+                    let radius: usize = if n == 0 { 2 } else if pl != 0 { 3 } else if n == 1 { 4 } else { 7 }
+                    let pos = if dir == 0 { i * 4 } else { j * 4 }
+                    let len = if dir == 0 { pitch } else { t.rows * 4 / scale }
+                    if pos < radius || pos + radius > len { continue }
+                    let at = off + 4 * (j * pitch + i)
+                    for z in 0..4 { filter_pixel(&mut t.px, at + z * along, step, radius, limit.max(1), level) }
+                }
+            }
+        }
+    }
+}

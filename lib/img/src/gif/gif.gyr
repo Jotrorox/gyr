@@ -1,0 +1,201 @@
+// GIF87a and GIF89a. Read sub-blocks in place, including codes split
+// across block boundaries. The LZW dictionary never exceeds 12 bits.
+use img.common
+use img.common.{Image, Format, Error, le16}
+use img.animation
+use img.animation.{Animation, Dispose}
+use std.str
+
+pub fn sniff(b: &[u8]) -> bool { str.starts_with(b, "GIF87a") || str.starts_with(b, "GIF89a") }
+
+pub fn info(b: &[u8]) -> Result<Image, Error> {
+    if !sniff(b) { return Err(Error.BadSignature) }
+    if b.len() < 13 { return Err(Error.Truncated) }
+    let w = le16(b, 6) as u32
+    let h = le16(b, 8) as u32
+    common.check_dims(w, h)?
+    Ok(Image { width: w, height: h, channels: 4, format: Format.Gif, orientation: 1 })
+}
+
+fn skip_blocks(b: &[u8], pos: &mut usize) -> Result<(), Error> {
+    loop {
+        if pos >= b.len() { return Err(Error.Truncated) }
+        let n = b[pos] as usize
+        pos += 1
+        if n == 0 { return Ok(()) }
+        if n > b.len() - pos { return Err(Error.Truncated) }
+        pos += n
+    }
+}
+
+fn table(b: &[u8], pos: &mut usize, flags: u8) -> Result<&[u8], Error> {
+    let n: usize = if (flags & 128) == 0 { 0 } else { 6 << ((flags & 7) as u32) }
+    if n > b.len() - pos { return Err(Error.Truncated) }
+    let start = pos + 0
+    pos += n
+    Ok(&b[start..pos])
+}
+
+const ROWS: [usize; 4] = [0, 4, 2, 1]
+const STEPS: [usize; 4] = [8, 8, 4, 2]
+const CODES: usize = 4096
+
+fn raster(b: &[u8], pos: &mut usize, pal: &[u8], transparent: usize, interlace: bool, w: usize, h: usize, pixels: &mut [u8; >..]) -> Result<(), Error> {
+    if pos >= b.len() { return Err(Error.Truncated) }
+    let min_bits = b[pos] as u32
+    pos += 1
+    if min_bits < 2 || min_bits > 8 || pal.len() == 0 { return Err(Error.Corrupt) }
+    let clear = (1 as usize) << min_bits
+    var bits = min_bits + 1
+    var next = clear + 2
+    var prefix: [u16; CODES] = undefined
+    var suffix: [u8; CODES] = undefined
+    var stack: [u8; CODES] = undefined
+    var last = CODES
+    var first: u8 = 0
+    var end = pos + 0
+    var hold: u32 = 0
+    var count: u32 = 0
+    var x: usize = 0
+    var y: usize = 0
+    var pass: usize = 0
+    var written: usize = 0
+    if !pixels.try_reserve(4 * w * h) { return Err(Error.Limit) }
+    for _ in 0..(4 * w * h) { pixels.push(0) }
+    loop {
+        while count < bits {
+            if pos == end {
+                if pos == b.len() { return Err(Error.Truncated) }
+                let n = b[pos] as usize
+                pos += 1
+                if n == 0 || n > b.len() - pos { return Err(Error.Truncated) }
+                end = pos + n
+            }
+            hold |= (b[pos] as u32) << count
+            count += 8
+            pos += 1
+        }
+        let code = (hold & ((1 << bits) - 1)) as usize
+        hold >>= bits
+        count -= bits
+        if code == clear { bits = min_bits + 1; next = clear + 2; last = CODES; continue }
+        if code == clear + 1 {
+            if written != w * h { return Err(Error.Corrupt) }
+            pos = end
+            return skip_blocks(b, pos)
+        }
+        if code > next || (code == next && last == CODES) { return Err(Error.Corrupt) }
+        var k = code
+        var n: usize = 0
+        if k == next { stack[n] = first; n += 1; k = last }
+        while k >= clear {
+            stack[n] = suffix[k]
+            n += 1
+            k = prefix[k] as usize
+        }
+        first = k as u8
+        stack[n] = first
+        n += 1
+        if n > w * h - written { return Err(Error.Corrupt) }
+        written += n
+        while n > 0 {
+            n -= 1
+            let index = stack[n] as usize
+            if index != transparent {
+                if index * 3 >= pal.len() { return Err(Error.Corrupt) }
+                let p = (y * w + x) * 4
+                for c in 0..3 { pixels[p + c] = pal[index * 3 + c] }
+                pixels[p + 3] = 255
+            }
+            x += 1
+            if x == w {
+                x = 0
+                y += if interlace { STEPS[pass] } else { 1 }
+                while interlace && y >= h && pass < 3 { pass += 1; y = ROWS[pass] }
+            }
+        }
+        if last != CODES && next < CODES {
+            prefix[next] = last as u16
+            suffix[next] = first
+            next += 1
+            if bits < 12 && next == (1 as usize) << bits { bits += 1 }
+        }
+        last = code
+    }
+}
+
+fn read(b: &[u8], all: bool, out: &mut [u8; >..], ms: &mut [u32; >..]) -> Result<Animation, Error> {
+    let im = info(b)?
+    var pos: usize = 13
+    let global = table(b, &mut pos, b[10])?
+    var frames = animation.new()
+    var loops: u32 = 1
+    var delay: u32 = 0
+    var transparent: usize = 256
+    var dispose = Dispose.Keep
+    loop {
+        if pos == b.len() { return Err(Error.Truncated) }
+        let kind = b[pos]
+        pos += 1
+        if kind == 59 { break }
+        if kind == 33 {
+            if b.len() - pos < 2 { return Err(Error.Truncated) }
+            let label = b[pos]
+            pos += 1
+            if label == 249 {
+                if b.len() - pos < 6 { return Err(Error.Truncated) }
+                if b[pos] != 4 || b[pos + 5] != 0 { return Err(Error.Corrupt) }
+                let flags = b[pos + 1]
+                dispose = match (flags >> 2) & 7 { 2 => Dispose.Background, 3 => Dispose.Previous, _ => Dispose.Keep }
+                transparent = if (flags & 1) != 0 { b[pos + 4] as usize } else { 256 }
+                delay = le16(b, pos + 2) as u32 * 10
+                pos += 6
+                continue
+            }
+            if label == 255 && b.len() - pos >= 16 && b[pos] == 11 {
+                let name = &b[pos + 1..pos + 12]
+                if (str.eq(name, "NETSCAPE2.0") || str.eq(name, "ANIMEXTS1.0")) && b[pos + 12] == 3 && b[pos + 13] == 1 {
+                    let repeats = le16(b, pos + 14) as u32
+                    loops = if repeats == 0 { 0 } else { repeats + 1 }
+                }
+            }
+            if label == 1 { delay = 0; transparent = 256; dispose = Dispose.Keep }
+            skip_blocks(b, &mut pos)?
+            continue
+        }
+        if kind != 44 { return Err(Error.Corrupt) }
+        if b.len() - pos < 9 { return Err(Error.Truncated) }
+        let r = animation.rect(im, le16(b, pos) as u32, le16(b, pos + 2) as u32, le16(b, pos + 4) as u32, le16(b, pos + 6) as u32)?
+        let flags = b[pos + 8]
+        pos += 9
+        let local = table(b, &mut pos, flags)?
+        let pal = if local.len() > 0 { local } else { global }
+        var px: [u8; >..] = []
+        raster(b, &mut pos, pal, transparent, (flags & 64) != 0, r.w, r.h, &mut px)?
+        var bg: u32 = 0
+        let p = b[11] as usize * 3
+        if transparent == 256 && p < global.len() {
+            bg = 0xff000000 | global[p] as u32 | ((global[p + 1] as u32) << 8) | ((global[p + 2] as u32) << 16)
+        }
+        animation.display(&mut frames, im, r, &px, delay, true, dispose, bg)?
+        if !all {
+            if pos == b.len() { return Err(Error.Truncated) }
+            if b[pos] != 33 && b[pos] != 44 && b[pos] != 59 { return Err(Error.Corrupt) }
+            break
+        }
+        delay = 0
+        transparent = 256
+        dispose = Dispose.Keep
+    }
+    animation.finish(&frames, im, loops, out, ms)
+}
+
+pub fn decode(b: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    var ms: [u32; >..] = []
+    let a = read(b, false, out, &mut ms)?
+    Ok(a.image)
+}
+
+pub fn decode_animation(b: &[u8], out: &mut [u8; >..], ms: &mut [u32; >..]) -> Result<Animation, Error> {
+    read(b, true, out, ms)
+}

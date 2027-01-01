@@ -1,0 +1,209 @@
+// WebP lossless entropy stream (RFC 9649). Distance ordering and
+// decoding adapted from golang.org/x/image/vp8l. See ../LICENSE.
+// Copyright 2014 The Go Authors. All rights reserved.
+use img.common.Error
+
+struct Reader {
+    data: &[u8],
+    at: usize,
+    word: u32,
+    bits: u32,
+    failed: bool,
+}
+
+fn take(r: &mut Reader, n: u32) -> u32 {
+    while r.bits < n {
+        if r.at >= r.data.len() { r.failed = true; return 0 }
+        r.word |= (r.data[r.at] as u32) << r.bits
+        r.at += 1
+        r.bits += 8
+    }
+    let v = r.word & ((1 << n) - 1)
+    r.word >>= n
+    r.bits -= n
+    v
+}
+
+// Canonical codes ordered by length, then symbol. A singleton consumes
+// no bits. Keep the actual symbols packed across groups.
+const SYMBOLS_MAX: usize = 16 * 1024 * 1024
+struct Tree { start: usize, counts: [u16; 16], single: bool }
+
+fn build(lengths: &[u8], symbols: &mut [u16; >..]) -> Result<Tree, Error> {
+    var t = Tree { start: symbols.len(), counts: [0; 16], single: false }
+    var n: usize = 0
+    for v in lengths {
+        if v != 0 { t.counts[v as usize] += 1; n += 1 }
+    }
+    if n == 0 { return Err(Error.Corrupt) }
+    t.single = n == 1
+    var offset: [usize; 16] = [0; 16]
+    var space: i32 = 1
+    var start = t.start
+    for i in 1..16 {
+        offset[i] = start
+        start += t.counts[i] as usize
+        space = space * 2 - t.counts[i] as i32
+    }
+    if !t.single && space != 0 { return Err(Error.Corrupt) }
+    if start > SYMBOLS_MAX || !symbols.try_reserve(n) { return Err(Error.Limit) }
+    for _ in 0..n { symbols.push(0) }
+    for i in 0..lengths.len() {
+        let v = lengths[i] as usize
+        if v != 0 { symbols[offset[v]] = i as u16; offset[v] += 1 }
+    }
+    Ok(t)
+}
+
+fn symbol(r: &mut Reader, t: &Tree, symbols: &[u16]) -> u32 {
+    if t.single { return symbols[t.start] as u32 }
+    var base = t.start
+    var code: u32 = 0
+    for i in 1..16 {
+        code = code * 2 + take(r, 1)
+        let count = t.counts[i] as u32
+        if code < count { return symbols[base + code as usize] as u32 }
+        code -= count
+        base += count as usize
+    }
+    r.failed = true
+    0
+}
+
+const ORDER: [usize; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+fn tree(r: &mut Reader, size: usize, symbols: &mut [u16; >..]) -> Result<Tree, Error> {
+    var lengths: [u8; 2328] = [0; 2328]
+    if take(r, 1) != 0 {
+        let pair = take(r, 1) != 0
+        let bits = 1 + take(r, 1) * 7
+        let a = take(r, bits) as usize
+        if a >= size { return Err(Error.Corrupt) }
+        lengths[a] = 1
+        if pair {
+            let b = take(r, 8) as usize
+            if b >= size || a == b { return Err(Error.Corrupt) }
+            lengths[b] = 1
+        }
+    } else {
+        var lens: [u8; 19] = [0; 19]
+        let n = 4 + take(r, 4) as usize
+        for i in 0..n { lens[ORDER[i]] = take(r, 3) as u8 }
+        var alphabet: [u16; >..] = []
+        let code = build(&lens, &mut alphabet)?
+        var limit = size
+        if take(r, 1) != 0 {
+            let bits = 2 + 2 * take(r, 3)
+            limit = take(r, bits) as usize + 2
+            if limit > size { return Err(Error.Corrupt) }
+        }
+        var i: usize = 0
+        var prev: u8 = 8
+        while i < size && limit > 0 {
+            limit -= 1
+            let v = symbol(r, &code, &alphabet)
+            if v < 16 {
+                lengths[i] = v as u8
+                if v != 0 { prev = v as u8 }
+                i += 1
+            } else {
+                let reps = if v == 16 { 3 + take(r, 2) } else if v == 17 { 3 + take(r, 3) } else { 11 + take(r, 7) }
+                if reps as usize > size - i { return Err(Error.Corrupt) }
+                for _ in 0..reps as usize {
+                    if v == 16 { lengths[i] = prev }
+                    i += 1
+                }
+            }
+        }
+    }
+    if r.failed { return Err(Error.Truncated) }
+    build(&lengths[0..size], symbols)
+}
+
+fn parameter(r: &mut Reader, prefix: u32) -> usize {
+    if prefix < 4 { return prefix as usize + 1 }
+    let bits = (prefix - 2) >> 1
+    (((2 + (prefix & 1)) << bits) + take(r, bits) + 1) as usize
+}
+
+const DISTANCE: [u8; 120] = [
+    0x18, 0x07, 0x17, 0x19, 0x28, 0x06, 0x27, 0x29, 0x16, 0x1a,
+    0x26, 0x2a, 0x38, 0x05, 0x37, 0x39, 0x15, 0x1b, 0x36, 0x3a,
+    0x25, 0x2b, 0x48, 0x04, 0x47, 0x49, 0x14, 0x1c, 0x35, 0x3b,
+    0x46, 0x4a, 0x24, 0x2c, 0x58, 0x45, 0x4b, 0x34, 0x3c, 0x03,
+    0x57, 0x59, 0x13, 0x1d, 0x56, 0x5a, 0x23, 0x2d, 0x44, 0x4c,
+    0x55, 0x5b, 0x33, 0x3d, 0x68, 0x02, 0x67, 0x69, 0x12, 0x1e,
+    0x66, 0x6a, 0x22, 0x2e, 0x54, 0x5c, 0x43, 0x4d, 0x65, 0x6b,
+    0x32, 0x3e, 0x78, 0x01, 0x77, 0x79, 0x53, 0x5d, 0x11, 0x1f,
+    0x64, 0x6c, 0x42, 0x4e, 0x76, 0x7a, 0x21, 0x2f, 0x75, 0x7b,
+    0x31, 0x3f, 0x63, 0x6d, 0x52, 0x5e, 0x00, 0x74, 0x7c, 0x41,
+    0x4f, 0x10, 0x20, 0x62, 0x6e, 0x30, 0x73, 0x7d, 0x51, 0x5f,
+    0x40, 0x72, 0x7e, 0x61, 0x6f, 0x50, 0x71, 0x7f, 0x60, 0x70,
+]
+
+fn distance(code: usize, w: usize) -> usize {
+    if code > 120 { return code - 120 }
+    let d = DISTANCE[code - 1] as i32
+    ((d >> 4) * w as i32 + 8 - (d & 15)).max(1) as usize
+}
+
+fn cache_bits(r: &mut Reader) -> Result<u32, Error> {
+    if take(r, 1) == 0 { return Ok(0) }
+    let n = take(r, 4)
+    if n == 0 || n > 11 { return Err(Error.Corrupt) }
+    Ok(n)
+}
+
+fn tiles(n: usize, shift: u32) -> usize { ((n - 1) >> shift) + 1 }
+
+fn pixels(r: &mut Reader, w: usize, h: usize, bits: u32, meta: &[u32], shift: u32, out: &mut [u32; >..]) -> Result<(), Error> {
+    var max_group: usize = 0
+    for p in meta { max_group = max_group.max(((p >> 8) & 65535) as usize) }
+    var trees: [Tree; >..] = []
+    var symbols: [u16; >..] = []
+    let extra: usize = if bits == 0 { 0 } else { 1 << bits }
+    let sizes: [usize; 5] = [280 + extra, 256, 256, 256, 40]
+    if !trees.try_reserve((max_group + 1) * 5) { return Err(Error.Limit) }
+    for _ in 0..(max_group + 1) {
+        for size in sizes { trees.push(tree(r, size, &mut symbols)?) }
+    }
+    var cache: [u32; 2048] = [0; 2048]
+    let base = out.len()
+    let total = w * h
+    if !out.try_reserve(total) { return Err(Error.Limit) }
+    var cached = base
+    let columns = tiles(w, shift)
+    while out.len() - base < total {
+        let i = out.len() - base
+        var t: usize = 0
+        if shift != 0 {
+            let tile = ((i / w) >> shift) * columns + ((i % w) >> shift)
+            t = ((meta[tile] >> 8) & 65535) as usize * 5
+        }
+        let g = symbol(r, &trees[t], &symbols)
+        if g < 256 {
+            let red = symbol(r, &trees[t + 1], &symbols)
+            let blue = symbol(r, &trees[t + 2], &symbols)
+            let alpha = symbol(r, &trees[t + 3], &symbols)
+            out.push((alpha << 24) | (red << 16) | (g << 8) | blue)
+        } else if g < 280 {
+            let n = parameter(r, g - 256)
+            let prefix = symbol(r, &trees[t + 4], &symbols)
+            let back = distance(parameter(r, prefix), w)
+            if n > total - i || back > i { return Err(Error.Corrupt) }
+            for _ in 0..n {
+                let p = out[out.len() - back]
+                out.push(p)
+            }
+        } else {
+            while cached < out.len() {
+                let p = out[cached]
+                cache[((p *% 0x1e35a7bd) >> (32 - bits)) as usize] = p
+                cached += 1
+            }
+            out.push(cache[(g - 280) as usize])
+        }
+        if r.failed { return Err(Error.Truncated) }
+    }
+    Ok(())
+}

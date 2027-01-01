@@ -1,0 +1,96 @@
+// Axis kinds in a transform pair: 0 cosine, 1 identity, 2 asymmetric
+// sine. The low two bits select the horizontal transform.
+use img.common.Error
+
+fn transform_kind(c: &mut Coder, s: Params, pl: usize, mode: usize, w: usize, h: usize) -> usize {
+    if w.max(h) > 16 { return 0 }
+    if pl != 0 {
+        let uv: [usize; 14] = [0, 8, 2, 0, 10, 8, 2, 2, 8, 10, 8, 2, 10, 0]
+        return uv[mode]
+    }
+    let i = log2(w.min(h) / 4) * 13 + mode
+    if s.reduced || w.min(h) == 16 {
+        let kinds: [usize; 5] = [5, 0, 10, 8, 2]
+        return kinds[symbol(c, false, TXTP_INTRA2 + i * 5, 5, 1)]
+    }
+    let kinds: [usize; 7] = [5, 0, 1, 4, 10, 8, 2]
+    kinds[symbol(c, false, TXTP_INTRA1 + i * 7, 7, 1)]
+}
+
+fn axis(c: &mut [i32], n: usize, step: usize, kind: usize) {
+    if kind == 0 {
+        match n {
+            4 => dct4(c, step),
+            8 => dct8(c, step),
+            16 => dct16(c, step),
+            32 => dct32(c, step),
+            _ => dct64(c, step),
+        }
+    } else if kind == 1 {
+        for i in 0..n {
+            let v = c[i * step]
+            c[i * step] = match n {
+                4 => v + ((v * 1697 + 2048) >> 12),
+                8 => v * 2,
+                16 => v * 2 + ((v * 1697 + 1024) >> 11),
+                _ => v * 4,
+            }
+        }
+    } else {
+        match n {
+            4 => adst4(c, step),
+            8 => adst8(c, step),
+            _ => adst16(c, step),
+        }
+    }
+}
+
+fn inverse(cf: &mut [i32], w: usize, h: usize, kind: usize, ctx: usize, q: usize) {
+    let dw = w.min(32)
+    let dh = h.min(32)
+    let shift = (ctx.max(2) - 2) as u32
+    let rect = w == 2 * h || h == 2 * w
+    let bits: u32 = if w == h { log2(w / 4).min(2) as u32 } else if rect {
+        if w.max(h) == 8 { 0 } else { 1 }
+    } else if w.max(h) == 16 { 1 } else { 2 }
+    // A 64-sample transform only codes its first 32 frequencies.
+    for i in 0..(dw * dh) {
+        let k = dw * dh - 1 - i
+        let v = cf[k]
+        let step = DEQUANT[2 * q + (if k == 0 { 0 } else { 1 })]
+        let level = (v.abs() * step) >> shift
+        let a = clip16(if v < 0 { -level } else { level })
+        cf[k] = 0
+        cf[(k / dw) * w + k % dw] = if rect { (a * 181 + 128) >> 8 } else { a }
+    }
+    for y in 0..dh { axis(&mut cf[y * w..(y + 1) * w], w, 1, kind & 3) }
+    let bias: i32 = (1 << bits) >> 1
+    for i in 0..(w * dh) { cf[i] = clip16((cf[i] + bias) >> bits) }
+    let n = w * h
+    for x in 0..w { axis(&mut cf[x..n], h, w, kind >> 2) }
+    for i in 0..n { cf[i] = (cf[i] + 8) >> 4 }
+}
+
+// The lossy writer uses a 4x4 DCT on all three full-resolution planes.
+// Each pass includes a factor of two for AV1's inverse-transform scale.
+fn forward(cf: &mut [i32], q: usize) {
+    for pass in 0..2 {
+        let step: usize = if pass == 0 { 4 } else { 1 }
+        for i in 0..4 {
+            let at = i * (5 - step)
+            let a = cf[at]
+            let b = cf[at + step]
+            let c = cf[at + 2 * step]
+            let d = cf[at + 3 * step]
+            cf[at] = ((a + d + b + c) * 2896 + 1024) >> 11
+            cf[at + step] = ((a - d) * 3784 + (b - c) * 1567 + 1024) >> 11
+            cf[at + 2 * step] = ((a + d - b - c) * 2896 + 1024) >> 11
+            cf[at + 3 * step] = ((a - d) * 1567 - (b - c) * 3784 + 1024) >> 11
+        }
+    }
+    for i in 0..16 {
+        let unit = DEQUANT[2 * q + i.min(1)]
+        let v = (cf[i].abs() + unit / 2) / unit
+        cf[i] = if cf[i] < 0 { -v } else { v }
+    }
+}

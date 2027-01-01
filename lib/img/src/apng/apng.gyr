@@ -1,0 +1,31 @@
+// Animated PNG. For the standalone fallback image use img.png.decode.
+use img.common
+use img.common.{Image, Error}
+use img.animation.Animation
+use img.png
+use std.encoding.flate
+
+pub fn sniff(b: &[u8]) -> bool { png.animated(b) }
+pub fn info(b: &[u8]) -> Result<Image, Error> { png.animation_info(b) }
+
+pub fn decode(b: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    var ms: [u32; >..] = []
+    let a = png.read_animation(b, false, out, &mut ms)?
+    Ok(a.image)
+}
+
+pub fn decode_animation(b: &[u8], out: &mut [u8; >..], ms: &mut [u32; >..]) -> Result<Animation, Error> {
+    png.read_animation(b, true, out, ms)
+}
+
+static var Z: flate.Deflater<32768> = flate.Deflater.new()
+
+pub fn encode_animation(w: u32, h: u32, rgba: &[u8], ms: &[u32], loops: u32, out: &mut [u8; >..]) -> Result<(), Error> {
+    png.write_animation(&mut Z, w, h, rgba, ms, loops, out)
+}
+
+pub fn encode(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_rgba(w, h, rgba)?
+    let ms: [u32; 1] = [0]
+    encode_animation(w, h, &rgba[0..4 * w as usize * h as usize], &ms, 1, out)
+}

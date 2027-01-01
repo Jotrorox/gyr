@@ -1,0 +1,193 @@
+// WebP RIFF containers (RFC 9649). Still images and ANMF subframes
+// share the VP8L and VP8 codecs. All lengths exclude RIFF padding.
+use img.common
+use img.common.{Image, Format, Error, le16, le32, be32}
+use img.animation
+use img.animation.{Animation, Dispose}
+use img.webp.lossless
+use img.webp.vp8
+use std.str
+
+const VP8L: u32 = 0x5650384c
+const VP8: u32 = 0x56503820
+const VP8X: u32 = 0x56503858
+const ALPH: u32 = 0x414c5048
+const ANIM: u32 = 0x414e494d
+const ANMF: u32 = 0x414e4d46
+const EXIF: u32 = 0x45584946
+
+pub fn sniff(b: &[u8]) -> bool {
+    b.len() >= 12 && be32(b, 0) == 0x52494646 && be32(b, 8) == 0x57454250
+}
+
+fn le24(b: &[u8], at: usize) -> u32 { le16(b, at) as u32 | ((b[at + 2] as u32) << 16) }
+
+fn dimensions(t: u32, b: &[u8]) -> Result<Image, Error> {
+    var im = Image { width: 0, height: 0, format: Format.Webp, channels: 3, orientation: 1 }
+    if t == VP8L {
+        if b.len() < 5 { return Err(Error.Truncated) }
+        let v = le32(b, 1)
+        if b[0] != 47 || (v >> 29) != 0 { return Err(Error.BadHeader) }
+        im.width = 1 + (v & 16383)
+        im.height = 1 + ((v >> 14) & 16383)
+        if (v >> 28) != 0 { im.channels = 4 }
+    } else if t == VP8 {
+        if b.len() < 10 { return Err(Error.Truncated) }
+        if b[0] & 25 != 16 || le24(b, 3) != 0x2a019d { return Err(Error.BadHeader) }
+        im.width = (le16(b, 6) & 16383) as u32
+        im.height = (le16(b, 8) & 16383) as u32
+    } else if t == VP8X {
+        if b.len() != 10 { return Err(Error.BadHeader) }
+        im.width = le24(b, 4) + 1
+        im.height = le24(b, 7) + 1
+        if b[0] & 18 != 0 { im.channels = 4 }
+    } else { return Err(Error.BadHeader) }
+    common.check_dims(im.width, im.height)?
+    Ok(im)
+}
+
+struct Chunk { tag: u32, bytes: &[u8] }
+
+fn chunk(b: &[u8], pos: &mut usize) -> Result<Chunk, Error> {
+    if b.len() - pos < 8 { return Err(Error.Truncated) }
+    let tag = be32(b, pos)
+    let n = le32(b, pos + 4) as usize
+    let at = pos + 8
+    if n > b.len() - at || (n == b.len() - at && n % 2 != 0) { return Err(Error.Truncated) }
+    pos = at + n + n % 2
+    Ok(Chunk { tag: tag, bytes: &b[at..at + n] })
+}
+
+pub fn info(b: &[u8]) -> Result<Image, Error> {
+    if !sniff(b) { return Err(Error.BadSignature) }
+    if b.len() < 20 { return Err(Error.Truncated) }
+    let n = le32(b, 4) as usize
+    let first = le32(b, 16) as usize
+    if n < 12 || first > n - 12 { return Err(Error.BadHeader) }
+    let tag = be32(b, 12)
+    var im = dimensions(tag, &b[20..20 + first.min(b.len() - 20)])?
+    if tag == VP8X && b[20] & 8 != 0 && n <= b.len() - 8 {
+        var i: usize = 30
+        while i < n + 8 {
+            let item = chunk(&b[0..n + 8], &mut i)?
+            if item.tag == EXIF {
+                let v = item.bytes
+                let t: usize = if str.starts_with(v, b"Exif\x00\x00") { 6 } else { 0 }
+                im.orientation = common.tiff_orientation(v, t, v.len())
+                break
+            }
+        }
+    }
+    Ok(im)
+}
+
+// ALPH stores bytes directly or as the green channel of a headerless
+// VP8L stream. Invert horizontal, vertical or gradient prediction.
+fn alpha_plane(b: &[u8], w: usize, h: usize, rgba: &mut [u8]) -> Result<(), Error> {
+    if b.len() == 0 { return Err(Error.Truncated) }
+    let method = b[0] & 3
+    let filter = (b[0] >> 2) & 3
+    if method > 1 || ((b[0] >> 4) & 3) > 1 { return Err(Error.Unsupported) }
+    var px: [u32; >..] = []
+    if method == 1 { lossless.decode(&b[1..b.len()], w, h, &mut px)? } else if b.len() - 1 != w * h { return Err(Error.Corrupt) }
+    for i in 0..(w * h) {
+        let v = if method == 1 { (px[i] >> 8) as u8 } else { b[i + 1] }
+        let p = i * 4 + 3
+        var pred: u8 = 0
+        if filter != 0 && i != 0 {
+            if i < w || (i % w != 0 && filter == 1) { pred = rgba[p - 4] } else if i % w == 0 || filter == 2 { pred = rgba[p - 4 * w] } else {
+                let g = rgba[p - 4] as i32 + rgba[p - 4 * w] as i32 - rgba[p - 4 * w - 4] as i32
+                pred = g.max(0).min(255) as u8
+            }
+        }
+        rgba[p] = v +% pred
+    }
+    Ok(())
+}
+
+fn picture(b: &[u8], w: usize, h: usize, out: &mut [u8; >..]) -> Result<(), Error> {
+    var i: usize = 0
+    var a: Option<&[u8]> = None
+    var seen = false
+    while i < b.len() {
+        let item = chunk(b, &mut i)?
+        let t = item.tag
+        let v = item.bytes
+        if t == ALPH {
+            if seen || a.is_some() { return Err(Error.Corrupt) }
+            a = Some(v)
+        } else if t == VP8 || t == VP8L {
+            let im = dimensions(t, v)?
+            if seen || im.width as usize != w || im.height as usize != h { return Err(Error.Corrupt) }
+            seen = true
+            if t == VP8L {
+                if a.is_some() { return Err(Error.Corrupt) }
+                var px: [u32; >..] = []
+                lossless.decode(&v[5..v.len()], w, h, &mut px)?
+                if !out.try_reserve(4 * w * h) { return Err(Error.Limit) }
+                for p in px {
+                    out.push((p >> 16) as u8)
+                    out.push((p >> 8) as u8)
+                    out.push(p as u8)
+                    out.push((p >> 24) as u8)
+                }
+            } else {
+                vp8.decode(v, w, h, out)?
+                if let Some(alpha) = a { alpha_plane(alpha, w, h, out)? }
+            }
+        } else if t == VP8X || t == ANMF || t == ANIM { return Err(Error.Corrupt) }
+    }
+    if !seen { return Err(Error.Corrupt) }
+    Ok(())
+}
+
+fn read(data: &[u8], all: bool, out: &mut [u8; >..], ms: &mut [u32; >..]) -> Result<Animation, Error> {
+    let im = info(data)?
+    let n = le32(data, 4) as usize
+    if n > data.len() - 8 { return Err(Error.Truncated) }
+    let b = &data[0..n + 8]
+    let ext = be32(b, 12) == VP8X
+    if !ext || b[20] & 2 == 0 {
+        var px: [u8; >..] = []
+        let start: usize = if ext { 30 } else { 12 }
+        picture(&b[start..b.len()], im.width as usize, im.height as usize, &mut px)?
+        if !out.try_reserve(px.len()) || !ms.try_reserve(1) { return Err(Error.Limit) }
+        out.extend(&px)
+        ms.push(0)
+        return Ok(Animation { image: im, loops: 1 })
+    }
+    var i: usize = 30
+    var frames = animation.new()
+    var loops: u32 = 0
+    var anim = false
+    while i < b.len() {
+        let item = chunk(b, &mut i)?
+        let v = item.bytes
+        if item.tag == ANIM {
+            if anim || v.len() != 6 { return Err(Error.Corrupt) }
+            anim = true
+            loops = le16(v, 4) as u32
+        } else if item.tag == ANMF {
+            if !anim || v.len() < 16 { return Err(Error.Corrupt) }
+            let r = animation.rect(im, le24(v, 0) * 2, le24(v, 3) * 2, le24(v, 6) + 1, le24(v, 9) + 1)?
+            var px: [u8; >..] = []
+            picture(&v[16..v.len()], r.w, r.h, &mut px)?
+            let op = if v[15] & 1 == 0 { Dispose.Keep } else { Dispose.Background }
+            // Use a transparent canvas like libwebp. ANIM's background
+            // colour is a hint for applications drawing onto a surface.
+            animation.display(&mut frames, im, r, &px, le24(v, 12), v[15] & 2 == 0, op, 0)?
+            if !all { break }
+        } else if item.tag == VP8X || item.tag == VP8L || item.tag == VP8 || item.tag == ALPH { return Err(Error.Corrupt) }
+    }
+    animation.finish(&frames, im, loops, out, ms)
+}
+
+pub fn decode(b: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    var ms: [u32; >..] = []
+    let a = read(b, false, out, &mut ms)?
+    Ok(a.image)
+}
+
+pub fn decode_animation(b: &[u8], out: &mut [u8; >..], ms: &mut [u32; >..]) -> Result<Animation, Error> {
+    read(b, true, out, ms)
+}

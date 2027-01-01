@@ -1,0 +1,23 @@
+// AVIF still images. Stage both AV1 items before publishing any pixels.
+use img.avif.av1
+use img.common
+use img.common.{Image, Error}
+
+pub fn decode(b: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    let items = metadata(b)?
+    let im = items.im
+    if !items.coded || items.premultiplied { return Err(Error.Unsupported) }
+    let colour = extent(b, items, items.primary)?
+    let n = im.width as usize * im.height as usize * 4
+    var rgba: [u8; >..] = []
+    if !rgba.try_reserve(n) { return Err(Error.Limit) }
+    for _ in 0..n { rgba.push(0) }
+    av1.decode(colour, im.width, im.height, &mut rgba, false, items.matrix, items.full)?
+    if items.alpha != 0 {
+        let alpha = extent(b, items, items.alpha)?
+        av1.decode(alpha, im.width, im.height, &mut rgba, true, 2, true)?
+    }
+    if !out.try_reserve(n) { return Err(Error.Limit) }
+    out.extend(&rgba)
+    Ok(im)
+}

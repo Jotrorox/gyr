@@ -1,0 +1,65 @@
+// Deblocking after reconstruction (RFC 6386 §15). The vertical edges
+// precede the horizontal ones within each macroblock.
+// Copyright 2014 The Go Authors. All rights reserved. See ../LICENSE.
+struct Filter { limit: i32, inner: i32, variance: i32, simple: bool }
+
+fn edge(px: &mut [u8], at: usize, step: usize, across: usize, n: usize, f: Filter, boundary: bool) {
+    let extra: i32 = if boundary { 4 } else { 0 }
+    for i in 0..n {
+        let j = at + i * step
+        let p = px[j - across] as i32
+        let q = px[j] as i32
+        let a = px[j - 2 * across] as i32
+        let b = px[j + across] as i32
+        if 2 * (p - q).abs() + (a - b).abs() / 2 > f.limit + extra { continue }
+        let c = px[j - 3 * across] as i32
+        let d = px[j + 2 * across] as i32
+        let high = (p - a).abs().max((q - b).abs())
+        if !f.simple && (high > f.inner || (a - c).abs() > f.inner || (b - d).abs() > f.inner ||
+            (c - px[j - 4 * across] as i32).abs() > f.inner || (d - px[j + 3 * across] as i32).abs() > f.inner) { continue }
+        let narrow = f.simple || high > f.variance
+        var delta = 3 * (q - p)
+        if narrow || boundary { delta += (a - b).max(-128).min(127) }
+        if boundary && !narrow {
+            delta = delta.max(-128).min(127)
+            let x = (27 * delta + 63) >> 7
+            let y = (18 * delta + 63) >> 7
+            let z = (9 * delta + 63) >> 7
+            px[j - 3 * across] = clip(c + z)
+            px[j - 2 * across] = clip(a + y)
+            px[j - across] = clip(p + x)
+            px[j] = clip(q - x)
+            px[j + across] = clip(b - y)
+            px[j + 2 * across] = clip(d - z)
+        } else {
+            let x = ((delta + 4) >> 3).max(-16).min(15)
+            let y = ((delta + 3) >> 3).max(-16).min(15)
+            px[j - across] = clip(p + y)
+            px[j] = clip(q - x)
+            if !narrow {
+                px[j - 2 * across] = clip(a + ((x + 1) >> 1))
+                px[j + across] = clip(b - ((x + 1) >> 1))
+            }
+        }
+    }
+}
+
+fn filter(px: &mut [u8], flags: u8, x: usize, y: usize, pitch: usize, n: usize, sharp: i32, simple: bool) {
+    let level = (flags & 63) as i32
+    if level == 0 { return }
+    var inner = level
+    if sharp > 0 {
+        inner >>= if sharp > 4 { 2 as u32 } else { 1 }
+        inner = inner.min(9 - sharp).max(1)
+    }
+    let f = Filter { limit: 2 * level + inner, inner: inner, variance: if level < 15 { 0 } else if level < 40 { 1 } else { 2 }, simple: simple }
+    let at = (y * pitch + x) * n
+    for i in 0..2 {
+        let step = if i == 0 { pitch } else { 1 }
+        let across = if i == 0 { 1 } else { pitch }
+        if (i == 0 && x > 0) || (i == 1 && y > 0) { edge(px, at, step, across, n, f, true) }
+        if flags >= 128 {
+            for j in 1..(n / 4) { edge(px, at + j * 4 * across, step, across, n, f, false) }
+        }
+    }
+}

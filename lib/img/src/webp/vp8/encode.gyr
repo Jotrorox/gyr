@@ -1,0 +1,75 @@
+// VP8 key frames with intra16 luma, 8x8 chroma and one token partition.
+// The mode partition and token partition use separate boolean coders.
+use img.common
+use img.common.Error
+
+fn modes(w: &mut BoolWriter, blocks: &[Macroblock]) {
+    for b in blocks {
+        put_bit(w, 145, true)
+        let horizontal = b.y == 1 || b.y == 3
+        put_bit(w, 156, horizontal)
+        if horizontal { put_bit(w, 128, b.y == 1) } else { put_bit(w, 163, b.y == 2) }
+        put_bit(w, 142, b.uv != 0)
+        if b.uv != 0 {
+            put_bit(w, 114, b.uv != 2)
+            if b.uv != 2 { put_bit(w, 183, b.uv == 1) }
+        }
+    }
+}
+
+fn partitions(blocks: &[Macroblock], cols: usize, index: u32, w: u32, h: u32, out: &mut [u8; >..]) -> Result<(), Error> {
+    var header = writer()
+    literal(&mut header, 0, 4) // YUV, clamp, no segmentation, normal filter
+    literal(&mut header, index / 4, 6)
+    literal(&mut header, 0, 6) // default sharpness and deltas, one partition
+    literal(&mut header, index, 7)
+    literal(&mut header, 0, 6) // no quantizer deltas or entropy refresh
+    var tokens = Tokens { counts: [Counts { zero: 0, one: 0 }; 1056], probs: DEFAULT, emit: false, w: writer() }
+    residuals(&mut tokens, blocks, cols)
+    probabilities(&mut tokens, &mut header)
+    put_bit(&mut header, 128, false) // no macroblock skip flags
+    modes(&mut header, blocks)
+    finish(&mut header)
+    residuals(&mut tokens, blocks, cols)
+    finish(&mut tokens.w)
+    if header.bytes.len() >= 1 << 19 { return Err(Error.Limit) }
+    if !out.try_reserve(10 + header.bytes.len() + tokens.w.bytes.len()) { return Err(Error.Limit) }
+    let tag = ((header.bytes.len() as u32) << 5) | 16
+    common.push_le16(out, tag as u16)
+    out.push((tag >> 16) as u8)
+    out.extend(b"\x9d\x01\x2a")
+    common.push_le16(out, w as u16)
+    common.push_le16(out, h as u16)
+    out.extend(&header.bytes)
+    out.extend(&tokens.w.bytes)
+    Ok(())
+}
+
+// Append a bare VP8 key frame. WebP stores its alpha in a separate chunk.
+pub fn encode(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..], quality: u8) -> Result<(), Error> {
+    common.check_rgba(w, h, rgba)?
+    if quality > 100 { return Err(Error.BadHeader) }
+    // Give finer control at high quality. The endpoints use the full
+    // range of the VP8 quantizer table, from index 127 down to zero.
+    let loss = 100 - quality as u32
+    let index = (loss * (8000 + 47 * loss) + 5000) / 10000
+    let q = quantizers(index as i32, &[0; 5])
+    let cols = (w as usize + 15) / 16
+    let rows = (h as usize + 15) / 16
+    var blocks: [Macroblock; >..] = []
+    var above: [Edge; >..] = []
+    if !blocks.try_reserve(cols * rows) || !above.try_reserve(cols) { return Err(Error.Limit) }
+    for _ in 0..cols { above.push(NO_EDGE) }
+    for y in 0..rows {
+        var e = Neighbours { top: NO_EDGE, left: NO_EDGE, corner: [0; 3], x: 0, y: y }
+        for x in 0..cols {
+            var src: [u8; 384] = undefined
+            samples(rgba, w as usize, h as usize, x * 16, y * 16, &mut src)
+            e.top = above[x]
+            e.x = x
+            blocks.push(choose(&src, &mut e, &q))
+            above[x] = e.top
+        }
+    }
+    partitions(&blocks, cols, index, w, h, out)
+}

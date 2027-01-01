@@ -1,0 +1,146 @@
+use img
+use img.{Error, Format}
+use img.common
+use std.str
+
+fn webp_ramp(quality: u8) -> (usize, u32) {
+    var src: [u8; >..] = []
+    for y in 0..35 {
+        for x in 0..53 {
+            src.push((x * 4) as u8)
+            src.push((y * 6) as u8)
+            src.push(((x + y) * 2) as u8)
+            src.push(255)
+        }
+    }
+    // A larger backing slice is permitted. Ignore its transparent tail.
+    src.extend(b"\x00\x00\x00\x00")
+    var enc: [u8; >..] = []
+    enc.push(42)
+    img.encode_webp_lossy(53, 35, &src, &mut enc, quality).unwrap()
+    assert(enc[0] == 42)
+    let stream = &enc[1..enc.len()]
+    assert(common.le32(stream, 4) as usize + 8 == stream.len())
+    assert(str.eq(&stream[12..16], "VP8 "))
+    let im = img.info(stream).unwrap()
+    assert(im.width == 53 && im.height == 35 && im.format == Format.Webp && im.channels == 3)
+    var dst: [u8; >..] = []
+    let _ = img.decode(stream, &mut dst).unwrap()
+    assert(dst.len() == 53 * 35 * 4)
+    var error: u32 = 0
+    for i in 0..dst.len() {
+        let diff = dst[i] as i32 - src[i] as i32
+        if i % 4 == 3 { assert(diff == 0) }
+        error += (diff * diff) as u32
+    }
+    // Independent libwebp decode of this ramp, including partial blocks.
+    if quality == 90 { assert(checksum(&dst) == 0x30a5576d) }
+    (stream.len(), error)
+}
+
+#[test]
+fn webp_lossy_quality_and_partial_blocks() {
+    let (small, coarse) = webp_ramp(0)
+    let (medium, normal) = webp_ramp(60)
+    let (large, fine) = webp_ramp(90)
+    let (largest, best) = webp_ramp(100)
+    assert(small < medium && medium < large && large < largest)
+    assert(coarse > normal && normal > fine && fine > best)
+    assert(fine < 4 * 3 * 53 * 35)
+}
+
+#[test]
+fn webp_lossy_alpha_chunks() {
+    // A single sample is smaller raw than in a VP8L bitstream.
+    let red: [u8; 4] = [255, 0, 0, 128]
+    var enc: [u8; >..] = []
+    img.encode_webp_lossy(1, 1, &red, &mut enc, 85).unwrap()
+    assert(str.eq(&enc[12..16], "VP8X") && enc[20] == 16)
+    assert(str.eq(&enc[30..34], "ALPH") && enc[38] == 0 && enc[39] == 128)
+    assert(str.eq(&enc[40..44], "VP8 "))
+    var dst: [u8; >..] = []
+    let im = img.decode(&enc, &mut dst).unwrap()
+    assert(im.channels == 4 && dst[0] > 250 && dst[1] < 5 && dst[2] < 5 && dst[3] == 128)
+
+    // A filtered ramp exercises the first column predictor on every row.
+    // All 256 possible alpha values must survive.
+    var src: [u8; >..] = []
+    for i in 0..4096 {
+        src.extend(b"\x1c\x38\xe5")
+        src.push((i % 16 + i / 16) as u8)
+    }
+    let at = enc.len()
+    img.encode_webp_lossy(16, 256, &src, &mut enc, 50).unwrap()
+    assert(enc[at + 38] == 5 && common.le32(&enc, at + 34) < 128)
+    let _ = img.decode(&enc[at..enc.len()], &mut dst).unwrap()
+    for i in 0..4096 { assert(dst[4 + 4 * i + 3] == src[4 * i + 3]) }
+}
+
+#[test]
+fn webp_lossy_animation_keeps_alpha_and_timing() {
+    var src: [u8; >..] = []
+    for frame in 0..3 {
+        for i in 0..(19 * 21) {
+            src.push(if frame == 0 { 253 } else { 5 })
+            src.push(if frame == 1 { 253 } else { 5 })
+            src.push(if frame == 2 { 253 } else { 5 })
+            src.push(if frame == 0 { 255 } else if frame == 1 { i as u8 } else { 90 })
+        }
+    }
+    let delays: [u32; 3] = [23, 100, 230]
+    var enc: [u8; >..] = []
+    img.encode_webp_animation_lossy(19, 21, &src, &delays, 8, &mut enc, 85).unwrap()
+    assert(str.eq(&enc[12..16], "VP8X") && enc[20] == 18)
+    assert(str.eq(&enc[44..48], "ANMF") && str.eq(&enc[68..72], "VP8 "))
+    var rgba: [u8; >..] = []
+    var ms: [u32; >..] = []
+    let a = img.decode_animation(&enc, &mut rgba, &mut ms).unwrap()
+    assert(a.image.width == 19 && a.image.height == 21 && a.loops == 8)
+    assert(rgba.len() == src.len() && ms.len() == 3)
+    for i in 0..3 { assert(ms[i] == delays[i]) }
+    for i in 0..(19 * 21 * 3) {
+        assert(rgba[4 * i + 3] == src[4 * i + 3])
+        assert(rgba[4 * i + i / (19 * 21)] >= 240)
+    }
+}
+
+#[test]
+fn webp_lossy_errors_leave_output_unchanged() {
+    let px: [u8; 4] = [0; 4]
+    let delay: [u32; 1] = [20]
+    let long: [u32; 1] = [0x1000000]
+    var enc: [u8; >..] = []
+    enc.push(7)
+    assert(img.encode_webp_lossy(0, 1, &px, &mut enc, 50) == Err(Error.BadHeader))
+    assert(img.encode_webp_lossy(1, 2, &px, &mut enc, 50) == Err(Error.BadHeader))
+    assert(img.encode_webp_lossy(8193, 1, &px, &mut enc, 50) == Err(Error.Limit))
+    assert(img.encode_webp_lossy(1, 1, &px, &mut enc, 101) == Err(Error.BadHeader))
+    assert(img.encode_webp_animation_lossy(1, 1, &px, &delay, 0, &mut enc, 255) == Err(Error.BadHeader))
+    assert(img.encode_webp_animation_lossy(1, 1, &px, &delay, 65536, &mut enc, 75) == Err(Error.Limit))
+    assert(img.encode_webp_animation_lossy(1, 1, &px, &long, 0, &mut enc, 75) == Err(Error.Limit))
+    assert(enc.len() == 1 && enc[0] == 7)
+}
+
+#[test]
+fn webp_lossy_high_contrast_and_constant_alpha() {
+    // At quality 100, a checkerboard needs the larger VP8 coefficient
+    // categories. Constant alpha compresses directly without filtering.
+    var src: [u8; >..] = []
+    for y in 0..32 {
+        for x in 0..32 {
+            let v: u8 = if (x + y) % 2 == 0 { 0 } else { 255 }
+            src.push(v)
+            src.push(v)
+            src.push(v)
+            src.push(127)
+        }
+    }
+    var enc: [u8; >..] = []
+    img.encode_webp_lossy(32, 32, &src, &mut enc, 100).unwrap()
+    assert(enc[38] == 1)
+    var rgba: [u8; >..] = []
+    let _ = img.decode(&enc, &mut rgba).unwrap()
+    for i in 0..src.len() {
+        if i % 4 == 3 { assert(rgba[i] == 127) } else { assert((src[i] as i32 - rgba[i] as i32).abs() <= 2) }
+    }
+}

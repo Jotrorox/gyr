@@ -1,0 +1,195 @@
+// One intra16 macroblock. The second transform (Y2) packs the sixteen
+// luma DC values. The remaining blocks are Y, U and V in raster order.
+struct Macroblock { y: u8, uv: u8, coeff: [i16; 400] }
+const COEFF: [usize; 3] = [16, 272, 336]
+const SAMPLE: [usize; 3] = [0, 256, 320]
+
+struct Edge { pixels: [u8; 48] }
+const NO_EDGE: Edge = Edge { pixels: [0; 48] }
+struct Neighbours { top: Edge, left: Edge, corner: [u8; 3], x: usize, y: usize }
+
+// Studio-range YUV 4:2:0. Replicate the last row and column of a partial
+// block. Weight chroma by alpha so hidden colours cannot tint visible edges.
+fn samples(rgba: &[u8], w: usize, h: usize, x: usize, y: usize, dst: &mut [u8; 384]) {
+    for j in 0..8 {
+        for i in 0..8 {
+            var red: i32 = 0
+            var green: i32 = 0
+            var blue: i32 = 0
+            var weight: i32 = 0
+            for k in 0..4 {
+                let col = i * 2 + k % 2
+                let row = j * 2 + k / 2
+                let p = ((y + row).min(h - 1) * w + (x + col).min(w - 1)) * 4
+                let r = rgba[p] as i32
+                let g = rgba[p + 1] as i32
+                let b = rgba[p + 2] as i32
+                let a = rgba[p + 3] as i32
+                dst[row * 16 + col] = (16 + ((16839 * r + 33059 * g + 6420 * b + 32768) >> 16)) as u8
+                red += r * a
+                green += g * a
+                blue += b * a
+                weight += a
+            }
+            let d = weight.max(1)
+            let r = (red + d / 2) / d
+            let g = (green + d / 2) / d
+            let b = (blue + d / 2) / d
+            dst[256 + j * 8 + i] = (128 + ((-9719 * r - 19081 * g + 28800 * b + 32768) >> 16)) as u8
+            dst[320 + j * 8 + i] = (128 + ((28800 * r - 24116 * g - 4684 * b + 32768) >> 16)) as u8
+        }
+    }
+}
+
+// Transpose after each pass. For the DCT, 5352 and 2217 are the two
+// odd basis weights in Q12. Keep six fractional bits between passes.
+// Both transforms scale the two-dimensional result by one half.
+fn forward(c: &mut [i32; 16], walsh: bool) {
+    for pass in 0..2 {
+        var t: [i32; 16] = undefined
+        for i in 0..4 {
+            let a = c[i] + c[i + 12]
+            let b = c[i + 4] + c[i + 8]
+            let d = c[i] - c[i + 12]
+            let e = c[i + 4] - c[i + 8]
+            let k = 4 * i
+            if walsh {
+                t[k] = a + b
+                t[k + 1] = d + e
+                t[k + 2] = a - b
+                t[k + 3] = d - e
+            } else {
+                let shift: u32 = if pass == 0 { 6 } else { 19 }
+                let bias: i32 = 1 << (shift - 1)
+                t[k] = ((a + b) * 4096 + bias) >> shift
+                t[k + 1] = (5352 * d + 2217 * e + bias) >> shift
+                t[k + 2] = ((a - b) * 4096 + bias) >> shift
+                t[k + 3] = (2217 * d - 5352 * e + bias) >> shift
+            }
+        }
+        for i in 0..16 { c[i] = if walsh && pass == 1 { (t[i] + 1) >> 1 } else { t[i] } }
+    }
+}
+
+// Use a slightly wider zero bin for AC. Score the prediction by squared
+// quantization error and an estimate of the bits in the coefficient run.
+fn quantize(c: &[i32; 16], dst: &mut [i16], dc: i32, ac: i32, lambda: u32, y2: bool) -> u32 {
+    var error: u32 = 0
+    var bits: u32 = 0
+    var zeros: u32 = 0
+    for j in 0..16 {
+        let i = SCAN[j]
+        let step = if i == 0 { dc } else { ac }
+        let v = c[i].abs()
+        let bias = if i == 0 { step / 2 } else { step * 3 / 8 }
+        let level = (v + bias) / step
+        dst[i] = (if c[i] < 0 { -level } else { level }) as i16
+        let diff = v - level * step
+        error += (diff * diff) as u32
+        if level == 0 { zeros += 1 } else {
+            bits += zeros + 1 + 2 * (32 - (level as u32).leading_zeros() as u32)
+            zeros = 0
+        }
+    }
+    (if y2 { error / 4 } else { error }) + lambda * bits
+}
+
+// A padded patch lets us reuse the decoder's predictors with only the
+// reconstructed borders of the macroblocks above and to the left.
+fn prediction(e: &Neighbours, plane: usize, mode: u8, n: usize, patch: &mut [u8; 289]) {
+    patch[0] = e.corner[plane]
+    for i in 0..n {
+        patch[1 + i] = e.top.pixels[plane * 16 + i]
+        patch[(1 + i) * 17] = e.left.pixels[plane * 16 + i]
+    }
+    predict(patch, 18, 17, e.x, e.y, n, mode)
+}
+
+fn trial(src: &[u8; 384], e: &Neighbours, plane: usize, mode: u8, q: &[i32; 6], coeff: &mut [i16; 400]) -> u32 {
+    let n: usize = if plane == 0 { 16 } else { 8 }
+    let k: usize = if plane == 0 { 0 } else { 4 }
+    var patch: [u8; 289] = undefined
+    prediction(e, plane, mode, n, &mut patch)
+    var dc: [i32; 16] = undefined
+    let lambda = ((q[k + 1] * q[k + 1]) as u32 / 10).max(1)
+    var score: u32 = 0
+    for i in 0..(n * n / 16) {
+        let x = i % (n / 4) * 4
+        let y = i / (n / 4) * 4
+        var c: [i32; 16] = undefined
+        for j in 0..16 {
+            let row = y + j / 4
+            let col = x + j % 4
+            c[j] = src[SAMPLE[plane] + row * n + col] as i32 - patch[18 + row * 17 + col] as i32
+        }
+        forward(&mut c, false)
+        if plane == 0 { dc[i] = c[0]; c[0] = 0 }
+        let at = COEFF[plane] + 16 * i
+        score += quantize(&c, &mut coeff[at..at + 16], q[k], q[k + 1], lambda, false)
+    }
+    if plane == 0 {
+        forward(&mut dc, true)
+        score += quantize(&dc, &mut coeff[0..16], q[2], q[3], lambda, true)
+    }
+    score
+}
+
+// Only the bottom and right edges feed later predictions. Reconstruct
+// them with the decoder's inverse transforms before applying any filter.
+fn reconstruct(e: &mut Neighbours, plane: usize, mode: u8, q: &[i32; 6], coeff: &[i16; 400]) {
+    let n: usize = if plane == 0 { 16 } else { 8 }
+    var patch: [u8; 289] = undefined
+    prediction(e, plane, mode, n, &mut patch)
+    var dc: [i32; 16] = undefined
+    if plane == 0 {
+        for j in 0..16 { dc[j] = coeff[j] as i32 * q[if j == 0 { 2 } else { 3 }] }
+        transform(&mut dc, true)
+    }
+    for i in 0..(n * n / 16) {
+        let x = i % (n / 4) * 4
+        let y = i / (n / 4) * 4
+        if x + 4 < n && y + 4 < n { continue }
+        let at = COEFF[plane] + 16 * i
+        var c: [i32; 16] = undefined
+        c[0] = if plane == 0 { dc[i] } else { coeff[at] as i32 * q[4] }
+        let ac = if plane == 0 { q[1] } else { q[5] }
+        for j in 1..16 { c[j] = coeff[at + j] as i32 * ac }
+        transform(&mut c, false)
+        for j in 0..16 {
+            let p = 18 + (y + j / 4) * 17 + x + j % 4
+            patch[p] = clip(patch[p] as i32 + c[j])
+        }
+    }
+    let base = plane * 16
+    e.corner[plane] = e.top.pixels[base + n - 1]
+    for i in 0..n {
+        e.top.pixels[base + i] = patch[(n * 17) + 1 + i]
+        e.left.pixels[base + i] = patch[(1 + i) * 17 + n]
+    }
+}
+
+fn choose(src: &[u8; 384], e: &mut Neighbours, q: &[i32; 6]) -> Macroblock {
+    var best: Macroblock = undefined
+    var candidate: [i16; 400] = undefined
+    var best_y: u32 = 0xffffffff
+    var best_uv: u32 = 0xffffffff
+    for i in 0..4 {
+        let mode = i as u8
+        let y = trial(src, e, 0, mode, q, &mut candidate)
+        if y < best_y {
+            best_y = y
+            best.y = mode
+            for j in 0..272 { best.coeff[j] = candidate[j] }
+        }
+        let uv = trial(src, e, 1, mode, q, &mut candidate) + trial(src, e, 2, mode, q, &mut candidate)
+        if uv < best_uv {
+            best_uv = uv
+            best.uv = mode
+            for j in 272..400 { best.coeff[j] = candidate[j] }
+        }
+    }
+    for plane in 0..3 {
+        reconstruct(e, plane, if plane == 0 { best.y } else { best.uv }, q, &best.coeff)
+    }
+    best
+}

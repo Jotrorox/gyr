@@ -1,0 +1,310 @@
+// WebP container and VP8L writer. Use references to the left and above, and
+// balanced prefix codes over the symbols actually used in each channel.
+use img.common
+use img.common.{Error, le32, push_le32}
+use img.animation
+use img.webp.vp8
+
+struct Writer { bits: u32, word: u32 }
+
+fn put(w: &mut Writer, out: &mut [u8; >..], v: u32, n: u32) {
+    w.word |= v << w.bits
+    w.bits += n
+    while w.bits >= 8 { out.push(w.word as u8); w.word >>= 8; w.bits -= 8 }
+}
+
+fn reverse(x: u32, bits: u32) -> u32 {
+    var v = x
+    var acc: u32 = 0
+    for _ in 0..bits as usize { acc = acc * 2 + (v & 1); v >>= 1 }
+    acc
+}
+
+struct Codes { lengths: [u8; 280], values: [u16; 280] }
+const EMPTY: Codes = Codes { lengths: [0; 280], values: [0; 280] }
+
+// Fixed code for describing the tree itself. Lengths 0..2 have three
+// bits, 3..9 and the three repeat commands have four.
+fn length_code(w: &mut Writer, out: &mut [u8; >..], n: u32) {
+    if n < 3 { put(w, out, reverse(n, 3), 3) } else { put(w, out, reverse(if n <= 9 { n + 3 } else { n - 3 }, 4), 4) }
+}
+
+fn write_tree(w: &mut Writer, out: &mut [u8; >..], c: &mut Codes, size: usize) {
+    var symbols: u32 = 0
+    var last: usize = 0
+    var first: usize = 0
+    for i in 0..size {
+        if c.lengths[i] != 0 {
+            if symbols == 0 { first = i }
+            last = i
+            symbols += 1
+        }
+    }
+    if symbols <= 2 && last < 256 {
+        put(w, out, if symbols == 2 { 7 } else { 5 }, 3)
+        put(w, out, first as u32, 8)
+        if symbols == 2 { put(w, out, last as u32, 8); c.values[last] = 1 } else { c.lengths[first] = 0 }
+        return
+    }
+    var bits: u32 = 1
+    while (1 as u32) << bits < symbols { bits += 1 }
+    let short = (1 << bits) - symbols
+    var k: u32 = 0
+    for i in 0..size {
+        if c.lengths[i] != 0 {
+            let n = if k < short { bits - 1 } else { bits }
+            c.lengths[i] = n as u8
+            c.values[i] = reverse(if k < short { k } else { k + short }, n) as u16
+            k += 1
+        }
+    }
+    put(w, out, 0, 1)
+    put(w, out, 9, 4)
+    let lengths: [u8; 13] = [4, 4, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4]
+    for v in lengths { put(w, out, v as u32, 3) }
+    put(w, out, 0, 1)
+    var i: usize = 0
+    while i < size {
+        let v = c.lengths[i]
+        var n: usize = 1
+        while i + n < size && c.lengths[i + n] == v { n += 1 }
+        i += n
+        if v != 0 { length_code(w, out, v as u32); n -= 1 }
+        while n >= 3 {
+            if v != 0 {
+                let run = n.min(6)
+                length_code(w, out, 16)
+                put(w, out, run as u32 - 3, 2)
+                n -= run
+            } else if n < 11 {
+                length_code(w, out, 17)
+                put(w, out, n as u32 - 3, 3)
+                n = 0
+            } else {
+                let run = n.min(138)
+                length_code(w, out, 18)
+                put(w, out, run as u32 - 11, 7)
+                n -= run
+            }
+        }
+        for _ in 0..n { length_code(w, out, v as u32) }
+    }
+}
+
+fn token(w: &mut Writer, out: &mut [u8; >..], c: &mut Codes, i: usize, emit: bool) {
+    if emit { put(w, out, c.values[i] as u32, c.lengths[i] as u32) } else { c.lengths[i] = 1 }
+}
+
+fn run(pixels: &[u8], i: usize, back: usize, stride: usize) -> usize {
+    if i < back { return 0 }
+    let end = (pixels.len() / stride - i).min(4096)
+    var n: usize = 0
+    while n < end {
+        let p = (i + n) * stride
+        let q = p - back * stride
+        if stride == 1 {
+            if pixels[p] != pixels[q] { break }
+        } else if le32(pixels, p) != le32(pixels, q) { break }
+        n += 1
+    }
+    n
+}
+
+// A compressed ALPH chunk is a headerless VP8L stream with the alpha
+// samples in green. Read those directly without expanding to four channels.
+fn write_pixels(width: usize, pixels: &[u8], out: &mut [u8; >..], green_only: bool) {
+    let stride: usize = if green_only { 1 } else { 4 }
+    var w = Writer { bits: 0, word: 0 }
+    put(&mut w, out, 0, 3) // No transforms, colour cache or entropy image.
+    var codes: [Codes; 5] = [EMPTY; 5]
+    for pass in 0..2 {
+        let emit = pass != 0
+        if emit {
+            let sizes: [usize; 5] = [280, 256, 256, 256, 40]
+            for i in 0..5 { write_tree(&mut w, out, &mut codes[i], sizes[i]) }
+        }
+        var i: usize = 0
+        while i < pixels.len() / stride {
+            let left = run(pixels, i, 1, stride)
+            let above = if left < 3 { run(pixels, i, width, stride) } else { 0 }
+            let n = left.max(above)
+            if n >= 3 {
+                var bits: u32 = 0
+                let v = n as u32 - 1
+                while v >> bits >= 4 { bits += 1 }
+                let sym = 2 * bits + (v >> bits)
+                token(&mut w, out, &mut codes[0], 256 + sym as usize, emit)
+                if emit { put(&mut w, out, v & ((1 << bits) - 1), bits) }
+                token(&mut w, out, &mut codes[4], if left >= 3 { 1 } else { 0 }, emit)
+                i += n
+            } else {
+                for j in 0..4 {
+                    let k: usize = if j < 2 { 1 - j } else { j }
+                    let v = if green_only { if j == 0 { pixels[i] } else { 0 } } else { pixels[4 * i + k] }
+                    token(&mut w, out, &mut codes[j], v as usize, emit)
+                }
+                i += 1
+            }
+        }
+    }
+    if w.bits != 0 { out.push(w.word as u8) }
+}
+
+fn alpha(rgba: &[u8]) -> bool {
+    for i in 0..(rgba.len() / 4) { if rgba[4 * i + 3] != 255 { return true } }
+    false
+}
+
+fn start(out: &mut [u8; >..], name: &[u8]) -> usize {
+    out.extend(name)
+    push_le32(out, 0)
+    out.len()
+}
+
+fn end(out: &mut [u8; >..], at: usize) {
+    let n = (out.len() - at) as u32
+    for i in 0..4 { out[at - 4 + i] = (n >> (8 * i as u32)) as u8 }
+    if n % 2 != 0 { out.push(0) }
+}
+
+fn lossless_frame(out: &mut [u8; >..], w: u32, h: u32, rgba: &[u8]) {
+    let at = start(out, "VP8L")
+    out.push(47)
+    var header = (w - 1) | ((h - 1) << 14)
+    if alpha(rgba) { header |= 1 << 28 }
+    push_le32(out, header)
+    write_pixels(w as usize, rgba, out, false)
+    end(out, at)
+}
+
+pub fn encode(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_rgba(w, h, rgba)?
+    let at = start(out, "RIFF")
+    out.extend("WEBP")
+    lossless_frame(out, w, h, &rgba[0..4 * w as usize * h as usize])
+    end(out, at)
+    Ok(())
+}
+
+fn put24(out: &mut [u8; >..], v: u32) {
+    common.push_le16(out, v as u16)
+    out.push((v >> 16) as u8)
+}
+
+fn extended(out: &mut [u8; >..], w: u32, h: u32, flags: u32) {
+    let ext = start(out, "VP8X")
+    push_le32(out, flags)
+    put24(out, w - 1)
+    put24(out, h - 1)
+    end(out, ext)
+}
+
+// Compare a raw alpha plane with VP8L. For smooth ramps, horizontal
+// differences often reduce the symbol alphabet to just one or two values.
+fn write_alpha(out: &mut [u8; >..], w: usize, rgba: &[u8]) -> Result<(), Error> {
+    let n = rgba.len() / 4
+    var plane: [u8; >..] = []
+    if !plane.try_reserve(n) { return Err(Error.Limit) }
+    var samples: [bool; 256] = [false; 256]
+    var deltas: [bool; 256] = [false; 256]
+    var distinct: usize = 0
+    var differences: usize = 0
+    for i in 0..n {
+        let v = rgba[4 * i + 3]
+        let pred: u8 = if i == 0 { 0 } else if i % w == 0 { plane[i - w] } else { plane[i - 1] }
+        let d = (v -% pred) as usize
+        if !samples[v as usize] { samples[v as usize] = true; distinct += 1 }
+        if !deltas[d] { deltas[d] = true; differences += 1 }
+        plane.push(v)
+    }
+    let filter = differences * 2 < distinct
+    if filter {
+        // Transform backwards to preserve the original predictor values.
+        var i = n
+        while i > 1 {
+            i -= 1
+            let pred = if i % w == 0 { plane[i - w] } else { plane[i - 1] }
+            plane[i] -%= pred
+        }
+    }
+    var compressed: [u8; >..] = []
+    write_pixels(w, &plane, &mut compressed, true)
+    let at = start(out, "ALPH")
+    if compressed.len() < n {
+        out.push(if filter { 5 } else { 1 })
+        out.extend(&compressed)
+    } else {
+        out.push(0)
+        for i in 0..n { out.push(rgba[4 * i + 3]) }
+    }
+    end(out, at)
+    Ok(())
+}
+
+fn lossy_frame(out: &mut [u8; >..], w: u32, h: u32, rgba: &[u8], quality: u8, has_alpha: bool) -> Result<(), Error> {
+    if has_alpha { write_alpha(out, w as usize, rgba)? }
+    let at = start(out, "VP8 ")
+    vp8.encode(w, h, rgba, out, quality)?
+    end(out, at)
+    Ok(())
+}
+
+// Encode lossy colour and exact alpha. Stage the RIFF chunks so a
+// failed frame cannot leave an incomplete image in the caller's buffer.
+pub fn encode_lossy(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..], quality: u8) -> Result<(), Error> {
+    common.check_rgba(w, h, rgba)?
+    if quality > 100 { return Err(Error.BadHeader) }
+    let pixels = &rgba[0..4 * w as usize * h as usize]
+    let has_alpha = alpha(pixels)
+    var data: [u8; >..] = []
+    let riff = start(&mut data, "RIFF")
+    data.extend("WEBP")
+    if has_alpha { extended(&mut data, w, h, 16) }
+    lossy_frame(&mut data, w, h, pixels, quality, has_alpha)?
+    end(&mut data, riff)
+    if !out.try_reserve(data.len()) { return Err(Error.Limit) }
+    out.extend(&data)
+    Ok(())
+}
+
+pub fn encode_animation(w: u32, h: u32, rgba: &[u8], ms: &[u32], loops: u32, out: &mut [u8; >..]) -> Result<(), Error> {
+    write_animation(w, h, rgba, ms, loops, out, None)
+}
+
+pub fn encode_animation_lossy(w: u32, h: u32, rgba: &[u8], ms: &[u32], loops: u32, out: &mut [u8; >..], quality: u8) -> Result<(), Error> {
+    if quality > 100 { return Err(Error.BadHeader) }
+    var data: [u8; >..] = []
+    write_animation(w, h, rgba, ms, loops, &mut data, Some(quality))?
+    if !out.try_reserve(data.len()) { return Err(Error.Limit) }
+    out.extend(&data)
+    Ok(())
+}
+
+fn write_animation(w: u32, h: u32, rgba: &[u8], ms: &[u32], loops: u32, out: &mut [u8; >..], quality: Option<u8>) -> Result<(), Error> {
+    let n = animation.check(w, h, rgba, ms)?
+    if loops > 65535 { return Err(Error.Limit) }
+    for d in ms { if d > 0xffffff { return Err(Error.Limit) } }
+    let riff = start(out, "RIFF")
+    out.extend("WEBP")
+    extended(out, w, h, if alpha(rgba) { 18 } else { 2 })
+    let anim = start(out, "ANIM")
+    push_le32(out, 0)
+    common.push_le16(out, loops as u16)
+    end(out, anim)
+    for i in 0..ms.len() {
+        let at = start(out, "ANMF")
+        push_le32(out, 0)
+        common.push_le16(out, 0)
+        put24(out, w - 1)
+        put24(out, h - 1)
+        put24(out, ms[i])
+        out.push(2)
+        let pixels = &rgba[n * i..n * (i + 1)]
+        if let Some(q) = quality {
+            lossy_frame(out, w, h, pixels, q, alpha(pixels))?
+        } else { lossless_frame(out, w, h, pixels) }
+        end(out, at)
+    }
+    end(out, riff)
+    Ok(())
+}

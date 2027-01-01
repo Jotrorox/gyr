@@ -1,0 +1,409 @@
+// Independent Pillow and libwebp fixtures. CRCs below cover all displayed
+// canvases, including alpha. No external decoder runs with the tests.
+use img
+use img.{Format, Error}
+use img.common
+use img.png
+use std.math.crc32
+use std.str
+
+const VP8_ALPHA: [u8; 216] = [
+    82, 73, 70, 70, 208, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 88,
+    10, 0, 0, 0, 16, 0, 0, 0, 18, 0, 0, 16, 0, 0, 65, 76,
+    80, 72, 22, 0, 0, 0, 1, 185, 10, 68, 244, 63, 64, 164, 109, 179,
+    193, 249, 55, 125, 120, 24, 49, 1, 201, 12, 186, 11, 86, 80, 56, 32,
+    148, 0, 0, 0, 208, 4, 0, 157, 1, 42, 19, 0, 17, 0, 62, 89,
+    36, 141, 69, 35, 162, 33, 155, 244, 0, 56, 5, 132, 179, 0, 88, 143,
+    113, 191, 175, 168, 0, 26, 41, 197, 135, 23, 232, 86, 123, 114, 140, 15,
+    117, 91, 160, 0, 254, 254, 92, 188, 151, 99, 173, 152, 236, 175, 46, 111,
+    103, 41, 16, 40, 147, 147, 39, 251, 53, 58, 249, 33, 229, 149, 65, 119,
+    77, 104, 2, 94, 174, 39, 223, 248, 200, 142, 28, 161, 43, 125, 140, 217,
+    69, 209, 145, 12, 231, 255, 28, 134, 16, 241, 127, 171, 63, 118, 229, 203,
+    187, 192, 114, 123, 246, 118, 17, 104, 125, 117, 217, 23, 145, 6, 138, 239,
+    113, 31, 188, 61, 34, 224, 94, 243, 38, 123, 236, 40, 149, 246, 65, 181,
+    52, 176, 12, 154, 167, 240, 0, 0,
+]
+
+const VP8_LOSSLESS: [u8; 94] = [
+    82, 73, 70, 70, 86, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76,
+    74, 0, 0, 0, 47, 18, 0, 4, 16, 185, 10, 68, 244, 63, 22, 4,
+    2, 20, 133, 255, 171, 141, 136, 67, 120, 244, 63, 151, 196, 129, 72, 219,
+    102, 57, 172, 127, 225, 135, 10, 210, 54, 96, 209, 78, 24, 6, 0, 88,
+    52, 55, 219, 70, 110, 19, 178, 0, 128, 160, 144, 176, 136, 168, 152, 248,
+    196, 228, 212, 244, 204, 236, 156, 185, 243, 230, 191, 16, 119, 1,
+]
+
+const INTERLACED_GIF: [u8; 100] = [
+    71, 73, 70, 56, 55, 97, 16, 0, 17, 0, 129, 0, 0, 0, 0, 0,
+    255, 255, 255, 10, 20, 30, 50, 80, 100, 44, 0, 0, 0, 0, 16, 0,
+    17, 0, 64, 8, 61, 0, 1, 4, 16, 48, 64, 32, 65, 131, 5, 7,
+    14, 56, 168, 16, 161, 195, 0, 13, 35, 50, 156, 152, 144, 162, 195, 135,
+    22, 21, 102, 204, 136, 177, 162, 71, 137, 30, 29, 110, 12, 9, 113, 228,
+    69, 144, 29, 77, 70, 68, 137, 178, 99, 74, 146, 25, 89, 90, 116, 9,
+    50, 32, 0, 59,
+]
+
+const GIF_FRAMES: [u8; 228] = [
+    71, 73, 70, 56, 57, 97, 7, 0, 5, 0, 129, 0, 0, 0, 0, 0,
+    255, 200, 50, 0, 0, 0, 0, 0, 0, 33, 255, 11, 78, 69, 84, 83,
+    67, 65, 80, 69, 50, 46, 48, 3, 1, 2, 0, 0, 33, 249, 4, 5,
+    2, 0, 0, 0, 44, 0, 0, 0, 0, 7, 0, 5, 0, 0, 8, 18,
+    0, 3, 4, 0, 64, 144, 160, 192, 130, 6, 7, 34, 60, 136, 176, 33,
+    193, 128, 0, 33, 249, 4, 9, 5, 0, 0, 0, 44, 0, 0, 0, 0,
+    4, 0, 4, 0, 129, 0, 0, 0, 255, 170, 50, 0, 0, 0, 0, 0,
+    0, 8, 14, 0, 1, 0, 8, 16, 64, 32, 65, 131, 5, 7, 6, 8,
+    8, 0, 33, 249, 4, 13, 10, 0, 0, 0, 44, 0, 0, 0, 0, 7,
+    0, 5, 0, 129, 0, 0, 0, 255, 140, 50, 0, 0, 0, 0, 0, 0,
+    8, 20, 0, 1, 8, 4, 16, 32, 192, 64, 129, 5, 15, 18, 52, 120,
+    48, 161, 66, 129, 1, 1, 0, 33, 249, 4, 5, 30, 0, 0, 0, 44,
+    4, 0, 0, 0, 3, 0, 4, 0, 129, 0, 0, 0, 255, 110, 50, 0,
+    0, 0, 0, 0, 0, 8, 11, 0, 1, 0, 8, 32, 144, 224, 192, 130,
+    1, 1, 0, 59,
+]
+
+const WEBP_FRAMES: [u8; 252] = [
+    82, 73, 70, 70, 244, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 88,
+    10, 0, 0, 0, 18, 0, 0, 0, 6, 0, 0, 4, 0, 0, 65, 78,
+    73, 77, 6, 0, 0, 0, 0, 0, 0, 0, 2, 0, 65, 78, 77, 70,
+    50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 3, 0, 0,
+    20, 0, 0, 3, 86, 80, 56, 76, 25, 0, 0, 0, 47, 1, 192, 0,
+    16, 15, 48, 200, 243, 63, 50, 255, 3, 140, 7, 40, 4, 16, 0, 5,
+    77, 68, 255, 163, 31, 0, 65, 78, 77, 70, 42, 0, 0, 0, 1, 0,
+    0, 0, 0, 0, 1, 0, 0, 3, 0, 0, 50, 0, 0, 1, 86, 80,
+    56, 76, 17, 0, 0, 0, 47, 1, 192, 0, 0, 7, 80, 213, 254, 87,
+    166, 255, 129, 136, 232, 127, 0, 0, 65, 78, 77, 70, 42, 0, 0, 0,
+    2, 0, 0, 0, 0, 0, 1, 0, 0, 3, 0, 0, 100, 0, 0, 1,
+    86, 80, 56, 76, 17, 0, 0, 0, 47, 1, 192, 0, 0, 7, 80, 198,
+    254, 87, 166, 255, 129, 136, 232, 127, 0, 0, 65, 78, 77, 70, 42, 0,
+    0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 44, 1,
+    0, 0, 86, 80, 56, 76, 17, 0, 0, 0, 47, 0, 192, 0, 0, 7,
+    80, 183, 254, 87, 166, 255, 129, 136, 232, 127, 0, 0,
+]
+
+const PNG_POSTER: [u8; 406] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 7, 0, 0, 0, 5, 8, 6, 0, 0, 0, 137, 154, 246,
+    216, 0, 0, 0, 8, 97, 99, 84, 76, 0, 0, 0, 4, 0, 0, 0,
+    2, 146, 195, 7, 252, 0, 0, 0, 21, 73, 68, 65, 84, 120, 156, 99,
+    252, 255, 255, 255, 127, 6, 28, 128, 9, 151, 4, 13, 37, 1, 59, 74,
+    4, 6, 178, 39, 35, 106, 0, 0, 0, 26, 102, 99, 84, 76, 0, 0,
+    0, 0, 0, 0, 0, 7, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 20, 3, 232, 0, 0, 93, 12, 237, 114, 0, 0, 0, 28,
+    102, 100, 65, 84, 0, 0, 0, 1, 120, 156, 99, 248, 127, 194, 232, 63,
+    8, 51, 96, 1, 76, 216, 4, 41, 151, 196, 11, 0, 69, 150, 5, 247,
+    164, 123, 121, 147, 0, 0, 0, 26, 102, 99, 84, 76, 0, 0, 0, 2,
+    0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 50, 3, 232, 1, 1, 138, 170, 184, 169, 0, 0, 0, 28, 102, 100,
+    65, 84, 0, 0, 0, 3, 120, 156, 99, 100, 128, 130, 255, 171, 140, 254,
+    131, 104, 38, 152, 0, 12, 16, 22, 0, 0, 165, 135, 2, 226, 199, 104,
+    218, 71, 0, 0, 0, 26, 102, 99, 84, 76, 0, 0, 0, 4, 0, 0,
+    0, 2, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 0, 0, 100,
+    3, 232, 2, 1, 214, 27, 219, 234, 0, 0, 0, 26, 102, 100, 65, 84,
+    0, 0, 0, 5, 120, 156, 99, 252, 223, 99, 244, 159, 129, 129, 129, 129,
+    9, 68, 96, 103, 0, 0, 92, 123, 2, 196, 46, 79, 180, 212, 0, 0,
+    0, 26, 102, 99, 84, 76, 0, 0, 0, 6, 0, 0, 0, 5, 0, 0,
+    0, 4, 0, 0, 0, 2, 0, 0, 0, 0, 1, 44, 3, 232, 0, 1,
+    8, 239, 235, 164, 0, 0, 0, 26, 102, 100, 65, 84, 0, 0, 0, 7,
+    120, 156, 99, 96, 64, 3, 255, 243, 140, 254, 51, 161, 11, 130, 0, 241,
+    130, 0, 172, 219, 2, 165, 99, 62, 109, 155, 0, 0, 0, 0, 73, 69,
+    78, 68, 174, 66, 96, 130,
+]
+
+fn checksum(rgba: &[u8]) -> u32 { crc32.update(0xffffffff, rgba) ^ 0xffffffff }
+
+fn check_animated(data: &[u8], format: Format, loops: u32, crc: u32) {
+    assert(img.detect(data) == Some(format))
+    let im = img.info(data).unwrap()
+    assert(im.width == 7 && im.height == 5 && im.format == format)
+    var rgba: [u8; >..] = []
+    var ms: [u32; >..] = []
+    rgba.push(9)
+    ms.push(8)
+    let a = img.decode_animation(data, &mut rgba, &mut ms).unwrap()
+    assert(a.image.format == format && a.loops == loops)
+    assert(ms.len() == 5 && ms[0] == 8 && ms[1] == 20 && ms[2] == 50 && ms[3] == 100 && ms[4] == 300)
+    assert(rgba.len() == 561 && rgba[0] == 9 && checksum(&rgba[1..561]) == crc)
+    var first: [u8; >..] = []
+    let got = img.decode(data, &mut first).unwrap()
+    assert(got.format == format && str.eq(&first, &rgba[1..141]))
+}
+
+#[test]
+fn gif_local_palettes_and_disposal() {
+    check_animated(&GIF_FRAMES, Format.Gif, 3, 0xad652aa5)
+    var rgba: [u8; >..] = []
+    let im = img.decode(&INTERLACED_GIF, &mut rgba).unwrap()
+    assert(im.width == 16 && im.height == 17 && checksum(&rgba) == 0x381f0ae2)
+}
+
+#[test]
+fn webp_frame_rectangles_and_blending() {
+    check_animated(&WEBP_FRAMES, Format.Webp, 2, 0x466fb3d3)
+}
+
+#[test]
+fn webp_vp8_alpha_and_vp8l_transforms() {
+    var rgba: [u8; >..] = []
+    let a = img.decode(&VP8_ALPHA, &mut rgba).unwrap()
+    assert(a.width == 19 && a.height == 17 && a.channels == 4 && checksum(&rgba) == 0x49d668ce)
+    let b = img.decode(&VP8_LOSSLESS, &mut rgba).unwrap()
+    assert(b.width == 19 && b.height == 17 && checksum(&rgba[1292..rgba.len()]) == 0xeb50458c)
+}
+
+#[test]
+fn apng_animation_excludes_poster() {
+    check_animated(&PNG_POSTER, Format.Apng, 2, 0xad652aa5)
+    var poster: [u8; >..] = []
+    let im = png.decode(&PNG_POSTER, &mut poster).unwrap()
+    assert(im.format == Format.Png && poster.len() == 140)
+    for v in poster { assert(v == 255) }
+}
+
+fn sequence_roundtrip(f: Format) {
+    let delays: [u32; 3] = [70, 10, 90]
+    var src: [u8; >..] = []
+    for i in 0..(39 * 15 * 3) {
+        if i % 7 == 1 { src.extend(b"\x00\x00\x00\x00") } else { src.extend(b"\x1c\x1d\x1e\xff") }
+    }
+    var enc: [u8; >..] = []
+    enc.push(42)
+    img.encode_animation(f, 39, 15, &src, &delays, 0, &mut enc).unwrap()
+    assert(enc[0] == 42)
+    let data = &enc[1..enc.len()]
+    assert(img.detect(data) == Some(f))
+    var rgba: [u8; >..] = []
+    var ms: [u32; >..] = []
+    let a = img.decode_animation(data, &mut rgba, &mut ms).unwrap()
+    assert(a.loops == 0 && a.image.format == f && str.eq(&src, &rgba))
+    assert(ms.len() == 3)
+    for i in 0..3 { assert(ms[i] == delays[i]) }
+}
+
+#[test]
+fn animation_roundtrip() {
+    sequence_roundtrip(Format.Gif)
+    sequence_roundtrip(Format.Apng)
+    sequence_roundtrip(Format.Webp)
+    sequence_roundtrip(Format.Jxl)
+}
+
+#[test]
+fn webp_long_runs_and_transparent_rgb() {
+    var src: [u8; >..] = []
+    for i in 0..8192 {
+        src.push(if i < 5000 { 253 } else { i as u8 })
+        src.push(37)
+        src.push(41)
+        src.push(0)
+    }
+    var enc: [u8; >..] = []
+    img.encode_webp(8192, 1, &src, &mut enc).unwrap()
+    assert(enc.len() < 5000)
+    var rgba: [u8; >..] = []
+    let im = img.decode_as(&enc, Format.Webp, &mut rgba).unwrap()
+    assert(im.width == 8192 && str.eq(&src, &rgba))
+}
+
+#[test]
+fn gif_dictionary_reset_and_quantization() {
+    var src: [u8; >..] = []
+    var seed: u32 = 123
+    for _ in 0..(200 * 150) {
+        seed = seed *% 1664525 +% 1013904223
+        let v = (seed >> 24) as u8
+        src.push(v)
+        src.push(v)
+        src.push(v)
+        src.push(255)
+    }
+    var enc: [u8; >..] = []
+    img.encode_gif(200, 150, &src, &mut enc).unwrap()
+    var rgba: [u8; >..] = []
+    let _ = img.decode(&enc, &mut rgba).unwrap()
+    assert(str.eq(&src, &rgba))
+    src[0] = 123
+    src[1] = 222
+    src[7] = 100
+    let at = enc.len()
+    img.encode_gif(200, 150, &src, &mut enc).unwrap()
+    let _ = img.decode(&enc[at..enc.len()], &mut rgba).unwrap()
+    assert(rgba.len() == src.len() * 2 && rgba[src.len() + 7] == 0)
+    for i in 2..(200 * 150) {
+        for c in 0..3 {
+            let k = 4 * i + c
+            assert((rgba[src.len() + k] as i32 - src[k] as i32).abs() <= 26)
+        }
+    }
+}
+
+fn rejected(data: &[u8]) {
+    var rgba: [u8; >..] = []
+    var ms: [u32; >..] = []
+    rgba.push(3)
+    ms.push(7)
+    assert(img.decode_animation(data, &mut rgba, &mut ms).is_err())
+    assert(rgba.len() == 1 && rgba[0] == 3 && ms.len() == 1 && ms[0] == 7)
+}
+
+#[test]
+fn bad_sequences_do_not_append() {
+    rejected(&GIF_FRAMES[0..GIF_FRAMES.len() - 1])
+    rejected(&WEBP_FRAMES[0..WEBP_FRAMES.len() - 1])
+    var broken = PNG_POSTER
+    broken[broken.len() - 1] ^= 1
+    rejected(&broken)
+    var bad = WEBP_FRAMES
+    bad[52] = 255
+    rejected(&bad)
+    var gif = GIF_FRAMES
+    gif[6] = 255
+    gif[7] = 255
+    rejected(&gif)
+    var out: [u8; >..] = []
+    out.push(8)
+    let ms: [u32; 2] = [5, 0xfffffffe]
+    for f in [Format.Gif, Format.Apng, Format.Webp] {
+        assert(img.encode_animation(f, 1, 1, &GIF_FRAMES[0..8], &ms, 1, &mut out) == Err(Error.Limit))
+        assert(img.encode_animation(f, 3, 1, &GIF_FRAMES[0..8], &ms, 1, &mut out) == Err(Error.BadHeader))
+    }
+    assert(out.len() == 1 && out[0] == 8)
+}
+
+fn mutate_payload(data: &[u8], start: usize) {
+    var b: [u8; >..] = []
+    b.extend(data)
+    for i in start..b.len() {
+        b[i] ^= 0x55
+        var px: [u8; >..] = []
+        var delays: [u32; >..] = []
+        if img.decode_animation(&b, &mut px, &mut delays).is_err() {
+            assert(px.len() == 0 && delays.len() == 0)
+        }
+        b[i] ^= 0x55
+    }
+}
+
+#[test]
+fn damaged_web_streams_do_not_trap() {
+    mutate_payload(&VP8_ALPHA, 30)
+    mutate_payload(&VP8_LOSSLESS, 25)
+    mutate_payload(&GIF_FRAMES, 13)
+    mutate_payload(&PNG_POSTER, 33)
+}
+
+#[test]
+fn single_frame_writers_and_dispatch() {
+    let source: [u8; 8] = [12, 34, 56, 255, 0, 0, 0, 0]
+    for f in [Format.Gif, Format.Apng, Format.Webp, Format.Png, Format.Jxl] {
+        var enc: [u8; >..] = []
+        match f {
+            Format.Gif => img.encode_gif(2, 1, &source, &mut enc).unwrap(),
+            Format.Apng => img.encode_apng(2, 1, &source, &mut enc).unwrap(),
+            Format.Webp => img.encode_webp(2, 1, &source, &mut enc).unwrap(),
+            Format.Png => img.encode_png(2, 1, &source, &mut enc).unwrap(),
+            _ => img.encode_jxl(2, 1, &source, &mut enc).unwrap(),
+        }
+        var rgba: [u8; >..] = []
+        var ms: [u32; >..] = []
+        let a = img.decode_animation(&enc, &mut rgba, &mut ms).unwrap()
+        assert(a.image.format == f && a.loops == 1 && ms.len() == 1 && ms[0] == 0)
+        assert(str.eq(&rgba, &source))
+    }
+}
+
+#[test]
+fn gif_rounds_to_centiseconds() {
+    let pixels: [u8; 8] = [8, 2, 0, 0, 5, 6, 7, 255]
+    let delays: [u32; 2] = [14, 15]
+    var enc: [u8; >..] = []
+    img.encode_animation(Format.Gif, 1, 1, &pixels, &delays, 4, &mut enc).unwrap()
+    var rgba: [u8; >..] = []
+    var ms: [u32; >..] = []
+    let a = img.decode_animation(&enc, &mut rgba, &mut ms).unwrap()
+    assert(a.loops == 4 && ms[0] == 10 && ms[1] == 20)
+    assert(rgba[3] == 0 && rgba[7] == 255)
+}
+
+#[test]
+fn apng_checks_sequence_after_crc() {
+    var b = PNG_POSTER
+    var i: usize = 8
+    while i < b.len() {
+        let n = common.be32(&b, i) as usize
+        if str.eq(&b[i + 4..i + 8], "fdAT") {
+            b[i + 11] ^= 1
+            let end = i + 8 + n
+            let crc = checksum(&b[i + 4..end])
+            for j in 0..4 { b[end + j] = (crc >> (24 - 8 * j as u32)) as u8 }
+            rejected(&b)
+            return
+        }
+        i += n + 12
+    }
+    assert(false)
+}
+
+#[test]
+fn webp_riff_size_and_canvas_limits() {
+    var b = VP8_ALPHA
+    b[4] = 255
+    rejected(&b)
+    var c = VP8_ALPHA
+    c[24] = 255
+    c[25] = 255
+    assert(img.info(&c) == Err(Error.Limit))
+    var d = VP8_ALPHA
+    d[24] += 1
+    rejected(&d)
+    var out: [u8; >..] = []
+    assert(img.decode_as(&GIF_FRAMES, Format.Webp, &mut out) == Err(Error.BadSignature))
+    assert(img.decode_as(&WEBP_FRAMES, Format.Gif, &mut out) == Err(Error.BadSignature))
+    assert(img.decode_as(&WEBP_FRAMES, Format.Apng, &mut out) == Err(Error.BadSignature))
+    assert(out.len() == 0)
+}
+
+#[test]
+fn gif_opaque_frame_clears_to_transparent() {
+    let source: [u8; 8] = [255, 0, 0, 255, 0, 0, 0, 0]
+    let delays: [u32; 2] = [30, 40]
+    var enc: [u8; >..] = []
+    img.encode_animation(Format.Gif, 1, 1, &source, &delays, 1, &mut enc).unwrap()
+    // Readers use the first frame's disposal and transparency flag to
+    // decide whether the next frame starts with a transparent canvas.
+    assert(str.eq(&enc[13..21], b"\x21\xf9\x04\x09\x03\x00\x00\x00"))
+    var rgba: [u8; >..] = []
+    var ms: [u32; >..] = []
+    let _ = img.decode_animation(&enc, &mut rgba, &mut ms).unwrap()
+    assert(str.eq(&rgba, &source))
+}
+
+#[test]
+fn webp_exif_orientation_after_image_data() {
+    var b: [u8; >..] = []
+    b.extend(&VP8_ALPHA)
+    b[20] |= 8
+    b.extend(b"EXIF\x1a\x00\x00\x00II\x2a\x00\x08\x00\x00\x00\x01\x00")
+    b.extend(b"\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00")
+    b[4] = (b.len() - 8) as u8
+    assert(img.info(&b).unwrap().orientation == 6)
+    var rgba: [u8; >..] = []
+    let im = img.decode(&b, &mut rgba).unwrap()
+    assert(im.orientation == 6 && checksum(&rgba) == 0x49d668ce)
+    let up = img.orient(im, &mut rgba)
+    assert(up.width == 17 && up.height == 19 && up.orientation == 1)
+}
+
+#[test]
+fn single_frame_animation_keeps_play_count() {
+    let source: [u8; 4] = [231, 173, 129, 255]
+    let delay: [u32; 1] = [0]
+    for f in [Format.Gif, Format.Apng, Format.Webp, Format.Jxl] {
+        var enc: [u8; >..] = []
+        img.encode_animation(f, 1, 1, &source, &delay, 5, &mut enc).unwrap()
+        var rgba: [u8; >..] = []
+        var ms: [u32; >..] = []
+        let a = img.decode_animation(&enc, &mut rgba, &mut ms).unwrap()
+        assert(a.loops == 5 && ms.len() == 1 && ms[0] == 0)
+        assert(str.eq(&rgba, &source))
+    }
+}

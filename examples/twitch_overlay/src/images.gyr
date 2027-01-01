@@ -6,7 +6,7 @@ use gfx
 use gfx.font.Font
 use gfx.layout
 use gpu
-use img.png
+use img
 use std.encoding.json
 use twitch.emotes
 use twitch.emotes.Provider
@@ -22,7 +22,7 @@ struct Slot { key: emotes.Key, width: u32, height: u32 }
 static var SLOTS: [Slot; ..256] = []
 static var CURSOR: usize = 0
 static var STAGED: usize = 0
-static var PNG: [u8; 65536] = [0; 65536]
+static var IMAGE: [u8; 65536] = [0; 65536]
 
 fn lookup(k: &emotes.Key) -> Option<usize> {
     for i in 0..SLOTS.len() {
@@ -33,8 +33,7 @@ fn lookup(k: &emotes.Key) -> Option<usize> {
 
 fn request(row: &overlay.Row) {
     for s in row.matches.spans {
-        // Some 7TV uploads have no static PNG alternative.
-        if s.key.format == emotes.Format.WebP || lookup(&s.key).is_some() { continue }
+        if lookup(&s.key).is_some() { continue }
         if SLOTS.len() == 256 { break }
         let _ = SLOTS.push(Slot { key: s.key, width: 0, height: 0 })
         event.wake_set(event.me())
@@ -56,7 +55,7 @@ async fn load(c: &mut transport.Client, id: &[u8], providers: bool) {
     loop {
         while STAGED > 0 || CURSOR == SLOTS.len() { await event.pending() }
         let item = SLOTS[CURSOR].key
-        match await emotes.download(&item, c.anchors, &mut PNG, 5000) {
+        match await emotes.download(&item, c.anchors, &mut IMAGE, 5000) {
             Ok(n) => {
                 if n != 0 {
                     STAGED = n
@@ -72,10 +71,15 @@ async fn ready() {
     while STAGED == 0 { await event.pending() }
 }
 
-fn decode_png(data: &[u8], out: &mut [u8; >..]) -> bool {
-    let info = match png.info(data) { Ok(i) => i, Err(_) => return false }
+fn decode_emote(data: &[u8], out: &mut [u8; >..]) -> bool {
+    // Bound the canvas before decoding. The atlas holds one still per emote.
+    let info = match img.info(data) { Ok(i) => i, Err(_) => return false }
     if info.width > 64 || info.height > 64 { return false }
-    let decoded = match png.decode(data, out) { Ok(i) => i, Err(_) => return false }
+    match info.format {
+        img.Format.Png | img.Format.Apng | img.Format.Gif | img.Format.Webp => {}
+        _ => return false,
+    }
+    let decoded = match img.decode_as(data, info.format, out) { Ok(i) => i, Err(_) => return false }
     if out.len() != decoded.width as usize * decoded.height as usize * 4 { return false }
     SLOTS[CURSOR].width = decoded.width
     SLOTS[CURSOR].height = decoded.height
@@ -84,7 +88,7 @@ fn decode_png(data: &[u8], out: &mut [u8; >..]) -> bool {
 
 fn upload(atlas: &gpu.Texture, r: &mut gfx.Renderer) {
     var rgba: [u8; >..] = []
-    if decode_png(&PNG[0..STAGED], &mut rgba) {
+    if decode_emote(&IMAGE[0..STAGED], &mut rgba) {
         let s = &SLOTS[CURSOR]
         gpu.fill_region(atlas, gfx.device(r), (CURSOR % 16) as u32 * 64, (CURSOR / 16) as u32 * 64, s.width, s.height, &rgba)
     }

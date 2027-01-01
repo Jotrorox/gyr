@@ -1,0 +1,164 @@
+// Low-overhead AV1 OBUs, reduced still-picture header and one tile.
+// Header fields are shared between the decoder and the writer.
+use img.common.Error
+
+struct Bits { data: &[u8], writing: bool, pos: usize, bad: bool, buf: [u8; 64] }
+fn bits(data: &[u8], writing: bool) -> Bits {
+    Bits { data: data, writing: writing, pos: 0, bad: false, buf: [0; 64] }
+}
+
+fn field(r: &mut Bits, n: usize, value: u32) -> u32 {
+    var v: u32 = 0
+    for i in 0..n {
+        let p = r.pos / 8
+        let shift = (7 - r.pos % 8) as u32
+        if r.writing {
+            r.buf[p] |= (((value >> ((n - 1 - i) as u32)) & 1) << shift) as u8
+        } else {
+            if p >= r.data.len() { r.bad = true; return 0 }
+            v = (v << 1) | ((r.data[p] as u32 >> shift) & 1)
+        }
+        r.pos += 1
+    }
+    if r.writing { value } else { v }
+}
+
+fn flag(r: &mut Bits) -> bool { field(r, 1, 0) != 0 }
+
+struct Params {
+    w: usize, h: usize, mono: bool, sub: bool, matrix: u32, full: bool,
+    sb: usize, filter: bool, edge_filter: bool, cdef: bool, restore: bool, superres: bool, separate: bool,
+    adapt: bool, screen: bool, intrabc: bool, q: usize, reduced: bool, tx_select: bool,
+    lf: [i32; 4], sharp: u32,
+}
+
+fn params(w: u32, h: u32, mono: bool) -> Params {
+    Params { w: w as usize, h: h as usize, mono: mono, sub: false, matrix: 0, full: true,
+        sb: 64, filter: false, edge_filter: false, cdef: false, restore: false, superres: false, separate: false,
+        adapt: true, screen: false, intrabc: false, q: 0, reduced: false, tx_select: false, lf: [0; 4], sharp: 0 }
+}
+
+fn seq_header(r: &mut Bits, s: &mut Params) -> Result<(), Error> {
+    let profile = field(r, 3, if s.mono { 0 } else { 1 })
+    if profile > 1 || field(r, 2, 3) != 3 { return Err(Error.Unsupported) }
+    let _ = field(r, 5, 31)
+    let wb = field(r, 4, 12) as usize + 1
+    let hb = field(r, 4, 12) as usize + 1
+    let w = field(r, wb, s.w as u32 - 1) as usize + 1
+    let h = field(r, hb, s.h as u32 - 1) as usize + 1
+    if w != s.w || h != s.h { return Err(Error.Corrupt) }
+    if flag(r) { s.sb = 128 }
+    s.filter = flag(r)
+    s.edge_filter = flag(r)
+    s.superres = flag(r)
+    s.cdef = flag(r)
+    s.restore = flag(r)
+    if flag(r) { return Err(Error.Unsupported) } // high bit depth
+    s.mono = profile == 0 && field(r, 1, 1) != 0
+    var rgb = false
+    if field(r, 1, if s.mono { 0 } else { 1 }) != 0 {
+        let prim = field(r, 8, 1)
+        let transfer = field(r, 8, 13)
+        s.matrix = field(r, 8, 0)
+        rgb = prim == 1 && transfer == 13 && s.matrix == 0
+    } else { s.matrix = 2 }
+    s.sub = profile == 0 && !s.mono
+    if rgb && s.sub { return Err(Error.Corrupt) }
+    s.full = (!s.mono && rgb) || field(r, 1, 1) != 0
+    if s.sub { let _ = field(r, 2, 0) }
+    s.separate = !s.mono && flag(r)
+    if flag(r) { return Err(Error.Unsupported) } // film grain
+    if field(r, 1, 1) == 0 || r.bad { return Err(Error.Corrupt) }
+    if !r.writing && (field(r, (8 - r.pos % 8) % 8, 0) != 0 || r.pos / 8 != r.data.len()) { return Err(Error.Corrupt) }
+    Ok(())
+}
+
+fn frame_header(r: &mut Bits, s: &mut Params) -> Result<(), Error> {
+    s.adapt = !flag(r)
+    s.screen = flag(r)
+    if s.screen { let _ = flag(r) }
+    if s.superres && flag(r) { return Err(Error.Unsupported) }
+    if flag(r) { let _ = field(r, 32, 0) } // render size
+    s.intrabc = s.screen && flag(r)
+    let cols = (s.w + s.sb - 1) / s.sb
+    let rows = (s.h + s.sb - 1) / s.sb
+    if cols * s.sb > 4096 || cols * rows * s.sb * s.sb > 4096 * 2304 { return Err(Error.Limit) }
+    if field(r, 1, 1) == 0 {
+        if cols != 1 || rows != 1 { return Err(Error.Unsupported) }
+    } else if (cols > 1 && flag(r)) || (rows > 1 && flag(r)) { return Err(Error.Unsupported) }
+    s.q = field(r, 8, s.q as u32) as usize
+    if flag(r) { return Err(Error.Unsupported) } // delta quantizers
+    if !s.mono {
+        if (s.separate && flag(r)) || flag(r) || flag(r) { return Err(Error.Unsupported) }
+    }
+    if flag(r) || flag(r) || (s.q != 0 && flag(r)) { return Err(Error.Unsupported) }
+    if s.q != 0 && !s.intrabc {
+        for i in 0..2 { s.lf[i] = field(r, 6, 0) as i32 }
+        let enabled = s.lf[0] != 0 || s.lf[1] != 0
+        if enabled && !s.mono {
+            for i in 2..4 { s.lf[i] = field(r, 6, 0) as i32 }
+        }
+        s.sharp = field(r, 3, 0)
+        if flag(r) {
+            var delta: i32 = 1
+            if flag(r) {
+                for i in 0..10 {
+                    if flag(r) {
+                        let value = field(r, 7, 0) as i32
+                        if i == 0 { delta = if value < 64 { value } else { value - 128 } }
+                    }
+                }
+            }
+            if enabled {
+                for i in 0..4 {
+                    let v = s.lf[i]
+                    if i < 2 || v > 0 { s.lf[i] = (v + delta * (1 + (v >> 5))).max(0).min(63) }
+                }
+            }
+        }
+        if s.cdef {
+            let _ = field(r, 2, 0)
+            if field(r, 2, 0) != 0 || field(r, if s.mono { 6 } else { 12 }, 0) != 0 { return Err(Error.Unsupported) }
+        }
+        if s.restore && field(r, if s.mono { 2 } else { 6 }, 0) != 0 { return Err(Error.Unsupported) }
+    }
+    s.tx_select = s.q != 0 && flag(r)
+    s.reduced = flag(r)
+    if field(r, (8 - r.pos % 8) % 8, 0) != 0 { return Err(Error.Corrupt) }
+    if r.bad { return Err(Error.Truncated) }
+    Ok(())
+}
+
+fn obu(out: &mut [u8; >..], tag: u8, size: usize) {
+    out.push(tag * 8 + 2)
+    var v = size
+    while v >= 128 { out.push(v as u8 | 128); v >>= 7 }
+    out.push(v as u8)
+}
+
+fn payload(data: &[u8], pos: &mut usize) -> Result<&[u8], Error> {
+    let header = data[pos]
+    pos += 1
+    if header & 129 != 0 { return Err(Error.Corrupt) }
+    if header & 4 != 0 {
+        if pos == data.len() { return Err(Error.Truncated) }
+        pos += 1
+    }
+    var n: usize = 0
+    if header & 2 != 0 {
+        var shift: u32 = 0
+        loop {
+            if pos == data.len() { return Err(Error.Truncated) }
+            let v = data[pos]
+            pos += 1
+            if shift > 28 || (shift == 28 && v >= 16) { return Err(Error.Limit) }
+            n |= ((v & 127) as usize) << shift
+            if v < 128 { break }
+            shift += 7
+        }
+    } else { n = data.len() - pos }
+    if n > data.len() - pos { return Err(Error.Truncated) }
+    let at = pos + 0
+    pos += n
+    Ok(&data[at..pos])
+}

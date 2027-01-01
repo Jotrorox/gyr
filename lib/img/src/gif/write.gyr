@@ -1,0 +1,144 @@
+// Each canvas has a local palette. Preserve exact colours while they
+// fit. Otherwise use a 6 x 7 x 6 RGB cube, leaving room for transparency.
+use img.common
+use img.common.Error
+use img.animation
+
+struct Palette {
+    entries: [u32; 256],
+    slots: [u16; 512],
+    count: usize,
+    cube: bool,
+}
+
+fn index(p: &mut Palette, rgba: &[u8], i: usize) -> u8 {
+    if rgba[i + 3] < 128 { return 0 }
+    let r = rgba[i] as u32
+    let g = rgba[i + 1] as u32
+    let b = rgba[i + 2] as u32
+    if p.cube { return (1 + (r * 5 + 127) / 255 * 42 + (g * 6 + 127) / 255 * 6 + (b * 5 + 127) / 255) as u8 }
+    let key = r | (g << 8) | (b << 16)
+    var s = ((key *% 2654435761) >> 23) as usize
+    while p.slots[s] != 0 {
+        let j = p.slots[s] as usize - 1
+        if p.entries[j] == key { return j as u8 }
+        s = (s + 1) & 511
+    }
+    if p.count == 256 { p.cube = true; return 0 }
+    let j = p.count
+    p.entries[j] = key
+    p.count += 1
+    p.slots[s] = p.count as u16
+    j as u8
+}
+
+struct Codes { hold: u32, count: u32, block: usize }
+
+fn emit(c: &mut Codes, out: &mut [u8; >..], code: u32, bits: u32) {
+    c.hold |= code << c.count
+    c.count += bits
+    while c.count >= 8 {
+        if out.len() - c.block == 256 { c.block = out.len(); out.push(0) }
+        out.push(c.hold as u8)
+        out[c.block] += 1
+        c.hold >>= 8
+        c.count -= 8
+    }
+}
+
+fn write_frame(out: &mut [u8; >..], w: u32, h: u32, rgba: &[u8], ms: u32, alpha: bool) {
+    var p = Palette { entries: [0; 256], slots: [0; 512], count: if alpha { 1 } else { 0 }, cube: false }
+    let n = w as usize * h as usize
+    for i in 0..n {
+        let _ = index(&mut p, rgba, 4 * i)
+        if p.cube { break }
+    }
+    if p.cube {
+        for i in 0..252 {
+            p.entries[i + 1] = ((i / 42) * 51 + (((i / 6 % 7) * 255 / 6) << 8) + ((i % 6 * 51) << 16)) as u32
+        }
+    }
+    var depth: u32 = 1
+    while ((1 as usize) << depth) < p.count { depth += 1 }
+    out.extend(b"\x21\xf9\x04")
+    out.push(if alpha { 9 } else { 8 })
+    common.push_le16(out, ((ms + 5) / 10) as u16)
+    out.extend(b"\x00\x00\x2c\x00\x00\x00\x00")
+    common.push_le16(out, w as u16)
+    common.push_le16(out, h as u16)
+    out.push(127 + depth as u8)
+    for i in 0..((1 as usize) << depth) {
+        let rgb = p.entries[i]
+        out.push(rgb as u8)
+        out.push((rgb >> 8) as u8)
+        out.push((rgb >> 16) as u8)
+    }
+
+    // The encoder adds a dictionary entry one code before the decoder.
+    // Increase the width only after sending that next code.
+    let m = depth.max(2)
+    let clear = (1 as u32) << m
+    out.push(m as u8)
+    var c = Codes { hold: 0, count: 0, block: out.len() }
+    out.push(0)
+    var bits = m + 1
+    emit(&mut c, out, clear, bits)
+    var dict: [u32; 8192] = [0; 8192]
+    var next = clear + 2
+    var prev = index(&mut p, rgba, 0) as u32
+    for i in 1..n {
+        let v = index(&mut p, rgba, i * 4) as u32
+        let key = (prev << 8) | v
+        var s = ((key *% 2654435761) >> 19) as usize
+        while dict[s] != 0 && dict[s] >> 12 != key { s = (s + 1) & 8191 }
+        if dict[s] != 0 { prev = dict[s] & 4095; continue }
+        emit(&mut c, out, prev, bits)
+        if next < 4096 {
+            if next == 1 << bits { bits += 1 }
+            dict[s] = (key << 12) | next
+            next += 1
+        } else {
+            emit(&mut c, out, clear, bits)
+            for k in 0..8192 { dict[k] = 0 }
+            next = clear + 2
+            bits = m + 1
+        }
+        prev = v
+    }
+    emit(&mut c, out, prev, bits)
+    if bits < 12 && next == 1 << bits { bits += 1 }
+    emit(&mut c, out, clear + 1, bits)
+    if c.count != 0 { emit(&mut c, out, 0, 8 - c.count) }
+    out.push(0)
+}
+
+pub fn encode_animation(w: u32, h: u32, rgba: &[u8], ms: &[u32], loops: u32, out: &mut [u8; >..]) -> Result<(), Error> {
+    let n = animation.check(w, h, rgba, ms)?
+    if loops > 65536 { return Err(Error.Limit) }
+    for d in ms { if d > 655350 { return Err(Error.Limit) } }
+    out.extend("GIF89a")
+    common.push_le16(out, w as u16)
+    common.push_le16(out, h as u16)
+    out.extend(b"\x70\x00\x00")
+    if loops != 1 {
+        out.extend(b"\x21\xff\x0bNETSCAPE2.0\x03\x01")
+        common.push_le16(out, if loops == 0 { 0 } else { (loops - 1) as u16 })
+        out.push(0)
+    }
+    // Readers clear the previous frame using that frame's transparency
+    // flag. Reserve index zero throughout a sequence with any transparency,
+    // even on opaque frames that precede transparent ones.
+    var alpha = false
+    for i in 0..(rgba.len() / 4) {
+        if rgba[4 * i + 3] < 128 { alpha = true; break }
+    }
+    for i in 0..ms.len() { write_frame(out, w, h, &rgba[i * n..(i + 1) * n], ms[i], alpha) }
+    out.push(59)
+    Ok(())
+}
+
+pub fn encode(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_rgba(w, h, rgba)?
+    let ms: [u32; 1] = [0]
+    encode_animation(w, h, &rgba[0..w as usize * h as usize * 4], &ms, 1, out)
+}

@@ -56,11 +56,11 @@ fn sample(v: &mut overlay.View, sim: &mut mock.Simulator, name: &[u8], text: &[u
     apply(v, events.Event.Chat(msg)).unwrap()
 }
 
-// An original 16-pixel star sent through the same PNG path as live emotes.
+// An original 16-pixel star sent through the same decoder as live emotes.
 fn demo_catalog() {
     let source: &[u8] = "{\"data\":[{\"id\":\"star\",\"name\":\"Spark\"}]}"
     emotes.decode(&mut CATALOG, emotes.Provider.Twitch, false, source, &mut NODES).unwrap()
-    STAGED = hex.decode("89504e470d0a1a0a0000000d4948445200000010000000100203000000629d17f200000009504c5445000000ffbe32fff8bc325864ac0000000174524e530040e6d8660000002849444154789c6360607460402658036084d814a050d4520786d0ac95a11002cc054b20a94331000093870a295d5f35930000000049454e44ae426082", &mut PNG).unwrap()
+    STAGED = hex.decode("89504e470d0a1a0a0000000d4948445200000010000000100203000000629d17f200000009504c5445000000ffbe32fff8bc325864ac0000000174524e530040e6d8660000002849444154789c6360607460402658036084d814a050d4520786d0ac95a11002cc054b20a94331000093870a295d5f35930000000049454e44ae426082", &mut IMAGE).unwrap()
 }
 
 fn demo(v: &mut overlay.View) {
@@ -283,8 +283,13 @@ fn verify() {
     demo(&mut v)
     assert(SLOTS.len() == 1 && v.rows.at(7).matches.spans.len() == 1)
     var rgba: [u8; >..] = []
-    assert(decode_png(&PNG[0..STAGED], &mut rgba))
+    assert(decode_emote(&IMAGE[0..STAGED], &mut rgba))
     assert(rgba.len() == 1024 && SLOTS[0].width == 16 && SLOTS[0].height == 16)
+    var bytes: [u8; 36] = undefined
+    let size = hex.decode("524946461c000000574542505650384c0f0000002f000000000710fd8ffe0722a2ff0100", &mut bytes).unwrap()
+    var pixel: [u8; >..] = []
+    assert(decode_emote(&bytes[0..size], &mut pixel))
+    assert(pixel.len() == 4 && pixel[0] == 255 && pixel[1] == 0 && pixel[3] == 255)
     assert(v.rows.len() == 8)
     assert(str.eq(&v.rows.at(5).name, "nightshift"))
     assert(v.rows.at(5).role == Permission.Broadcaster)

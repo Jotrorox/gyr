@@ -1,0 +1,66 @@
+// Intra prediction uses the already reconstructed top and left edges.
+// Chroma from luma (CfL) uses the co-located luma block in Q3 units.
+
+fn cfl_alpha(c: &mut Coder, sign: usize, other: usize) -> i32 {
+    if sign == 0 { return 0 }
+    let ctx = (sign - 1) * 3 + other
+    let a = symbol(c, false, CFL_ALPHA + ctx * 16, 16, 0) as i32 + 1
+    if sign == 1 { -a } else { a }
+}
+
+fn luma(t: &Tile, x: usize, y: usize) -> i32 {
+    let pitch = t.cols * 4
+    if !t.cfg.sub { return t.px[y * pitch + x] as i32 * 8 }
+    let p = (y * pitch + x) * 2
+    (t.px[p] as i32 + t.px[p + 1] as i32 + t.px[p + pitch] as i32 + t.px[p + pitch + 1] as i32) * 2
+}
+
+fn paeth(a: i32, b: i32, corner: i32) -> i32 {
+    let p = (b - corner).abs()
+    let q = (a - corner).abs()
+    let r = (a + b - 2 * corner).abs()
+    if p <= q && p <= r { a } else if q <= r { b } else { corner }
+}
+
+fn reconstruct(t: &mut Tile, pl: usize, x: usize, y: usize, w: usize, h: usize, mode: usize, alpha: i32, dc: i32, cf: &[i32]) {
+    let (nx, ny) = available(t, pl, x, y)
+    let pitch = stride(t, pl)
+    let off = base(t, pl) + y * pitch + x
+    let above = if y > 0 { t.px[off - pitch] as i32 } else { 129 }
+    let beside = if x > 0 { t.px[off - 1] as i32 } else { 127 }
+    let corner = if y > 0 && x > 0 { t.px[off - pitch - 1] as i32 } else { 128 }
+    let right = if y > 0 { t.px[off - pitch + w.min(nx) - 1] as i32 } else { beside }
+    let bottom = if x > 0 { t.px[off + (h.min(ny) - 1) * pitch - 1] as i32 } else { above }
+    var mean: i32 = 0
+    if alpha != 0 {
+        for j in 0..h {
+            for i in 0..w { mean += luma(t, x + i, y + j) }
+        }
+        let count = (w * h) as i32
+        mean = (mean + count / 2) / count
+    }
+    for j in 0..h {
+        let a = if x > 0 { t.px[off + j.min(ny - 1) * pitch - 1] as i32 } else { above }
+        for i in 0..w {
+            let b = if y > 0 { t.px[off - pitch + i.min(nx - 1)] as i32 } else { beside }
+            var pred = dc
+            match mode {
+                9 | 10 | 11 => {
+                    let v = SMOOTH[h + j] * (b - bottom) + bottom * 256
+                    let u = SMOOTH[w + i] * (a - right) + right * 256
+                    pred = if mode == 9 { (v + u + 256) >> 9 } else if mode == 10 { (v + 128) >> 8 } else { (u + 128) >> 8 }
+                }
+                12 => {
+                    if x > 0 && y > 0 { pred = paeth(a, b, corner) } else if x > 0 { pred = a } else if y > 0 { pred = b }
+                }
+                13 => {
+                    let diff = alpha * (luma(t, x + i, y + j) - mean)
+                    let add = (diff.abs() + 32) >> 6
+                    pred = (dc + (if diff < 0 { -add } else { add })).max(0).min(255)
+                }
+                _ => {}
+            }
+            t.px[off + j * pitch + i] = (pred + cf[j * w + i]).max(0).min(255) as u8
+        }
+    }
+}

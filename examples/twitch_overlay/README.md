@@ -21,7 +21,7 @@ Press **G** to hide the header and switch to green behind the messages. Capture 
 
 Native Twitch emotes load on demand. Run `build/twitch_overlay channel_login --providers` to also load global and channel catalogs for Twitch, 7TV, BetterTTV and FrankerFaceZ. This option shares the broadcaster ID with those services. Only Twitch receives the Twitch token. Catalogs apply to new messages as each download completes.
 
-The [image loader](src/images.gyr) caches the first 256 distinct PNG requests in a single texture atlas. It accepts PNG files up to 64 KiB and 64 × 64 pixels. Unsupported images, including WebP-only 7TV emotes, unavailable images and additional emotes remain readable as text. The overlay shows still images. See [emote matching and downloads](../../lib/twitch/emotes.md).
+The [image loader](src/images.gyr) caches the first 256 distinct image requests in a single texture atlas. It accepts PNG, APNG, GIF and WebP files up to 64 KiB and 64 × 64 pixels, including WebP-only 7TV emotes. Animations display their first frame. Unsupported, unavailable and additional emotes remain readable as text. See [emote matching and downloads](../../lib/twitch/emotes.md).
 
 A raid triggers a six-second alert. If the signed-in user owns the channel, the example enables additional [EventSub alerts](https://dev.twitch.tv/docs/eventsub/reference/channel) based on the token's scopes.
 

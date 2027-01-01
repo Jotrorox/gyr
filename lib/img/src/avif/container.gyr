@@ -1,0 +1,248 @@
+// ISO BMFF item metadata for AVIF. All box and extent offsets are checked
+// against their enclosing slice before use. Property indices start at one.
+use img.common
+use img.common.{Image, Format, Error, be32}
+use std.str
+
+struct Box { tag: u32, at: usize, end: usize }
+const EMPTY: Box = Box { tag: 0, at: 0, end: 0 }
+const ALPHA_TYPE: &[u8] = "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0"
+
+fn number(b: &[u8], pos: &mut usize, end: usize, n: usize) -> Result<u32, Error> {
+    if n > 8 { return Err(Error.BadHeader) }
+    if n > end - pos { return Err(Error.Truncated) }
+    var v: u32 = 0
+    for _ in 0..n {
+        if v > 0xffffff { return Err(Error.Limit) }
+        v = (v << 8) | b[pos] as u32
+        pos += 1
+    }
+    Ok(v)
+}
+
+fn next_box(b: &[u8], pos: &mut usize, end: usize) -> Result<Box, Error> {
+    let start = pos + 0
+    var size = number(b, pos, end, 4)? as usize
+    let tag = number(b, pos, end, 4)?
+    if size == 1 { size = number(b, pos, end, 8)? as usize } else if size == 0 { size = end - start }
+    if size < pos - start { return Err(Error.BadHeader) }
+    if size > end - start { return Err(Error.Truncated) }
+    let item = Box { tag: tag, at: pos, end: start + size }
+    pos = item.end
+    Ok(item)
+}
+
+fn child(b: &[u8], parent: Box, tag: u32) -> Result<Box, Error> {
+    var p = parent.at
+    while p < parent.end {
+        let item = next_box(b, &mut p, parent.end)?
+        if item.tag == tag { return Ok(item) }
+    }
+    Err(Error.BadHeader)
+}
+
+fn brand(v: u32) -> bool { v == 0x61766966 || v == 0x61766973 } // avif / avis
+
+pub fn sniff(b: &[u8]) -> bool {
+    if b.len() < 12 || be32(b, 4) != 0x66747970 { return false }
+    let size = be32(b, 0)
+    if size >= 16 && size % 4 == 0 && brand(be32(b, 8)) { return true }
+    var at: usize = 0
+    let f = match next_box(b, &mut at, b.len()) { Ok(v) => v, Err(_) => return false }
+    if f.end - f.at < 8 || (f.end - f.at) % 4 != 0 { return false }
+    if brand(be32(b, f.at)) { return true }
+    var p = f.at + 8
+    while p < f.end {
+        if brand(be32(b, p)) { return true }
+        p += 4
+    }
+    false
+}
+
+struct Items {
+    im: Image,
+    primary: u32,
+    alpha: u32,
+    iloc: Box,
+    idat: Box,
+    matrix: u32,
+    full: bool,
+    colour: bool,
+    premultiplied: bool,
+    coded: bool,
+}
+
+fn refs(b: &[u8], item: Box, primary: u32, aux: &mut [u32; ..64]) -> Result<bool, Error> {
+    if item.tag == 0 { return Ok(false) }
+    var p = item.at
+    let version = number(b, &mut p, item.end, 4)? >> 24
+    let width: usize = if version == 0 { 2 } else { 4 }
+    var prem = false
+    while p < item.end {
+        let link = next_box(b, &mut p, item.end)?
+        if link.tag != 0x6175786c && link.tag != 0x7072656d { continue } // auxl, prem
+        var q = link.at
+        let source = number(b, &mut q, link.end, width)?
+        let count = number(b, &mut q, link.end, 2)? as usize
+        for _ in 0..count {
+            let to = number(b, &mut q, link.end, width)?
+            if link.tag == 0x6175786c && to == primary {
+                if aux.len() == 64 { return Err(Error.Limit) }
+                let _ = aux.push(source)
+            }
+            if link.tag == 0x7072656d && source == primary { prem = true }
+        }
+    }
+    Ok(prem)
+}
+
+fn properties(b: &[u8], table: Box, associations: Box, aux: &[u32], items: &mut Items) -> Result<(), Error> {
+    var props: [Box; >..] = []
+    var i = table.at
+    while i < table.end {
+        if props.len() == 32767 { return Err(Error.Limit) }
+        props.push(next_box(b, &mut i, table.end)?)
+    }
+    var p = associations.at
+    let end = associations.end
+    let flags = number(b, &mut p, end, 4)?
+    let width: usize = if flags >> 24 == 0 { 2 } else { 4 }
+    let wide = flags & 1 != 0
+    let count = number(b, &mut p, end, 4)? as usize
+    for _ in 0..count {
+        let id = number(b, &mut p, end, width)?
+        let n = number(b, &mut p, end, 1)? as usize
+        for _ in 0..n {
+            let v = number(b, &mut p, end, if wide { 2 } else { 1 })?
+            let k = (v & if wide { 32767 } else { 127 }) as usize
+            if k == 0 { continue }
+            if k > props.len() { return Err(Error.BadHeader) }
+            let prop = props[k - 1]
+            let data = &b[prop.at..prop.end]
+            if id != items.primary {
+                if prop.tag == 0x61757843 && data.len() > 4 && str.starts_with(&data[4..data.len()], ALPHA_TYPE) {
+                    for a in aux { if a == id { items.alpha = id } }
+                }
+                continue
+            }
+            match prop.tag {
+                0x69737065 => { // ispe
+                    if data.len() != 12 || items.im.width != 0 { return Err(Error.BadHeader) }
+                    items.im.width = be32(data, 4)
+                    items.im.height = be32(data, 8)
+                    common.check_dims(items.im.width, items.im.height)?
+                }
+                0x61763143 => { // av1C
+                    if data.len() < 4 || data[0] != 129 { return Err(Error.BadHeader) }
+                    items.coded = true
+                    items.colour = data[2] & 16 == 0
+                }
+                0x636f6c72 => { // colr
+                    if data.len() >= 11 && be32(data, 0) == 0x6e636c78 {
+                        items.matrix = common.be16(data, 8) as u32
+                        items.full = data[10] & 128 != 0
+                    }
+                }
+                0x69726f74 => { // irot, counterclockwise quarter turns
+                    if data.len() != 1 || data[0] > 3 { return Err(Error.BadHeader) }
+                    let ccw: [u8; 9] = [0, 8, 5, 6, 7, 4, 1, 2, 3]
+                    for _ in 0..data[0] as usize { items.im.orientation = ccw[items.im.orientation as usize] }
+                }
+                0x696d6972 => { // imir
+                    if data.len() != 1 || data[0] > 1 { return Err(Error.BadHeader) }
+                    let flip: [u8; 9] = [0, 4, 3, 2, 1, 8, 7, 6, 5]
+                    let mirror: [u8; 9] = [0, 2, 1, 4, 3, 6, 5, 8, 7]
+                    let o = items.im.orientation as usize
+                    items.im.orientation = if data[0] == 0 { flip[o] } else { mirror[o] }
+                }
+                0x70697869 => {} // pixi, component depths come from the AV1 sequence
+                _ => {
+                    let essential: u32 = if wide { 32768 } else { 128 }
+                    if v & essential != 0 { return Err(Error.Unsupported) }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn metadata(b: &[u8]) -> Result<Items, Error> {
+    if !sniff(b) { return Err(Error.BadSignature) }
+    let meta = child(b, Box { tag: 0, at: 0, end: b.len() }, 0x6d657461)?
+    var p = meta.at
+    if number(b, &mut p, meta.end, 4)? != 0 { return Err(Error.Unsupported) }
+    var iprp = EMPTY
+    var iref = EMPTY
+    var items = Items {
+        im: Image { width: 0, height: 0, format: Format.Avif, channels: 3, orientation: 1 },
+        primary: 0, alpha: 0, iloc: EMPTY, idat: EMPTY, matrix: 2, full: false, colour: true, premultiplied: false, coded: false,
+    }
+    while p < meta.end {
+        let item = next_box(b, &mut p, meta.end)?
+        match item.tag {
+            0x7069746d => { // pitm
+                var q = item.at
+                let v = number(b, &mut q, item.end, 4)? >> 24
+                items.primary = number(b, &mut q, item.end, if v == 0 { 2 } else { 4 })?
+            }
+            0x696c6f63 => { items.iloc = item }
+            0x69646174 => { items.idat = item }
+            0x69707270 => { iprp = item }
+            0x69726566 => { iref = item }
+            _ => {}
+        }
+    }
+    if items.primary == 0 { return Err(Error.BadHeader) }
+    var aux: [u32; ..64] = []
+    items.premultiplied = refs(b, iref, items.primary, &mut aux)?
+    let ipco = child(b, iprp, 0x6970636f)?
+    let ipma = child(b, iprp, 0x69706d61)?
+    properties(b, ipco, ipma, &aux, &mut items)?
+    if items.im.width == 0 { return Err(Error.BadHeader) }
+    items.im.channels = if items.colour { 3 } else { 1 }
+    if items.alpha != 0 { items.im.channels += 1 }
+    Ok(items)
+}
+
+pub fn info(b: &[u8]) -> Result<Image, Error> {
+    let items = metadata(b)?
+    Ok(items.im)
+}
+
+// Resolve one local extent, either file-relative or inside the meta idat.
+fn extent(b: &[u8], items: Items, id: u32) -> Result<&[u8], Error> {
+    var p = items.iloc.at
+    let end = items.iloc.end
+    let version = number(b, &mut p, end, 4)? >> 24
+    if version > 2 { return Err(Error.Unsupported) }
+    let sizes = number(b, &mut p, end, 2)? as usize
+    let width: usize = if version < 2 { 2 } else { 4 }
+    let n = number(b, &mut p, end, width)? as usize
+    for _ in 0..n {
+        let item = number(b, &mut p, end, width)?
+        let method = if version == 0 { 0 } else { number(b, &mut p, end, 2)? }
+        let external = number(b, &mut p, end, 2)?
+        let base = number(b, &mut p, end, (sizes >> 4) & 15)? as usize
+        let count = number(b, &mut p, end, 2)? as usize
+        let index = if version == 0 { 0 } else { sizes & 15 }
+        let offset = sizes >> 12
+        let length = (sizes >> 8) & 15
+        if item != id {
+            let bytes = (index + offset + length) * count
+            if bytes > end - p { return Err(Error.Truncated) }
+            p += bytes
+            continue
+        }
+        if count != 1 || external != 0 || method > 1 { return Err(Error.Unsupported) }
+        let _ = number(b, &mut p, end, index)?
+        let off = number(b, &mut p, end, offset)? as usize
+        let len = number(b, &mut p, end, length)? as usize
+        let start: usize = if method == 1 { items.idat.at } else { 0 }
+        let limit = if method == 1 { items.idat.end } else { b.len() }
+        if base > limit - start || off > limit - start - base { return Err(Error.Truncated) }
+        let at = start + base + off
+        if len > limit - at { return Err(Error.Truncated) }
+        return Ok(&b[at..at + len])
+    }
+    Err(Error.BadHeader)
+}

@@ -3,6 +3,7 @@
 // See LICENSE. The references hold unrounded colour and alpha samples,
 // including values outside [0,1] until a blend explicitly clamps them.
 use img.common.{Image, Error}
+use img.animation
 use img.jxl.bits.{Reader, reader}
 use img.jxl.header
 use img.jxl.header.{Metadata, Span}
@@ -238,26 +239,48 @@ fn sequence(data: &[u8], r: &mut Reader, m: &Metadata, all: bool, preview: bool,
     }
 }
 
-fn all_frames(data: &[u8], out: &mut [u8; >..], timing: &mut [Timing; >..]) -> Result<Animation, Error> {
-    var r = reader(data)
+fn read_canvases(data: &[u8], pixels: &mut [u8; >..], frames: &mut [Timing; >..]) -> Result<Metadata, Error> {
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, false)?
+    let stream: &[u8] = if s.start == 0 && s.end == 0 { &parts[0..parts.len()] } else { &data[s.start..s.end] }
+    var r = reader(stream)
     let m = begin(&mut r, false)?
-    var pixels: [u8; >..] = []
-    var frames: [Timing; >..] = []
     var samples: [f32; >..] = []
     var names: [FrameInfo; >..] = []
-    sequence(data, &mut r, &m, true, false, &mut pixels, &mut frames, false, &mut samples, &mut names)?
-    if !out.try_reserve(pixels.len()) || !timing.try_reserve(frames.len()) { return Err(Error.Limit) }
-    out.extend(&pixels)
-    for frame in frames { timing.push(frame) }
-    Ok(Animation { image: m.image, ticks_num: m.ticks_num, ticks_den: m.ticks_den, loops: m.loops, timecodes: m.timecodes })
+    sequence(stream, &mut r, &m, true, false, pixels, frames, false, &mut samples, &mut names)?
+    Ok(m)
 }
 
 // Append full, composited RGBA8 canvases and one Timing per displayed
 // frame. Duration is in ticks, with ticks_num / ticks_den ticks per second.
 // A still image yields one frame. On failure neither output is changed.
 pub fn decode_animation(data: &[u8], out: &mut [u8; >..], timing: &mut [Timing; >..]) -> Result<Animation, Error> {
-    var parts: [u8; >..] = []
-    let s = header.unbox(data, &mut parts, false)?
-    if s.start == 0 && s.end == 0 { return all_frames(&parts, out, timing) }
-    all_frames(&data[s.start..s.end], out, timing)
+    var pixels: [u8; >..] = []
+    var frames: [Timing; >..] = []
+    let m = read_canvases(data, &mut pixels, &mut frames)?
+    if !out.try_reserve(pixels.len()) || !timing.try_reserve(frames.len()) { return Err(Error.Limit) }
+    out.extend(&pixels)
+    for frame in frames { timing.push(frame) }
+    Ok(Animation { image: m.image, ticks_num: m.ticks_num, ticks_den: m.ticks_den, loops: m.loops, timecodes: m.timecodes })
+}
+
+// Use the header's animation flag to distinguish stills from single-frame
+// animations with zero duration. Check all delays before appending pixels.
+pub fn decode_animation_ms(data: &[u8], out: &mut [u8; >..], ms: &mut [u32; >..]) -> Result<animation.Animation, Error> {
+    var px: [u8; >..] = []
+    var frames: [Timing; >..] = []
+    let m = read_canvases(data, &mut px, &mut frames)?
+    if !out.try_reserve(px.len()) || !ms.try_reserve(frames.len()) { return Err(Error.Limit) }
+    let rate = m.ticks_num as u64
+    // The denominator is at most 1024. Even the longest duration
+    // fits in u64 during conversion, but may overflow a u32 delay.
+    if rate == 0 { return Err(Error.BadHeader) }
+    for i in 0..frames.len() {
+        let t = (frames[i].duration as u64 * m.ticks_den as u64 * 1000 + rate / 2) / rate
+        if t > 0xffffffff { return Err(Error.Limit) }
+        frames[i].duration = t as u32
+    }
+    out.extend(&px)
+    for f in frames { ms.push(f.duration) }
+    Ok(animation.Animation { image: m.image, loops: if m.animation { m.loops } else { 1 } })
 }

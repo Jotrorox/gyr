@@ -1,0 +1,176 @@
+// APNG (PNG Third Edition). Each fcTL describes a rectangle in the
+// canvas. A preceding default IDAT without fcTL is a separate poster.
+use img.common
+use img.common.{Image, Error, Format, be16, be32, push_be32}
+use img.animation
+use img.animation.{Animation, Rect, Dispose}
+use std.encoding.flate
+use std.math.crc32
+
+const ACTL: u32 = 0x6163544c
+const FCTL: u32 = 0x6663544c
+const FDAT: u32 = 0x66644154
+const IDAT: u32 = 0x49444154
+const IEND: u32 = 0x49454e44
+
+pub fn animated(b: &[u8]) -> bool {
+    if !sniff(b) || b.len() < 33 { return false }
+    var i: usize = 33
+    while b.len() - i >= 8 {
+        let t = be32(b, i + 4)
+        if t == ACTL { return true }
+        if t == IDAT || t == IEND { break }
+        let n = be32(b, i) as usize
+        if b.len() - i < 12 || n > b.len() - i - 12 { break }
+        i += n + 12
+    }
+    false
+}
+
+pub fn animation_info(b: &[u8]) -> Result<Image, Error> {
+    if !animated(b) { return Err(Error.BadSignature) }
+    var im = info(b)?
+    im.format = Format.Apng
+    im.channels = 4
+    Ok(im)
+}
+
+struct Control { r: Rect, ms: u32, blend: bool, dispose: Dispose }
+
+fn header(out: &mut [u8; >..], w: u32, h: u32, fields: &[u8]) {
+    out.extend(&SIGNATURE)
+    let at = chunk_begin(out, 73, 72, 68, 82)
+    push_be32(out, w)
+    push_be32(out, h)
+    out.extend(fields)
+    chunk_end(out, at)
+}
+
+fn end_png(out: &mut [u8; >..]) {
+    let at = chunk_begin(out, 73, 69, 78, 68)
+    chunk_end(out, at)
+}
+
+fn render(frames: &mut animation.Frames, im: Image, control: Control, stream: &mut [u8; >..]) -> Result<(), Error> {
+    end_png(stream)
+    var rgba: [u8; >..] = []
+    let _ = decode(stream, &mut rgba)?
+    animation.display(frames, im, control.r, &rgba, control.ms, control.blend, control.dispose, 0)
+}
+
+pub fn read_animation(b: &[u8], all: bool, out: &mut [u8; >..], ms: &mut [u32; >..]) -> Result<Animation, Error> {
+    let im = animation_info(b)?
+    if be32(b, 8) != 13 || be32(b, 12) != 0x49484452 { return Err(Error.BadHeader) }
+    var i: usize = 8
+    var loops: u32 = 0
+    var count: u32 = 0
+    var seen: u32 = 0
+    var seq: u32 = 0
+    var idat = false
+    var separate = false
+    var frames = animation.new()
+    var control: Control = undefined
+    var stream: [u8; >..<] = []
+    var palette: [u8; >..] = []
+    loop {
+        if b.len() - i < 12 { return Err(Error.Truncated) }
+        let n = be32(b, i) as usize
+        if n > b.len() - i - 12 { return Err(Error.Truncated) }
+        let t = be32(b, i + 4)
+        let at = i + 8
+        let end = at + n
+        if (crc32.update(0xffffffff, &b[i + 4..end]) ^ 0xffffffff) != be32(b, end) { return Err(Error.Checksum) }
+        i = end + 4
+        if t == ACTL {
+            if n != 8 || idat || count != 0 { return Err(Error.BadHeader) }
+            count = be32(b, at)
+            loops = be32(b, at + 4)
+            if count == 0 { return Err(Error.BadHeader) }
+            if all && (count as usize > animation.FRAMES_MAX || count as usize > animation.BYTES_MAX / (4 * im.width as usize * im.height as usize)) { return Err(Error.Limit) }
+        } else if t == FCTL || t == IEND {
+            if seen != 0 {
+                render(&mut frames, im, control, &mut stream)?
+                stream.clear()
+            }
+            if t == IEND {
+                if n != 0 || !idat || seen != count { return Err(Error.Corrupt) }
+                break
+            }
+            if !all && seen != 0 { break }
+            if n != 26 || seen >= count || be32(b, at) != seq { return Err(Error.Corrupt) }
+            let w = be32(b, at + 4)
+            let h = be32(b, at + 8)
+            let r = animation.rect(im, be32(b, at + 12), be32(b, at + 16), w, h)?
+            if !idat && (w != im.width || h != im.height) { return Err(Error.Corrupt) }
+            let num = be16(b, at + 20) as u32
+            let den = be16(b, at + 22) as u32
+            let d: u32 = if den == 0 { 100 } else { den }
+            let dispose = match b[at + 24] { 0 => Dispose.Keep, 1 => Dispose.Background, 2 => Dispose.Previous, _ => return Err(Error.Corrupt) }
+            if b[at + 25] > 1 { return Err(Error.Corrupt) }
+            control = Control { r: r, ms: (num * 1000 + d / 2) / d, blend: b[at + 25] == 1, dispose: dispose }
+            separate = idat
+            seen += 1
+            seq += 1
+            header(&mut stream, w, h, &b[24..29])
+        } else if t == 0x504c5445 || t == 0x74524e53 {
+            if idat || n > 768 || palette.len() + n + 12 > 1048 { return Err(Error.Corrupt) }
+            palette.extend(&b[at - 8..i])
+        } else if t == IDAT || t == FDAT {
+            if t == IDAT {
+                if separate { return Err(Error.Corrupt) }
+                idat = true
+                if seen == 0 { continue }
+            } else {
+                if !separate || n < 4 || be32(b, at) != seq { return Err(Error.Corrupt) }
+                seq += 1
+            }
+            if stream.len() == 33 { stream.extend(&palette) }
+            if n + 12 > animation.BYTES_MAX - stream.len() { return Err(Error.Limit) }
+            if t == IDAT { stream.extend(&b[at - 8..i]) } else {
+                let p = chunk_begin(&mut stream, 73, 68, 65, 84)
+                stream.extend(&b[at + 4..end])
+                chunk_end(&mut stream, p)
+            }
+        }
+    }
+    animation.finish(&frames, im, loops, out, ms)
+}
+
+fn fraction(ms: u32) -> (u32, u32) {
+    var a = ms
+    var b: u32 = 1000
+    while b != 0 { let r = a % b; a = b; b = r }
+    (ms / a, 1000 / a)
+}
+
+pub fn write_animation<W: usize>(z: &mut flate.Deflater<W>, w: u32, h: u32, rgba: &[u8], ms: &[u32], loops: u32, out: &mut [u8; >..]) -> Result<(), Error> {
+    let n = animation.check(w, h, rgba, ms)?
+    for delay in ms {
+        let (num, _) = fraction(delay)
+        if num > 65535 { return Err(Error.Limit) }
+    }
+    header(out, w, h, b"\x08\x06\x00\x00\x00")
+    let at = chunk_begin(out, 97, 99, 84, 76)
+    push_be32(out, ms.len() as u32)
+    push_be32(out, loops)
+    chunk_end(out, at)
+    var seq: u32 = 0
+    for i in 0..ms.len() {
+        let p = chunk_begin(out, 102, 99, 84, 76)
+        push_be32(out, seq)
+        push_be32(out, w)
+        push_be32(out, h)
+        push_be32(out, 0)
+        push_be32(out, 0)
+        let (num, den) = fraction(ms[i])
+        push_be32(out, (num << 16) | den)
+        out.push(0)
+        out.push(0)
+        chunk_end(out, p)
+        if i > 0 { seq += 1 }
+        encode_data(z, w, h, &rgba[i * n..(i + 1) * n], out, flate.LEVEL_DEFAULT, false, Some(seq))?
+        seq += 1
+    }
+    end_png(out)
+    Ok(())
+}

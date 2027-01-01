@@ -1,6 +1,5 @@
-# img: pure Gyr image decoding (QOI, PNG over std.encoding.flate, BMP,
-# TGA, baseline or progressive JPEG and JPEG XL) and encoding, zero
-# external dependencies. Decodes into caller-owned RGBA8 byte arrays so
+# img: pure Gyr still and animated image codecs with zero external
+# dependencies. Decodes into caller-owned RGBA8 byte arrays so
 # images upload straight into std.gpu textures; img.orient turns
 # EXIF-rotated photos upright.
 #
@@ -8,6 +7,11 @@
 #   img.qoi      Quite OK Image decoder and encoder
 #   img.png      PNG decoder (color types 0/2/3/4/6, depths 1..16, Adam7, eXIf)
 #                and encoder (smallest exact colour type, filtered, deflated)
+#   img.animation   frame compositing, disposal and sequence limits
+#   img.apng     animated PNG with separate default image support
+#   img.gif      GIF87a/89a decoder and GIF89a writer
+#   img.webp     VP8 and VP8L decoding and encoding, animation and EXIF
+#   img.avif     8-bit AVIF stills, AV1 subset with lossless and lossy writers
 #   img.bmp      BMP decoder (core/INFO/V2-V5, palettes, bit fields, RLE) and V4 writer
 #   img.tga      TGA decoder (mapped, true-colour, grey; raw and RLE) and writer
 #   img.jpeg     baseline and progressive JPEG decoder, baseline encoder
@@ -16,9 +20,10 @@
 #                adaptive transforms and Butteraugli-guided encoding
 #   img.ops      resize, thumbnail, crop, transform, alpha and channel operations
 #   img          detect(), info(), atomic decode() / decode_as(), load(path)
-#                orient(), encoders, save_png(), save_qoi() and save_jxl()
+#                decode_animation(), encode_animation(), orient(), encoders,
+#                save_png(), save_qoi() and save_jxl()
 [package]
-description = "Image decoding, encoding and transforms including PNG, JPEG and JPEG XL"
+description = "Still and animated images including PNG, APNG, GIF, WebP, AVIF, JPEG and JPEG XL"
 name = "img"
 version = "0.1.0"
 tier = 2

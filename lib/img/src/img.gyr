@@ -1,4 +1,4 @@
-// img: pure Gyr image decoding (QOI, PNG, BMP, TGA, JPEG and JPEG XL) with zero
+// img: pure Gyr still and animated image codecs with zero
 // external libraries. Every decoder writes packed RGBA8 (4 bytes per pixel,
 // top-to-bottom rows) into a caller-owned growing byte array, ready for
 // gpu.fill.
@@ -9,7 +9,7 @@
 //     let tex = gpu.texture(&dev, info.width, info.height, gpu.Format.U8x4)?
 //     gpu.fill(&tex, &mut dev, &pixels)
 //
-// All six encoders accept packed RGBA8. JPEG ignores alpha.
+// All encoders accept packed RGBA8. JPEG ignores alpha.
 //
 // decode, decode_as and load are atomic: on error they append nothing to out.
 // They report a photo's EXIF orientation but keep the stored pixel order;
@@ -19,6 +19,11 @@ use std.encoding.flate
 use img.ops
 use img.qoi
 use img.png
+use img.apng
+use img.gif
+use img.webp
+use img.avif
+pub use img.animation.Animation
 use img.bmp
 use img.tga
 use img.jpeg
@@ -30,12 +35,12 @@ pub use img.common.{Error, Format, Image, DIM_MAX, PIXELS_MAX}
 pub fn describe(e: Error) -> &flash [u8] {
     match e {
         Error.Truncated => "image data ended early",
-        Error.BadSignature => "not a QOI, PNG, BMP, TGA, JPEG or JPEG XL image",
+        Error.BadSignature => "unrecognized image signature",
         Error.BadHeader => "invalid image header",
         Error.Unsupported => "unsupported image encoding",
         Error.Corrupt => "corrupt image data",
         Error.Checksum => "image checksum mismatch",
-        Error.Limit => "image larger than DIM_MAX (8192) per side or PIXELS_MAX (16M) in all",
+        Error.Limit => "image dimensions, animation or codec data exceed limits",
         Error.Io => "could not read or write image file",
     }
 }
@@ -47,6 +52,10 @@ pub fn format_name(f: Format) -> &flash [u8] {
     match f {
         Format.Qoi => "QOI",
         Format.Png => "PNG",
+        Format.Apng => "APNG",
+        Format.Gif => "GIF",
+        Format.Webp => "WebP",
+        Format.Avif => "AVIF",
         Format.Bmp => "BMP",
         Format.Tga => "TGA",
         Format.Jpeg => "JPEG",
@@ -61,8 +70,11 @@ pub fn detect(data: &[u8]) -> Option<Format> {
         return Some(Format.Qoi)
     }
     if png.sniff(data) {
-        return Some(Format.Png)
+        return Some(if apng.sniff(data) { Format.Apng } else { Format.Png })
     }
+    if gif.sniff(data) { return Some(Format.Gif) }
+    if webp.sniff(data) { return Some(Format.Webp) }
+    if avif.sniff(data) { return Some(Format.Avif) }
     if jpeg.sniff(data) {
         return Some(Format.Jpeg)
     }
@@ -81,6 +93,10 @@ pub fn decode_as(data: &[u8], f: Format, out: &mut [u8; >..]) -> Result<Image, E
     match f {
         Format.Qoi => qoi.decode(data, out),
         Format.Png => png.decode(data, out),
+        Format.Webp => webp.decode(data, out),
+        Format.Avif => avif.decode(data, out),
+        Format.Gif => gif.decode(data, out),
+        Format.Apng => apng.decode(data, out),
         Format.Bmp => bmp.decode(data, out),
         Format.Tga => tga.decode(data, out),
         Format.Jpeg => jpeg.decode(data, out),
@@ -88,7 +104,7 @@ pub fn decode_as(data: &[u8], f: Format, out: &mut [u8; >..]) -> Result<Image, E
     }
 }
 
-// Decodes QOI, PNG, BMP, TGA, JPEG or JPEG XL bytes (see detect) into RGBA8 pixels in out.
+// Append the first displayed canvas as RGBA8 pixels in stored orientation.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     match detect(data) {
         Some(f) => decode_as(data, f, out),
@@ -107,6 +123,10 @@ pub fn info(data: &[u8]) -> Result<Image, Error> {
     match detect(data) {
         Some(Format.Qoi) => qoi.info(data),
         Some(Format.Png) => png.info(data),
+        Some(Format.Webp) => webp.info(data),
+        Some(Format.Avif) => avif.info(data),
+        Some(Format.Gif) => gif.info(data),
+        Some(Format.Apng) => apng.info(data),
         Some(Format.Bmp) => bmp.info(data),
         Some(Format.Tga) => tga.info(data),
         Some(Format.Jpeg) => jpeg.info(data),
@@ -232,4 +252,71 @@ pub fn encode_jxl_perceptual(width: u32, height: u32, rgba: &[u8], out: &mut [u8
 // Preserve the JPEG coefficients and the data needed for byte-exact reconstruction.
 pub fn transcode_jpeg_to_jxl(data: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
     jxl.transcode_jpeg(data, out)
+}
+
+// Append full RGBA8 canvases and one delay in milliseconds per frame.
+// Stills have one zero-duration frame. Zero loops means infinite playback.
+// Use img.jxl directly for exact JPEG XL ticks and timecodes.
+pub fn decode_animation(data: &[u8], out: &mut [u8; >..], ms: &mut [u32; >..]) -> Result<Animation, Error> {
+    let format = detect(data).ok_or(Error.BadSignature)?
+    match format {
+        Format.Apng => apng.decode_animation(data, out, ms),
+        Format.Gif => gif.decode_animation(data, out, ms),
+        Format.Webp => webp.decode_animation(data, out, ms),
+        Format.Jxl => jxl.decode_animation_ms(data, out, ms),
+        _ => {
+            if !ms.try_reserve(1) { return Err(Error.Limit) }
+            let im = decode_as(data, format, out)?
+            ms.push(0)
+            Ok(Animation { image: im, loops: 1 })
+        }
+    }
+}
+
+// Encode consecutive full RGBA8 canvases. Give one millisecond delay
+// per frame and the total play count, or zero to repeat indefinitely.
+pub fn encode_animation(format: Format, w: u32, h: u32, rgba: &[u8], ms: &[u32], loops: u32, out: &mut [u8; >..]) -> Result<(), Error> {
+    match format {
+        Format.Apng => apng.encode_animation(w, h, rgba, ms, loops, out),
+        Format.Gif => gif.encode_animation(w, h, rgba, ms, loops, out),
+        Format.Webp => webp.encode_animation(w, h, rgba, ms, loops, out),
+        Format.Jxl => jxl.encode_animation(w, h, rgba, ms, 1000, 1, loops, out),
+        _ => Err(Error.Unsupported),
+    }
+}
+
+// Write a single GIF89a frame using a local palette and binary alpha.
+pub fn encode_gif(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    gif.encode(w, h, rgba, out)
+}
+
+// Write a lossless VP8L WebP, preserving RGB under transparent pixels.
+pub fn encode_webp(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    webp.encode(w, h, rgba, out)
+}
+
+// VP8 colour at quality 0..100, with lossless alpha. Even 100 uses
+// 4:2:0 chroma subsampling. Use encode_webp for exact RGBA8.
+pub fn encode_webp_lossy(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..], quality: u8) -> Result<(), Error> {
+    webp.encode_lossy(w, h, rgba, out, quality)
+}
+
+// Lossy WebP animation with the same timing and loop count as encode_animation.
+pub fn encode_webp_animation_lossy(w: u32, h: u32, rgba: &[u8], ms: &[u32], loops: u32, out: &mut [u8; >..], quality: u8) -> Result<(), Error> {
+    webp.encode_animation_lossy(w, h, rgba, ms, loops, out, quality)
+}
+
+// Write a one-frame animated PNG. For multiple frames use encode_animation.
+pub fn encode_apng(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    apng.encode(w, h, rgba, out)
+}
+
+// Write a lossless 8-bit AVIF still with a separate alpha item if needed.
+pub fn encode_avif(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    avif.encode(w, h, rgba, out)
+}
+
+// Write an AVIF still with lossy 4:4:4 colour (quality 0..100) and lossless alpha.
+pub fn encode_avif_lossy(w: u32, h: u32, rgba: &[u8], out: &mut [u8; >..], quality: u8) -> Result<(), Error> {
+    avif.encode_lossy(w, h, rgba, out, quality)
 }

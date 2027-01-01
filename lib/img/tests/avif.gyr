@@ -1,0 +1,279 @@
+use img
+use img.{Format, Error}
+use std.str
+
+// Independent AVIFs from Pillow/libavif, speed 6. The 13x17 gradient
+// uses 4:2:0 and quality 75. The 8x8 one uses 4:4:4 and quality 100.
+// Reference bytes below are libavif's RGBA output for the gradients.
+const AVIF_420: [u8; 336] = [
+    0, 0, 0, 32, 102, 116, 121, 112, 97, 118, 105, 102, 0, 0, 0, 0,
+    97, 118, 105, 102, 109, 105, 102, 49, 109, 105, 97, 102, 77, 65, 49, 66,
+    0, 0, 0, 235, 109, 101, 116, 97, 0, 0, 0, 0, 0, 0, 0, 33,
+    104, 100, 108, 114, 0, 0, 0, 0, 0, 0, 0, 0, 112, 105, 99, 116,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    14, 112, 105, 116, 109, 0, 0, 0, 0, 0, 1, 0, 0, 0, 30, 105,
+    108, 111, 99, 0, 0, 0, 0, 68, 0, 0, 1, 0, 1, 0, 0, 0,
+    1, 0, 0, 1, 19, 0, 0, 0, 61, 0, 0, 0, 40, 105, 105, 110,
+    102, 0, 0, 0, 0, 0, 1, 0, 0, 0, 26, 105, 110, 102, 101, 2,
+    0, 0, 0, 0, 1, 0, 0, 97, 118, 48, 49, 67, 111, 108, 111, 114,
+    0, 0, 0, 0, 106, 105, 112, 114, 112, 0, 0, 0, 75, 105, 112, 99,
+    111, 0, 0, 0, 20, 105, 115, 112, 101, 0, 0, 0, 0, 0, 0, 0,
+    13, 0, 0, 0, 17, 0, 0, 0, 16, 112, 105, 120, 105, 0, 0, 0,
+    0, 3, 8, 8, 8, 0, 0, 0, 12, 97, 118, 49, 67, 129, 0, 12,
+    0, 0, 0, 0, 19, 99, 111, 108, 114, 110, 99, 108, 120, 0, 1, 0,
+    13, 0, 6, 128, 0, 0, 0, 23, 105, 112, 109, 97, 0, 0, 0, 0,
+    0, 0, 0, 1, 0, 1, 4, 1, 2, 131, 4, 0, 0, 0, 69, 109,
+    100, 97, 116, 18, 0, 10, 6, 24, 13, 50, 12, 8, 64, 50, 49, 20,
+    0, 3, 12, 48, 196, 0, 61, 93, 88, 100, 244, 69, 234, 180, 222, 75,
+    107, 253, 186, 188, 177, 2, 245, 227, 69, 141, 63, 150, 155, 202, 249, 21,
+    154, 172, 205, 79, 79, 33, 180, 21, 45, 121, 94, 11, 46, 18, 170, 96,
+]
+
+const AVIF_444: [u8; 409] = [
+    0, 0, 0, 32, 102, 116, 121, 112, 97, 118, 105, 102, 0, 0, 0, 0,
+    97, 118, 105, 102, 109, 105, 102, 49, 109, 105, 97, 102, 77, 65, 49, 65,
+    0, 0, 0, 235, 109, 101, 116, 97, 0, 0, 0, 0, 0, 0, 0, 33,
+    104, 100, 108, 114, 0, 0, 0, 0, 0, 0, 0, 0, 112, 105, 99, 116,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    14, 112, 105, 116, 109, 0, 0, 0, 0, 0, 1, 0, 0, 0, 30, 105,
+    108, 111, 99, 0, 0, 0, 0, 68, 0, 0, 1, 0, 1, 0, 0, 0,
+    1, 0, 0, 1, 19, 0, 0, 0, 134, 0, 0, 0, 40, 105, 105, 110,
+    102, 0, 0, 0, 0, 0, 1, 0, 0, 0, 26, 105, 110, 102, 101, 2,
+    0, 0, 0, 0, 1, 0, 0, 97, 118, 48, 49, 67, 111, 108, 111, 114,
+    0, 0, 0, 0, 106, 105, 112, 114, 112, 0, 0, 0, 75, 105, 112, 99,
+    111, 0, 0, 0, 20, 105, 115, 112, 101, 0, 0, 0, 0, 0, 0, 0,
+    8, 0, 0, 0, 8, 0, 0, 0, 16, 112, 105, 120, 105, 0, 0, 0,
+    0, 3, 8, 8, 8, 0, 0, 0, 12, 97, 118, 49, 67, 129, 32, 0,
+    0, 0, 0, 0, 19, 99, 111, 108, 114, 110, 99, 108, 120, 0, 1, 0,
+    13, 0, 6, 128, 0, 0, 0, 23, 105, 112, 109, 97, 0, 0, 0, 0,
+    0, 0, 0, 1, 0, 1, 4, 1, 2, 131, 4, 0, 0, 0, 142, 109,
+    100, 97, 116, 18, 0, 10, 5, 56, 8, 191, 96, 144, 50, 123, 16, 0,
+    0, 247, 241, 231, 229, 36, 52, 139, 78, 126, 93, 89, 70, 118, 206, 147,
+    70, 192, 66, 134, 107, 101, 253, 7, 64, 227, 202, 111, 5, 198, 250, 175,
+    56, 238, 177, 78, 162, 194, 33, 9, 44, 30, 195, 142, 199, 80, 201, 229,
+    119, 69, 55, 27, 82, 10, 222, 238, 56, 143, 184, 148, 129, 129, 97, 202,
+    211, 100, 234, 228, 176, 127, 130, 199, 110, 194, 108, 53, 90, 107, 160, 153,
+    27, 169, 202, 147, 77, 39, 0, 5, 145, 89, 23, 15, 108, 205, 41, 42,
+    182, 226, 20, 89, 0, 141, 92, 227, 140, 120, 105, 65, 208, 6, 116, 79,
+    43, 248, 113, 68, 197, 203, 208, 110, 128,
+]
+
+const AVIF_REFERENCE: [u8; 256] = [
+    0, 0, 0, 255, 31, 0, 15, 255, 63, 0, 31, 255, 96, 0, 46, 255,
+    127, 0, 63, 255, 160, 0, 80, 255, 192, 0, 94, 255, 222, 0, 111, 255,
+    0, 31, 15, 255, 31, 31, 31, 255, 63, 30, 47, 255, 95, 31, 63, 255,
+    127, 31, 79, 255, 160, 31, 95, 255, 191, 31, 111, 255, 223, 30, 127, 255,
+    0, 64, 32, 255, 31, 64, 47, 255, 63, 63, 63, 255, 95, 62, 79, 255,
+    127, 63, 95, 255, 159, 63, 111, 255, 192, 63, 127, 255, 223, 63, 143, 255,
+    0, 95, 47, 255, 31, 95, 63, 255, 63, 96, 79, 255, 95, 95, 95, 255,
+    127, 94, 111, 255, 159, 95, 127, 255, 191, 95, 143, 255, 224, 95, 159, 255,
+    0, 127, 63, 255, 31, 127, 79, 255, 63, 127, 95, 255, 95, 128, 111, 255,
+    127, 127, 127, 255, 159, 126, 143, 255, 191, 127, 159, 255, 223, 127, 175, 255,
+    0, 159, 79, 255, 30, 159, 95, 255, 63, 159, 111, 255, 95, 159, 127, 255,
+    127, 160, 143, 255, 159, 159, 159, 255, 191, 158, 175, 255, 223, 159, 191, 255,
+    0, 192, 95, 255, 31, 191, 111, 255, 62, 191, 127, 255, 95, 191, 143, 255,
+    127, 191, 159, 255, 159, 192, 175, 255, 191, 191, 191, 255, 223, 190, 207, 255,
+    1, 223, 112, 255, 31, 224, 127, 255, 63, 223, 143, 255, 94, 223, 159, 255,
+    127, 223, 175, 255, 159, 223, 191, 255, 191, 224, 207, 255, 223, 223, 223, 255,
+]
+
+// Solid translucent colour, auxiliary alpha before colour in mdat, irot = 3.
+const AVIF_TURNED: [u8; 488] = [
+    0, 0, 0, 32, 102, 116, 121, 112, 97, 118, 105, 102, 0, 0, 0, 0,
+    97, 118, 105, 102, 109, 105, 102, 49, 109, 105, 97, 102, 77, 65, 49, 66,
+    0, 0, 1, 144, 109, 101, 116, 97, 0, 0, 0, 0, 0, 0, 0, 33,
+    104, 100, 108, 114, 0, 0, 0, 0, 0, 0, 0, 0, 112, 105, 99, 116,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    14, 112, 105, 116, 109, 0, 0, 0, 0, 0, 1, 0, 0, 0, 44, 105,
+    108, 111, 99, 0, 0, 0, 0, 68, 0, 0, 2, 0, 1, 0, 0, 0,
+    1, 0, 0, 1, 204, 0, 0, 0, 28, 0, 2, 0, 0, 0, 1, 0,
+    0, 1, 184, 0, 0, 0, 20, 0, 0, 0, 66, 105, 105, 110, 102, 0,
+    0, 0, 0, 0, 2, 0, 0, 0, 26, 105, 110, 102, 101, 2, 0, 0,
+    0, 0, 1, 0, 0, 97, 118, 48, 49, 67, 111, 108, 111, 114, 0, 0,
+    0, 0, 26, 105, 110, 102, 101, 2, 0, 0, 0, 0, 2, 0, 0, 97,
+    118, 48, 49, 65, 108, 112, 104, 97, 0, 0, 0, 0, 26, 105, 114, 101,
+    102, 0, 0, 0, 0, 0, 0, 0, 14, 97, 117, 120, 108, 0, 2, 0,
+    1, 0, 1, 0, 0, 0, 205, 105, 112, 114, 112, 0, 0, 0, 166, 105,
+    112, 99, 111, 0, 0, 0, 20, 105, 115, 112, 101, 0, 0, 0, 0, 0,
+    0, 0, 13, 0, 0, 0, 17, 0, 0, 0, 16, 112, 105, 120, 105, 0,
+    0, 0, 0, 3, 8, 8, 8, 0, 0, 0, 12, 97, 118, 49, 67, 129,
+    0, 12, 0, 0, 0, 0, 19, 99, 111, 108, 114, 110, 99, 108, 120, 0,
+    1, 0, 13, 0, 6, 128, 0, 0, 0, 9, 105, 114, 111, 116, 3, 0,
+    0, 0, 14, 112, 105, 120, 105, 0, 0, 0, 0, 1, 8, 0, 0, 0,
+    12, 97, 118, 49, 67, 129, 0, 28, 0, 0, 0, 0, 56, 97, 117, 120,
+    67, 0, 0, 0, 0, 117, 114, 110, 58, 109, 112, 101, 103, 58, 109, 112,
+    101, 103, 66, 58, 99, 105, 99, 112, 58, 115, 121, 115, 116, 101, 109, 115,
+    58, 97, 117, 120, 105, 108, 105, 97, 114, 121, 58, 97, 108, 112, 104, 97,
+    0, 0, 0, 0, 31, 105, 112, 109, 97, 0, 0, 0, 0, 0, 0, 0,
+    2, 0, 1, 5, 1, 2, 131, 4, 133, 0, 2, 4, 1, 6, 135, 8,
+    0, 0, 0, 56, 109, 100, 97, 116, 18, 0, 10, 5, 24, 13, 50, 12,
+    42, 50, 9, 20, 0, 12, 49, 0, 2, 185, 126, 192, 18, 0, 10, 6,
+    24, 13, 50, 12, 8, 64, 50, 16, 20, 0, 3, 12, 48, 196, 0, 0,
+    223, 187, 15, 4, 21, 234, 13, 128,
+]
+
+const AVIF_CORNERS: [u8; 16] = [3, 2, 0, 255, 231, 5, 97, 255, 8, 233, 133, 255, 235, 237, 234, 255]
+
+#[test]
+fn avif_independent_stills() {
+    assert(str.eq(img.format_name(Format.Avif), "AVIF"))
+    assert(img.detect(&AVIF_420[0..12]) == Some(Format.Avif))
+    var compatible = AVIF_420
+    for i in 0..4 { compatible[8 + i] = compatible[20 + i] }
+    assert(img.detect(&compatible) == Some(Format.Avif))
+    compatible[16] = 0
+    assert(img.detect(&compatible) == None)
+    var rgba: [u8; >..] = []
+    let im = img.decode(&AVIF_420, &mut rgba).unwrap()
+    assert(im.width == 13 && im.height == 17 && im.channels == 3 && im.format == Format.Avif)
+    let corners: [usize; 4] = [0, 12, 16 * 13, 17 * 13 - 1]
+    for i in 0..16 {
+        let v = rgba[corners[i / 4] * 4 + i % 4]
+        assert((v as i32 - AVIF_CORNERS[i] as i32).abs() <= 1)
+    }
+    let at = rgba.len()
+    let _ = img.decode_as(&AVIF_444, Format.Avif, &mut rgba).unwrap()
+    assert(rgba.len() == at + 256)
+    for i in 0..256 { assert((rgba[at + i] as i32 - AVIF_REFERENCE[i] as i32).abs() <= 1) }
+}
+
+#[test]
+fn avif_alpha_and_orientation() {
+    let info = img.info(&AVIF_TURNED).unwrap()
+    assert(info.width == 13 && info.height == 17 && info.channels == 4 && info.orientation == 6)
+    var rgba: [u8; >..] = []
+    var ms: [u32; >..] = []
+    let a = img.decode_animation(&AVIF_TURNED, &mut rgba, &mut ms).unwrap()
+    assert(a.loops == 1 && ms.len() == 1 && ms[0] == 0)
+    assert(a.image.orientation == 6 && rgba.len() == 13 * 17 * 4)
+    for i in 0..13 * 17 {
+        assert((rgba[4 * i] as i32 - 45).abs() <= 1)
+        assert((rgba[4 * i + 1] as i32 - 40).abs() <= 1)
+        assert((rgba[4 * i + 2] as i32 - 97).abs() <= 1)
+        assert(rgba[4 * i + 3] == 150)
+    }
+    let upright = img.orient(a.image, &mut rgba)
+    assert(upright.width == 17 && upright.height == 13 && upright.orientation == 1)
+}
+
+#[test]
+fn avif_lossless_round_trip() {
+    // Includes non-zero colour under zero alpha and partial superblocks.
+    var src: [u8; >..] = []
+    for i in 0..71 * 65 {
+        src.push((i * 13 + 19) as u8)
+        src.push((i * 93) as u8)
+        src.push((i / 9) as u8)
+        src.push(i as u8)
+    }
+    var enc: [u8; >..] = []
+    enc.push(42)
+    img.encode_avif(71, 65, &src, &mut enc).unwrap()
+    assert(enc[0] == 42)
+    let data = &enc[1..enc.len()]
+    assert(str.eq(&data[4..12], "ftypavif"))
+    let info = img.info(data).unwrap()
+    assert(info.width == 71 && info.height == 65 && info.channels == 4)
+    var dst: [u8; >..] = []
+    dst.push(77)
+    let _ = img.decode(data, &mut dst).unwrap()
+    assert(dst[0] == 77 && str.eq(&dst[1..dst.len()], &src))
+
+    var opaque: [u8; >..] = []
+    img.encode_avif(1, 1, b"\xff\0\x80\xff\0\0\0\0", &mut opaque).unwrap()
+    assert(img.info(&opaque).unwrap().channels == 3)
+    let _ = img.decode(&opaque, &mut dst).unwrap()
+    assert(str.eq(&dst[dst.len() - 4..dst.len()], b"\xff\0\x80\xff"))
+}
+
+fn avif_ramp(quality: u8) -> (usize, u32) {
+    var src: [u8; >..] = []
+    for y in 0..35 {
+        for x in 0..53 {
+            src.push((x * 4) as u8)
+            src.push((y * 6) as u8)
+            src.push(((x + y) * 2) as u8)
+            src.push((y * 53 + x) as u8)
+        }
+    }
+    var enc: [u8; >..] = []
+    img.encode_avif_lossy(53, 35, &src, &mut enc, quality).unwrap()
+    var dst: [u8; >..] = []
+    let _ = img.decode(&enc, &mut dst).unwrap()
+    assert(dst.len() == src.len())
+    var error: u32 = 0
+    for i in 0..src.len() {
+        let d = src[i] as i32 - dst[i] as i32
+        if i % 4 == 3 { assert(d == 0) }
+        error += (d * d) as u32
+    }
+    // CRC of the Gyr bitstream decoded independently with libavif.
+    if quality == 75 { assert(checksum(&dst) == 0xc4c4b159) }
+    (enc.len(), error)
+}
+
+#[test]
+fn avif_lossy_colour_and_exact_alpha() {
+    let (a, coarse) = avif_ramp(0)
+    let (b, normal) = avif_ramp(75)
+    let (c, fine) = avif_ramp(100)
+    assert(a < b && b < c && coarse > normal && normal > fine)
+}
+
+#[test]
+fn avif_invalid_input_is_atomic() {
+    var dst: [u8; >..] = []
+    dst.push(9)
+    assert(img.encode_avif(0, 1, "", &mut dst).is_err())
+    assert(img.encode_avif(2, 1, "1234", &mut dst).is_err())
+    assert(img.encode_avif_lossy(1, 1, "1234", &mut dst, 101).is_err())
+    let wide: [u8; 16388] = [0; 16388]
+    match img.encode_avif(4097, 1, &wide, &mut dst) {
+        Err(e) => assert(e == Error.Limit),
+        Ok(_) => assert(false),
+    }
+    for n in 0..AVIF_TURNED.len() {
+        assert(img.decode_as(&AVIF_TURNED[0..n], Format.Avif, &mut dst).is_err())
+    }
+    var bad = AVIF_420
+    let loc = str.find_str(&bad, "iloc").unwrap()
+    bad[loc + 18] = 255
+    assert(img.info(&bad).is_ok() && img.decode(&bad, &mut dst).is_err())
+    bad = AVIF_420
+    let ispe = str.find_str(&bad, "ispe").unwrap()
+    bad[ispe + 8] = 255
+    assert(img.info(&bad).is_err())
+    bad = AVIF_420
+    let mdat = str.find_str(&bad, "mdat").unwrap()
+    bad[mdat + 8] &= 0xf7 // clear reduced_still_picture_header
+    assert(img.info(&bad).is_ok())
+    match img.decode(&bad, &mut dst) {
+        Err(e) => assert(e == Error.Unsupported),
+        Ok(_) => assert(false),
+    }
+    var corrupt = AVIF_TURNED
+    // Damage the end marker of the auxiliary alpha item after colour decoded.
+    corrupt[str.find_str(&corrupt, "mdat").unwrap() + 23] = 0
+    assert(img.decode(&corrupt, &mut dst).is_err())
+    assert(dst.len() == 1 && dst[0] == 9)
+}
+
+#[test]
+fn avif_damaged_av1_payloads() {
+    // AV1 has no checksum. Some bit changes yield another valid image.
+    // In either case the decoder must commit a complete image or nothing.
+    let start = str.find_str(&AVIF_420, "mdat").unwrap() + 4
+    for i in start..AVIF_420.len() {
+        for bit in 0..8 {
+            var data = AVIF_420
+            data[i] ^= 1 << (bit as u32)
+            var rgba: [u8; >..] = []
+            rgba.push(9)
+            match img.decode(&data, &mut rgba) {
+                Ok(im) => assert(im.width == 13 && im.height == 17 && rgba.len() == 1 + 13 * 17 * 4),
+                Err(_) => assert(rgba.len() == 1),
+            }
+            assert(rgba[0] == 9)
+        }
+    }
+}

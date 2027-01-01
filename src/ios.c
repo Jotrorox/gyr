@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE
 #include "ios.h"
+#include "mobile.h"
 
 #include "cabi.h"
 #include "desktop.h"
@@ -17,52 +18,12 @@
 #include <string.h>
 
 #ifndef _WIN32
-#include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
-
-/* Hand argument vectors to Apple's tools directly. In particular neither
- * app names nor arguments after "run --" are shell commands. */
-static int invoke_to(const char *const *args, const char *output)
-{
-	pid_t child = fork();
-	if (child < 0) {
-		error_plain("iOS: cannot start %s: %s", args[0], strerror(errno));
-		return -1;
-	}
-	if (!child) {
-		if (output) {
-			int fd = open(output, O_WRONLY | O_CREAT | O_EXCL, 0600);
-			if (fd < 0 || dup2(fd, STDOUT_FILENO) < 0)
-				_exit(126);
-			if (fd != STDOUT_FILENO)
-				close(fd);
-		}
-		execvp(args[0], (char *const *)args);
-		_exit(127);
-	}
-	int status;
-	pid_t got;
-	do {
-		got = waitpid(child, &status, 0);
-	} while (got < 0 && errno == EINTR);
-	if (got < 0)
-		error_plain("iOS: cannot wait for %s: %s", args[0], strerror(errno));
-	else if (!WIFEXITED(status))
-		error_plain("iOS: %s failed (terminated by signal %d)", args[0], WTERMSIG(status));
-	else if (WEXITSTATUS(status) == 127)
-		error_plain("iOS: cannot run %s (check PATH and the selected Xcode installation)", args[0]);
-	else if (WEXITSTATUS(status))
-		error_plain("iOS: %s failed (exit %d)", args[0], WEXITSTATUS(status));
-	else
-		return 0;
-	return -1;
-}
 
 static int invoke(const char *const *args)
 {
-	return invoke_to(args, NULL);
+	return mobile_invoke("iOS", args, NULL, NULL);
 }
 
 static const char *setting(arena *a, const char *key, const char *value)
@@ -71,18 +32,6 @@ static const char *setting(arena *a, const char *key, const char *value)
 	char *s = arena_alloc(a, n);
 	snprintf(s, n, "%s=%s", key, value);
 	return s;
-}
-
-static int stage(const char *path, const void *bytes, size_t n)
-{
-	FILE *f = fopen(path, "wbx");
-	if (f) {
-		int ok = fwrite(bytes, 1, n, f) == n;
-		if (fclose(f) == 0 && ok)
-			return 0;
-	}
-	error_plain("iOS: cannot write '%s': %s", path, strerror(errno));
-	return -1;
 }
 
 static int icon_catalog(arena *a, const char *dir, const struct desktop_app *app)
@@ -97,10 +46,10 @@ static int icon_catalog(arena *a, const char *dir, const struct desktop_app *app
 	static const char contents[] =
 		"{\"images\":[{\"filename\":\"AppIcon.png\",\"idiom\":\"universal\","
 		"\"platform\":\"ios\",\"size\":\"1024x1024\"}],\"info\":{\"version\":1,\"author\":\"gyr\"}}\n";
-	if (stage(lib_join(a, catalog, "Contents.json"), root, sizeof root - 1) ||
-	    stage(lib_join(a, icon, "Contents.json"), contents, sizeof contents - 1))
+	if (mobile_stage(lib_join(a, catalog, "Contents.json"), root, sizeof root - 1) ||
+	    mobile_stage(lib_join(a, icon, "Contents.json"), contents, sizeof contents - 1))
 		return -1;
-	return stage(lib_join(a, icon, "AppIcon.png"), app->png, app->png_len);
+	return mobile_stage(lib_join(a, icon, "AppIcon.png"), app->png, app->png_len);
 }
 
 /* ld's file list takes one literal path per line. Keep paths with spaces,
@@ -123,8 +72,7 @@ static int native_inputs(struct program *p, const char *dir)
 			bad = 1;
 			continue;
 		}
-		char path[4400];
-		cabi_path(p, i, path, sizeof path);
+		const char *path = mobile_input_path(p, c->files[i].path, "{target}", p->host_mf->name);
 		char *absolute = realpath(path, NULL);
 		struct stat st;
 		if (!absolute || stat(absolute, &st) || !S_ISREG(st.st_mode) || strpbrk(absolute, "\r\n")) {
@@ -143,7 +91,7 @@ static int native_inputs(struct program *p, const char *dir)
 	return bad ? -1 : 0;
 }
 
-static int prepare(struct program *p, const char *dir, const uint8_t *object, size_t size)
+static int prepare(struct program *p, const char *dir)
 {
 	const char *proj = lib_join(&p->a, dir, "Gyr.xcodeproj");
 	if (mkdir(proj, 0700)) {
@@ -158,10 +106,10 @@ static int prepare(struct program *p, const char *dir, const uint8_t *object, si
 			return -1;
 		const struct source_file *f = diag_file((uint32_t)id);
 		const char *dest = !strcmp(files[i], "project.pbxproj") ? proj : dir;
-		if (stage(lib_join(&p->a, dest, files[i]), f->text, f->len))
+		if (mobile_stage(lib_join(&p->a, dest, files[i]), f->text, f->len))
 			return -1;
 	}
-	if (stage(lib_join(&p->a, dir, "Gyr.o"), object, size) || native_inputs(p, dir) ||
+	if (native_inputs(p, dir) ||
 	    (p->cfg.app.png && icon_catalog(&p->a, dir, &p->cfg.app)))
 		return -1;
 	return ios_resources(&p->cfg.app, &p->cfg.ios, p->proj && *p->proj ? p->proj : ".", dir);
@@ -463,7 +411,7 @@ static const char *simulator(arena *a, const char *dir, uint32_t minimum)
 static int show_simulator(arena *a, const char *dir, const char *id)
 {
 	const char *file = lib_join(a, dir, "developer-dir");
-	if (invoke_to((const char *[]){"xcode-select", "--print-path", NULL}, file))
+	if (mobile_invoke("iOS", (const char *[]){"xcode-select", "--print-path", NULL}, NULL, file))
 		return -1;
 	int index = diag_load_file(file);
 	if (index < 0)
@@ -537,8 +485,11 @@ static int new_output(const char *output)
 	return 0;
 }
 
-static int build_staged(const struct opts *o, struct program *p, const char *dir, const char *output)
+static int build_staged(const struct opts *o, struct program *p, const char *dir, const char *output,
+			const struct a64_image *image)
 {
+	if (prepare(p, dir))
+		return -1;
 	const char *product = lib_join(&p->a, dir, "products/Gyr.app");
 	int sim = p->host_mf->os == HOST_OS_IOS_SIM;
 	struct device_settings settings = {0};
@@ -570,55 +521,18 @@ static int build_staged(const struct opts *o, struct program *p, const char *dir
 	return 0;
 }
 
-static int build_local(const struct opts *o, struct program *p, const uint8_t *object, size_t size)
-{
-	char name[APP_NAME_MAX + 5];
-	snprintf(name, sizeof name, "%s.%s", p->cfg.app.name, o->cmd == CMD_PACKAGE ? "ipa" : "app");
-	const char *output = o->output ? o->output : name;
-	const char *parent = ".";
-	if (o->cmd == CMD_RUN) {
-		parent = env("TMPDIR");
-	} else {
-		if (!new_output(output))
-			return -1;
-		const char *slash = strrchr(output, '/');
-		if (slash)
-			parent = arena_strndup(&p->a, output, (size_t)(slash - output) + 1);
-	}
-	/* Keep the temporary tree on the output filesystem. A failed
-	 * build or signing step never publishes a half-written bundle. */
-	char tmp[BUNDLE_PATH_MAX];
-	if (snprintf(tmp, sizeof tmp, "%s/.gyr-ios.XXXXXX", parent ? parent : "/tmp") >= BUNDLE_PATH_MAX) {
-		error_plain("iOS: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
-		return -1;
-	}
-	if (!mkdtemp(tmp)) {
-		error_plain("iOS: cannot create staging directory '%s': %s", tmp, strerror(errno));
-		return -1;
-	}
-	char *dir = realpath(tmp, NULL);
-	int rc = -1;
-	if (!dir)
-		error_plain("iOS: cannot resolve '%s': %s", tmp, strerror(errno));
-	else if (!prepare(p, dir, object, size))
-		rc = build_staged(o, p, dir, output);
-	free(dir);
-	lib_remove_tree(tmp);
-	return rc;
-}
 #endif
 
-int ios_build(const struct opts *o, struct program *p, const uint8_t *object, size_t size)
+int ios_build(const struct opts *o, struct program *p, const struct a64_image *image)
 {
 #ifdef _WIN32
 	(void)o;
 	(void)p;
-	(void)object;
-	(void)size;
+	(void)image;
 #else
 	char tool[BUNDLE_PATH_MAX];
 	if (path_executable("xcodebuild", tool, sizeof tool))
-		return build_local(o, p, object, size);
+		return mobile_build(o, p, image, o->cmd == CMD_PACKAGE ? "ipa" : "app", build_staged);
 #endif
 	error_plain("iOS apps require Xcode on macOS; use gyr build --lib to cross-compile an object or archive");
 	return -1;

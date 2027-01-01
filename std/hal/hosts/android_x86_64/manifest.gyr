@@ -1,0 +1,45 @@
+// Android x86_64. The NDK links the SysV object into libgyr.so.
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, GpuEngine, SharedLib, ThreadModel, WakeKind}
+
+pub const HOST: Host = Host {
+    name: "android-x86_64",
+    arch: HostArch.X86_64,
+    os: HostOs.Android,
+    abi: AbiKind.SysV64,
+    image: ImageKind.Elf64,
+    link_modes: [LinkMode.Dynamic],
+    boundary: BoundaryKind.Syscall,
+    boundary_lib: "",
+    loader: "/system/bin/linker64",
+    page_size: 16384,
+    va_bits: 48,
+    data_stack: 16 * 1024 * 1024,
+    reserved_reg: "",
+    tls_reg: "fs_base",
+    wake: [WakeKind.Epoll],
+    thread_model: ThreadModel.Pthread,
+    cpu: CpuFeatures {
+        neon: false, crc32: true, aes: false, sha2: false, atomics: false,
+        sve: false, sse42: true, avx2: false, avx512: false,
+    },
+}
+
+pub const LIBS: [SharedLib; 8] = [
+    SharedLib { name: "c", file: "libc.so" },
+    SharedLib { name: "m", file: "libm.so" },
+    SharedLib { name: "dl", file: "libdl.so" },
+    SharedLib { name: "z", file: "libz.so" },
+    SharedLib { name: "log", file: "liblog.so" },
+    SharedLib { name: "android", file: "libandroid.so" },
+    SharedLib { name: "vulkan", file: "libvulkan.so" },
+    SharedLib { name: "aaudio", file: "libaaudio.so" },
+]
+
+pub const GPU: [GpuEngine; 1] = [
+    GpuEngine { name: "spirv", backend: "gpu.vulkan", libs: "vulkan" },
+]
+
+pub const CAPS: HostCaps = HostCaps {
+    fpu32: true, fpu64: true, simd: true, mmu: true, os: true,
+    threads: false, datastacks: true, net: true, fs: true, gpu: true,
+}

@@ -95,6 +95,7 @@ compile -DGYR_AUDIO=1 -I"$root/std/hal/ios" "$root/test/ios/record.c" record.o -
 bounded 60 xcrun simctl spawn "$id" "$PWD/record-test" || exit $?
 echo 'ok    iOS synthetic microphone callback, failed start and retry'
 
+cp "$root/test/mobile/drain.gyr.in" Sound/src/drain.gyr
 cp "$root/test/ios/audio.gyr.in" Sound/src/main.gyr
 bounded 180 "$gyr" run Sound --release || exit $?
 bounded 60 xcrun simctl get_app_container "$id" com.example.Sound data >container || exit $?

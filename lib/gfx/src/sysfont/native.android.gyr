@@ -1,0 +1,12 @@
+// Prefer Android's regular faces. Vendors can replace them, so verify
+// coverage and metrics and fall back to scanning the font directory.
+pub fn discover(request: Request) -> Option<Match> {
+    let path: &[u8] = match request {
+        Request.Text => "/system/fonts/Roboto-Regular.ttf",
+        Request.Mono => "/system/fonts/DroidSansMono.ttf",
+        Request.ColorEmoji => "/system/fonts/NotoColorEmoji.ttf",
+        Request.Character(_) => "/system/fonts/NotoSansCJK-Regular.ttc",
+    }
+    if let Some(m) = candidate(path, request, None) { return Some(m) }
+    discover_in("/system/fonts", request)
+}

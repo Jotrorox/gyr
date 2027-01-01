@@ -1,0 +1,19 @@
+// Same bounded read as Android. Resolve the file under the app bundle
+// and check its size before touching the caller's buffer.
+use hal.host.Errno
+use os.path
+use os.sys
+
+pub fn read_asset(name: &[u8], out: &mut [u8]) -> Result<usize, Errno> {
+    var asset: [u8; >..<] = []
+    if !path.asset(name, &mut asset) { return Err(Errno { code: sys.EINVAL }) }
+    var f = open(&asset)?
+    let result: Result<usize, Errno> = match size(&f) {
+        Ok(n) => if n > out.len() as u64 { Err(Errno { code: sys.ERANGE }) } else { read_all(&mut f, out) },
+        Err(e) => Err(e),
+    }
+    let closed = close(f)
+    let count = result?
+    closed?
+    Ok(count)
+}

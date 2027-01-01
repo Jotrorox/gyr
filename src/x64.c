@@ -1786,6 +1786,22 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	for (uint32_t k = 0; k < g.ra.npads; k++)
 		g.ra.pads[k].lbl = x64_new_label(C);
 
+	/* As on ARM64, a library has no _start. The first exported call
+	 * maps its data stacks. mmap and mprotect preserve all XMM inputs. */
+	if (C->is_lib && !x64_win(C) && g.fn->is_export && C->bss_ds_base_sym != UINT32_MAX) {
+		uint32_t done = x64_new_label(C);
+		x64_em_load_sym(C, X64_SZ64, X64_R11, C->bss_ds_base_sym, 0);
+		x64_em_test_rr(C, X64_SZ64, X64_R11, X64_R11);
+		x64_em_jcc(C, X64_CC_NE, done);
+		const int args[] = {X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, X64_R9};
+		for (int k = 0; k < 6; k++)
+			x64_em_push(C, args[k]);
+		x64_em_call_sym(C, x64_need_helper(C, X64H_LIB_START));
+		for (int k = 5; k >= 0; k--)
+			x64_em_pop(C, args[k]);
+		x64_place_label(C, done);
+	}
+
 	/* prologue: rbp (when keeping fp), push callee-saved regs, sub rsp, frame */
 	if (g.has_frame) {
 		struct x64_fn *fn = g.fn;
@@ -1925,6 +1941,7 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 	img->tls_connections = ir->p && ir->p->cfg.tls_connections ? ir->p->cfg.tls_connections
 							     : TLS_DEFAULT_CONNECTIONS;
 	img->host = hm;
+	img->object_lines = (flags & HOST_OPT_LINES) != 0;
 	img->check_roots = (flags & HOST_OPT_CHECK_ROOTS) != 0;
 	img->is_lib = (flags & HOST_OPT_LIB) != 0;
 	img->is_shared = img->is_lib && (flags & HOST_OPT_SHARED) != 0;
@@ -1999,7 +2016,8 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 			continue;
 		}
 		uint32_t fi = 0;
-		struct x64_fn *fn = x64_new_fn(&C, f->name ? f->name : "<fn>", f, &fi);
+		const char *name = (f->flags & IRF_EXPORT) && hm->os == HOST_OS_ANDROID ? ir_csym(f) : f->name;
+		struct x64_fn *fn = x64_new_fn(&C, name ? name : "<fn>", f, &fi);
 		fn->is_export = (f->flags & IRF_EXPORT) != 0;
 		C.fn_idx[i] = fi;
 		C.fn_sym[i] = x64_add_sym(&C, X64SYM_FUNC, fi);

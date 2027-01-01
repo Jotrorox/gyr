@@ -91,7 +91,10 @@ static void emit_os_call(struct a64_ctx *C, struct a64_fn *fn, uint32_t linux_nr
 static void emit_write_stderr(struct a64_ctx *C, struct a64_fn *fn)
 {
 	a64_emit_mov_imm(C, fn, 0, A64_X0, 2);
-	emit_os_call(C, fn, A64_LINUX_SYS_WRITE, "write");
+	if (C->hm->os == HOST_OS_ANDROID && !C->ir->p->lib)
+		a64_emit_call_import(C, fn, "gyr_android_trap", NULL);
+	else
+		emit_os_call(C, fn, A64_LINUX_SYS_WRITE, "write");
 }
 
 /* Ends the process with status x0; never returns. */

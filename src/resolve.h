@@ -139,7 +139,8 @@ struct module {
 #define TLS_DEFAULT_CONNECTIONS 2
 struct project_cfg {
 	struct desktop_app app;     /* [app] for executable resources and desktop bundles */
-	struct ios_config ios;      /* [ios] deployment target, orientations and microphone use */
+	struct android_config android;
+	struct ios_config ios;      /* [ios] deployment, orientations and usage descriptions */
 	char device[32];             /* [target] device; "" when not given */
 	uint32_t clock;              /* [target] clock in Hz; 0 when not given */
 	uint32_t nclocks;            /* [target.PART] clock overrides */

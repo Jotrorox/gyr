@@ -42,6 +42,11 @@ async fn main() {
     assert(mobile.keep_screen_awake(true))
     var w = win.open("Events", 390, 844).unwrap()
     assert(win.size(&w).width > 0 && win.scale(&w) > 0.0)
+    var bytes: [u8; 8] = [0; 8]
+    assert(file.read_asset("message.txt", &mut bytes[0..4]).is_err() && bytes[0] == 0)
+    assert(file.read_asset("message.txt", &mut bytes).unwrap() == 5 && str.eq(&bytes[0..5], "hello"))
+    assert(mobile.save_state("scene") && mobile.saved_state(&mut bytes[0..4]).is_none())
+    assert(mobile.saved_state(&mut bytes).unwrap() == 5 && str.eq(&bytes[0..5], "scene"))
     var resource: [u8; >..<] = []
     assert(path.asset("message.txt", &mut resource))
     var contents: [u8; >..] = []

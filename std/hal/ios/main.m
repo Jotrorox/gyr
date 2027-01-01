@@ -368,15 +368,48 @@ size_t gyr_ios_clipboard_get(uint8_t *out, size_t cap)
 	return n;
 }
 
+// The single scene owns a copy of the snapshot. Never retain a Gyr
+// buffer or assume UIKit will restore a session after a cold launch.
+static NSData *snapshot;
+
+bool gyr_ios_save(const uint8_t *bytes, size_t count)
+{
+	if (count > 65536)
+		return false;
+	snapshot = [NSData dataWithBytes:bytes length:count];
+	return snapshot != nil;
+}
+
+int64_t gyr_ios_restore(uint8_t *out, size_t cap)
+{
+	if (!snapshot || snapshot.length > cap)
+		return -1;
+	[snapshot getBytes:out length:snapshot.length];
+	return (int64_t)snapshot.length;
+}
+
 @interface GyrSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, strong) CADisplayLink *link;
 @end
 
 @implementation GyrSceneDelegate
+- (NSUserActivity *)stateRestorationActivityForScene:(UIScene *)scene
+{
+	if (!snapshot)
+		return nil;
+	NSUserActivity *state = [[NSUserActivity alloc] initWithActivityType:@"org.gyr.scene"];
+	state.eligibleForHandoff = NO;
+	state.userInfo = @{@"snapshot": snapshot};
+	return state;
+}
+
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options
 {
 	if (!controller) {
+		id saved = session.stateRestorationActivity.userInfo[@"snapshot"];
+		if ([saved isKindOfClass:NSData.class] && [saved length] <= 65536)
+			snapshot = saved;
 		controller = [GyrController new];
 		controller.view = [GyrView new];
 		controller.view.multipleTouchEnabled = YES;

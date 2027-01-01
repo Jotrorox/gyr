@@ -15,12 +15,13 @@ intact while editing content. For a full example run `gyr run examples/relay`
 from the repository root. See [Night Relay](../examples/relay/README.md) for
 controls and automated gameplay checks.
 
-For iPhone, run `gyr new rally --template game2d --target ios-sim-aarch64`
-and `gyr run rally`. Drag to move the paddle, pinch to resize it and hold to
+For a [shared mobile game](mobile.md), run `gyr new rally --template game2d --target android`.
+Use `gyr run rally` for Android or `gyr run rally --target ios-sim-aarch64`
+for Simulator. Drag to move the paddle, pinch to resize it and hold to
 restart. See [iOS games and overlays](ios.md#games-and-overlays) for touch
 coordinates, gestures and safe-area layout.
 
-Add `game = { lib = "game" }` under `[deps]`. Add `audio = { lib = "audio" }` for playback on desktop or [iOS](ios.md#audio-playback). The [game loop](stdlib.md#libgame) owns the current renderer, input and frame clock. The following modules keep their state in values owned by the application. This lets a simulation test run without a window or GPU.
+Add `game = { lib = "game" }` under `[deps]`. Add `audio = { lib = "audio" }` for playback on desktop, [Android](android.md#shared-mobile-apis) or [iOS](ios.md#audio-playback). The [game loop](stdlib.md#libgame) owns the current renderer, input and frame clock. The following modules keep their state in values owned by the application. This lets a simulation test run without a window or GPU.
 
 ## Input and fixed steps
 

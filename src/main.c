@@ -20,7 +20,7 @@ static const char usage_text[] =
 	"           writes its [target]; never overwrites)\n"
 	"  build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),\n"
 	"           or a host image (Mach-O, ELF, PE or WebAssembly, --lib for a library) (docs/targets.md)\n"
-	"  package  build an iOS device app and write its .ipa archive (docs/ios.md)\n"
+	"  package  build an Android APK, AAB or iOS IPA (docs/android.md, docs/ios.md)\n"
 	"  check    type-check without generating code\n"
 	"  run      build and run the host target\n"
 	"  test     run #[test] functions in the simulator or on a host (including WASI)\n"
@@ -58,6 +58,7 @@ static const char usage_text[] =
 	"\n"
 	"targets and interop:\n"
 	"  device   add or list device manifests\n"
+	"  android  doctor | devices   check Android tools or list phones and emulators\n"
 	"  host     add or list host manifests\n"
 	"  bindgen  generate extern \"C\" declarations from a C header\n"
 	"  lsp      language server\n"
@@ -78,7 +79,7 @@ static const char usage_text[] =
 /* The options, apart: one literal of it all is longer than C11 promises. */
 static const char usage_opts[] =
 	"options:\n"
-	"  --target NAME   device (e.g. attiny85), ios-aarch64, ios-sim-aarch64, wasm32 or wasm32-wasi\n"
+	"  --target NAME   device, android, android-x86_64, ios-aarch64, ios-sim-aarch64, wasm32[-wasi]\n"
 	"  --host NAME     target host (linux-aarch64, wasm32, wasm32-wasi, native, ...)\n"
 	"                  (test: --until is each test's wall-clock limit, default 10s;\n"
 	"                  bench: each run's, default 60s)\n"
@@ -116,7 +117,8 @@ static const char usage_opts[] =
 	"  --comptime      check: print every constant and comptime value\n"
 	"  --pins          check: print pin assignments and unclaimed pins\n"
 	"  --manifest      check, sim: print the target's device table\n"
-	"  --logs          check: print the log table of the program's log calls\n"
+	"  --logs          check: log table. Android run: live app logs\n"
+	"  --device NAME   Android run: adb serial or avd:NAME\n"
 	"  --programs      check: print each program block's header and sequence AST\n"
 	"  --shaders       check: print each shader's bindings, types and lane AST\n"
 	"  --cores         check: print each core's program and the statics it reaches\n"
@@ -203,7 +205,7 @@ static const char usage_opts2[] =
 
 /* More size options, then shaders, doc, clean and fuse. */
 static const char usage_opts3[] =
-	"  --release       optimize host code for speed (-O2 or -O3)\n"
+	"  --release       optimize for speed and require a release key for Android package\n"
 	"  -O0, -O1, -Os   host debug, default or size profile (-O is -O1, -Oz is -Os)\n"
 	"  --no-simd       wasm32, wasm32-wasi: scalar code for engines without simd128\n"
 	"  --import-memory build, size: import env.memory from a Wasm embedder\n"
@@ -211,15 +213,16 @@ static const char usage_opts3[] =
 	"  --max-pages N   build, size, run, test, bench: limit Wasm memory growth to N pages\n"
 	"  --wasi-dir MAP  run, test, bench, lib matrix: preopen PATH or PATH::GUEST (repeatable)\n"
 	"  --wasi-env VAR  run, test, bench, lib matrix: pass NAME=VALUE to WASI (repeatable)\n"
-	"  --bundle        build: package a desktop or iOS app and its assets (-o DIR)\n"
-	"  --template NAME new: desktop, game2d, mobile (iOS shader) or mobile-gui (iOS widgets)\n"
+	"  --bundle        build: package a desktop, Android or iOS app and its assets (-o PATH)\n"
+	"  --template NAME new: desktop, game2d, mobile, mobile-gui or gui (Android and iOS)\n"
 	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
 	"  --mpu           size: the guards' region table and the MPU's registers\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
 	"                  table and check its bytes against the budget\n"
 	"  --emit-shaders DIR  check: export reloadable shaders into an existing directory\n"
 	"  --gpu-debug     run, build: diagnose invalid GPU operations\n"
-	"  --format F      doc: html (default), md or json (API snapshot)\n"
+	"  --native-symbols  package: save Android symbols (automatic with --release)\n"
+	"  --format F      package: apk (default) or aab on Android. doc: html, md or json\n"
 	"  --all           doc: index installed std and lib together\n"
 	"  --test          doc: run complete Gyr examples in comments and README.md\n"
 	"  --check         doc: report missing public documentation\n"
@@ -546,12 +549,18 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
 				*(a[2] == 'f' ? &o->from : &o->block) = argv[++i];
+			} else if (!strcmp(a, "--native-symbols") && o->cmd == CMD_PACKAGE) {
+				o->native_symbols = 1;
 			} else if (strcmp(a, "--format") == 0) {
+				if (o->format)
+					return bad_usage("duplicate option", "--format");
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
-				o->doc_format = argv[++i];
+				o->format = argv[++i];
 			} else if (strncmp(a, "--format=", 9) == 0) {
-				o->doc_format = a + 9;
+				if (o->format)
+					return bad_usage("duplicate option", "--format");
+				o->format = a + 9;
 			} else if (!strcmp(a, "--all") && o->cmd == CMD_DOC) {
 				o->doc_all = 1;
 			} else if (!strcmp(a, "--test") && o->cmd == CMD_DOC) {
@@ -661,6 +670,10 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 				o->test_filter = argv[++i];
 			} else if (strcmp(a, "--manifest") == 0) {
 				o->manifest = 1;
+			} else if (strcmp(a, "--device") == 0) {
+				if (i + 1 >= argc || !argv[i + 1][0] || o->cmd != CMD_RUN || o->android_device)
+					return bad_usage("expected run --device SERIAL or avd:NAME", a);
+				o->android_device = argv[++i];
 			} else if (strcmp(a, "--logs") == 0) {
 				o->logs = 1;
 			} else if (strcmp(a, "--programs") == 0) {
@@ -749,6 +762,8 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 			} else if (!strcmp(a, "-O0") || !strcmp(a, "-Os") || !strcmp(a, "-Oz") ||
 				   !strcmp(a, "-O2") || !strcmp(a, "-O3") || !strcmp(a, "--release")) {
 				o->release = !strcmp(a, "--release");
+				if (o->cmd == CMD_PACKAGE && o->release)
+					o->release_sign = 1;
 				o->opt = a[2] == '0' ? 3 : a[2] == 's' || a[2] == 'z' ? 1 : 2;
 			} else if (o->cmd == CMD_BUILD && strcmp(a, "--bundle") == 0) {
 				o->bundle = 1;
@@ -765,6 +780,8 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 					o->project_template = TEMPLATE_MOBILE;
 				else if (!strcmp(argv[i], "mobile-gui"))
 					o->project_template = TEMPLATE_MOBILE_GUI;
+				else if (!strcmp(argv[i], "gui"))
+					o->project_template = TEMPLATE_GUI;
 				else
 					return bad_usage("unknown project template", argv[i]);
 			} else if (strcmp(a, "--watch") == 0) {

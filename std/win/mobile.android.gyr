@@ -1,0 +1,11 @@
+extern "C" {
+    fn gyr_android_haptics_supported() -> bool
+    fn gyr_android_feedback(kind: u32, strength: f32) -> bool
+}
+
+pub fn haptics_supported() -> bool { gyr_android_haptics_supported() }
+
+// Android performs view feedback immediately and has no prepare operation.
+fn platform_haptic(kind: u32, strength: f32, prepare: bool) -> bool {
+    !prepare && gyr_android_feedback(kind, strength)
+}

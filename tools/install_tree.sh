@@ -32,7 +32,7 @@ list() {
 		git -C "$src" -c core.quotepath=off ls-files --cached --others --exclude-standard -- "$1/"
 	else
 		(cd "$src" && find "$1" \( -name .gyr -o -name '*.dSYM' \) -prune -o \
-			-type f ! -name .DS_Store -print)
+			\( -type f -o -type l \) ! -name .DS_Store -print)
 	fi
 }
 

@@ -1,0 +1,1 @@
+pub const PENDING: Str = "Android apps do not start child processes"

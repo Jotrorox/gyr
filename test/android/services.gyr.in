@@ -1,0 +1,62 @@
+use mobile
+use os.android
+use os.file
+use os.stdio
+use str
+use win
+
+fn check_services(w: &win.Window) {
+    var buf: [u8; 128] = undefined
+    android.handle_back(true)
+    if let Some(size) = android.saved_state(&mut buf) {
+        assert(str.eq(&buf[0..size], "snapshot"))
+        stdio.out("restored snapshot")
+    }
+    assert(mobile.save_state("snapshot"))
+    assert(mobile.saved_state(&mut buf[0..1]).is_none())
+    assert(mobile.saved_state(&mut buf).unwrap() == 8)
+    let n = android.saved_state(&mut buf).unwrap()
+    assert(str.eq(&buf[0..n], "snapshot"))
+    assert(android.granted("VIBRATE"))
+    assert(android.request_permission("VIBRATE"))
+    assert(android.permission_status() == android.Status.Accepted)
+    assert(android.picker_status() == android.Status.Idle)
+    if let Some(f) = android.open_picked() { let _ = file.close(f); assert(false) }
+    win.set_title(w, "Gyr services")
+    win.set_status_bar(w, false)
+    win.clipboard_set("λ🌿")
+    let len = win.clipboard_get(&mut buf)
+    assert(str.eq(&buf[0..len], "λ🌿"))
+    assert(!win.open_url("missing scheme"))
+    let device = mobile.device().unwrap()
+    assert(str.eq(&device.system, "Android") && device.version.len() > 0)
+    assert(mobile.interface_orientation() != mobile.Orientation.Unknown)
+    let _ = mobile.orientation()
+    let _ = mobile.battery_level()
+    let _ = mobile.battery_state()
+    let _ = mobile.low_power_mode()
+    assert(!mobile.set_brightness(-0.1))
+    assert(mobile.set_brightness(0.5) && mobile.brightness().unwrap() == 0.5)
+    assert(mobile.restore_brightness())
+    assert(mobile.keep_screen_awake(true) && mobile.keep_screen_awake(false))
+    let _ = mobile.accelerometer_status()
+    let _ = mobile.gyroscope_status()
+    let _ = mobile.accelerometer()
+    let _ = mobile.gyroscope()
+    mobile.stop_motion()
+    let _ = win.haptics_supported()
+    assert(!win.prepare_haptic(win.Haptic.Selection))
+    assert(!win.haptic(win.Haptic.Impact(1.1)))
+    let _ = win.haptic(win.Haptic.Success)
+    let _ = android.haptic()
+    let _ = android.vibrate(10)
+    if android.audio_start(48000) {
+        let silence: [i16; 64] = [0; 64]
+        let _ = android.audio_write(&silence).unwrap()
+        android.audio_stop()
+        stdio.out("audio ready")
+    }
+    let _ = android.enable_sensor(android.Sensor.Accelerometer, true)
+    win.set_keyboard(w, true)
+    stdio.out("services ready")
+}

@@ -8,19 +8,6 @@ use os.path
 use win
 use win.Event
 
-async fn drain(a: &mut audio.Audio) {
-    var pcm: [f32; 8192] = [0.0; 8192]
-    let s = audio.load_pcm(a, audio.OUTPUT_RATE, 1, &pcm).unwrap()
-    let v = audio.play_sound(a, s)
-    assert(audio.queue_pcm(a, &pcm) == pcm.len())
-    for _ in 0..200 {
-        if audio.queued(a) == 0 && !audio.is_playing(a, v) { break }
-        await timer.after(25.ms())
-    }
-    assert(audio.queued(a) == 0 && !audio.is_playing(a, v))
-    audio.unload(a, s)
-}
-
 async fn main() {
     var home: [u8; >..] = []
     var marker: [u8; >..] = []

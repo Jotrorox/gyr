@@ -1,6 +1,5 @@
-// Linux output through SDL3's default playback stream. SDL converts from
-// 44.1 kHz interleaved stereo floats to the device format. Its callback
-// and the main thread share the same mixer and pool as waveOut.
+// Android AAudio and Linux SDL3 share a stereo mixer and sample bank.
+// Stop the output stream before releasing memory used by its callback.
 use hal.host
 use os.sys
 use audio.effects
@@ -8,25 +7,8 @@ use audio.mixer
 use audio.mixer.{Mixer, Sound, Voice}
 
 pub const OUTPUT_RATE: u32 = 44100
-const BUFFER_FRAMES: usize = 1024
 const POOL_SAMPLES: usize = 16 * 1024 * 1024
 const POOL_BYTES: usize = POOL_SAMPLES * 4
-const AUDIO: u32 = 0x10
-
-struct Spec c {
-    format: u32,
-    channels: i32,
-    hz: i32,
-}
-
-extern "C" {
-    fn SDL_InitSubSystem(flags: u32) -> bool
-    fn SDL_QuitSubSystem(flags: u32)
-    fn SDL_OpenAudioDeviceStream(device: u32, spec: &Spec, cb: fn(usize, usize, i32, i32), user: usize) -> usize
-    fn SDL_PutAudioStreamData(stream: usize, data: usize, bytes: i32) -> bool
-    fn SDL_ResumeAudioStreamDevice(stream: usize) -> bool
-    fn SDL_DestroyAudioStream(stream: usize)
-}
 
 pub enum Error { Unsupported, Busy, System, PoolFull }
 
@@ -39,31 +21,12 @@ static var OPEN: bool = false
 static var MIX: Mixer = mixer.DEFAULT
 static var POOL_ADDR: usize = 0
 static var POOL: mixer.Pool = mixer.EMPTY_POOL
-static var BUFFER: [f32; 2048] = [0.0; 2048]
 
 fn acquire() {
     while LOCK.swap(1) != 0 {}
 }
 
 fn release() { LOCK.store(0) }
-
-// additional is bytes, possibly a partial frame. Submit whole frames,
-// in bounded chunks, without holding the mixer lock across calls to SDL.
-#[c_callback]
-fn fill_stream(user: usize, stream: usize, additional: i32, total: i32) {
-    let _ = (user, total)
-    if additional <= 0 { return }
-    var remaining = (additional as usize + 7) / 8
-    while remaining > 0 {
-        let n = remaining.min(BUFFER_FRAMES)
-        acquire()
-        let pool: &[f32] = host.view_as<f32, usize>(&POOL_ADDR, POOL_ADDR, POOL_SAMPLES)
-        mixer.render(&mut MIX, pool, &mut BUFFER[0..n * 2])
-        release()
-        if !SDL_PutAudioStreamData(stream, host.addr_of(&BUFFER), (n * 8) as i32) { return }
-        remaining -= n
-    }
-}
 
 fn give_back_pool() {
     acquire()
@@ -96,15 +59,8 @@ pub fn open() -> Result<Device, Error> {
     OPEN = true
     release()
 
-    if !SDL_InitSubSystem(AUDIO) {
-        give_back_pool()
-        return Err(Error.System)
-    }
-    let spec = Spec { format: 0x8120, channels: 2, hz: OUTPUT_RATE as i32 }
-    let stream = SDL_OpenAudioDeviceStream(0xFFFF_FFFF, &spec, fill_stream, 0)
-    if stream == 0 || !SDL_ResumeAudioStreamDevice(stream) {
-        if stream != 0 { SDL_DestroyAudioStream(stream) }
-        SDL_QuitSubSystem(AUDIO)
+    let stream = open_stream()
+    if stream == 0 {
         give_back_pool()
         return Err(Error.System)
     }
@@ -113,8 +69,7 @@ pub fn open() -> Result<Device, Error> {
 
 pub fn close(d: Device) {
     let Device { stream } = d
-    SDL_DestroyAudioStream(stream)
-    SDL_QuitSubSystem(AUDIO)
+    close_stream(stream)
     give_back_pool()
 }
 

@@ -1,0 +1,54 @@
+// Android replaces the native window on resume. Retire the old surface
+// and its images before drawing again, keeping programs and buffers alive.
+use gpu.vk
+
+extern "C" {
+    fn gyr_android_surface_current(surface: u64) -> bool
+    fn gyr_android_surface(instance: u64) -> u64
+    fn gyr_android_extent() -> u64
+    fn gyr_android_redraw(lost: bool)
+}
+
+// Gyr vertices, scissor rectangles and input use window coordinates.
+// The compositor rotates the finished image into display coordinates.
+fn window_transform(caps: &vk.VkSurfaceCapabilitiesKHR) -> u32 {
+    if caps.supportedTransforms & 1 != 0 { 1 } else { caps.currentTransform }
+}
+
+fn window_size(d: &Device, w: u32, h: u32) -> (u32, u32) {
+    if d.surface != 0 {
+        let extent = gyr_android_extent()
+        if extent != 0 { return ((extent >> 32) as u32, extent as u32) }
+    }
+    (w, h)
+}
+
+// SUBOPTIMAL is expected with compositor rotation. Size changes arrive
+// through the view's layout callback, even when acquire returns SUCCESS.
+fn window_retry(r: i32) -> bool {
+    if r == vk.VK_SUBOPTIMAL_KHR { return true }
+    if r == vk.VK_ERROR_SURFACE_LOST_KHR {
+        gyr_android_redraw(true)
+        return true
+    }
+    if r == vk.VK_ERROR_OUT_OF_DATE_KHR { gyr_android_redraw(false) }
+    false
+}
+
+fn refresh_window(d: &mut Device) {
+    if d.surface == 0 || d.acquired { return }
+    let (w, h) = window_size(d, d.width, d.height)
+    if gyr_android_surface_current(d.surface) {
+        if w != d.width || h != d.height {
+            d.recreate = swapchain(d, w, h).is_err()
+        }
+        return
+    }
+    check(vk.vkDeviceWaitIdle(d.device))
+    drop_images(d)
+    vk.vkDestroySwapchainKHR(d.device, d.swapchain, 0)
+    vk.vkDestroySurfaceKHR(d.instance, d.surface, 0)
+    d.swapchain = 0
+    d.surface = gyr_android_surface(d.instance)
+    if d.surface == 0 || swapchain(d, w, h).is_err() { fail(-1) }
+}

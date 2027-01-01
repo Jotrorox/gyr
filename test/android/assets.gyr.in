@@ -1,0 +1,17 @@
+use os.file
+use os.path
+use str
+
+static NAMES: [&[u8]; 2] = ["zero", "message.txt"]
+
+fn check_assets() {
+    var buf: [u8; 64] = [0; 64]
+    assert(file.read_asset(NAMES[1], &mut buf[0..4]).is_err() && buf[0] == 0)
+    let n = file.read_asset(NAMES[1], &mut buf).unwrap()
+    assert(str.eq(&buf[0..n], "hello"))
+    var dir: [u8; >..] = []
+    let _ = path.home_dir(&mut dir).unwrap()
+    dir.extend("/message.txt")
+    file.write_all(&dir, &buf[0..n]).unwrap()
+    let _ = file.stat(&dir).unwrap()
+}

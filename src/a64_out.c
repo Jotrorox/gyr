@@ -312,7 +312,7 @@ void a64_assign_vaddrs(struct a64_ctx *C)
 
 /* ---- The image's own tables ----------------------------------------------- */
 
-static void fill_tables(struct a64_ctx *C)
+void a64_fill_tables(struct a64_ctx *C)
 {
 	struct a64_image *img = C->img;
 
@@ -409,9 +409,9 @@ static char *prefixed(struct a64_ctx *C, const char *name)
  * (ir_ref), written into .data once every static has its address: the
  * offsets within .data of the words written in *offs (*n of them), for
  * the loader's rebases or relocations where the image moves. For a
- * relocatable Mach-O, write section-relative addends and give the linker
+ * relocatable object, write section-relative addends and give the linker
  * the corresponding sections. refuse: the kind of image that cannot
- * carry them (an ELF object or library), or NULL. */
+ * carry them (an ELF shared library), or NULL. */
 int a64_patch_refs(struct a64_ctx *C, uint64_t **offs, uint32_t *np, uint8_t **sections, const char *refuse)
 {
 	uint32_t n = 0, k = 0;
@@ -579,7 +579,7 @@ static int emit_elf(struct a64_ctx *C)
 	if (debug) {   /* the DWARF of the image (docs/debug.md §14) */
 		struct elf64_extra_sect *xs = NULL;
 		uint32_t nx = 0;
-		fill_tables(C);
+		a64_fill_tables(C);
 		if (host_dbg_elf(C->a, img, C->ir, 0, &xs, &nx) != 0)
 			return -1;
 		ei.extra_sects = xs;
@@ -752,17 +752,12 @@ int a64_link_and_emit(struct a64_ctx *C)
 	pack_sections(C);
 
 	/* 2. the writer's layout, the addresses, the image. */
-	if (C->is_lib && !C->is_shared && !C->is_darwin) {   /* ELF objects lack data relocations */
-		uint64_t *refs;
-		uint32_t nrefs;
-		if (a64_patch_refs(C, &refs, &nrefs, NULL, "an object file") != 0)
-			return -1;
-	}
 	int rc = C->is_lib && !C->is_shared ? a64_emit_object(C, C->ident ? C->ident : "a.o")
 		 : C->is_darwin ? emit_macho(C) : emit_elf(C);
 	if (rc != 0)
 		return -1;
-	fill_tables(C);
+	if (!img->funcs)
+		a64_fill_tables(C);
 	return 0;
 }
 

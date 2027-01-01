@@ -1,0 +1,111 @@
+// A small, event-driven mobile app. The same model and widget ids
+// survive switching between the phone and wide layouts.
+use gui
+use gui.app
+use gui.layout
+use gui.theme
+use mobile
+use str
+
+static ITEMS: [&[u8]; 16] = [
+    "Water bottle", "Trail map", "Sunscreen", "First aid kit",
+    "Rain jacket", "Warm layer", "Sun hat", "Spare socks",
+    "Lunch", "Trail mix", "Fruit", "Extra water",
+    "Headlamp", "Power bank", "Compass", "Whistle",
+]
+
+struct Pack {
+    packed: [bool; 16],
+    query: [u8; ..64],
+    changed: bool,
+}
+
+fn matches(name: &[u8], query: &[u8]) -> bool {
+    if query.len() > name.len() { return false }
+    for i in 0..name.len() - query.len() + 1 {
+        var same = true
+        for j in 0..query.len() {
+            if str.lower(name[i + j]) != str.lower(query[j]) { same = false; break }
+        }
+        if same { return true }
+    }
+    false
+}
+
+pub fn declare(m: &mut Pack, ui: &mut gui.Ui) {
+    let dp = ui.tree.scale
+    let (width, height) = gui.content_size(ui)
+    let wide = width >= 600.0 * dp
+    let short = height < 330.0 * dp
+    let dark = ui.theme_kind == gui.THEME_DARK
+    let accent: u32 = if dark { 0x85DFBA } else { 0x11684F }
+    ui.theme.accent_hex = accent
+    ui.theme.focus_hex = accent
+    ui.theme.font_size = 16.0 * dp
+    ui.theme.check = 21.0 * dp
+    ui.theme.pad = 16.0 * dp
+    ui.theme.text_pad = 14.0 * dp
+    ui.theme.radius = 10.0 * dp
+    let outer = if wide { layout.row(24.0 * dp) } else { layout.col(12.0 * dp) }
+    let body = gui.open(ui, &outer.grow().padded_xy(18.0 * dp, if short { 6.0 * dp } else { 16.0 * dp }))
+    let side = layout.col(12.0 * dp)
+    let header = gui.open(ui, &if wide { side.fixed_w(228.0 * dp) } else { side.grow_w() })
+    if !short || (wide && height > 180.0 * dp) {
+        var count: usize = 0
+        for on in m.packed { if on { count += 1 } }
+        let title = gui.open(ui, &layout.col(4.0 * dp).grow_w())
+        gui.label(ui, "Day hike")
+        gui.with_font_size(ui, 32.0 * dp)
+        gui.labelf(ui, "{} of {} packed", count, ITEMS.len())
+        gui.with_fg(ui, theme.rgb(accent))
+        gui.end_of(ui, title)
+        let bar = gui.open(ui, &layout.row(3.0 * dp).grow_w().fixed_h(5.0 * dp))
+        for i in 0..ITEMS.len() {
+            let ink = if i < count { theme.rgb(accent) } else { theme.border(&ui.theme) }
+            let segment = gui.open(ui, &layout.col(0.0).grow().rounded(2.0 * dp).filled(ink))
+            gui.end_of(ui, segment)
+        }
+        gui.end_of(ui, bar)
+    }
+    let typed = gui.text_input_bind(ui, "Find an item", &mut m.query)
+    gui.with_size(ui, gui.Size.Grow(1.0), gui.Size.Fixed(48.0 * dp))
+    gui.end_of(ui, header)
+
+    let list = gui.scroll(ui, &layout.col(0.0).grow())
+    if typed { gui.set_scroll(ui, list, 0.0) }
+    var found = false
+    for i in 0..ITEMS.len() {
+        if !matches(ITEMS[i], &m.query) { continue }
+        found = true
+        gui.push_id(ui, i as u32)
+        if gui.checkbox_bind(ui, ITEMS[i], &mut m.packed[i]) {
+            m.changed = true
+            let _ = gui.haptic(gui.Haptic.Selection)
+        }
+        gui.with_size(ui, gui.Size.Grow(1.0), gui.Size.Fixed(52.0 * dp))
+        if m.packed[i] { gui.with_fg(ui, theme.dim(&ui.theme)) }
+        gui.pop_id(ui)
+    }
+    if !found { gui.label(ui, "No matching items") }
+    gui.end_of(ui, list)
+    gui.end_of(ui, body)
+}
+
+pub fn update(m: &mut Pack, ui: &gui.Ui) -> bool {
+    let _ = ui
+    if !m.changed { return false }
+    m.changed = false
+    var snapshot: [u8; 16] = [0; 16]
+    for i in 0..ITEMS.len() { snapshot[i] = if m.packed[i] { 1 } else { 0 } }
+    let _ = mobile.save_state(&snapshot)
+    true
+}
+
+async fn main() {
+    var m = Pack { packed: [false; 16], query: [], changed: false }
+    var snapshot: [u8; 16] = [0; 16]
+    if mobile.saved_state(&mut snapshot).unwrap_or(0) == ITEMS.len() {
+        for i in 0..ITEMS.len() { m.packed[i] = snapshot[i] != 0 }
+    }
+    let _ = await app.run("Day hike", 360, 640, &mut m)
+}

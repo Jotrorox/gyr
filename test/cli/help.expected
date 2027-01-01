@@ -5,7 +5,7 @@ project and build:
            writes its [target]; never overwrites)
   build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),
            or a host image (Mach-O, ELF, PE or WebAssembly, --lib for a library) (docs/targets.md)
-  package  build an iOS device app and write its .ipa archive (docs/ios.md)
+  package  build an Android APK, AAB or iOS IPA (docs/android.md, docs/ios.md)
   check    type-check without generating code
   run      build and run the host target
   test     run #[test] functions in the simulator or on a host (including WASI)
@@ -43,6 +43,7 @@ hardware and images:
 
 targets and interop:
   device   add or list device manifests
+  android  doctor | devices   check Android tools or list phones and emulators
   host     add or list host manifests
   bindgen  generate extern "C" declarations from a C header
   lsp      language server
@@ -60,7 +61,7 @@ compiler internals:
            SYM=ADDR, --map, -o OUT.hex; docs/toolchain.md)
 
 options:
-  --target NAME   device (e.g. attiny85), ios-aarch64, ios-sim-aarch64, wasm32 or wasm32-wasi
+  --target NAME   device, android, android-x86_64, ios-aarch64, ios-sim-aarch64, wasm32[-wasi]
   --host NAME     target host (linux-aarch64, wasm32, wasm32-wasi, native, ...)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
@@ -98,7 +99,8 @@ options:
   --comptime      check: print every constant and comptime value
   --pins          check: print pin assignments and unclaimed pins
   --manifest      check, sim: print the target's device table
-  --logs          check: print the log table of the program's log calls
+  --logs          check: log table. Android run: live app logs
+  --device NAME   Android run: adb serial or avd:NAME
   --programs      check: print each program block's header and sequence AST
   --shaders       check: print each shader's bindings, types and lane AST
   --cores         check: print each core's program and the statics it reaches
@@ -119,7 +121,7 @@ options:
   --stacks        size: each data stack, proven or checked, and its arrays
   --unsafe        size: every extern "C" declaration, callback, pointer that
                   crosses and linked C object (docs/toolchain.md)
-  --release       optimize host code for speed (-O2 or -O3)
+  --release       optimize for speed and require a release key for Android package
   -O0, -O1, -Os   host debug, default or size profile (-O is -O1, -Oz is -Os)
   --no-simd       wasm32, wasm32-wasi: scalar code for engines without simd128
   --import-memory build, size: import env.memory from a Wasm embedder
@@ -127,15 +129,16 @@ options:
   --max-pages N   build, size, run, test, bench: limit Wasm memory growth to N pages
   --wasi-dir MAP  run, test, bench, lib matrix: preopen PATH or PATH::GUEST (repeatable)
   --wasi-env VAR  run, test, bench, lib matrix: pass NAME=VALUE to WASI (repeatable)
-  --bundle        build: package a desktop or iOS app and its assets (-o DIR)
-  --template NAME new: desktop, game2d, mobile (iOS shader) or mobile-gui (iOS widgets)
+  --bundle        build: package a desktop, Android or iOS app and its assets (-o PATH)
+  --template NAME new: desktop, game2d, mobile, mobile-gui or gui (Android and iOS)
   --accel         size: what each accelerated trait resolved to, and its bytes
   --mpu           size: the guards' region table and the MPU's registers
   --driver NAME   size: build a driver's examples for each part of its [size]
                   table and check its bytes against the budget
   --emit-shaders DIR  check: export reloadable shaders into an existing directory
   --gpu-debug     run, build: diagnose invalid GPU operations
-  --format F      doc: html (default), md or json (API snapshot)
+  --native-symbols  package: save Android symbols (automatic with --release)
+  --format F      package: apk (default) or aab on Android. doc: html, md or json
   --all           doc: index installed std and lib together
   --test          doc: run complete Gyr examples in comments and README.md
   --check         doc: report missing public documentation

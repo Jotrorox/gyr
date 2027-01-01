@@ -67,15 +67,32 @@ printf 'use gui\nuse os.process\n\nfn main() {\n    process.exit(0)\n}\n' >"$app
 grep -q '^gui      lib gui$' "$tmp/app.out" || bad "no lib dependency: $(cat "$tmp/app.out")"
 grep -q '^gfx      path \.\./gfx (from gui)$' "$tmp/app.out" || bad "gui's own deps: $(cat "$tmp/app.out")"
 ! grep -q "$root" "$tmp/app.out" || bad "the installed gyr read the source tree: $(cat "$tmp/app.out")"
-for file in main.m audio.m mobile.m bridge.h project.pbxproj main.gyr.in gui.gyr.in game2d.gyr.in; do
+for file in main.gyr.in gui.gyr.in dayhike.gyr.in game2d.gyr.in; do
+	[ -s "$pre/share/gyr/std/hal/mobile/$file" ] || bad "the installed mobile templates lack $file"
+done
+for file in main.m mobile.m audio.m bridge.h project.pbxproj; do
 	[ -s "$pre/share/gyr/std/hal/ios/$file" ] || bad "the installed iOS bridge lacks $file"
 done
-for file in mobile.gyr device.gyr device.ios.gyr; do
+for file in mobile.gyr device.gyr device.mobile.gyr state.android.gyr state.ios.gyr; do
 	[ -s "$pre/share/gyr/std/mobile/$file" ] || bad "the installed std.mobile lacks $file"
 done
 (unset GYR_STD GYR_LIB; cd "$tmp" && "$pre/bin/gyr" new Phone --template mobile &&
-	GYR_CACHE=off "$pre/bin/gyr" check --verify Phone) >"$tmp/mobile.out" 2>&1 ||
+	GYR_CACHE=off "$pre/bin/gyr" check --verify Phone &&
+	GYR_CACHE=off "$pre/bin/gyr" check --verify --target android Phone &&
+	"$pre/bin/gyr" new Shared --template mobile-gui &&
+	GYR_CACHE=off "$pre/bin/gyr" check --verify Shared &&
+	GYR_CACHE=off "$pre/bin/gyr" check --verify --target android Shared) >"$tmp/mobile.out" 2>&1 ||
 	bad "the installed gyr cannot create and check the mobile starter: $(cat "$tmp/mobile.out")"
+
+[ -s "$pre/share/gyr/std/hal/android/GyrActivity.java" ] || bad "the installed Android activity is missing"
+[ -s "$pre/share/gyr/std/hal/android/main.c" ] || bad "the installed Android bridge is missing"
+(unset GYR_STD GYR_LIB; cd "$tmp" && "$pre/bin/gyr" new Droid --target android &&
+	GYR_CACHE=off "$pre/bin/gyr" check --verify Droid &&
+	"$pre/bin/gyr" new Checklist --target android --template gui &&
+	GYR_CACHE=off "$pre/bin/gyr" check --verify Checklist &&
+	GYR_CACHE=off "$pre/bin/gyr" check --verify --target ios-aarch64 Checklist &&
+	GYR_CACHE=off "$pre/bin/gyr" check --verify --target android-x86_64 Checklist) >"$tmp/android.out" 2>&1 ||
+	bad "the installed gyr cannot create and check an Android project: $(cat "$tmp/android.out")"
 
 # ---- 3. installed again ---------------------------------------------------------------
 
@@ -96,6 +113,9 @@ grep -q "^Would install [1-9][0-9]* files of lib/ to $tmp/dry/share/gyr/lib\$" "
 t=$tmp/tarball
 mkdir -p "$t/std/a/.gyr/cache/00" "$t/std/a/x.dSYM" "$t/lib/g/src"
 echo 'pub fn f() {}' >"$t/std/a/a.gyr"
+# Android shares its ARM64 syscall definitions through a relative symlink.
+mkdir "$t/std/b"
+ln -s ../a/a.gyr "$t/std/b/b.gyr"
 : >"$t/std/a/.gyr/cache/00/e.mcache"
 : >"$t/std/a/x.dSYM/dwarf"
 : >"$t/std/.DS_Store"
@@ -106,7 +126,7 @@ if git -C "$t" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 else
 	install "$t" "$tmp/tp" >/dev/null 2>&1 || bad "the tarball install failed"
 	got=$(cd "$tmp/tp/share/gyr" && find . -type f | sort | tr '\n' ' ')
-	[ "$got" = "./lib/g/gyr.toml ./lib/g/src/g.gyr ./std/a/a.gyr " ] || bad "tarball: installed $got"
+	[ "$got" = "./lib/g/gyr.toml ./lib/g/src/g.gyr ./std/a/a.gyr ./std/b/b.gyr " ] || bad "tarball: installed $got"
 fi
 
 [ "$fail" = 0 ] && echo "install: std/ and lib/ without caches, found by an installed gyr; replaced, dry run, tarball"

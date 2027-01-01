@@ -1,22 +1,22 @@
 extern "C" {
-    fn gyr_ios_device_info(field: u32, out: &mut [u8]) -> usize
-    fn gyr_ios_simulator() -> bool
-    fn gyr_ios_battery_level() -> f32
-    fn gyr_ios_battery_state() -> u32
-    fn gyr_ios_low_power_mode() -> bool
-    fn gyr_ios_orientation(interface_only: bool) -> u32
-    fn gyr_ios_brightness() -> f32
-    fn gyr_ios_set_brightness(level: f32) -> bool
-    fn gyr_ios_restore_brightness() -> bool
-    fn gyr_ios_keep_screen_awake(enabled: bool) -> bool
-    fn gyr_ios_motion_status(gyro: bool) -> u32
-    fn gyr_ios_motion(gyro: bool, out: &mut Motion) -> bool
-    fn gyr_ios_stop_motion()
+    fn gyr_mobile_device_info(field: u32, out: &mut [u8]) -> usize
+    fn gyr_mobile_simulator() -> bool
+    fn gyr_mobile_battery_level() -> f32
+    fn gyr_mobile_battery_state() -> u32
+    fn gyr_mobile_low_power_mode() -> bool
+    fn gyr_mobile_orientation(interface_only: bool) -> u32
+    fn gyr_mobile_brightness() -> f32
+    fn gyr_mobile_set_brightness(level: f32) -> bool
+    fn gyr_mobile_restore_brightness() -> bool
+    fn gyr_mobile_keep_screen_awake(enabled: bool) -> bool
+    fn gyr_mobile_motion_status(gyro: bool) -> u32
+    fn gyr_mobile_motion(gyro: bool, out: &mut Motion) -> bool
+    fn gyr_mobile_stop_motion()
 }
 
 fn device_text(field: u32) -> [u8; ..64] {
     var buf: [u8; 64] = undefined
-    let n = gyr_ios_device_info(field, &mut buf)
+    let n = gyr_mobile_device_info(field, &mut buf)
     var text: [u8; ..64] = []
     for i in 0..n { let _ = text.push(buf[i]) }
     text
@@ -25,27 +25,27 @@ fn device_text(field: u32) -> [u8; ..64] {
 pub fn device() -> Option<Device> {
     let model = device_text(0)
     if model.len() == 0 { return None }
-    Some(Device { model: model, system: device_text(1), version: device_text(2), simulator: gyr_ios_simulator() })
+    Some(Device { model: model, system: device_text(1), version: device_text(2), simulator: gyr_mobile_simulator() })
 }
 
 // A fraction of a full charge. Unknown levels are distinct from zero.
-pub fn battery_level() -> Option<f32> { fraction(gyr_ios_battery_level()) }
+pub fn battery_level() -> Option<f32> { fraction(gyr_mobile_battery_level()) }
 pub fn battery_state() -> BatteryState {
-    match gyr_ios_battery_state() {
+    match gyr_mobile_battery_state() {
         1 => BatteryState.Unplugged,
         2 => BatteryState.Charging,
         3 => BatteryState.Full,
         _ => BatteryState.Unknown,
     }
 }
-pub fn low_power_mode() -> bool { gyr_ios_low_power_mode() }
+pub fn low_power_mode() -> bool { gyr_mobile_low_power_mode() }
 
 // Physical orientation can change even when rotation is locked.
 pub fn orientation() -> Orientation { read_orientation(false) }
 pub fn interface_orientation() -> Orientation { read_orientation(true) }
 
 fn read_orientation(interface_only: bool) -> Orientation {
-    match gyr_ios_orientation(interface_only) {
+    match gyr_mobile_orientation(interface_only) {
         1 => Orientation.Portrait,
         2 => Orientation.PortraitUpsideDown,
         3 => Orientation.LandscapeLeft,
@@ -60,12 +60,12 @@ fn fraction(level: f32) -> Option<f32> {
     if level >= 0.0 && level <= 1.0 { Some(level) } else { None }
 }
 
-pub fn brightness() -> Option<f32> { fraction(gyr_ios_brightness()) }
+pub fn brightness() -> Option<f32> { fraction(gyr_mobile_brightness()) }
 pub fn set_brightness(level: f32) -> bool {
-    level >= 0.0 && level <= 1.0 && gyr_ios_set_brightness(level)
+    level >= 0.0 && level <= 1.0 && gyr_mobile_set_brightness(level)
 }
-pub fn restore_brightness() -> bool { gyr_ios_restore_brightness() }
-pub fn keep_screen_awake(enabled: bool) -> bool { gyr_ios_keep_screen_awake(enabled) }
+pub fn restore_brightness() -> bool { gyr_mobile_restore_brightness() }
+pub fn keep_screen_awake(enabled: bool) -> bool { gyr_mobile_keep_screen_awake(enabled) }
 
 // Checking a sensor does not start it. The first read starts updates
 // and may return None while waiting for permission or the first sample.
@@ -73,7 +73,7 @@ pub fn accelerometer_status() -> SensorStatus { sensor_status(false) }
 pub fn gyroscope_status() -> SensorStatus { sensor_status(true) }
 
 fn sensor_status(gyro: bool) -> SensorStatus {
-    match gyr_ios_motion_status(gyro) {
+    match gyr_mobile_motion_status(gyro) {
         1 => SensorStatus.MissingDescription,
         2 => SensorStatus.Undetermined,
         3 => SensorStatus.Denied,
@@ -87,9 +87,9 @@ pub fn gyroscope() -> Option<Motion> { sample(true) }
 
 fn sample(gyro: bool) -> Option<Motion> {
     var reading: Motion = undefined
-    if gyr_ios_motion(gyro, &mut reading) { Some(reading) } else { None }
+    if gyr_mobile_motion(gyro, &mut reading) { Some(reading) } else { None }
 }
 
 // Release both sensors and physical orientation monitoring. The next
 // read starts just the service it needs.
-pub fn stop_motion() { gyr_ios_stop_motion() }
+pub fn stop_motion() { gyr_mobile_stop_motion() }

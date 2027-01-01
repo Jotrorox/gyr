@@ -5,6 +5,7 @@
 # server):
 #
 #     cd examples/hud && gyr build && ./hud
+#     gyr run --target android           # drag or tilt to move the ball
 #     gyr run --target ios-sim-aarch64   # drag outside the panel to move
 #     gyr run --target ios-aarch64       # enable tilt on an iPhone
 #

@@ -16,6 +16,9 @@ fn safe_area_preserves_window_coordinates_and_bounds_popups() {
     ui.safe = win.Insets { left: 40.0, right: 12.0, top: 100.0, bottom: 60.0 }
     gui.frame_dt(&mut ui, &f, 600.0, 900.0, 2.0, 0.0)
     let (w, h) = gui.content_size(&ui)
+    let edge = ui.tree.insets
+    assert(ui.tree.touch && edge[0] == 40.0 && edge[1] == 100.0)
+    assert(edge[2] == 12.0 && edge[3] == 60.0)
     assert(w == 548.0 && h == 740.0 && ui.theme.row_h == 88.0)
     let id = gui.button(&mut ui, "Tap")
     let popup: u32 = 12345
@@ -164,4 +167,71 @@ fn software_keyboard_follows_enabled_text_focus_and_return() {
     gui.with_disabled(&mut ui, true)
     gui.arrange(&mut ui)
     assert(!gui.wants_text_input(&ui))
+}
+
+fn finger_down(x: f32, y: f32) -> Event {
+    Event.MouseDown { button: Button.Left, x: x, y: y, clicks: 1, mods: win.NO_MODS }
+}
+
+fn finger_up(x: f32, y: f32) -> Event {
+    Event.MouseUp { button: Button.Left, x: x, y: y, clicks: 1, mods: win.NO_MODS }
+}
+
+fn phone_frame(ui: &mut gui.Ui, face: &Font, bottom: f32) -> (u32, u32, u32) {
+    ui.safe = win.Insets { left: 10.0, top: 24.0, right: 12.0, bottom: bottom }
+    ui.touch_input = true
+    gui.frame_dt(ui, face, 300.0, 320.0, 2.0, 0.016)
+    let list = gui.scroll(ui, &layout.col(0.0).grow())
+    let b = gui.button(ui, "Select")
+    gui.with_size(ui, gui.Size.Grow(1.0), gui.Size.Fixed(80.0))
+    gui.spacer(ui, 90.0)
+    let field = gui.text_input(ui, "Name")
+    gui.spacer(ui, 500.0)
+    gui.end_of(ui, list)
+    gui.arrange(ui)
+    gui.interact_with(ui, clip_get, clip_set)
+    (list, b, field)
+}
+
+#[test]
+fn phone_insets_and_keyboard_keep_the_field_visible() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (list, _, field) = phone_frame(&mut ui, &f, 16.0)
+    let (x, y, w, h) = gui.rect(&ui, list)
+    assert(x == 10.0 && y == 24.0 && w == 278.0 && h == 280.0)
+    gui.set_focus(&mut ui, field)
+    gui.feed(&mut ui, Event.Resize { width: 300, height: 320, scale: 2.0 })
+    let _ = phone_frame(&mut ui, &f, 164.0)
+    let (_, top, _, height) = gui.rect(&ui, field)
+    assert(top >= 24.0 && top + height <= 156.0)
+    assert(gui.scroll_offset(&ui, list) > 0.0)
+}
+
+#[test]
+fn finger_slop_taps_but_dragging_never_activates_a_row() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    var host = gui.host_of(300.0, 320.0, 2.0)
+    let (list, button, _) = phone_frame(&mut ui, &f, 16.0)
+    assert(gui.host_feed(&mut host, &mut ui, finger_down(60.0, 90.0)))
+    let _ = gui.host_feed(&mut host, &mut ui, finger_up(60.0, 80.0))
+    let _ = phone_frame(&mut ui, &f, 16.0)
+    assert(gui.clicked(&ui, button) && !gui.hovered(&ui, button))
+    gui.reduce_motion(&mut ui, true)
+    // A sideways swipe across a wide row is not a tap either.
+    let _ = gui.host_feed(&mut host, &mut ui, finger_down(60.0, 90.0))
+    let _ = gui.host_feed(&mut host, &mut ui, finger_up(190.0, 90.0))
+    let _ = phone_frame(&mut ui, &f, 16.0)
+    assert(!gui.clicked(&ui, button) && gui.scroll_offset(&ui, list) == 0.0)
+    let _ = gui.host_feed(&mut host, &mut ui, finger_down(60.0, 90.0))
+    let _ = gui.host_feed(&mut host, &mut ui, Event.MouseMove { x: 60.0, y: 44.0 })
+    let _ = gui.host_feed(&mut host, &mut ui, finger_up(60.0, 40.0))
+    let _ = phone_frame(&mut ui, &f, 16.0)
+    assert(!gui.clicked(&ui, button) && gui.scroll_offset(&ui, list) == 50.0)
+    assert(!gui.animating(&ui))
 }

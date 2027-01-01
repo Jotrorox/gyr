@@ -1046,6 +1046,9 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
         w = w.max(caps.minImageExtent.width).min(caps.maxImageExtent.width)
         h = h.max(caps.minImageExtent.height).min(caps.maxImageExtent.height)
     }
+    let (view_w, view_h) = window_size(d, w, h)
+    w = view_w
+    h = view_h
     if w == 0 || h == 0 { return Err(Error.Swapchain) }
     var count = caps.minImageCount + 1
     if caps.maxImageCount != 0 && count > caps.maxImageCount {
@@ -1054,10 +1057,9 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
     if count > MAX_IMAGES as u32 {
         count = MAX_IMAGES as u32
     }
-    var alpha = vk.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
-    if caps.supportedCompositeAlpha & alpha == 0 {
-        alpha = caps.supportedCompositeAlpha & (0 - caps.supportedCompositeAlpha)
-    }
+    // Prefer OPAQUE (bit 0). Android surfaces can offer only INHERIT.
+    // Isolate the lowest supported bit using unsigned wrapping subtraction.
+    let alpha = caps.supportedCompositeAlpha & (0 -% caps.supportedCompositeAlpha)
     let old = d.swapchain
     if old != 0 { check(vk.vkDeviceWaitIdle(d.device)) }
     // a swapchain image that can be copied from, for capture
@@ -1079,7 +1081,7 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
         imageSharingMode: vk.VK_SHARING_MODE_EXCLUSIVE,
         queueFamilyIndexCount: 0,
         pQueueFamilyIndices: 0,
-        preTransform: caps.currentTransform,
+        preTransform: window_transform(&caps),
         compositeAlpha: alpha,
         presentMode: present_mode(d),
         clipped: vk.VK_TRUE,
@@ -1952,6 +1954,7 @@ pub fn begin(d: &mut Device) {
     if d.recording {
         return
     }
+    refresh_window(d)
     let k = d.cur
     // what a flush submitted in this frame's last use has finished (its fence)
     reclaim(d, k)
@@ -2306,7 +2309,9 @@ fn begin_pass(d: &mut Device) -> bool {
             let r = vk.vkAcquireNextImageKHR(d.device, d.swapchain, 0xFFFF_FFFF_FFFF_FFFF, d.frames[d.cur].acquire, 0, &mut img)
             // Some window systems signal a resize only on acquire. An
             // out-of-date chain has no image to pass to vkQueuePresentKHR.
-            if r == vk.VK_SUBOPTIMAL_KHR || r == vk.VK_ERROR_OUT_OF_DATE_KHR { d.recreate = true }
+            let handled = r != vk.VK_SUCCESS && window_retry(r)
+            if handled && r < 0 { return false }
+            if !handled && (r == vk.VK_SUBOPTIMAL_KHR || r == vk.VK_ERROR_OUT_OF_DATE_KHR) { d.recreate = true }
             if r == vk.VK_ERROR_OUT_OF_DATE_KHR {
                 return false
             }
@@ -2819,7 +2824,9 @@ pub fn present_begin(d: &mut Device) {
         let r = vk.vkQueuePresentKHR(d.queue, &pinfo)
         if r == vk.VK_SUCCESS { d.swap_presents +%= 1 }
         d.acquired = false
-        if r == vk.VK_ERROR_OUT_OF_DATE_KHR || r == vk.VK_SUBOPTIMAL_KHR {
+        if r != vk.VK_SUCCESS && window_retry(r) {
+            d.recreate = false
+        } else if r == vk.VK_ERROR_OUT_OF_DATE_KHR || r == vk.VK_SUBOPTIMAL_KHR {
             d.recreate = true
         } else {
             check(r)
@@ -2911,7 +2918,7 @@ pub fn last_profile(d: &Device, ns: &mut [u64; 64], marks: &mut [u8; 64]) -> u32
     d.last_n
 }
 
-pub fn size(d: &Device) -> (u32, u32) { (d.width, d.height) }
+pub fn size(d: &Device) -> (u32, u32) { window_size(d, d.width, d.height) }
 
 // What a pass that clears its target clears it to, from the next pass on
 // (black until set): the window's image and a target texture alike.

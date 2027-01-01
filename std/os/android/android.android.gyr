@@ -1,0 +1,102 @@
+// Activity services on the main looper. Poll dialog results from a frame
+// after Android restores focus. Opening a document transfers its descriptor.
+use hal.host
+use os.file
+
+extern "C" {
+    fn gyr_android_handle_back(enabled: bool)
+    fn gyr_android_finish()
+    fn gyr_android_save(data: &[u8]) -> bool
+    fn gyr_android_restore(out: &mut [u8]) -> i64
+    fn gyr_android_share(text: &[u8]) -> bool
+    fn gyr_android_granted(name: &[u8]) -> bool
+    fn gyr_android_request(name: &[u8]) -> bool
+    fn gyr_android_permission_status() -> i32
+    fn gyr_android_share_document() -> bool
+    fn gyr_android_pick(mime: &[u8]) -> bool
+    fn gyr_android_picker_status() -> i32
+    fn gyr_android_open_document() -> i32
+    fn gyr_android_haptic() -> bool
+    fn gyr_android_vibrate(ms: i32) -> bool
+    fn gyr_android_audio_start(rate: i32) -> bool
+    fn gyr_android_audio_write(samples: &[i16]) -> i32
+    fn gyr_android_audio_stop()
+    fn gyr_android_sensor(index: i32, enable: bool) -> bool
+    fn gyr_android_sample(index: i32, xyz: &mut [f32; 3]) -> bool
+}
+
+// Opt into handling Android Back as an Escape press in the window queue.
+// Leave disabled to use the system's normal Back behavior.
+pub fn handle_back(enabled: bool) { gyr_android_handle_back(enabled) }
+pub fn finish() { gyr_android_finish() }
+
+// Last snapshot included in Android's activity state. Keep it well below
+// the shared Binder transaction limit. Larger data belongs in private files.
+pub const STATE_MAX: usize = 65536
+pub fn save_state(data: &[u8]) -> bool {
+    data.len() <= STATE_MAX && gyr_android_save(data)
+}
+
+pub fn saved_state(out: &mut [u8]) -> Option<usize> {
+    let n = gyr_android_restore(out)
+    if n < 0 { return None }
+    Some(n as usize)
+}
+
+pub enum Status { Idle, Pending, Accepted, Rejected }
+
+fn status(code: i32) -> Status {
+    match code {
+        0 => Status.Idle,
+        1 => Status.Pending,
+        2 => Status.Accepted,
+        _ => Status.Rejected,
+    }
+}
+
+// Use Android permission suffixes such as "CAMERA" in both gyr.toml and code.
+pub fn granted(name: &[u8]) -> bool { gyr_android_granted(name) }
+pub fn request_permission(name: &[u8]) -> bool { gyr_android_request(name) }
+pub fn permission_status() -> Status { status(gyr_android_permission_status()) }
+pub fn share_text(text: &[u8]) -> bool { gyr_android_share(text) }
+pub fn share_picked() -> bool { gyr_android_share_document() }
+pub fn pick_file(mime: &[u8]) -> bool { gyr_android_pick(mime) }
+pub fn picker_status() -> Status { status(gyr_android_picker_status()) }
+
+pub fn open_picked() -> Option<file.File> {
+    let fd = gyr_android_open_document()
+    if fd < 0 { return None }
+    Some(file.of_fd(host.fd_from_raw(fd)))
+}
+
+pub fn haptic() -> bool { gyr_android_haptic() }
+pub fn vibrate(ms: i32) -> bool { gyr_android_vibrate(ms) }
+
+// Interleaved stereo PCM16. A nonblocking write returns the number of
+// samples accepted (at most 8192), or None on error. Retry the rest later.
+pub fn audio_start(rate: i32) -> bool { gyr_android_audio_start(rate) }
+pub fn audio_write(samples: &[i16]) -> Option<usize> {
+    if samples.len() % 2 != 0 { return None }
+    let n = gyr_android_audio_write(samples)
+    if n < 0 { return None }
+    Some(n as usize)
+}
+pub fn audio_stop() { gyr_android_audio_stop() }
+
+pub enum Sensor { Accelerometer, Gyroscope }
+
+fn index(sensor: Sensor) -> i32 {
+    match sensor { Sensor.Accelerometer => 0, Sensor.Gyroscope => 1 }
+}
+
+pub fn enable_sensor(sensor: Sensor, enable: bool) -> bool {
+    gyr_android_sensor(index(sensor), enable)
+}
+
+// Device coordinates. Acceleration includes gravity (m/s²), angular
+// velocity is in rad/s. None until the first sample after enabling.
+pub fn sample(sensor: Sensor) -> Option<[f32; 3]> {
+    var xyz: [f32; 3] = [0.0; 3]
+    if !gyr_android_sample(index(sensor), &mut xyz) { return None }
+    Some(xyz)
+}

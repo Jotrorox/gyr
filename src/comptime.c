@@ -3288,16 +3288,33 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	if (p->cfg.app.icon[0]) {
 		size_t n;
 		char err[512];
-		int ios = p->family && !strcmp(p->family, "ios");
-		unsigned limit = ios ? IOS_ICON_BYTES_MAX : APP_ICON_BYTES_MAX;
+		enum icon_target target = p->family && !strcmp(p->family, "ios") ? ICON_IOS :
+					  p->family && !strcmp(p->family, "android") ? ICON_ANDROID : ICON_DESKTOP;
+		unsigned limit = target == ICON_DESKTOP ? APP_ICON_BYTES_MAX : MOBILE_ICON_BYTES_MAX;
 		const uint8_t *png = ct_read_file(pr, &p->a, p->cfg.app.icon, limit, &n, err, sizeof err);
 		if (!png) {
 			error_at(p->cfg.app.table, "[app] icon (%s_ICON_BYTES_MAX = %u): %s",
-				 ios ? "IOS" : "APP", limit, err);
+				 target == ICON_DESKTOP ? "APP" : "MOBILE", limit, err);
 			goto done;
 		}
-		if (app_icon(&p->cfg.app, png, n, ios) != 0)
+		if (app_icon(&p->cfg.app, png, n, target) != 0)
 			goto done;
+	}
+
+	if (p->cfg.android.splash_icon[0] && p->family && !strcmp(p->family, "android")) {
+		struct desktop_app splash = {.table = p->cfg.android.table};
+		char err[512];
+		size_t n;
+		const uint8_t *png = ct_read_file(pr, &p->a, p->cfg.android.splash_icon,
+						  MOBILE_ICON_BYTES_MAX, &n, err, sizeof err);
+		if (!png) {
+			error_at(splash.table, "[android] splash_icon: %s", err);
+			goto done;
+		}
+		if (app_icon(&splash, png, n, ICON_ANDROID_SPLASH))
+			goto done;
+		p->cfg.android.splash_png = png;
+		p->cfg.android.splash_len = (uint32_t)n;
 	}
 
 	struct ev ev = {.p = p, .proj = pr, .env = env, .debug = o->debug || p->opt == 3};

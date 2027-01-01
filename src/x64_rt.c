@@ -72,7 +72,10 @@ static struct x64_fn *helper_fn(struct x64_ctx *C, enum x64_helper h, const char
 static void write_stderr(struct x64_ctx *C)
 {
 	x64_em_mov_ri(C, X64_SZ32, X64_RDI, 2);
-	x64_em_syscall(C, X64_SYS_WRITE);
+	if (C->hm->os == HOST_OS_ANDROID && !C->ir->p->lib)
+		x64_em_call_got(C, x64_add_import(C, "gyr_android_trap", NULL));
+	else
+		x64_em_syscall(C, X64_SYS_WRITE);
 }
 
 static void exit_group(struct x64_ctx *C)

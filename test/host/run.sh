@@ -24,7 +24,9 @@ grep -q '^windows-x86_64[[:space:]]*X86_64[[:space:]]*Win64[[:space:]]*Pe64[[:sp
 nhosts=$(wc -l < "$tmp/list.out")
 grep -q '^wasm32 .*Wasm32 .*Wasm' "$tmp/list.out"
 grep -q '^wasm32-wasi .*Wasm32 .*Wasm' "$tmp/list.out"
-test "$nhosts" -eq 8
+grep -q '^android-aarch64[[:space:]]*AArch64[[:space:]]*Aapcs64[[:space:]]*Elf64[[:space:]]*tier 2' "$tmp/list.out"
+grep -q '^android-x86_64[[:space:]]*X86_64[[:space:]]*SysV64[[:space:]]*Elf64[[:space:]]*tier 2' "$tmp/list.out"
+test "$nhosts" -eq 10
 
 # 2. gyr host list FILE checks a portable program against every host.
 "$gyr" host list --std "$root/std" "$root/test/host/linux_aarch64.gyr" > "$tmp/list_file.out"

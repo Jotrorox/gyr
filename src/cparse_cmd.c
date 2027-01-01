@@ -69,7 +69,7 @@ static int toml_str(struct toml *t, char *buf, size_t cap)
 
 /* [c] headers = ["dir", ...], [c] defines = ["NAME=V", ...] (docs/
  * bindgen.md §5; into defs when not NULL) and, for the command, [target]
- * device, WebAssembly or Darwin host of the gyr.toml at path. */
+ * device, WebAssembly, Android or Darwin host of the gyr.toml at path. */
 static int toml_read(const char *path, arena *a, const char **dirs, int max, struct cparse_target *target,
 		     const char **defs, int maxdefs, int *ndefs)
 {
@@ -109,6 +109,25 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, str
 		int is_device = target && !strcmp(table, "target") && kb - ka == 6 && !strncmp(t.s + ka, "device", 6);
 		int is_host = target && !strcmp(table, "target") && kb - ka == 4 && !strncmp(t.s + ka, "host", 4);
 		int is_min = target && !strcmp(table, "ios") && kb - ka == 15 && !strncmp(t.s + ka, "minimum_version", 15);
+		int android_min = target && !strcmp(table, "android") && kb - ka == 7 && !strncmp(t.s + ka, "min_sdk", 7);
+		if (android_min && t.i < t.len && t.s[t.i] == '=') {
+			t.i++;
+			toml_ws(&t, 0);
+			unsigned v = 0;
+			while (t.i < t.len && v < 1000) {
+				char c = t.s[t.i];
+				if (c != '_' && (c < '0' || c > '9'))
+					break;
+				t.i++;
+				if (c == '_')
+					continue;
+				v = 10 * v + (unsigned)(c - '0');
+			}
+			if (v >= ANDROID_MIN_SDK && v < 1000)
+				target->android_minimum = v;
+			toml_line(&t);
+			continue;
+		}
 		int is_defines = defs && !strcmp(table, "c") && kb - ka == 7 && !strncmp(t.s + ka, "defines", 7);
 		if (t.i >= t.len || t.s[t.i] != '=' || (!is_headers && !is_device && !is_host && !is_min && !is_defines)) {
 			/* another table's line, which may be an array over several lines */
@@ -139,7 +158,7 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, str
 			if (toml_str(&t, v, sizeof v) == 0) {
 				if (is_min)
 					target->ios_minimum = ios_minimum(v);
-				else if (is_device || host_wasm_name(v) || host_darwin_name(v))
+				else if (is_device || host_wasm_name(v) || host_android_name(v) || host_darwin_name(v))
 					snprintf(target->name, sizeof target->name, "%.63s", v);
 			}
 			toml_line(&t);   /* what is wrong with [target] is gyr check's to say */
@@ -227,6 +246,12 @@ int cparse_toml_c(const char *path, arena *a, const char **dirs, int max, const 
 		  int *ndefs, struct cparse_target *target)
 {
 	return toml_read(path, a, dirs, max, target, defs, maxdefs, ndefs);
+}
+
+void cabi_android_defines(uint32_t minimum, char *buf, size_t cap)
+{
+	snprintf(buf, cap, "#define __linux__ 1\n#define __ANDROID__ 1\n#define __ANDROID_API__ %u\n",
+		 minimum ? minimum : ANDROID_MIN_SDK);
 }
 
 /* Apple headers test decimal deployment versions, e.g. iOS 17.4.1
@@ -328,11 +353,15 @@ int cparse_setup(const struct opts *o, arena *a, struct cparse_opts *co, char *a
 		abi = cabi_find("wasm32");
 	} else if (host_darwin_name(target)) {
 		abi = cabi_find("darwin-aarch64");
+	} else if (host_android_name(target)) {
+		abi = cabi_find(strstr(target, "x86") ? "sysv64" : "aarch64");
 	} else if (o->target || (!o->host && config.name[0])) {
 		abi = abi_of_target(o, target, arch_defines, cap);
 	}
 	if (wasm && abi == cabi_find("wasm32"))
 		cabi_wasm_defines(wasm, o->wasm_scalar, arch_defines, cap);
+	if (host_android_name(target) && (abi == cabi_find("aarch64") || abi == cabi_find("sysv64")))
+		cabi_android_defines(config.android_minimum, arch_defines, cap);
 	if (abi == cabi_find("darwin-aarch64"))
 		cabi_darwin_defines(target, config.ios_minimum, arch_defines, cap);
 	memset(co, 0, sizeof *co);

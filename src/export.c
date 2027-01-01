@@ -499,11 +499,11 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 	const char *bn = base_name(out);
 	size_t ol = strlen(bn);
 	int macho = img->host->image == HOST_IMAGE_MACHO64, pe = img->host->image == HOST_IMAGE_PE64;
-	int archive = host_is_ios(img->host) && ol > 2 && !strcmp(bn + ol - 2, ".a");
+	int archive = host_is_mobile(img->host) && ol > 2 && !strcmp(bn + ol - 2, ".a");
 	const char *ext = img->is_shared ? (macho ? ".dylib" : pe ? ".dll" : ".so") : ".o";
 	size_t el = strlen(ext);
 	if (!archive && (ol <= el || strcmp(bn + ol - el, ext))) {
-		if (host_is_ios(img->host)) {
+		if (host_is_mobile(img->host)) {
 			error_plain("build --lib: for %s, -o names an object (NAME.o) or a static archive "
 				    "(libNAME.a), got '%s'", img->host->name, out);
 			return -1;
@@ -543,7 +543,15 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 			    "structs", EXPORT_MAX_STRUCTS);
 		goto done;
 	}
-	if (archive) {
+	if (archive && !macho) {
+		const char *syms[EXPORT_MAX];
+		for (uint32_t i = 0; i < n; i++)
+			syms[i] = ir_csym(efns[i]);
+		struct ar_member m = {oname, img->bytes, (uint32_t)img->size, syms, n};
+		struct dbuf ab = {&a, NULL, 0, 0};
+		if (ar_encode(&a, &m, 1, &ab) != 0 || write_file(out, ab.b, ab.n) != 0)
+			goto done;
+	} else if (archive) {
 		struct dbuf prefix = {&a, NULL, 0, 0};
 		bsd_archive(&prefix, oname, (uint32_t)img->size, &e);
 		if (write_parts(out, &prefix, img->bytes, img->size) != 0)
@@ -573,9 +581,10 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 		fprintf(report, "  text %zu rodata %zu data %zu bss %zu, %zu bytes\n", img->text_size,
 			img->rodata_size, img->data_size, img->bss_size, img->size);
 	} else {
-		fprintf(report, "%s: %s%s for the %s (AAPCS64%s)\n", bn, archive ? "a static archive of " : "",
-			macho ? "a Mach-O MH_OBJECT" : "an ELF64 ET_REL object", img->host->name,
-			macho ? ", Apple's variant" : "");
+		const char *abi = img->host->arch == HOST_ARCH_X86_64 ? "System V AMD64" :
+				  macho ? "AAPCS64, Apple's variant" : "AAPCS64";
+		fprintf(report, "%s: %s%s for the %s (%s)\n", bn, archive ? "a static archive of " : "",
+			macho ? "a Mach-O MH_OBJECT" : "an ELF64 ET_REL object", img->host->name, abi);
 		fprintf(report, "  text %zu rodata %zu data %zu bss %zu, %u relocations\n", img->text_size,
 			img->rodata_size, img->data_size, img->bss_size, img->nrelocs);
 	}

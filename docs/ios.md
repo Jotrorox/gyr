@@ -49,6 +49,10 @@ On a supported iPhone both starters also provide [haptic feedback](#haptic-feedb
 `mobile-gui` defaults to Simulator. For `game2d`, specify an iOS target to
 select the touch game. Both accept `--target ios-aarch64` for a device.
 
+The same projects also run on [Android](android.md). Follow the
+[shared mobile guide](mobile.md) to switch targets, package both apps
+and select architecture-specific native libraries.
+
 For Simulator, the driver prefers an already booted compatible iPhone, then a newer runtime.
 It waits for the device to boot, installs the app, launches it and prints
 the process ID. It opens the selected iPhone in [Device Hub](https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub)
@@ -328,6 +332,9 @@ your own app, your native code owns startup and calls its exports.
   with Core Text system fonts. The `gui` and `game` libraries share this
   renderer. Use the [audio library](#audio-playback) for sound effects,
   streamed music and recording.
+- Use `os.file.read_asset` to read the same assets on Android and iOS.
+  Use `mobile.save_state` and `mobile.saved_state` for a small scene
+  restoration snapshot. See [shared state](mobile.md#share-the-app).
 - The bundle is read-only. Read resources with `os.path.asset` and write
   under the sandbox paths obtained through `os.path.home_dir` and
   `os.path.temp_dir`. Gyr starts the app in its bundle resource directory.
@@ -456,8 +463,9 @@ starts the requested service.
 
 The setters return `false` when unavailable. Simulator supports device
 information, interface orientation and the idle timer. It reports no
-physical battery, backlight control or raw motion samples. On other Gyr
-targets the same API returns `None`, `Unknown`, `Unavailable` or `false`.
+physical battery, backlight control or raw motion samples. See the
+[Android guide](android.md#shared-mobile-apis) for device services there.
+Desktop targets return `None`, `Unknown`, `Unavailable` or `false`.
 
 ## Haptic feedback
 

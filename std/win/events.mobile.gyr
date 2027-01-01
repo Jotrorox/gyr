@@ -1,0 +1,245 @@
+// The platform owns a single window. Display and input callbacks run
+// between frames on the same thread that polls the Gyr executor.
+use exec.event
+
+pub const WINDOWS_MAX: usize = 1
+pub const TOUCH_INPUT: bool = true
+
+// Prepare ahead of a likely interaction without playing the effect.
+pub fn prepare_haptic(effect: Haptic) -> bool { feedback(effect, true) }
+
+// True means the system accepted the request. System settings can suppress it.
+pub fn haptic(effect: Haptic) -> bool { feedback(effect, false) }
+
+fn feedback(effect: Haptic, prepare: bool) -> bool {
+    if !SCREEN.active || SLOTS[0].layer == 0 { return false }
+    // Match GyrHaptic in hal/ios/bridge.h and GyrActivity.feedback without relying on enum layout.
+    let kind: u32 = match effect {
+        Haptic.Selection => 0,
+        Haptic.Light => 1,
+        Haptic.Medium => 2,
+        Haptic.Heavy => 3,
+        Haptic.Soft => 4,
+        Haptic.Rigid => 5,
+        Haptic.Impact(strength) => {
+            if !(strength > 0.0 && strength <= 1.0) { return false }
+            return platform_haptic(6, strength, prepare)
+        }
+        Haptic.Success => 7,
+        Haptic.Warning => 8,
+        Haptic.Error => 9,
+    }
+    platform_haptic(kind, 0.0, prepare)
+}
+
+pub affine struct Window {
+    slot: usize,
+}
+
+struct Display c {
+    width: u32,
+    height: u32,
+    scale: f32,
+    safe: Insets,
+    active: bool,
+    dark: bool,
+    reduce: bool,
+    contrast: bool,
+    fullscreen: bool,
+}
+
+const OFF: Display = Display {
+    width: 0, height: 0, scale: 1.0,
+    safe: NO_INSETS,
+    active: false, dark: false, reduce: false, contrast: false, fullscreen: false,
+}
+
+struct Slot {
+    layer: usize,
+    q: Queue,
+    waker: u8,
+}
+
+const FREE: Slot = Slot { layer: 0, q: EMPTY, waker: 0 }
+static var SLOTS: [Slot; 1] = [FREE]
+static var SCREEN: Display = OFF
+
+fn reset_window(slot: usize) {
+    // Reset the ring in place without copying 256 empty events.
+    clear(&mut SLOTS[slot].q)
+    SLOTS[slot].q.dropped = 0
+    SLOTS[slot].layer = 0
+    SLOTS[slot].waker = 0
+    SCREEN = OFF
+    CONTACTS = []
+    PRIMARY = 0
+    KEYS = [false; 256]
+}
+
+pub fn poll(w: &mut Window) -> Option<Event> { pop(&mut SLOTS[w.slot].q) }
+
+pub async fn next(w: &mut Window) -> Event {
+    loop {
+        if let Some(e) = poll(w) {
+            SLOTS[w.slot].waker = 0
+            return e
+        }
+        SLOTS[w.slot].waker = event.current() + 1
+        await event.pending()
+    }
+}
+
+// The platform dispatches events between frames. Never block its run loop here.
+pub fn wait_event(timeout_us: i64) -> u32 {
+    let _ = timeout_us
+    pending(&SLOTS[0].q) as u32
+}
+
+pub fn wake() { deliver_wake(0) }
+
+fn deliver_wake(s: usize) {
+    if event.exec_full() {
+        let w = SLOTS[s].waker
+        if w != 0 { event.ready(w - 1) }
+    }
+}
+
+fn deliver(e: Event) {
+    push(&mut SLOTS[0].q, e)
+    deliver_wake(0)
+}
+
+pub fn dropped(w: &Window) -> u32 { SLOTS[w.slot].q.dropped }
+pub fn scale(w: &Window) -> f32 { let _ = w; SCREEN.scale }
+
+// The insets from each edge to the unobstructed area, in drawable pixels.
+// Re-read them on Resize, even if the drawable itself kept its dimensions.
+pub fn safe_area(w: &Window) -> Insets { let _ = w; SCREEN.safe }
+pub fn is_fullscreen(w: &Window) -> bool { let _ = w; SCREEN.fullscreen }
+pub fn is_borderless_fullscreen(w: &Window) -> bool { is_fullscreen(w) }
+pub fn is_dark_mode() -> bool { SCREEN.dark }
+pub fn reduce_motion() -> bool { SCREEN.reduce }
+pub fn high_contrast() -> bool { SCREEN.contrast }
+
+fn signal_launch(w: &Window) { let _ = w; deliver(Event.Launch) }
+
+#[c_callback]
+fn mobile_display(d: &Display) {
+    let old = SCREEN
+    SCREEN = d
+    if old.scale != d.scale && old.width != 0 { deliver(Event.ScaleChanged(d.scale)) }
+    if old.width != d.width || old.height != d.height || old.scale != d.scale ||
+        old.safe.top != d.safe.top || old.safe.left != d.safe.left ||
+        old.safe.bottom != d.safe.bottom || old.safe.right != d.safe.right {
+        deliver(Event.Resize { width: d.width, height: d.height, scale: d.scale })
+    }
+    if old.dark != d.dark || old.reduce != d.reduce || old.contrast != d.contrast {
+        deliver(Event.AppearanceChanged)
+    }
+    if old.active != d.active {
+        if !d.active {
+            if PRIMARY != 0 { cancel_pointer() }
+            CONTACTS.clear()
+            for i in 0..KEYS.len() {
+                if KEYS[i] { mobile_key(i as u16, 0, false) }
+            }
+        }
+        deliver(Event.Focus(d.active))
+    }
+}
+
+// The first touch emulates a left button. A second finger can participate
+// in a gesture without hijacking an in-progress drag. No native address
+// escapes into Touch: its id lasts from a begin through a move to an end.
+struct Contact {
+    token: usize,
+    touch: Touch,
+}
+static var CONTACTS: [Contact; ..TOUCHES_MAX] = []
+static var PRIMARY: usize = 0
+static var SERIAL: u32 = 0
+
+pub fn touches(w: &Window, out: &mut [Touch]) -> usize {
+    let _ = w
+    let n = CONTACTS.len().min(out.len())
+    for i in 0..n { out[i] = CONTACTS[i].touch }
+    n
+}
+
+pub fn pointer_in(w: &Window) -> Option<(f32, f32)> {
+    let _ = w
+    if PRIMARY == 0 { return None }
+    let p = CONTACTS[0].touch
+    Some((p.x, p.y))
+}
+
+// Release outside the content so a system gesture never clicks a widget.
+fn cancel_pointer() {
+    PRIMARY = 0
+    deliver(Event.MouseUp { button: Button.Left, x: -1.0, y: -1.0, clicks: 0, mods: NO_MODS })
+}
+
+#[c_callback]
+fn mobile_touch(token: usize, phase: u32, taps: u32, x: f32, y: f32, flags: u64) {
+    if !SCREEN.active { return }
+    let mods = mac_mods(flags)
+    let clicks = taps.max(1).min(255) as u8
+    if phase == 0 {   // UITouchPhaseBegan
+        SERIAL +%= 1
+        if SERIAL == 0 { SERIAL = 1 }
+        let t = Touch { id: SERIAL, x: x, y: y }
+        if CONTACTS.push(Contact { token: token, touch: t }).is_none() { return }
+        if CONTACTS.len() == 1 {
+            PRIMARY = token
+            deliver(Event.MouseDown { button: Button.Left, x: x, y: y, clicks: clicks, mods: mods })
+        }
+        return
+    }
+    for i in 0..CONTACTS.len() {
+        if CONTACTS[i].token != token { continue }
+        if phase == 1 {   // UITouchPhaseMoved
+            CONTACTS[i].touch.x = x
+            CONTACTS[i].touch.y = y
+            if token == PRIMARY { deliver(Event.MouseMove { x: x, y: y }) }
+        } else if phase == 3 || phase == 4 {   // Ended or Cancelled
+            let last = CONTACTS.len() - 1
+            CONTACTS[i] = CONTACTS[last]
+            let _ = CONTACTS.pop()
+            if token == PRIMARY {
+                if phase == 4 {
+                    cancel_pointer()
+                } else {
+                    PRIMARY = 0
+                    deliver(Event.MouseUp { button: Button.Left, x: x, y: y, clicks: clicks, mods: mods })
+                }
+            }
+        }
+        return
+    }
+}
+
+static var KEYS: [bool; 256] = [false; 256]
+
+// The bridge sends USB HID usage codes and the same modifier bits as AppKit.
+#[c_callback]
+fn mobile_key(code: u16, flags: u64, down: bool) {
+    if !SCREEN.active && down { return }
+    let key = usb_key(code)
+    let mods = mac_mods(flags)
+    var repeat = false
+    if code < 256 {
+        repeat = KEYS[code as usize]
+        if !down && !repeat { return }
+        KEYS[code as usize] = down
+    }
+    if down {
+        deliver(Event.KeyDown { key: key, mods: mods, repeat: repeat })
+    } else {
+        deliver(Event.KeyUp { key: key, mods: mods })
+    }
+}
+
+#[c_callback]
+fn mobile_text(text: &[u8]) {
+    if SCREEN.active && push_text(&mut SLOTS[0].q, text) > 0 { deliver_wake(0) }
+}

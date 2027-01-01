@@ -1,0 +1,31 @@
+// Yield at least once per present so NativeActivity can handle input and
+// lifecycle callbacks between frames.
+
+use exec.event
+use gpu.backend
+use gpu.vk
+
+pub struct Waiter {
+    n: u8,
+}
+
+fn waiter() -> Waiter { Waiter { n: 0 } }
+
+async fn wait(w: &mut Waiter, device: u64, fence: u64) {
+    if event.executor() {
+        loop {
+            event.ready(event.current())
+            await event.pending()
+            if fence == 0 || vk.vkGetFenceStatus(device, fence) != vk.VK_NOT_READY { return }
+        }
+    }
+    wait_here(w, device, fence)
+}
+
+// Synchronous finish and .block() have no display callback to resume on.
+fn wait_here(w: &mut Waiter, device: u64, fence: u64) {
+    let _ = w
+    if fence != 0 { let _ = backend.wait_fence(device, fence) }
+}
+
+fn stop(w: Waiter) { let _ = w }

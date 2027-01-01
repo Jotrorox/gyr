@@ -62,23 +62,36 @@ Run `gyr host list` to print all installed host manifests.
 | `linux-aarch64` | Static or dynamic ELF64 | Raw Linux syscalls | `io_uring` (fallback: `epoll`) | `spirv` (Vulkan) |
 | `linux-x86_64` | Static or dynamic ELF64 | Raw Linux syscalls | `io_uring` (fallback: `epoll`) | `spirv` (Vulkan) |
 | `macos-aarch64` | Ad hoc signed Mach-O 64 | `libSystem` | `kqueue` (AppKit's run loop with `std.win`) | `msl` (Metal; optional `spirv` via MoltenVK) |
+| `android-aarch64` | ARM64 ELF object, static archive, signed APK or AAB | Linux syscalls and Android NDK | `epoll` and Choreographer | `spirv` (Vulkan) |
+| `android-x86_64` | x86-64 ELF object, static archive, signed APK or AAB | Linux syscalls and Android NDK | `epoll` and Choreographer | `spirv` (Vulkan) |
 | `ios-aarch64` | ARM64 Mach-O object or archive, Xcode device app | `libSystem` | `kqueue` and UIKit display link | `msl` (Metal) |
 | `ios-sim-aarch64` | ARM64 Mach-O object or archive, Xcode simulator app | `libSystem` | `kqueue` and UIKit display link | `msl` (Metal) |
 | `windows-x86_64` | PE32+ with `.pdata` | `kernel32`, `ntdll`, `ws2_32` | IOCP (the thread's message queue with `std.win`) | `spirv` (Vulkan, `vulkan-1.dll`) |
 | `wasm32` | WebAssembly core module | Explicit imports, default module `env` | WASI `poll_oneoff` when used | `cpu_lanes` |
 | `wasm32-wasi` | WebAssembly command | WASI Preview 1 | `poll_oneoff` | `cpu_lanes` |
 
+Use `--target android` as shorthand for `android-aarch64` (AAPCS64 with
+`x18` reserved), or select `--target android-x86_64` (System V AMD64).
+Object and archive builds need no SDK. On macOS or Linux the NDK links
+each object into a native activity library. You can [package both
+architectures](android.md#choose-the-architectures) in a single APK or AAB.
+
 Use `--target ios-aarch64` for iPhones and `--target ios-sim-aarch64` for
 Simulator on Apple silicon. The two targets share the Darwin ABI and
 use different Mach-O platform identifiers. Cross-compile with `build --lib`
 or use Xcode for the app link. See the [iOS guide](ios.md).
 
-To share code between macOS and iOS, put the common implementation in
-a module file such as `view.darwin.gyr`. For each file name in a module
-directory, Gyr loads the first matching implementation. Both iOS targets
-try `view.ios.gyr`, `view.darwin.gyr`, `view.host.gyr` and `view.gyr` in
-that order. macOS starts with `view.macos.gyr` and uses the same fallbacks.
-Linux and Windows skip the Darwin files.
+For each file name in a module directory, Gyr loads the first matching
+implementation. Share an implementation between Android and iOS in
+`view.mobile.gyr`, or between macOS and iOS in `view.darwin.gyr`.
+
+| Target | Search order |
+|---|---|
+| Android | `view.android.gyr`, `view.mobile.gyr`, `view.host.gyr`, `view.gyr` |
+| Both iOS targets | `view.ios.gyr`, `view.mobile.gyr`, `view.darwin.gyr`, `view.host.gyr`, `view.gyr` |
+| macOS | `view.macos.gyr`, `view.darwin.gyr`, `view.host.gyr`, `view.gyr` |
+
+Linux and Windows skip the mobile and Darwin files.
 
 Both Wasm targets use 32-bit addresses and a single thread. See the [WebAssembly guide](wasm.md) for exports, memory layout, SIMD, and WASI services.
 
@@ -92,6 +105,8 @@ A host manifest's `MODULE_LIBS` names the libraries an image loads only when it 
 
 ### Cross-host execution and containers
 
+For [Android](android.md#run-on-a-phone-or-emulator), `gyr run PROJECT --target android` selects a compatible device or boots an installed ARM64 emulator, then launches the app with `adb`. Use `gyr android devices` to see the choices and `gyr package PROJECT --target android` to keep the APK.
+
 On a Mac, `gyr run PROJECT --target ios-sim-aarch64` uses `xcrun simctl` to install and launch a UIKit app. With [local signing and device settings](ios.md#run-on-an-iphone), `gyr run PROJECT --target ios-aarch64` uses `xcrun devicectl` to run it on a paired iPhone. Use `gyr package` for a device IPA.
 
 For WebAssembly, `gyr run`, `gyr test`, and `gyr bench` generate a WASI entry point. On POSIX, the driver selects Wasmtime or Node.js, or you can set `GYR_WASM_RUNNER` to a [runner command](wasm.md#build-and-run).
@@ -103,7 +118,7 @@ When `--host` matches the current machine, `gyr run`, `gyr test`, `gyr bench`, a
 Select a host shader engine with `--shader-engine msl|spirv|cpu_lanes` or `[shader] engine` in `gyr.toml`.
 
 - On macOS and iOS, `msl` emits Metal Shading Language source, compiles it through Apple's Metal framework at `load`, and requires no Vulkan loader.
-- On Linux and Windows (and macOS via MoltenVK), `spirv` emits binary SPIR-V directly in `comptime` and runs through the system Vulkan loader.
+- On Android, Linux and Windows (and macOS via MoltenVK), `spirv` emits binary SPIR-V directly in `comptime` and runs through the system Vulkan loader.
 - On any Tier 1, 2, or 3 target without a GPU, `cpu_lanes` lowers `compute` stages to `std.simd` or fixed-point loops so compute kernels run under `gyr test`.
 
 ## Built-in simulators

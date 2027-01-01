@@ -1,6 +1,6 @@
 use os.clock
 
-// UIKit owns the process. Returning from async main finishes the Gyr
+// The platform owns the process. Returning from async main finishes the Gyr
 // tasks and leaves the last frame on screen.
 static var FINISHED: bool = false
 

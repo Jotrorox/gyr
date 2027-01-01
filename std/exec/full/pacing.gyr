@@ -1,0 +1,2 @@
+// UIKit owns its display link.
+fn pace_frame() {}

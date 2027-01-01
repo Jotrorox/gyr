@@ -331,7 +331,8 @@ struct a64_ctx {
 	struct ir_program *ir;
 	const struct host_manifest *hm;
 	unsigned flags;
-	int darwin_abi;           /* AAPCS64 Darwin: reserved x18 and stack argument layout */
+	int darwin_abi;           /* AAPCS64 Darwin stack argument layout */
+	int reserve_x18;          /* Darwin and Android platform register */
 	int is_darwin;            /* Mach-O, libSystem and the Darwin runtime */
 	int is_dynamic;
 	int is_lib;
@@ -633,6 +634,7 @@ int a64_link_and_emit(struct a64_ctx *C);
 /* a64_out.c's steps the object writer shares: every function's and
  * static's address from the sections', the code into img->text. */
 void a64_assign_vaddrs(struct a64_ctx *C);
+void a64_fill_tables(struct a64_ctx *C);
 void a64_put_text(struct a64_ctx *C);
 /* Each reference in .data: its offset, and, for an object, the section
  * whose address the linker must add to it (enum host_section). */

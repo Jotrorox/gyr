@@ -538,7 +538,7 @@ static void test_desktop_resources(void)
 	static const uint8_t text[] = {0xc3}, icon[] = {1, 2, 3, 4, 5};
 	static const uint8_t name[] = {'A', 0, ' ', 0, 0x3e, 0xd8, 0xe9, 0xdd, 0, 0};
 	struct desktop_app app = {.name = "A \xf0\x9f\xa7\xa9", .id = "app.example", .version = "1.2.3"};
-	CHECK(desktop_validate(&app) == 0);
+	CHECK(desktop_validate(&app, 0) == 0);
 	for (int has_icon = 0; has_icon <= 1; has_icon++) {
 		if (has_icon) {
 			app.png = icon;

@@ -704,7 +704,7 @@ int x64_win_link(struct x64_ctx *C);
 
 int x64_link_and_emit(struct x64_ctx *C);
 /* shared with x64_win.c's PE link */
-int x64_patch_refs(struct x64_ctx *C, uint64_t **offs, uint32_t *np, const char *refuse);
+int x64_patch_refs(struct x64_ctx *C, uint64_t **offs, uint32_t *np, uint8_t **sections);
 uint32_t x64_realign_bss(struct x64_ctx *C, uint64_t bss_vaddr);
 int x64_put_text(struct x64_ctx *C);
 void x64_fill_tables(struct x64_ctx *C);

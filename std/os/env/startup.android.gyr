@@ -1,0 +1,8 @@
+// NativeActivity starts in an existing process. Bionic supplies its environment.
+extern "C" {
+    fn gyr_android_envp() -> usize
+}
+
+fn process_argc() -> usize { 0 }
+fn process_argv() -> usize { 0 }
+fn process_envp() -> usize { gyr_android_envp() }

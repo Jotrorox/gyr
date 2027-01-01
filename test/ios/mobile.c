@@ -9,7 +9,7 @@
 static bool awake, started, stopped;
 static float brightness = 0.4f;
 
-size_t gyr_ios_device_info(uint32_t field, uint8_t *out, size_t cap)
+size_t gyr_mobile_device_info(uint32_t field, uint8_t *out, size_t cap)
 {
 	static const char *const fields[] = {"iPhone", "iOS", "17.3"};
 	assert(field < 3);
@@ -19,41 +19,41 @@ size_t gyr_ios_device_info(uint32_t field, uint8_t *out, size_t cap)
 	return n;
 }
 
-bool gyr_ios_simulator(void) { return false; }
-float gyr_ios_battery_level(void) { return 0; }
-uint32_t gyr_ios_battery_state(void) { return 2; }
-bool gyr_ios_low_power_mode(void) { return true; }
-uint32_t gyr_ios_orientation(bool interface_only) { return interface_only ? 3 : 6; }
-float gyr_ios_brightness(void) { return brightness; }
+bool gyr_mobile_simulator(void) { return false; }
+float gyr_mobile_battery_level(void) { return 0; }
+uint32_t gyr_mobile_battery_state(void) { return 2; }
+bool gyr_mobile_low_power_mode(void) { return true; }
+uint32_t gyr_mobile_orientation(bool interface_only) { return interface_only ? 3 : 6; }
+float gyr_mobile_brightness(void) { return brightness; }
 
-bool gyr_ios_set_brightness(float level)
+bool gyr_mobile_set_brightness(float level)
 {
 	assert(level >= 0 && level <= 1);
 	brightness = level;
 	return true;
 }
 
-bool gyr_ios_restore_brightness(void)
+bool gyr_mobile_restore_brightness(void)
 {
 	brightness = 0.4f;
 	return true;
 }
 
-bool gyr_ios_keep_screen_awake(bool enabled)
+bool gyr_mobile_keep_screen_awake(bool enabled)
 {
 	assert(awake != enabled);
 	awake = enabled;
 	return true;
 }
 
-uint32_t gyr_ios_motion_status(bool gyro)
+uint32_t gyr_mobile_motion_status(bool gyro)
 {
 	if (stopped)
 		return gyro ? GYR_DENIED : GYR_MISSING_DESCRIPTION;
 	return gyro ? GYR_UNDETERMINED : GYR_AVAILABLE;
 }
 
-bool gyr_ios_motion(bool gyro, GyrMotion *out)
+bool gyr_mobile_motion(bool gyro, GyrMotion *out)
 {
 	if (stopped)
 		return false;
@@ -65,7 +65,7 @@ bool gyr_ios_motion(bool gyro, GyrMotion *out)
 	return true;
 }
 
-void gyr_ios_stop_motion(void) { stopped = true; }
+void gyr_mobile_stop_motion(void) { stopped = true; }
 
 int main(void)
 {

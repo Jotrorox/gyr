@@ -1,4 +1,4 @@
-// Hosts without UIKit use the entire drawable and their physical keyboard.
+// Desktop hosts use the entire drawable and their physical keyboard.
 pub const TOUCH_INPUT: bool = false
 
 pub fn safe_area(w: &Window) -> Insets { let _ = w; NO_INSETS }

@@ -10,7 +10,7 @@
 #   audio.stream  buffered PCM16 WAV playback
 #   audio.codec   FLAC, MP3, Vorbis and Opus reading and writing
 #   audio.music   streaming playback through audio.codec
-#   audio.device  macOS and iOS CoreAudio AudioQueue, Windows waveOut and Linux SDL3 output
+#   audio.device  Android AAudio, Apple AudioQueue, Windows waveOut and Linux SDL3 output
 #   audio         high-level Audio handle: load_wav, play_sound, play_music
 [package]
 description = "Audio playback, recording, mixing, effects and WAV, FLAC, MP3, Vorbis and Opus codecs"
@@ -18,6 +18,9 @@ name = "audio"
 version = "0.1.0"
 tier = 2
 requires = ["ram >= 1 MB", "mmu", "os", "fpu32", "fpu64"]
+
+[c.android]
+shared = ["aaudio"]
 
 [c.ios]
 shared = ["AudioToolbox", "AVFAudio"]

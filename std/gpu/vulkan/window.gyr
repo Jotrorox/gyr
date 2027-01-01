@@ -1,0 +1,7 @@
+// Desktop VkSurfaceKHRs last for the lifetime of the window.
+use gpu.vk
+
+fn window_transform(caps: &vk.VkSurfaceCapabilitiesKHR) -> u32 { caps.currentTransform }
+fn window_size(d: &Device, w: u32, h: u32) -> (u32, u32) { let _ = d; (w, h) }
+fn window_retry(r: i32) -> bool { let _ = r; false }
+fn refresh_window(d: &mut Device) { let _ = d }

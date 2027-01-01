@@ -603,6 +603,13 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run examples:discord sh "$root/test/discord/run.sh" "$OUT/gyr" "$root" examples
 	# Cross-build desktop programs and optionally run native smoke tests.
 	run desktop sh "$root/test/desktop/run.sh" "$OUT/gyr" "$root"
+	# Android cross-compilation and APK tools. Real SDK and emulator tests opt in.
+	run android:objects sh "$root/test/android/objects.sh" "$OUT/gyr" "$root"
+	posix "builds APKs with POSIX tools" android:app sh "$root/test/android/run.sh" "$OUT/gyr" "$root"
+	if [ "${GYR_ANDROID_SDK_TEST:-}" = 1 ] || [ "${GYR_ANDROID_SMOKE:-}" = 1 ]; then
+		posix "needs the Android SDK and NDK" android:sdk sh "$root/test/android/sdk.sh" "$OUT/gyr" "$root"
+	fi
+
 	# Native iOS objects, UIKit callbacks and app tooling. Only the optional
 	# simulator smoke test boots a device, created just for that run.
 	run ios:objects sh "$root/test/ios/objects.sh" "$OUT/gyr" "$root"

@@ -11,6 +11,8 @@
 
 #include "diag.h"
 #include "elf64.h"
+#include "elf.h"
+#include "elf64_obj.h"
 #include "host_dbg.h"
 #include "thumb.h"
 
@@ -403,7 +405,43 @@ static int is_sym_ref(uint8_t k)
 	       k == XM_STORE_SYM || k == XM_CALL_GOT || k == XM_SSE_RM_SYM;
 }
 
-static int put_text(struct x64_ctx *C)
+/* RIP points just past the disp32, while ELF's P points to its start.
+ * Calls inside .text can still be resolved before the NDK link. */
+static int object_ref(struct x64_ctx *C, struct elf64_obj_rel *r, const struct x64_mi *m, uint32_t off)
+{
+	const struct x64_sym *sym = &C->syms[m->target];
+	*r = (struct elf64_obj_rel){off, 2, 0, UINT32_MAX, -4}; /* R_X86_64_PC32 */
+	if (sym->kind == X64SYM_GOT) {
+		r->kind = 9; /* R_X86_64_GOTPCREL */
+		r->imp = sym->idx;
+		return 0;
+	}
+	r->addend += m->imm;
+	if (sym->kind == X64SYM_STATIC) {
+		const struct x64_static *st = &C->statics[sym->idx];
+		r->sect = SEC_RODATA + st->sect;
+		r->addend += st->off;
+	} else if (sym->kind == X64SYM_RODATA) {
+		r->sect = SEC_RODATA;
+		r->addend += C->extra_ro_base + sym->idx;
+	} else if (sym->kind == X64SYM_BSS) {
+		r->sect = SEC_BSS;
+		r->addend += C->extra_bss_base + sym->idx;
+	} else {
+		return link_error(C, "x86-64: a relocatable object cannot provide the program's memory bounds");
+	}
+	return 0;
+}
+
+static int object_reloc(const struct x64_ctx *C, const struct x64_mi *m)
+{
+	if (!is_sym_ref(m->kind) || m->target >= C->nsyms)
+		return 0;
+	const struct x64_sym *sym = &C->syms[m->target];
+	return sym->kind != X64SYM_FUNC && !(sym->kind == X64SYM_MARK && sym->idx == X64M_TEXT);
+}
+
+static int put_text(struct x64_ctx *C, struct elf64_obj_rel *rels)
 {
 	struct a64_image *img = C->img;
 	uint8_t buf[16];
@@ -422,6 +460,9 @@ static int put_text(struct x64_ctx *C)
 			int32_t disp = 0;
 			if (has_label(m->kind)) {
 				disp = (int32_t)((int64_t)fn->offs[fn->label_mi[m->target]] - (int64_t)(fn->offs[k] + len));
+			} else if (rels && object_reloc(C, m)) {
+				if (object_ref(C, rels++, m, (uint32_t)(pc + len - 4u)))
+					return -1;
 			} else if (is_sym_ref(m->kind)) {
 				uint64_t t;
 				if (sym_vaddr(C, m->target, &t) != 0)
@@ -494,6 +535,29 @@ static void fill_tables(struct x64_ctx *C)
 		img->imports[i] = C->imports[i].name;
 }
 
+static int emit_object(struct x64_ctx *C)
+{
+	struct a64_image *img = C->img;
+	uint32_t nrels = 0;
+	for (uint32_t i = 0; i < C->nfns; i++) {
+		struct x64_fn *fn = &C->fns[i];
+		fn->vaddr = fn->text_off;
+		for (uint32_t j = 0; j < fn->nmi; j++)
+			if (object_reloc(C, &fn->mi[j]) && ++nrels > OBJ_MAX_RELS)
+				return link_error(C, "x86-64: more than OBJ_MAX_RELS = %u relocations", OBJ_MAX_RELS);
+	}
+	for (uint32_t i = 0; i < C->nstatics; i++)
+		C->statics[i].vaddr = C->statics[i].off;
+	struct elf64_obj_rel *rels = nrels ? arena_alloc(C->a, nrels * sizeof *rels) : NULL;
+	uint64_t *refs;
+	uint32_t nrefs;
+	uint8_t *sections;
+	if (put_text(C, rels) || x64_patch_refs(C, &refs, &nrefs, &sections))
+		return -1;
+	fill_tables(C);
+	return elf64_obj_write(img, rels, nrels, refs, sections, nrefs, img->soname ? img->soname : "a.o");
+}
+
 int x64_link_and_emit(struct x64_ctx *C)
 {
 	struct a64_image *img = C->img;
@@ -513,6 +577,8 @@ int x64_link_and_emit(struct x64_ctx *C)
 	pack_sections(C);
 	if (x64_win(C))   /* a PE32+ image (docs/windows.md §3) */
 		return x64_win_link(C);
+	if (C->is_lib && !img->is_shared)
+		return emit_object(C);
 
 	int dyn = C->nimports > 0;
 	int debug = (C->flags & HOST_OPT_DEBUG) != 0;
@@ -590,11 +656,11 @@ int x64_link_and_emit(struct x64_ctx *C)
 			     : st->sect == HOST_SECT_DATA ? img->data_vaddr : img->bss_vaddr) + st->off;
 	}
 	img->entry_vaddr = C->fns[C->start_fn_idx].vaddr;
-	if (put_text(C) != 0)
+	if (put_text(C, NULL) != 0)
 		return -1;
 	uint64_t *refs;   /* an executable is at its addresses (ET_EXEC) */
 	uint32_t nrefs;
-	if (x64_patch_refs(C, &refs, &nrefs, C->is_lib ? "an ELF library" : NULL) != 0)
+	if (x64_patch_refs(C, &refs, &nrefs, NULL) != 0)
 		return -1;
 	k = 0;
 	for (uint32_t i = 0; i < C->nfns && debug; i++) {
@@ -633,16 +699,20 @@ int x64_link_and_emit(struct x64_ctx *C)
 /* The addresses the references in the statics' initial bytes refer to
  * (ir_ref), written into .data once every static has its address: the
  * offsets within .data of the words written in *offs (*n of them), for
- * the loader's rebases or relocations where the image moves. refuse: the
- * kind of image that cannot carry them (an object, an ELF library), or
- * NULL. 0, or -1 after reporting. */
-int x64_patch_refs(struct x64_ctx *C, uint64_t **offs, uint32_t *np, const char *refuse)
+ * the loader's rebases or relocations where the image moves. For ET_REL, also
+ * record the target section of each section-relative offset. 0, or -1 after reporting. */
+int x64_patch_refs(struct x64_ctx *C, uint64_t **offs, uint32_t *np, uint8_t **sections)
 {
 	uint32_t n = 0, k = 0;
 	for (uint32_t i = 0; i < C->nstatics; i++)
 		n += C->statics[i].nrelocs;
 	*offs = NULL;
 	*np = 0;
+	if (sections) {
+		if (n > OBJ_MAX_RELS)
+			return link_error(C, "x86-64: more than OBJ_MAX_RELS = %u data relocations", OBJ_MAX_RELS);
+		*sections = n ? arena_alloc(C->a, n * sizeof **sections) : NULL;
+	}
 	if (!n)
 		return 0;
 	*offs = arena_alloc(C->a, n * sizeof **offs);
@@ -652,18 +722,18 @@ int x64_patch_refs(struct x64_ctx *C, uint64_t **offs, uint32_t *np, const char 
 			const struct lay_reloc *x = &st->relocs[r];
 			struct ir_static *t = ir_ref_static(st->ir, x->target);
 			uint32_t j = t && t->id < C->nstatic_ids ? C->static_of_id[t->id] : UINT32_MAX;
-			if (refuse || j == UINT32_MAX || j >= C->nstatics || x->ptr != 8 ||
+			if (j == UINT32_MAX || j >= C->nstatics || x->ptr != 8 ||
 			    st->sect != HOST_SECT_DATA) {
-				error_at(st->ir->sp, refuse ? "the initial value of static %s holds a reference, "
-					 "which %s cannot carry (it has no relocations for data)"
-					 : "the initial value of static %s refers to a value the x86-64 backend "
-					 "did not place", st->name, refuse);
+				error_at(st->ir->sp, "the initial value of static %s refers to a value the x86-64 backend "
+					 "did not place", st->name);
 				C->errors++;
 				return -1;
 			}
 			uint64_t at = (uint64_t)st->off + x->off, v = C->statics[j].vaddr;
 			for (uint32_t b = 0; b < 8; b++)
 				C->img->data[at + b] = (uint8_t)(v >> (8 * b));
+			if (sections)
+				(*sections)[k] = C->statics[j].sect;
 			(*offs)[k++] = at;
 		}
 	}
@@ -679,7 +749,7 @@ uint32_t x64_realign_bss(struct x64_ctx *C, uint64_t bss_vaddr)
 
 int x64_put_text(struct x64_ctx *C)
 {
-	return put_text(C);
+	return put_text(C, NULL);
 }
 
 void x64_fill_tables(struct x64_ctx *C)

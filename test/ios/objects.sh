@@ -151,7 +151,7 @@ echo "ok    iOS minimum version and Apple C ABI"
 # would also fail if the loader kept several variants.
 mkdir -p "$tmp/family/src/view"
 printf '[target]\nhost = "ios-sim-aarch64"\n' >"$tmp/family/gyr.toml"
-for variant in ios macos darwin host base; do
+for variant in ios android mobile macos darwin host base; do
 	suffix=.$variant
 	[ "$variant" != base ] || suffix=
 	printf 'pub fn selected() {}\npub fn from_%s() {}\n' "$variant" >"$tmp/family/src/view/window$suffix.gyr"
@@ -162,16 +162,23 @@ check_variant() {
 }
 check_variant ios-sim-aarch64 ios
 check_variant ios-aarch64 ios
+check_variant android-aarch64 android
+check_variant android-x86_64 android
 check_variant macos-aarch64 macos
 check_variant linux-aarch64 host
 rm "$tmp/family/src/view/window.ios.gyr" "$tmp/family/src/view/window.macos.gyr"
-check_variant ios-aarch64 darwin
+rm "$tmp/family/src/view/window.android.gyr"
+check_variant android-aarch64 mobile
+check_variant ios-aarch64 mobile
 check_variant macos-aarch64 darwin
+rm "$tmp/family/src/view/window.mobile.gyr"
+check_variant android-aarch64 host
+check_variant ios-aarch64 darwin
 rm "$tmp/family/src/view/window.darwin.gyr"
 check_variant ios-sim-aarch64 host
 rm "$tmp/family/src/view/window.host.gyr"
 check_variant ios-sim-aarch64 base
-echo "ok    iOS, macOS, Darwin and host module selection"
+echo "ok    Android, iOS, mobile, macOS, Darwin and host module selection"
 
 # A portable project can use a library only on iOS. It does not count
 # as a DLL for Windows or a shared library for a bare-metal part.

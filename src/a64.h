@@ -31,6 +31,7 @@
 #include <stdio.h>
 
 enum host_build_flags {
+	HOST_OPT_LINES       = 1u << 11, /* relocatable native symbol archive */
 	HOST_OPT_MEASURE     = 1u << 10, /* collect main stack bound for library reports */
 	HOST_OPT_SPEED       = 1u << 0,
 	HOST_OPT_DEBUG       = 1u << 1,
@@ -156,6 +157,7 @@ struct a64_image {
 	const char *loader;    /* PT_INTERP's, LC_LOAD_DYLINKER's: NULL for a static image */
 	const char *soname;    /* a shared library's DT_SONAME or LC_ID_DYLIB */
 	uint32_t nrelocs; /* its relocations */
+	int object_lines;
 	int check_roots;
 
 	/* docs/host.md §13: the data stacks' region _start maps (0: none), its

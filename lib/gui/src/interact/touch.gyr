@@ -27,7 +27,7 @@ fn pan_target(ui: &gui.Ui) -> u32 {
         if b.flags & layout.DRAG != 0 { return 0 }
         match b.kind {
             Kind.Slider | Kind.DragFloat | Kind.ColorPicker | Kind.Split | Kind.Editor |
-                Kind.Scroll | Kind.TreeView | Kind.Viewport => return 0,
+                Kind.Scroll | Kind.TreeView | Kind.Viewport | Kind.TableHeader => return 0,
             _ => {}
         }
     }
@@ -88,15 +88,18 @@ fn touch_pan(ui: &mut gui.Ui) -> bool {
             entry.vel = 0.0
             entry.run = 0
         }
-        if !ui.pan.moving && delta.abs() >= anim.DRAG_REACH * ui.tree.scale {
-            ui.pan.moving = true
-        }
+        // A sideways swipe across a row also cancels the tap.
+        let dx = ui.inp.x - ui.inp.press_x
+        let dy = ui.inp.y - ui.inp.press_y
+        let reach = 8.0 * ui.tree.scale
+        if dx * dx + dy * dy >= reach * reach { ui.pan.moving = true }
         if ui.pan.moving {
             ui.pan.last = pos
             let (_, _, view, content, _, _, _) = scroll_geom(ui, b)
             let next = (entry.value + delta).max(0.0).min((content - view).max(0.0))
             if delta != 0.0 || ui.inp.down {
-                entry.vel = if ui.dt > 0.0 && !ui.reduced_motion { (next - entry.value) / ui.dt } else { 0.0 }
+                let cap = 6000.0 * ui.tree.scale
+                entry.vel = if ui.dt > 0.0 && !ui.reduced_motion { ((next - entry.value) / ui.dt).max(-cap).min(cap) } else { 0.0 }
                 entry.run = anim.COAST_MIN
             }
             if next != entry.value {
@@ -114,4 +117,41 @@ fn touch_pan(ui: &mut gui.Ui) -> bool {
     let moving = ui.pan.moving
     ui.pan = NO_PAN
     moving
+}
+
+// The IME can cover an already focused field. Move only its scroll
+// ancestors and lay out again before painting the resized frame.
+pub fn reveal_field(ui: &mut gui.Ui) {
+    for i in 0..ui.tree.nodes.len() {
+        let field = &ui.tree.nodes[i]
+        if field.id != ui.st.focus { continue }
+        match field.kind {
+            Kind.TextInput | Kind.TextArea | Kind.Editor => {}
+            _ => return,
+        }
+        var top = field.y
+        let height = field.h
+        var parent = field.parent
+        var changed = false
+        while parent != layout.NONE {
+            let b = &ui.tree.nodes[parent as usize]
+            if let Kind.Scroll = b.kind {
+                if let Dir.Col = b.dir {
+                    let start = b.y + b.pad[1]
+                    let end = b.y + b.h - b.pad[3]
+                    let shift = if top < start { top - start } else { (top + height.min(end - start) - end).max(0.0) }
+                    if shift != 0.0 {
+                        let e = state.slot(&mut ui.st, b.id)
+                        ui.st.entries[e].value = (b.scroll + shift).max(0.0)
+                        ui.st.entries[e].vel = 0.0
+                        top -= shift
+                        changed = true
+                    }
+                }
+            }
+            parent = b.parent
+        }
+        if changed { layout.arrange(&mut ui.tree, &mut ui.st) }
+        return
+    }
 }

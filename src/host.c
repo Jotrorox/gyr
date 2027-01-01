@@ -39,6 +39,20 @@ const char *host_ios_name(const char *name)
 	return NULL;
 }
 
+const char *host_android_name(const char *name)
+{
+	if (name && (!strcmp(name, "android-x86_64") || !strcmp(name, "android_x86_64")))
+		return "android-x86_64";
+	return name && (!strcmp(name, "android") || !strcmp(name, "android-aarch64") ||
+			!strcmp(name, "android_aarch64")) ? "android-aarch64" : NULL;
+}
+
+const char *host_mobile_name(const char *name)
+{
+	const char *android = host_android_name(name);
+	return android ? android : host_ios_name(name);
+}
+
 const char *host_darwin_name(const char *name)
 {
 	if (name && (!strcmp(name, "macos-aarch64") || !strcmp(name, "macos_aarch64")))
@@ -50,6 +64,9 @@ int host_normalize_name(const char *cli_name, char *mod_buf, size_t cap)
 {
 	if (!cli_name || !*cli_name || !mod_buf || cap < 2)
 		return -1;
+	const char *android = host_android_name(cli_name);
+	if (android)
+		cli_name = android;
 	const char *wasm = host_wasm_name(cli_name);
 	if (wasm)
 		cli_name = wasm;

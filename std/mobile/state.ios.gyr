@@ -1,0 +1,18 @@
+// A small snapshot for UIKit scene restoration. A new scene may have
+// no snapshot, even after an earlier launch of the app.
+pub const STATE_MAX: usize = 65536
+
+extern "C" {
+    fn gyr_ios_save(data: &[u8]) -> bool
+    fn gyr_ios_restore(out: &mut [u8]) -> i64
+}
+
+pub fn save_state(data: &[u8]) -> bool {
+    data.len() <= STATE_MAX && gyr_ios_save(data)
+}
+
+pub fn saved_state(out: &mut [u8]) -> Option<usize> {
+    let n = gyr_ios_restore(out)
+    if n < 0 { return None }
+    Some(n as usize)
+}

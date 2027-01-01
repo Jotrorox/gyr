@@ -43,6 +43,7 @@ enum cmd {
 	/* targets and interop */
 	CMD_DEVICE,
 	CMD_HOST,
+	CMD_ANDROID,
 	CMD_BINDGEN,
 	CMD_LSP,
 	/* compiler internals */
@@ -65,7 +66,7 @@ struct program;
 int driver_format_text(uint32_t id, arena *a, char **out, size_t *outlen);
 
 enum project_template {
-	TEMPLATE_NONE, TEMPLATE_DESKTOP, TEMPLATE_GAME2D, TEMPLATE_MOBILE, TEMPLATE_MOBILE_GUI,
+	TEMPLATE_NONE, TEMPLATE_DESKTOP, TEMPLATE_GAME2D, TEMPLATE_MOBILE, TEMPLATE_MOBILE_GUI, TEMPLATE_GUI,
 };
 
 struct opts {
@@ -92,7 +93,9 @@ struct opts {
 	int comptime;        /* --comptime: gyr check prints comptime values */
 	int pins;            /* --pins: list pin assignments in the checked program */
 	int manifest;        /* --manifest: gyr check prints the device table */
-	int logs;            /* --logs: gyr check prints the log table (docs/fmt.md §5) */
+	int logs;            /* check: log table, run on Android: follow application logs */
+	int aab, native_symbols, release_sign; /* Android package only */
+	const char *android_device; /* run --device SERIAL or avd:NAME */
 	int programs;        /* --programs: gyr check prints program bodies (docs/program.md §6) */
 	const char *emit_shaders;
 	int shaders;         /* --shaders: gyr check prints shaders' lane ASTs (docs/shader.md §6) */
@@ -158,7 +161,7 @@ struct opts {
 	const char *project; /* the project directory an input named (its name names the image) */
 	int on_device;       /* --on-device: gyr test on hardware (not in Phase 1) */
 	const char *driver;  /* --driver NAME|DIR: gyr size measures a driver (docs/drivers.md §4) */
-	const char *doc_format; /* doc --format html|md */
+	const char *format; /* doc or package --format */
 	int doc_all, doc_test;
 	const char *targets, *compare;
 	int doc_private;     /* doc --private: include non-public items */

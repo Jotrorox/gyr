@@ -1,0 +1,63 @@
+// The NativeActivity owns the ANativeWindow. The bridge always uses the
+// current native window, including after the activity resumes.
+use gpu
+
+pub const CTRL_SHORTCUTS: bool = true
+
+extern "C" {
+    fn gyr_android_open(display: fn(&Display), touch: fn(usize, u32, u32, f32, f32, u64), key: fn(u16, u64, bool), text: fn(&[u8]), preedit: fn(&[u8], usize), redraw: fn()) -> usize
+    fn gyr_android_editor_mode(mode: i32)
+    fn gyr_android_close()
+    fn gyr_android_title(title: &[u8])
+    fn gyr_android_keyboard(visible: bool)
+    fn gyr_android_status_bar(light: bool)
+    fn gyr_android_clipboard_set(text: &[u8])
+    fn gyr_android_clipboard_get(out: &mut [u8]) -> usize
+    fn gyr_android_open_url(url: &[u8]) -> bool
+    fn gyr_android_extensions() -> usize
+    fn gyr_android_surface(instance: u64) -> u64
+}
+
+#[c_callback]
+fn android_preedit(text: &[u8], cursor: usize) {
+    if push_preedit(&mut SLOTS[0].q, text, cursor) > 0 { deliver_wake(0) }
+}
+
+#[c_callback]
+fn redraw_window() {
+    deliver(Event.Resize { width: SCREEN.width, height: SCREEN.height, scale: SCREEN.scale })
+}
+
+pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
+    let _ = (width, height)
+    if SLOTS[0].layer != 0 { return Err(Error.TooMany) }
+    let layer = gyr_android_open(mobile_display, mobile_touch, mobile_key, mobile_text, android_preedit, redraw_window)
+    if layer == 0 { return Err(Error.System) }
+    SLOTS[0].layer = layer
+    gyr_android_title(title)
+    Ok(Window { slot: 0 })
+}
+
+pub fn close(w: Window) {
+    let Window { slot } = w
+    gyr_android_close()
+    reset_window(slot)
+}
+
+pub fn pixels(w: &Window) -> gpu.Size { let _ = w; gpu.Size { width: SCREEN.width, height: SCREEN.height } }
+pub fn size(w: &Window) -> gpu.Size { pixels(w) }
+fn placement_density(w: &Window) -> f32 { scale(w) }
+pub fn vk_extensions(w: &Window) -> gpu.Names { let _ = w; gpu.Names { addr: gyr_android_extensions(), count: 2 } }
+pub fn vk_surface(w: &Window, instance: u64) -> u64 { let _ = w; gyr_android_surface(instance) }
+pub fn metal_layer(w: &Window) -> usize { let _ = w; 0 }
+pub fn set_title(w: &Window, title: &[u8]) { let _ = w; gyr_android_title(title) }
+pub fn set_status_bar(w: &Window, light: bool) { let _ = w; gyr_android_status_bar(light) }
+pub fn set_keyboard(w: &Window, visible: bool) { let _ = w; gyr_android_keyboard(visible) }
+pub enum KeyboardMode { Text, Multiline, Password }
+pub fn set_keyboard_mode(w: &Window, mode: KeyboardMode) {
+    let _ = w
+    gyr_android_editor_mode(mode as i32)
+}
+pub fn clipboard_set(text: &[u8]) { gyr_android_clipboard_set(text) }
+pub fn clipboard_get(out: &mut [u8]) -> usize { gyr_android_clipboard_get(out) }
+pub fn open_url(url: &[u8]) -> bool { valid_url(url) && gyr_android_open_url(url) }

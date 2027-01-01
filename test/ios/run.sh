@@ -20,7 +20,7 @@ reject() {
 
 "$gyr" new Mobile_Example --template mobile
 grep -q '^host = "ios-sim-aarch64"$' Mobile_Example/gyr.toml
-grep -q '^identifier = "com.example.Mobile-Example"$' Mobile_Example/gyr.toml
+grep -q '^identifier = "com.example.MobileExample"$' Mobile_Example/gyr.toml
 grep -q '^minimum_version = "17.0"$' Mobile_Example/gyr.toml
 "$gyr" fmt --check Mobile_Example/src/main.gyr
 "$gyr" check --verify Mobile_Example
@@ -70,6 +70,7 @@ echo 'ok    GUI and game starters for iOS device and Simulator'
 
 "$gyr" new Sound --template mobile
 printf '\n[deps]\naudio = { lib = "audio" }\n' >>Sound/gyr.toml
+cp "$root/test/mobile/drain.gyr.in" Sound/src/drain.gyr
 cp "$root/test/ios/audio.gyr.in" Sound/src/main.gyr
 "$gyr" fmt --check Sound/src/main.gyr
 for target in ios-aarch64 ios-sim-aarch64; do
@@ -441,7 +442,7 @@ OBJC
 	grep -q 'platform IOS$' commands
 	grep -q 'minos 17.0' commands
 	xcrun otool -l Payload/Gyr.app/Gyr | grep -q 'stacksize 8388608'
-	[ "$(plutil -extract CFBundleIdentifier raw Payload/Gyr.app/Info.plist)" = com.example.Mobile-Example ]
+	[ "$(plutil -extract CFBundleIdentifier raw Payload/Gyr.app/Info.plist)" = com.example.MobileExample ]
 	echo 'ok    Xcode linked a signed simulator app with native inputs and an unsigned device IPA'
 fi
 if [ "${GYR_IOS_SMOKE:-0}" = 1 ]; then

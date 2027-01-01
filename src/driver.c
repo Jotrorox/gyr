@@ -34,6 +34,8 @@
 #include "host.h"
 #include "host_dbg.h"
 #include "ios.h"
+#include "android.h"
+#include "mobile.h"
 #include "a64.h"
 #include "x64.h"
 #include "wasm.h"
@@ -149,6 +151,7 @@ static const struct {
 	[CMD_CRYPTO] = {"crypto", cmd_crypto},
 	[CMD_DEVICE] = {"device", cmd_device},
 	[CMD_HOST] = {"host", cmd_host},
+	[CMD_ANDROID] = {"android", cmd_android},
 	[CMD_BINDGEN] = {"bindgen", cmd_bindgen},
 	[CMD_LSP] = {"lsp", cmd_lsp},
 	[CMD_LEX] = {"lex", cmd_lex},
@@ -187,32 +190,32 @@ int driver_run(const struct opts *o)
 			return EXIT_USAGE;
 		}
 		if (d.identity) {
-			error_plain("%s: --identity is not supported; use GYR_IOS_TEAM and, for manual signing, "
-				    "GYR_IOS_PROFILE and GYR_IOS_SIGN_IDENTITY (docs/ios.md)", cmd_name(d.cmd));
+			error_plain("%s: --identity is not supported. Use GYR_ANDROID_KEYSTORE for Android "
+				    "(docs/android.md) or GYR_IOS_TEAM for iOS (docs/ios.md)", cmd_name(d.cmd));
 			return EXIT_USAGE;
 		}
 	}
-	/* iOS and WebAssembly are host targets with a --target spelling. */
-	if (!d.host && (host_wasm_name(d.target) || host_ios_name(d.target))) {
+	/* Mobile and WebAssembly are host targets with a --target spelling. */
+	if (!d.host && (host_wasm_name(d.target) || host_mobile_name(d.target))) {
 		d.host = d.target;
 		d.target = NULL;
 	}
 	if (host_wasm_name(d.host))
 		d.host = host_wasm_name(d.host);
-	if (host_ios_name(d.host))
-		d.host = host_ios_name(d.host);
+	if (host_mobile_name(d.host))
+		d.host = host_mobile_name(d.host);
 	if (d.cmd == CMD_NEW) {
-		if (!d.host && !d.target &&
-		    (d.project_template == TEMPLATE_MOBILE || d.project_template == TEMPLATE_MOBILE_GUI))
+		if (!d.host && !d.target && (d.project_template == TEMPLATE_MOBILE ||
+		    d.project_template == TEMPLATE_MOBILE_GUI || d.project_template == TEMPLATE_GUI))
 			d.host = "ios-sim-aarch64";
-		if (host_ios_name(d.host) && !d.project_template)
+		if (host_mobile_name(d.host) && !d.project_template)
 			d.project_template = TEMPLATE_MOBILE;
 	}
 	if (d.cmd == CMD_PACKAGE) {
-		if (!d.target && !d.host)
-			d.host = "ios-aarch64";
-		if (d.target || !d.host || strcmp(d.host, "ios-aarch64") || d.lib || d.asm_ || d.prof_image) {
-			error_plain("package: expected an iOS device app (gyr package PROJECT --target ios-aarch64)");
+		if (d.target || (d.host && strcmp(d.host, "ios-aarch64") && !host_android_name(d.host)) ||
+		    d.lib || d.asm_ || d.prof_image) {
+			error_plain("package: expected an iOS device app or Android app "
+				    "(--target ios-aarch64, android-aarch64 or android-x86_64)");
 			return EXIT_USAGE;
 		}
 		d.bundle = 1;
@@ -250,7 +253,7 @@ int driver_run(const struct opts *o)
 	for (int k = 0; k < d.ninputs; k++) {
 		struct stat st;
 		const char *in = d.inputs[k];
-		if (o->cmd == CMD_GPU || (o->cmd == CMD_RUN && k > 0) || o->cmd == CMD_SIGN || o->cmd == CMD_NEW)
+		if (o->cmd == CMD_GPU || o->cmd == CMD_ANDROID || (o->cmd == CMD_RUN && k > 0) || o->cmd == CMD_SIGN || o->cmd == CMD_NEW)
 			/* the program's arguments, a file, a new project's name */
 			continue;
 		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST || o->cmd == CMD_BENCH ||
@@ -274,7 +277,37 @@ int driver_run(const struct opts *o)
 		if (!d.project)
 			d.project = in;
 	}
+	/* Keep the device IPA default for Simulator projects. An Android
+	 * project packages for the same ABI it runs on. */
+	if (d.cmd == CMD_PACKAGE && !d.host) {
+		char proj[1024], host[64] = "";
+		struct program pre = {0};
+		if (d.ninputs && program_find_proj(d.inputs[0], proj, sizeof proj)) {
+			pre.toml = 1;
+			pre.proj = proj;
+			ct_toml_host(&pre, host, sizeof host);
+		}
+		d.host = host_android_name(host);
+		if (!d.host)
+			d.host = "ios-aarch64";
+	}
 	/* The commands that make an image need a part (docs/flash.md §1). */
+	if (d.cmd == CMD_PACKAGE) {
+		if ((d.format || d.native_symbols) && !host_android_name(d.host)) {
+			error_plain("package: --format and --native-symbols require an Android target");
+			return EXIT_USAGE;
+		}
+		if (d.format && strcmp(d.format, "apk") && strcmp(d.format, "aab")) {
+			error_plain("package: --format expects apk or aab");
+			return EXIT_USAGE;
+		}
+		d.aab = d.format && !strcmp(d.format, "aab");
+		if (d.release_sign && host_android_name(d.host))
+			d.native_symbols = 1;
+	} else if (d.format && d.cmd != CMD_DOC) {
+		error_plain("--format is for package or doc");
+		return EXIT_USAGE;
+	}
 	d.need_part = o->cmd == CMD_BUILD || o->cmd == CMD_PACKAGE || o->cmd == CMD_FLASH || o->cmd == CMD_STACK ||
 		      o->cmd == CMD_TIMING || (o->cmd == CMD_SIZE && !o->why && !o->checks &&
 					       !o->tasks && !o->traps && !o->stacks && !o->events);
@@ -807,7 +840,7 @@ static const char *host_family(const char *host)
 {
 	if (host_wasm_name(host))
 		return "wasm";
-	static const char *const oses[] = {"macos", "ios", "linux", "windows"};
+	static const char *const oses[] = {"macos", "ios", "android", "linux", "windows"};
 	for (size_t k = 0; host && k < sizeof oses / sizeof *oses; k++) {
 		size_t n = strlen(oses[k]);
 		if (!strncmp(host, oses[k], n) && (host[n] == '-' || host[n] == '_' || !host[n]))
@@ -1486,8 +1519,9 @@ reload:;
 		    accel_check(p) == 0 &&
 		    (o->no_root_check ? roots_check_quiet(p) == 0
 		     : roots_check(p, dump && o->roots, dout) == 0)) {
+			/* Failed native input checks leave the lock text incomplete. */
 			struct comptime_opts co = {.dump = dump && o->comptime, .out = dout,
-						   .no_lock = o->no_lock,
+						   .no_lock = o->no_lock || blob_errors,
 						   .programs = dump && o->programs,
 						   .shaders = dump && o->shaders,
 						   .opt = is_host ? o->opt : 0, .debug = o->debug};
@@ -2322,6 +2356,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	int dyn = !strcmp(p->cfg.link_mode, "dynamic") || imp != NULL;
 	if (hm->arch == HOST_ARCH_AARCH64) {
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
+			     (o->native_symbols ? HOST_OPT_LINES : 0) |
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) | (dyn ? HOST_OPT_DYNAMIC : 0) |
 			     (extra & (HOST_OPT_MEASURE | HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_LIB |
 				       HOST_OPT_SHARED | HOST_OPT_PROF));
@@ -2339,6 +2374,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	} else {
 		/* the x86-64 backend (docs/x64.md): the same image record */
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
+			     (o->native_symbols ? HOST_OPT_LINES : 0) |
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) |
 			     (extra & (HOST_OPT_MEASURE | HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_PROF |
 				       HOST_OPT_LIB | HOST_OPT_SHARED));
@@ -2357,7 +2393,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 
 static int host_backend(const struct opts *o, struct program *p, struct host_build *hb, const char *path)
 {
-	return host_backend_flags(o, p, hb, host_is_ios(p->host_mf) ? HOST_OPT_LIB : 0, path);
+	return host_backend_flags(o, p, hb, host_is_mobile(p->host_mf) ? HOST_OPT_LIB : 0, path);
 }
 
 /* The default output has the executable suffix of the target. Leave
@@ -2434,16 +2470,16 @@ static void host_print_link(const struct host_manifest *hm, const struct host_bu
 		fprintf(out, "%s %s", i ? "," : "", imports[i]);
 	if (!nimports)
 		fprintf(out, " none\n");
-	else if (host_is_ios(hm))
-		fprintf(out, " (%u, resolved by the Apple linker)\n", nimports);
+	else if (host_is_mobile(hm))
+		fprintf(out, " (%u, resolved by the %s linker)\n", nimports, host_is_ios(hm) ? "Apple" : "NDK");
 	else   /* a PE's loader binds the IAT (docs/windows.md §3) */
 		fprintf(out, " (%u, bound into the %s)\n", nimports, hm->image == HOST_IMAGE_PE64 ? "IAT" : "GOT");
 }
 
 static const char *host_image_kind(const struct host_manifest *hm, const struct host_build *hb)
 {
-	if (host_is_ios(hm))
-		return "Mach-O 64 object";
+	if (host_is_mobile(hm))
+		return host_is_ios(hm) ? "Mach-O 64 object" : "ELF64 object";
 	if (hm->image == HOST_IMAGE_WASM)
 		return "WebAssembly";
 	if (hb->a64 && hb->a64->is_shared)
@@ -2702,44 +2738,76 @@ static int build_host(const struct opts *o, struct program *p)
 	return bad;
 }
 
-/* The iOS app's object has a C entry point for UIKit, even when it runs
- * async main. Only the Apple toolchain links and signs the executable. */
-static int build_ios_app(const struct opts *o, struct program *p)
+static int mobile_object(const struct opts *o, struct program *p, struct host_build *hb)
+{
+	if (host_backend(o, p, hb, "Gyr.o"))
+		return -1;
+	for (uint32_t i = 0; i < hb->ir->nfuncs; i++) {
+		const struct ir_func *f = hb->ir->funcs[i];
+		if ((f->flags & IRF_EXPORT) && !strcmp(ir_csym(f), "gyr_frame") &&
+		    !f->nparams && f->ret && f->ret->kind == TY_UNIT)
+			return 0;
+	}
+	error_plain("%s requires async fn main() or pub extern \"C\" fn gyr_frame() "
+		    "without parameters or a return value",
+		    p->host_mf->os == HOST_OS_ANDROID ? "Android: NativeActivity" : "iOS: UIKit");
+	return -1;
+}
+
+#ifndef _WIN32
+/* A second ABI needs its own host manifest, syscall numbers, comptime
+ * values and instruction selection. Keep the primary program's source
+ * file IDs intact while the other program is live. */
+int android_variant(const struct opts *o, const char *host, const char *path)
+{
+	struct opts variant = *o;
+	variant.host = host;
+	struct program p;
+	struct diag_scope scope;
+	diag_scope_begin(&scope);
+	types_reset();
+	int rc, bad = 1;
+	if (front_end(&variant, &p, &rc, 0)) {
+		struct host_build hb;
+		bad = mobile_object(&variant, &p, &hb) || mobile_stage(path, hb.bytes, hb.size);
+		host_build_free(&hb);
+	}
+	types_reset();
+	program_free(&p);
+	diag_scope_end(&scope);
+	return bad ? -1 : 0;
+}
+#endif
+
+/* The platform calls a C entry point once per frame, even for async main. */
+static int build_mobile_app(const struct opts *o, struct program *p)
 {
 	int run = o->cmd == CMD_RUN;
+	int android = p->host_mf->os == HOST_OS_ANDROID;
+	const char *platform = android ? "Android" : "iOS";
+	if (run && android && o->ninputs > 1) {
+		error_plain("run: Android does not yet support app arguments");
+		return 1;
+	}
 	if (run && o->asm_) {
-		error_plain("run: use gyr build --asm for an iOS assembly listing");
+		error_plain("run: use gyr build --asm for a mobile assembly listing");
 		return 1;
 	}
 	if (o->prof_image || o->printers || o->statics || o->until || (run && o->lib)) {
-		error_plain("iOS apps do not support --prof, --statics, --until, --lib or desktop debugging");
+		error_plain("%s apps do not support --prof, --statics, --until, --lib or desktop debugging", platform);
 		return 1;
 	}
 	if ((!o->asm_ || o->output) && (!p->cfg.app.table.end || (!run && o->ninputs != 1))) {
-		error_plain("iOS: expected a project with an [app] name and identifier (gyr new NAME "
-			    "--template mobile), or use build --lib for a library");
+		error_plain("%s: expected a project with an [app] name and identifier (gyr new NAME "
+			    "--target %s), or use build --lib for a library", platform, p->host_mf->name);
 		return 1;
 	}
 	struct host_build hb;
-	int bad = host_backend(o, p, &hb, "Gyr.o") != 0;
-	if (!bad) {
-		int frame = 0;
-		for (uint32_t i = 0; i < hb.ir->nfuncs; i++) {
-			const struct ir_func *f = hb.ir->funcs[i];
-			if ((f->flags & IRF_EXPORT) && !strcmp(ir_csym(f), "gyr_frame") &&
-			    !f->nparams && f->ret && f->ret->kind == TY_UNIT)
-				frame = 1;
-		}
-		if (!frame) {
-			error_plain("iOS: UIKit requires async fn main() or pub extern \"C\" fn gyr_frame() "
-				    "without parameters or a return value");
-			bad = 1;
-		} else if (o->asm_) {
-			a64_print_asm(hb.a64, stdout);
-		}
-		if (!bad && (!o->asm_ || o->output))
-			bad = ios_build(o, p, hb.bytes, hb.size) != 0;
-	}
+	int bad = mobile_object(o, p, &hb) != 0;
+	if (!bad && o->asm_)
+		(p->host_mf->arch == HOST_ARCH_AARCH64 ? a64_print_asm : x64_print_asm)(hb.a64, stdout);
+	if (!bad && (!o->asm_ || o->output))
+		bad = (android ? android_build : ios_build)(o, p, hb.a64) != 0;
 	host_build_free(&hb);
 	return bad;
 }
@@ -2750,7 +2818,7 @@ static int build_host_lib(const struct opts *o, struct program *p)
 {
 	const struct host_manifest *hm = p->host_mf;
 	int pe = hm->image == HOST_IMAGE_PE64;
-	if (hm->arch != HOST_ARCH_AARCH64 && !pe) {
+	if (hm->arch != HOST_ARCH_AARCH64 && !pe && hm->os != HOST_OS_ANDROID) {
 		error_plain("build --lib: host %s: the x86-64 backend makes no relocatable objects or "
 			    "shared libraries for Linux yet; --lib takes the AArch64 hosts and Windows "
 			    "(docs/toolchain.md, docs/targets.md)", hm->name);
@@ -2776,7 +2844,7 @@ static int build_host_lib(const struct opts *o, struct program *p)
 	size_t pl = strlen(path);
 	int so = pl > 3 && !strcmp(path + pl - 3, ".so"), dylib = pl > 6 && !strcmp(path + pl - 6, ".dylib");
 	int dll = pl > 4 && !strcmp(path + pl - 4, ".dll");
-	if (host_is_ios(hm) && (so || dylib || dll)) {
+	if (host_is_mobile(hm) && (so || dylib || dll)) {
 		error_plain("build --lib: for %s, -o names an object (NAME.o) or a static archive (libNAME.a)", hm->name);
 		return 0;
 	}
@@ -2853,7 +2921,7 @@ static int size_host(const struct opts *o, struct program *p)
 		} else if (hm->image == HOST_IMAGE_MACHO64 && !hb.a64->is_lib) {
 			macho_print_segments(hb.bytes, hb.size, stdout);
 			macho_print_dynamic(hb.bytes, hb.size, stdout);
-		} else if (hm->image == HOST_IMAGE_ELF64) {
+		} else if (hm->image == HOST_IMAGE_ELF64 && !hb.a64->is_lib) {
 			elf64_print_segments(hb.bytes, hb.size, stdout);
 			elf64_print_dynamic(hb.bytes, hb.size, stdout);
 		}
@@ -3291,6 +3359,13 @@ static void relay_end(struct trap_relay *r)
 		r->err[r->n] = '\0';
 }
 
+void android_relay_log(const struct a64_image *image, const char *line)
+{
+	struct trap_relay relay = {.img = image};
+	relay_feed(&relay, line, strlen(line));
+	relay_end(&relay);
+}
+
 struct run_watch;
 static int watch_changed(struct run_watch *w);
 static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t limit_ms, int *stopped,
@@ -3678,8 +3753,11 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 			error_plain("run: builds and runs a host program; give --host NAME or [target] host "
 				    "in gyr.toml (a part's program runs in the simulator: gyr sim)");
 			rc = 1;
-		} else if (host_is_ios(hm)) {
-			status = build_ios_app(o, &p) ? EXIT_ERRORS : EXIT_OK;
+		} else if (o->android_device && hm->os != HOST_OS_ANDROID) {
+			error_plain("run: --device requires an Android target");
+			rc = 1;
+		} else if (host_is_mobile(hm)) {
+			status = build_mobile_app(o, &p) ? EXIT_ERRORS : EXIT_OK;
 		} else if (!host_is_native(hm) && !host_container_dyn(&p)) {
 			no_host_runner("run", hm);
 			rc = 1;
@@ -4005,8 +4083,8 @@ int cmd_build(const struct opts *o)
 		bad_out = 1;
 	} else if (fe && p.host_mf && o->lib && p.host_mf->arch != HOST_ARCH_WASM32) {
 		bad_out = build_host_lib(o, &p);
-	} else if (fe && host_is_ios(p.host_mf)) {
-		bad_out = build_ios_app(o, &p);
+	} else if (fe && host_is_mobile(p.host_mf)) {
+		bad_out = build_mobile_app(o, &p);
 	} else if (fe && p.host_mf) {
 		bad_out = build_host(o, &p);
 	} else if (fe && o->lib) {
@@ -6234,9 +6312,9 @@ static void new_list_manifests(const char *std, const char *sub, int dashes, cha
 	while (dp && (e = readdir(dp)) != NULL) {
 		if (e->d_name[0] == '.' || strlen(e->d_name) >= 32 || n == DEVICE_MAX)
 			continue;
-		const char *ios = dashes ? host_ios_name(e->d_name) : NULL;
-		snprintf(names[n], 32, "%.31s", ios ? ios : e->d_name);
-		char *us = dashes ? strchr(names[n], '_') : NULL;
+		const char *mobile = dashes ? host_mobile_name(e->d_name) : NULL;
+		snprintf(names[n], 32, "%.31s", mobile ? mobile : e->d_name);
+		char *us = dashes && !mobile ? strchr(names[n], '_') : NULL;
 		if (us)
 			*us = '-';   /* linux_x86_64 is --host linux-x86_64 */
 		n++;
@@ -6268,16 +6346,17 @@ static int new_fail(void)
 
 int cmd_new(const struct opts *o)
 {
-	int ios = host_ios_name(o->host) != NULL;
+	int mobile = host_mobile_name(o->host) != NULL;
 	int game = o->project_template == TEMPLATE_GAME2D;
 	int desktop = o->project_template == TEMPLATE_DESKTOP;
-	int gui = o->project_template == TEMPLATE_MOBILE_GUI;
-	if ((game && o->target) || (desktop && (o->target || ios))) {
-		error_plain("new: %s", game ? "game2d needs a desktop host or iOS" : "desktop needs a desktop host");
+	int gui = o->project_template == TEMPLATE_MOBILE_GUI || o->project_template == TEMPLATE_GUI;
+	if ((game && o->target) || (desktop && (o->target || mobile))) {
+		error_plain("new: %s", game ? "game2d needs a desktop or mobile host" : "desktop needs a desktop host");
 		return new_fail();
 	}
-	if ((gui || o->project_template == TEMPLATE_MOBILE) && !ios) {
-		error_plain("new: %s needs --target ios-sim-aarch64 or ios-aarch64", gui ? "mobile-gui" : "mobile");
+	if ((gui || o->project_template == TEMPLATE_MOBILE) && !mobile) {
+		const char *kind = o->project_template == TEMPLATE_GUI ? "gui" : gui ? "mobile-gui" : "mobile";
+		error_plain("new: %s needs --target android, android-x86_64, ios-sim-aarch64 or ios-aarch64", kind);
 		return new_fail();
 	}
 	if (o->ninputs != 1) {
@@ -6389,28 +6468,38 @@ int cmd_new(const struct opts *o)
 	const char *main_text = is_device ? "fn main() -> never {\n    loop {}\n}\n"
 					  : "use fmt\n\nfn main() {\n    fmt.println(\"hello, world\")\n}\n";
 	char desktop_main[1024];
-	if (desktop || ios) {
+	if (desktop || mobile) {
+		/* An Android package segment can't contain '-' and an iOS
+		 * bundle identifier can't contain '_'. Keep one id for both. */
 		char slug[sizeof name];
-		memcpy(slug, name, nl + 1);
-		for (size_t i = 0; i < nl; i++)
-			if (slug[i] == '_')
-				slug[i] = '-';
+		size_t used = 0;
+		for (size_t i = 0; i < nl; i++) {
+			if (name[i] == '_' || name[i] == '-') {
+				if (!mobile)
+					slug[used++] = '-';
+			} else {
+				slug[used++] = name[i];
+			}
+		}
+		slug[used] = 0;
 		size_t len = strlen(text);
 		snprintf(text + len, sizeof text - len,
 			 "\n[app]\nname = \"%s\"\nidentifier = \"com.example.%s\"\nversion = \"1.0.0\"\n%s", name, slug,
-			 ios ? "\n[ios]\nminimum_version = \"17.0\"\norientations = [\"portrait\"]\n" : "");
+			 mobile ? "\n[ios]\nminimum_version = \"17.0\"\norientations = [\"portrait\"]\n"
+				  "\n[android]\nmin_sdk = 28\nversion_code = 1\n" : "");
 	}
 	if (desktop || gui || game) {
 		const char *lib = game ? "game" : "gui";
 		size_t len = strlen(text);
 		snprintf(text + len, sizeof text - len, "\n[deps]\n%s = { lib = \"%s\" }\n%s", lib, lib,
-			 ios && game ? "audio = { lib = \"audio\" }\n" : "");
+			 mobile && game ? "audio = { lib = \"audio\" }\n" : "");
 	}
-	if (ios) {
-		const char *starter = gui ? "gui" : game ? "game2d" : "main";
+	if (mobile) {
 		char path[BUNDLE_PATH_MAX];
-		if (!std || snprintf(path, sizeof path, "%s/hal/ios/%s.gyr.in", std, starter) >= (int)sizeof path) {
-			error_plain("new: cannot locate the mobile template under std/hal/ios");
+		const char *starter = game ? "game2d" : o->project_template == TEMPLATE_GUI ? "dayhike" :
+				      gui ? "gui" : "main";
+		if (!std || snprintf(path, sizeof path, "%s/hal/mobile/%s.gyr.in", std, starter) >= (int)sizeof path) {
+			error_plain("new: cannot locate the mobile template under std/hal/mobile");
 			return new_fail();
 		}
 		int file = diag_load_file(path);
@@ -6445,7 +6534,7 @@ int cmd_new(const struct opts *o)
 			 "}\n", name);
 		main_text = desktop_main;
 	}
-	if (game && !ios) {
+	if (game && !mobile) {
 		main_text =
 			"use game\n"
 			"use game.Key\n"
@@ -6480,7 +6569,7 @@ int cmd_new(const struct opts *o)
 	if (new_write(toml, text) != 0 || new_write(main_path, main_text) != 0)
 		return new_fail();
 	printf("created %s\ncreated %s\n", toml, main_path);
-	int ios_device = ios && !strcmp(o->host, "ios-aarch64");
+	int ios_device = mobile && !strcmp(o->host, "ios-aarch64");
 	printf("next: gyr %s %s%s\n", is_device || ios_device ? "build" : "run", dpath, ios_device ? " --bundle" : "");
 	return 0;
 }

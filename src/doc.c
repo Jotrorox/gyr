@@ -1048,7 +1048,7 @@ int cmd_doc(const struct opts *o)
 {
 	const char *path = o->output;
 	const char *ext = path ? strrchr(path, '.') : NULL;
-	const char *fmt = o->doc_format;
+	const char *fmt = o->format;
 	int json = o->json || (fmt ? !strcmp(fmt, "json") : ext && !strcmp(ext, ".json"));
 	int md = fmt ? !strcmp(fmt, "md") || !strcmp(fmt, "markdown") :
 		ext && (!strcmp(ext, ".md") || !strcmp(ext, ".markdown"));

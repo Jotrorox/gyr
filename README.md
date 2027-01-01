@@ -1,6 +1,6 @@
 # Gyr
 
-Gyr is a systems programming language for bare-metal microcontrollers, desktop hosts, iOS, and WebAssembly. Source files use the `.gyr` extension and project manifests use `gyr.toml`. The compiler is written in C11 with no dependencies beyond libc. One compiler binary generates AVR, Thumb-2, RV32, AArch64, x86-64, and WebAssembly code.
+Gyr is a systems programming language for bare-metal microcontrollers, desktop hosts, Android, iOS, and WebAssembly. Source files use the `.gyr` extension and project manifests use `gyr.toml`. The compiler is written in C11 with no dependencies beyond libc. One compiler binary generates AVR, Thumb-2, RV32, AArch64, x86-64, and WebAssembly code.
 
 Gyr has no heap allocator, no garbage collector, no exceptions, and no runtime. The compiler places growing arrays on data stacks. Hosted programs can also own [memory regions and resizable buffers](docs/stdlib.md#stdmem-and-stdmemregion) backed by OS mappings or WebAssembly linear memory. The compiler sees the whole program and the target manifest at once. It eliminates dead code, infers reference roots, checks pin and peripheral ownership, and reports exact static RAM and call-stack depth.
 
@@ -70,6 +70,46 @@ build/gyr build --release --bundle myapp
 See [desktop setup and testing](docs/desktop.md) for runtime requirements and
 [application packaging](docs/toolchain.md#desktop-applications) for icons,
 file associations, signing and distribution.
+
+## Shared mobile projects
+
+Create a touch-driven packing list and run the same source on both
+platforms. Android builds use the SDK and NDK. The iPhone simulator
+requires an Apple silicon Mac with Xcode.
+
+```sh
+build/gyr new Checklist --template mobile-gui
+build/gyr run Checklist --target android
+build/gyr run Checklist --target ios-sim-aarch64
+build/gyr package Checklist --target android
+build/gyr package Checklist --target ios-aarch64
+```
+
+See [one project for Android and iOS](docs/mobile.md) for the shader,
+GUI and game starters, shared assets, native libraries and signing.
+
+## Android applications
+
+With a JDK, the Android SDK and NDK, and `zip` installed on macOS or Linux,
+build the interactive Vulkan starter and its signed ARM64 APK.
+
+```sh
+build/gyr android doctor
+build/gyr new Orbit --target android
+build/gyr run Orbit --logs
+build/gyr package Orbit
+```
+
+`run` picks a compatible device or boots an installed ARM64 emulator.
+Press Ctrl-C to stop following logs. `package` writes `Orbit.apk` using
+the Android debug key by default. With bundletool installed, use
+`build/gyr package Orbit --format aab` for an Android App Bundle.
+The [distribution guide](docs/android.md#package-for-distribution) covers
+adding x86-64 alongside ARM64, keeping native debug symbols and configuring
+your own signing key for `--release`.
+
+For a touch-driven app with text input, scrolling and an adaptive layout,
+try [`build/gyr new DayHike --target android --template gui`](docs/android.md#build-a-touch-interface).
 
 ## iPhone applications
 

@@ -20,6 +20,9 @@
  * project's gyr.toml into p->c (the other keys of [c] are other
  * commands'). Errors go through diag; 0, or -1. */
 int cabi_config(struct program *p);
+/* Shared by native input selection and the target-independent lock. */
+int cabi_section(const char *s, uint32_t n, uint8_t *os_only);
+uint8_t cabi_mobile_os(const struct program *p);
 int cabi_dep_shared(struct c_cfg *c, const char *dir);
 /* The path of file k of p->c as the compiler opens it (the project's
  * prefix before it), into buf. */

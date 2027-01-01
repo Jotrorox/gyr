@@ -2,6 +2,8 @@
  * §6). */
 
 #include "blobs.h"
+#include "cabi.h"
+#include "host.h"
 #include "arena.h"
 #include "diag.h"
 #include "resolve.h"
@@ -36,9 +38,9 @@ static size_t blob_key(const char *s, const char **key)
 }
 
 /* The strings of `blobs = [ ... ]`, `archives = [ ... ]` and `objects =
- * [ ... ]` under [c], which may run over lines. Returns the number of
- * errors reported. */
-static int toml_blobs(const char *prefix, struct blobs *bs)
+ * [ ... ]` under [c] or a mobile [c.OS] section may run over lines.
+ * Returns the number of errors reported. */
+static int toml_blobs(const char *prefix, struct blobs *bs, uint8_t mobile_os)
 {
 	char path[BLOBS_MAX_PATH + 16], line[BLOBS_MAX_PATH + 256];
 	snprintf(path, sizeof path, "%sgyr.toml", prefix);
@@ -46,6 +48,7 @@ static int toml_blobs(const char *prefix, struct blobs *bs)
 	if (!f)
 		return 0;
 	int in_c = 0, in_list = 0, errors = 0, lineno = 0;
+	uint8_t os = 0;
 	const char *key = "blobs";
 	size_t kn;
 	while (fgets(line, sizeof line, f) && !errors) {
@@ -54,10 +57,12 @@ static int toml_blobs(const char *prefix, struct blobs *bs)
 		if (!in_list) {
 			if (*s == '[') {
 				char *e = strchr(s, ']');
-				in_c = e && e - s == 2 && s[1] == 'c';
+				in_c = e && cabi_section(s + 1, (uint32_t)(e - s - 1), &os) &&
+				       (!os || os == HOST_OS_ANDROID + 1 || os == HOST_OS_IOS + 1);
 				continue;
 			}
-			if (!in_c || !(kn = blob_key(s, &key)))
+			if (!in_c || !(kn = blob_key(s, &key)) ||
+			    (os && strcmp(key, "objects") && strcmp(key, "archives")))
 				continue;
 			s += kn;
 			s += strspn(s, " \t");
@@ -98,7 +103,42 @@ static int toml_blobs(const char *prefix, struct blobs *bs)
 				errors++;
 				break;
 			}
-			snprintf(bs->b[bs->n++].path, BLOBS_MAX_PATH, "%.*s", (int)(e - s - 1), s + 1);
+			/* Pin both variants of each mobile input, even while
+			 * linking for a different platform or architecture. */
+			static const char *const abis[] = {"arm64-v8a", "x86_64"};
+			static const char *const ios[] = {"ios-aarch64", "ios-sim-aarch64"};
+			uint8_t platform = os ? os : mobile_os;
+			int apple = platform == HOST_OS_IOS + 1;
+			const char *token = apple ? "{target}" : "{abi}";
+			int expand = platform && (!strcmp(key, "objects") || !strcmp(key, "archives"));
+			const char *slot = expand ? strstr(s + 1, token) : NULL;
+			int variants = slot && slot < e ? 2 : 1;
+			if (variants == 2) {
+				const char *next = strstr(slot + strlen(token), token);
+				if (next && next < e) {
+					error_plain("%s:%d: only one %s per native input path", path, lineno, token);
+					errors++;
+					break;
+				}
+			}
+			if (bs->n + variants > BLOBS_MAX) {
+				error_plain("%s:%d: native inputs exceed BLOBS_MAX = %d", path, lineno, BLOBS_MAX);
+				errors++;
+				break;
+			}
+			for (int i = 0; i < variants; i++) {
+				char *dest = bs->b[bs->n].path;
+				int len = variants == 1 ?
+					snprintf(dest, BLOBS_MAX_PATH, "%.*s", (int)(e - s - 1), s + 1) :
+					snprintf(dest, BLOBS_MAX_PATH, "%.*s%s%.*s", (int)(slot - s - 1), s + 1,
+						 apple ? ios[i] : abis[i], (int)(e - slot - strlen(token)), slot + strlen(token));
+				if (len < 0 || len >= BLOBS_MAX_PATH) {
+					error_plain("%s:%d: native input exceeds BLOBS_MAX_PATH = %d", path, lineno, BLOBS_MAX_PATH);
+					errors++;
+					break;
+				}
+				bs->n++;
+			}
 			s = e + 1;
 		}
 	}
@@ -178,11 +218,11 @@ static int hash_file(const char *path, struct blob *b)
 	return bad ? -1 : 0;
 }
 
-int blobs_check(const char *prefix, int locked, struct blobs *bs)
+static int check_files(const char *prefix, int locked, struct blobs *bs, uint8_t mobile_os)
 {
 	static struct lock_blob lb[BLOBS_MAX];   /* 17 KB: not on the stack */
 	bs->n = 0;
-	int errors = toml_blobs(prefix, bs);
+	int errors = toml_blobs(prefix, bs, mobile_os);
 	if (errors || !bs->n)
 		return errors;
 	int nl = lock_read(prefix, lb, BLOBS_MAX);
@@ -222,6 +262,11 @@ int blobs_check(const char *prefix, int locked, struct blobs *bs)
 	return errors;
 }
 
+int blobs_check(const char *prefix, int locked, struct blobs *bs)
+{
+	return check_files(prefix, locked, bs, 0);
+}
+
 static int by_path(const void *a, const void *b)
 {
 	return strcmp((*(const struct blob *const *)a)->path, (*(const struct blob *const *)b)->path);
@@ -249,7 +294,7 @@ size_t blobs_lock_text(const struct blobs *bs, char *buf, size_t cap)
 int blobs_resolve(struct program *p, int locked)
 {
 	static struct blobs bs;   /* 17 KB */
-	int errors = blobs_check(p->proj ? p->proj : "", locked, &bs);
+	int errors = check_files(p->proj ? p->proj : "", locked, &bs, cabi_mobile_os(p));
 	if (errors || !bs.n)
 		return errors;
 	size_t have = p->lock_deps ? strlen(p->lock_deps) : 0;

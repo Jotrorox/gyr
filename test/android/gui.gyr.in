@@ -1,0 +1,54 @@
+use audio
+use fmt
+use gui
+use gui.app
+use gui.layout
+use hal.timer
+use os.stdio
+use str
+
+struct Model {
+    field: u32,
+    item: u32,
+    list: u32,
+}
+
+pub fn declare(m: &mut Model, ui: &mut gui.Ui) {
+    m.field = gui.text_input(ui, "Filter")
+    gui.with_size(ui, gui.Size.Grow(1.0), gui.Size.Fixed(ui.theme.row_h))
+    m.list = gui.scroll(ui, &layout.col(0.0).grow())
+    m.item = gui.checkbox(ui, "Ready")
+    gui.with_size(ui, gui.Size.Grow(1.0), gui.Size.Fixed(ui.theme.row_h))
+    for i in 0..100 { gui.labelf(ui, "Row {}", i) }
+    gui.end_of(ui, m.list)
+}
+
+pub fn update(m: &mut Model, ui: &gui.Ui) -> bool {
+    let (x, y, w, h) = gui.rect(ui, m.list)
+    let (_, top, _, height) = gui.rect(ui, m.field)
+    let center = (x + w * 0.5) as u32
+    let first = (y + ui.theme.row_h * 0.5) as u32
+    let last = (y + h * 0.85) as u32
+    let field = (top + height * 0.5) as u32
+    var buf: [u8; 128] = undefined
+    let n = fmt.write(&mut buf, "gui bounds {} {} {} {}", center, first, last, field).unwrap()
+    stdio.out(&buf[0..n])
+    if gui.checked(ui, m.item) { stdio.out("gui checked") }
+    if gui.scroll_offset(ui, m.list) > 0.0 { stdio.out("gui scrolled") }
+    if gui.focus(ui) == m.field { stdio.out("gui focused") }
+    if str.eq(gui.text(ui, m.field), "trail") { stdio.out("gui typed") }
+    false
+}
+
+async fn main() {
+    // No ready task, window or input. Only the looper timer can wake us.
+    await timer.after(120.ms())
+    for _ in 0..2 {
+        var a = audio.open().unwrap()
+        await drain(&mut a)
+        audio.close(a)
+    }
+    stdio.out("mixer ready")
+    var model = Model { field: 0, item: 0, list: 0 }
+    assert(await app.run("Gyr GUI", 360, 640, &mut model) == 0)
+}

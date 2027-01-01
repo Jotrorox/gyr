@@ -1,0 +1,10 @@
+use win
+use win.Window
+
+const TOUCH_HEIGHT: f32 = 44.0
+
+fn platform_controls(h: &mut Host, ui: &Ui, w: &Window) {
+    let _ = h
+    win.set_keyboard(w, wants_text_input(ui))
+    if ui.theme_kind != THEME_OWN { win.set_status_bar(w, ui.theme_kind == THEME_DARK) }
+}

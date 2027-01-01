@@ -1,0 +1,43 @@
+use gui.layout
+use os.android
+use win
+use win.Window
+
+const TOUCH_HEIGHT: f32 = 48.0
+
+// Use the last answered frame. Request the IME again on a fresh tap,
+// never on every redraw: Back may have deliberately hidden it.
+fn platform_controls(h: &mut Host, ui: &Ui, w: &Window) {
+    let bg = ui.theme.bg_hex
+    let light = ((bg >> 16) & 255) * 299 + ((bg >> 8) & 255) * 587 + (bg & 255) * 114 < 128000
+    let bars: u8 = if light { 1 } else { 2 }
+    if h.bars != bars {
+        win.set_status_bar(w, light)
+        h.bars = bars
+    }
+    if !ui.answered { return }
+    var field: u32 = 0
+    var mode = win.KeyboardMode.Text
+    if wants_text_input(ui) {
+        let i = node_of(&ui.tree, ui.st.focus)
+        if i != layout.NONE {
+            field = ui.st.focus
+            let b = &ui.tree.nodes[i as usize]
+            if b.flags & layout.PASSWORD != 0 {
+                mode = win.KeyboardMode.Password
+            } else if let layout.Kind.TextArea | layout.Kind.Editor = b.kind {
+                mode = win.KeyboardMode.Multiline
+            }
+        }
+    }
+    if h.keyboard != field || (field != 0 && clicked(ui, field)) {
+        if field != 0 { win.set_keyboard_mode(w, mode) }
+        win.set_keyboard(w, field != 0)
+        h.keyboard = field
+    }
+    let intercept = field != 0 || ui.tree.has_modal || ui.tree.overlays.len() > 0
+    if h.intercept_back != intercept {
+        android.handle_back(intercept)
+        h.intercept_back = intercept
+    }
+}

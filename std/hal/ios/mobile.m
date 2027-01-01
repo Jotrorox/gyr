@@ -19,7 +19,7 @@ static bool active(void)
 	return [NSThread isMainThread] && scene != nil;
 }
 
-size_t gyr_ios_device_info(uint32_t field, uint8_t *out, size_t cap)
+size_t gyr_mobile_device_info(uint32_t field, uint8_t *out, size_t cap)
 {
 	if (![NSThread isMainThread])
 		return 0;
@@ -37,7 +37,7 @@ size_t gyr_ios_device_info(uint32_t field, uint8_t *out, size_t cap)
 	return count;
 }
 
-bool gyr_ios_simulator(void)
+bool gyr_mobile_simulator(void)
 {
 	return TARGET_OS_SIMULATOR;
 }
@@ -54,23 +54,23 @@ static UIDevice *batteryDevice(void)
 	return device;
 }
 
-float gyr_ios_battery_level(void)
+float gyr_mobile_battery_level(void)
 {
 	UIDevice *device = batteryDevice();
 	return device ? device.batteryLevel : -1;
 }
 
-uint32_t gyr_ios_battery_state(void)
+uint32_t gyr_mobile_battery_state(void)
 {
 	return (uint32_t)batteryDevice().batteryState;
 }
 
-bool gyr_ios_low_power_mode(void)
+bool gyr_mobile_low_power_mode(void)
 {
 	return NSProcessInfo.processInfo.lowPowerModeEnabled;
 }
 
-uint32_t gyr_ios_orientation(bool interface_only)
+uint32_t gyr_mobile_orientation(bool interface_only)
 {
 	if (!active())
 		return 0;
@@ -102,12 +102,12 @@ uint32_t gyr_ios_orientation(bool interface_only)
 	}
 }
 
-float gyr_ios_brightness(void)
+float gyr_mobile_brightness(void)
 {
 	return active() && !TARGET_OS_SIMULATOR ? (float)scene.screen.brightness : -1;
 }
 
-bool gyr_ios_set_brightness(float level)
+bool gyr_mobile_set_brightness(float level)
 {
 	if (!active() || TARGET_OS_SIMULATOR || !(level >= 0 && level <= 1))
 		return false;
@@ -121,7 +121,7 @@ bool gyr_ios_set_brightness(float level)
 	return true;
 }
 
-bool gyr_ios_restore_brightness(void)
+bool gyr_mobile_restore_brightness(void)
 {
 	if (!active() || !changedBrightness)
 		return false;
@@ -132,7 +132,7 @@ bool gyr_ios_restore_brightness(void)
 	return true;
 }
 
-bool gyr_ios_keep_screen_awake(bool enabled)
+bool gyr_mobile_keep_screen_awake(bool enabled)
 {
 	if (!active())
 		return false;
@@ -141,7 +141,7 @@ bool gyr_ios_keep_screen_awake(bool enabled)
 	return true;
 }
 
-uint32_t gyr_ios_motion_status(bool gyro)
+uint32_t gyr_mobile_motion_status(bool gyro)
 {
 	if (!active() || TARGET_OS_SIMULATOR)
 		return GYR_UNAVAILABLE;
@@ -169,10 +169,10 @@ uint32_t gyr_ios_motion_status(bool gyro)
 #endif
 }
 
-bool gyr_ios_motion(bool gyro, GyrMotion *out)
+bool gyr_mobile_motion(bool gyro, GyrMotion *out)
 {
 #if GYR_MOTION
-	uint32_t status = gyr_ios_motion_status(gyro);
+	uint32_t status = gyr_mobile_motion_status(gyro);
 	if (status != GYR_AVAILABLE && status != GYR_UNDETERMINED)
 		return false;
 	if (gyro) {
@@ -204,7 +204,7 @@ bool gyr_ios_motion(bool gyro, GyrMotion *out)
 #endif
 }
 
-void gyr_ios_stop_motion(void)
+void gyr_mobile_stop_motion(void)
 {
 	if (![NSThread isMainThread])
 		return;
@@ -221,12 +221,12 @@ void gyr_ios_stop_motion(void)
 
 static void suspendServices(void)
 {
-	gyr_ios_stop_motion();
+	gyr_mobile_stop_motion();
 	if (monitoringBattery) {
 		UIDevice.currentDevice.batteryMonitoringEnabled = NO;
 		monitoringBattery = false;
 	}
-	gyr_ios_restore_brightness();
+	gyr_mobile_restore_brightness();
 	if (keepAwake)
 		UIApplication.sharedApplication.idleTimerDisabled = NO;
 }

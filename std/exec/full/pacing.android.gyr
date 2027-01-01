@@ -1,0 +1,23 @@
+use exec.event
+use os.wake
+
+extern "C" {
+    fn gyr_android_park(delay_us: i64, fd: i32)
+}
+
+// This looper is the sole producer and consumer of the ready mask. Leave
+// tasks which yielded during this round ready for the next display tick.
+fn pace_frame() {
+    if main_finished() {
+        gyr_android_park(-1, -1)
+        return
+    }
+    let ready = event.take_ready()
+    if ready != 0 {
+        event.wake_bits(ready)
+        return
+    }
+    if event.fired_pending() || wake.any_ready() { return }
+    let us = event.alarm_wait_us()
+    if us != 0 { gyr_android_park(us, wake.poll_fd()) }
+}

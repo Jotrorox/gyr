@@ -1,7 +1,7 @@
 /* Linear-scan register allocator for the AArch64 backend (mirrors rv32_ra.c).
  *
  * Separate register pools for GPR and FP/SIMD:
- *   - GPR caller-saved: x0..x14 (plus x18 on non-Darwin; NEVER x18 on Darwin)
+ *   - GPR caller-saved: x0..x14 (plus x18 unless reserved by the platform)
  *   - GPR callee-saved: x19..x28
  *   - GPR reserved scratch: x15 (SCR2), x16 (SCR0), x17 (SCR1)
  *   - FP/V caller-saved: v0..v7, v16..v28
@@ -275,10 +275,7 @@ struct ra_pools {
 
 static void ra_pools(const struct a64_ctx *C, int fp_pass, struct ra_pools *p)
 {
-	static const uint8_t gpr_caller_darwin[] = {
-		0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
-	};
-	static const uint8_t gpr_caller_linux[] = {
+	static const uint8_t gpr_caller[] = {
 		0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18
 	};
 	static const uint8_t gpr_callee[] = {
@@ -300,10 +297,9 @@ static void ra_pools(const struct a64_ctx *C, int fp_pass, struct ra_pools *p)
 		p->callee = fpr_callee;
 		p->ncallee = (uint32_t)(sizeof fpr_callee);
 	} else {
-		const uint8_t *cp = C->darwin_abi ? gpr_caller_darwin : gpr_caller_linux;
-		size_t ncp = C->darwin_abi ? sizeof gpr_caller_darwin : sizeof gpr_caller_linux;
+		size_t ncp = sizeof gpr_caller - C->reserve_x18;
 		for (size_t i = 0; i < ncp; i++)
-			p->all[p->nall++] = cp[i];
+			p->all[p->nall++] = gpr_caller[i];
 		for (size_t i = 0; i < sizeof gpr_callee; i++)
 			p->all[p->nall++] = gpr_callee[i];
 		p->callee = gpr_callee;
@@ -2209,7 +2205,7 @@ static int sw_caller_saved(const struct a64_ctx *C, int fp, int x)
 {
 	if (fp)
 		return x < 8 || x > 15;
-	return x <= 17 || (x == 18 && !C->darwin_abi);
+	return x <= 17 || (x == 18 && !C->reserve_x18);
 }
 
 static int sw_loc_ok(const struct a64_ctx *C, const struct a64_loc *l)

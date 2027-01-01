@@ -1,0 +1,13 @@
+// APK assets can be compressed. Read one by its path relative to assets/.
+// A short output buffer gives ERANGE without writing a partial asset.
+use hal.host.Errno
+use os.sys
+
+extern "C" fn gyr_android_read_asset(name: &u8, out: &mut [u8]) -> i64
+
+pub fn read_asset(name: &[u8], out: &mut [u8]) -> Result<usize, Errno> {
+    let path = sys.cpath(name)?
+    let n = gyr_android_read_asset(sys.first(&path), out)
+    if n < 0 { return Err(Errno { code: (-n) as i32 }) }
+    Ok(n as usize)
+}

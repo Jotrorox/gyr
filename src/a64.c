@@ -1815,6 +1815,11 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 {
 	if (!ir || !hm)
 		return NULL;
+	if (hm->os == HOST_OS_ANDROID && (!(flags & HOST_OPT_LIB) || (flags & HOST_OPT_SHARED))) {
+		error_plain("%s: use build --lib for an ELF object (.o) or static archive (.a), "
+			    "or build --bundle for an APK", hm->name);
+		return NULL;
+	}
 	/* iOS uses Apple's linker and startup code. The built-in executable
 	 * and dylib writer emits macOS load commands and signatures. */
 	if (host_is_ios(hm) && (!(flags & HOST_OPT_LIB) || (flags & HOST_OPT_SHARED))) {
@@ -1841,6 +1846,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	img->is_lib = (flags & HOST_OPT_LIB) != 0;
 	img->is_shared = img->is_lib && (flags & HOST_OPT_SHARED) != 0;
 	img->is_dynamic = (flags & HOST_OPT_DYNAMIC) != 0 || host_is_darwin(hm);
+	img->object_lines = (flags & HOST_OPT_LINES) != 0;
 	img->check_roots = (flags & HOST_OPT_CHECK_ROOTS) != 0;
 
 	struct a64_ctx C;
@@ -1852,6 +1858,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 	C.flags = flags;
 	C.darwin_abi = hm->abi == HOST_ABI_AAPCS64_DARWIN;
 	C.is_darwin = host_is_darwin(hm);
+	C.reserve_x18 = C.darwin_abi || (hm->reserved_reg && !strcmp(hm->reserved_reg, "x18"));
 	C.is_dynamic = img->is_dynamic;
 	C.is_lib = img->is_lib;
 	C.is_shared = img->is_shared;

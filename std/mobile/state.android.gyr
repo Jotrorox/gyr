@@ -1,0 +1,2 @@
+// Android also exposes these operations in os.android.
+pub use os.android.{STATE_MAX, save_state, saved_state}

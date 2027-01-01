@@ -1,4 +1,4 @@
-// UIKit can pause the executor for longer than the timer queue's u32
+// The platform can pause the executor for longer than the timer queue's u32
 // clock can measure. Keep the actual deadline in monotonic microseconds
 // and arm the queue in steps that fit its signed relative times.
 use exec.event

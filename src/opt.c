@@ -817,10 +817,10 @@ int pass_reach(struct ir_program *ir)
 			}
 		}
 	}
-	/* An iOS app gives UIKit a callable step of the full executor. Other
+	/* A mobile app gives its platform a callable step of the full executor. Other
 	 * executors run their own loop to completion. */
 	if (ir->nentries && (ir->entries[0]->flags & IRF_ASYNC)) {
-		int frame = host_is_ios(p->host_mf) && !ir->thread;
+		int frame = host_is_mobile(p->host_mf) && !ir->thread;
 		struct ir_func *run = NULL;
 		for (uint32_t i = 0; i < p->nmods && !run; i++) {
 			if (strcmp(p->mods[i]->name, p->exec_full ? "exec.full" : "exec.micro") != 0)
@@ -837,7 +837,7 @@ int pass_reach(struct ir_program *ir)
 		if (run)
 			add_entry(ir, run, &cap);
 		else if (frame && !errors) {
-			error_plain("iOS requires exec.full.gyr_frame in the standard library");
+			error_plain("a mobile app requires exec.full.gyr_frame in the standard library");
 			errors++;
 		}
 		/* The priority executors (docs/exec.md §15): exec.full's run_high

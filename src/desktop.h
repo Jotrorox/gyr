@@ -8,7 +8,7 @@
 #define APP_ID_MAX 128
 #define APP_ICON_PATH_MAX 512
 #define APP_ICON_BYTES_MAX (1024u * 1024u)
-#define IOS_ICON_BYTES_MAX (8u * 1024u * 1024u)
+#define MOBILE_ICON_BYTES_MAX (8u * 1024u * 1024u)
 #define IOS_USAGE_MAX 512
 #define APP_ASSOC_MAX 16
 #define APP_TOKEN_MAX 32
@@ -40,13 +40,33 @@ struct ios_config {
 	char motion_usage[IOS_USAGE_MAX + 1];
 };
 
+#define ANDROID_MIN_SDK 28u
+#define ANDROID_PERMISSIONS_MAX 32
+#define ANDROID_ABIS_MAX 2
+struct android_config {
+	span table;
+	uint32_t min_sdk, target_sdk, version_code;
+	uint32_t nabis;
+	char abis[ANDROID_ABIS_MAX][16];
+	char icon_background[8], splash_background[8], splash_icon[APP_ICON_PATH_MAX + 1];
+	const uint8_t *splash_png;
+	uint32_t splash_len;
+	char release_keystore[APP_ICON_PATH_MAX + 1], release_key_alias[128];
+	uint32_t npermissions;
+	char permissions[ANDROID_PERMISSIONS_MAX][96];
+	uint8_t permissions_seen;
+	uint8_t internet;  /* 0 absent, 1 false, 2 true */
+};
+
 struct host_manifest;
 struct pe_extra_sect;
 
-int desktop_validate(struct desktop_app *app);
+int desktop_validate(struct desktop_app *app, int android);
+int mobile_assets(const char *project, const char *dir);
 uint32_t ios_minimum(const char *text);
 int ios_usage_valid(const char *text);
-int app_icon(struct desktop_app *app, const uint8_t *png, size_t n, int ios);
+enum icon_target { ICON_DESKTOP, ICON_IOS, ICON_ANDROID, ICON_ANDROID_SPLASH };
+int app_icon(struct desktop_app *app, const uint8_t *png, size_t n, enum icon_target target);
 void desktop_win_resources(arena *a, const struct desktop_app *app, uint32_t rva, struct pe_extra_sect *out);
 int desktop_bundle_paths(const struct desktop_app *app, const struct host_manifest *host, const char *output,
 			 char *bundle, char *path, size_t cap);

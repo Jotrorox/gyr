@@ -1510,6 +1510,9 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 		if (wasm) {
 			abi = cabi_find("wasm32");
 			cabi_wasm_defines(wasm, p->wasm_scalar, arch_defines, sizeof arch_defines);
+		} else if (host_android_name(p->c_host)) {
+			abi = cabi_find(strstr(p->c_host, "x86") ? "sysv64" : "aarch64");
+			cabi_android_defines(config.android_minimum, arch_defines, sizeof arch_defines);
 		} else if (host_darwin_name(p->c_host)) {
 			abi = cabi_find("darwin-aarch64");
 			cabi_darwin_defines(p->c_host, config.ios_minimum, arch_defines, sizeof arch_defines);

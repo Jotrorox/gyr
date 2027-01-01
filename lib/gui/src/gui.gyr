@@ -309,7 +309,7 @@ pub fn set_theme(ui: &mut Ui, kind: u8) {
         ui.theme = theme.light(ui.theme_scale)
     }
     if ui.touch_input && kind != THEME_OWN {
-        ui.theme.row_h = (44.0 * ui.theme_scale).round()
+        ui.theme.row_h = (TOUCH_HEIGHT * ui.theme_scale).round()
         ui.theme.font_size = (17.0 * ui.theme_scale).round()
         ui.theme.check = (22.0 * ui.theme_scale).round()
         ui.theme.radius = (10.0 * ui.theme_scale).round()
@@ -389,6 +389,8 @@ pub fn frame_fonts_dt(ui: &mut Ui, fonts: &Fonts, width: f32, height: f32, scale
     let top = ui.safe.top.max(0.0).min(height)
     let right = (width - ui.safe.right.max(0.0)).max(left)
     let bottom = (height - ui.safe.bottom.max(0.0)).max(top)
+    ui.tree.insets = [left, top, width - right, height - bottom]
+    ui.tree.touch = ui.touch_input
     ui.tree.nodes[0].clip = [left, top, right, bottom]
     ui.tree.nodes[0].clips = left > 0.0 || top > 0.0 || right < width || bottom < height
     input.size(&mut ui.inp, width, height, scale)
@@ -433,6 +435,9 @@ pub fn arrange(ui: &mut Ui) {
     paint_rules(ui)
     layout.measure(&mut ui.tree)
     layout.arrange(&mut ui.tree, &mut ui.st)
+    if ui.inp.resized && ui.st.focus != 0 && ui.safe.bottom > 0.0 {
+        hit.reveal_field(ui)
+    }
     ui.laid_out = true
 }
 
@@ -2081,6 +2086,9 @@ pub struct Host {
     pub width: f32,       // the frame's size in pixels, the window's content
     pub height: f32,
     pub scale: f32,       // its backing scale (2 on a Retina display)
+    keyboard: u32,
+    bars: u8,
+    intercept_back: bool,
     pub quit: bool,       // the window asked to close (Close, Quit), or the program said so
     pub dropped: u32,     // events past HOST_EVENTS_MAX between two frames (fed to the GUI all the same)
     first: bool,
@@ -2107,6 +2115,9 @@ pub fn host_of(width: f32, height: f32, scale: f32) -> Host {
         width: width,
         height: height,
         scale: scale,
+        keyboard: 0,
+        bars: 0,
+        intercept_back: false,
         quit: false,
         dropped: 0,
         first: true,
@@ -2335,10 +2346,7 @@ pub fn wants_text_input(ui: &Ui) -> bool {
 
 // Apply the last frame's input preferences and forget the older events.
 fn host_begin(h: &mut Host, ui: &mut Ui, w: &Window) {
-    if win.TOUCH_INPUT {
-        win.set_keyboard(w, wants_text_input(ui))
-        if ui.theme_kind != THEME_OWN { win.set_status_bar(w, ui.theme_kind == THEME_DARK) }
-    }
+    if win.TOUCH_INPUT { platform_controls(h, ui, w) }
     if win.ACCESSIBILITY && ui.laid_out {
         var items: [win.Accessible; >..] = []
         accessibility_snapshot(ui, &mut items)

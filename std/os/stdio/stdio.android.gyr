@@ -1,0 +1,15 @@
+// A NativeActivity has no terminal. Forward writes to the Gyr tag in logcat.
+use hal.host.{Errno, STDERR_RAW, STDOUT_RAW}
+
+extern "C" fn gyr_android_log(fd: i32, text: &[u8])
+
+pub fn out(data: &[u8]) { gyr_android_log(STDOUT_RAW, data) }
+pub fn err(data: &[u8]) { gyr_android_log(STDERR_RAW, data) }
+pub fn write_out(data: &[u8]) -> Result<(), Errno> { out(data); Ok(()) }
+pub fn read_in(buf: &mut [u8]) -> Result<usize, Errno> { let _ = buf; Ok(0) }
+
+pub struct Stdout { raw: i32 }
+
+pub fn stdout() -> Stdout { Stdout { raw: STDOUT_RAW } }
+pub fn stderr() -> Stdout { Stdout { raw: STDERR_RAW } }
+pub fn write(s: &mut Stdout, data: &[u8]) -> bool { gyr_android_log(s.raw, data); true }

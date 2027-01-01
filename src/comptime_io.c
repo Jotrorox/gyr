@@ -2114,14 +2114,154 @@ static void toml_ios_key(struct toml *t, struct ios_config *ios, unsigned *seen)
 	}
 }
 
-static int toml_load(struct ct_project *pr, const char *path)
+static void toml_android_key(struct toml *t, struct android_config *cfg)
+{
+	char key[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "android"))
+		return;
+	if (!strcmp(key, "abis")) {
+		if (cfg->nabis) {
+			error_at(tspan(t, ka, kb), "duplicate [android] key 'abis'");
+			t->errors++;
+			skip_line(t);
+			return;
+		}
+		int before = t->errors;
+		toml_cfg_str_list(t, "android", key, cfg->abis[0], sizeof cfg->abis[0], ANDROID_ABIS_MAX, &cfg->nabis);
+		if (t->errors != before)
+			return;
+		span sp = tspan(t, ka, t->i);
+		if (!cfg->nabis) {
+			error_at(sp, "[android] abis needs at least one of arm64-v8a or x86_64");
+			t->errors++;
+		}
+		for (uint32_t i = 0; i < cfg->nabis; i++) {
+			const char *abi = cfg->abis[i];
+			if (strcmp(abi, "arm64-v8a") && strcmp(abi, "x86_64")) {
+				error_at(sp, "[android] unsupported ABI '%s' (arm64-v8a or x86_64)", abi);
+				t->errors++;
+			} else if (i && !strcmp(abi, cfg->abis[0])) {
+				error_at(sp, "[android] duplicate ABI '%s'", abi);
+				t->errors++;
+			}
+		}
+		return;
+	}
+	struct {
+		const char *name;
+		char *value;
+		size_t cap;
+		int color;
+	} fields[] = {
+		{"icon_background", cfg->icon_background, sizeof cfg->icon_background, 1},
+		{"splash_background", cfg->splash_background, sizeof cfg->splash_background, 1},
+		{"splash_icon", cfg->splash_icon, sizeof cfg->splash_icon, 0},
+		{"release_keystore", cfg->release_keystore, sizeof cfg->release_keystore, 0},
+		{"release_key_alias", cfg->release_key_alias, sizeof cfg->release_key_alias, 0},
+	};
+	for (unsigned i = 0; i < sizeof fields / sizeof *fields; i++) {
+		if (strcmp(key, fields[i].name))
+			continue;
+		if (fields[i].value[0]) {
+			error_at(tspan(t, ka, kb), "duplicate [android] key '%s'", key);
+			t->errors++;
+			skip_line(t);
+			return;
+		}
+		char v[APP_ICON_PATH_MAX + 2];
+		if (toml_str_value(t, v, sizeof v, "android", key, "a string"))
+			return;
+		size_t n = strlen(v);
+		if (fields[i].color && (n != 7 || *v != '#' || strspn(v + 1, "0123456789abcdefABCDEF") != 6)) {
+			error_at(tspan(t, ka, t->i), "[android] %s needs an opaque #RRGGBB color", key);
+			t->errors++;
+		} else if (!n || n >= fields[i].cap || memchr(t->s + ka, 0, t->i - ka) || strpbrk(v, "\r\n")) {
+			error_at(tspan(t, ka, t->i), "[android] %s needs 1 to %zu bytes on one line", key, fields[i].cap - 1);
+			t->errors++;
+		} else {
+			memcpy(fields[i].value, v, n + 1);
+		}
+		toml_eol(t, "android");
+		return;
+	}
+	if (!strcmp(key, "permissions")) {
+		if (cfg->permissions_seen) {
+			error_at(tspan(t, ka, kb), "duplicate [android] key 'permissions'");
+			t->errors++;
+			skip_line(t);
+			return;
+		}
+		cfg->permissions_seen = 1;
+		toml_cfg_str_list(t, "android", key, cfg->permissions[0], sizeof cfg->permissions[0],
+				  ANDROID_PERMISSIONS_MAX, &cfg->npermissions);
+		for (uint32_t i = 0; i < cfg->npermissions; i++) {
+			const char *name = cfg->permissions[i];
+			if (!*name || strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != strlen(name)) {
+				error_at(tspan(t, ka, t->i), "[android] expected a permission name such as CAMERA, got '%s'", name);
+				t->errors++;
+			}
+			for (uint32_t j = 0; j < i; j++)
+				if (!strcmp(cfg->permissions[j], name)) {
+					error_at(tspan(t, ka, t->i), "[android] duplicate permission '%s'", name);
+					t->errors++;
+					break;
+				}
+		}
+		return;
+	}
+	if (!strcmp(key, "internet")) {
+		int before = t->errors;
+		if (cfg->internet) {
+			error_at(tspan(t, ka, kb), "duplicate [android] key 'internet'");
+			t->errors++;
+		} else if (t->len - t->i >= 4 && !memcmp(t->s + t->i, "true", 4)) {
+			cfg->internet = 2;
+			t->i += 4;
+		} else if (t->len - t->i >= 5 && !memcmp(t->s + t->i, "false", 5)) {
+			cfg->internet = 1;
+			t->i += 5;
+		} else {
+			error_at(tspan(t, ka, kb), "[android] internet must be true or false");
+			t->errors++;
+		}
+		if (t->errors != before)
+			skip_line(t);
+		else
+			toml_eol(t, "android");
+		return;
+	}
+	uint32_t *field = !strcmp(key, "min_sdk") ? &cfg->min_sdk :
+			  !strcmp(key, "target_sdk") ? &cfg->target_sdk :
+			  !strcmp(key, "version_code") ? &cfg->version_code : NULL;
+	if (!field || *field) {
+		error_at(tspan(t, ka, kb), field ? "duplicate [android] key '%s'" : "unknown key '%s' in [android]", key);
+		t->errors++;
+		skip_line(t);
+		return;
+	}
+	uint64_t v;
+	if (toml_positive(t, "android", key, &v))
+		return;
+	int code = field == &cfg->version_code;
+	uint32_t min = code ? 1 : ANDROID_MIN_SDK, max = code ? 2100000000 : 999;
+	if (v < min || v > max) {
+		error_at(tspan(t, ka, t->i), "[android] %s must be in %u..%u", key, min, max);
+		t->errors++;
+	} else {
+		*field = (uint32_t)v;
+	}
+	toml_eol(t, "android");
+}
+
+static int toml_load(struct ct_project *pr, const char *path, int android)
 {
 	int file = diag_load_file(path);
 	if (file < 0)
 		return -1;
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
-	int in_app = 0, in_ios = 0;
+	int in_app = 0, in_ios = 0, in_android = 0;
 	unsigned app_seen = 0, ios_seen = 0;
 	int in_comptime = 0, in_build = 0, in_target = 0, in_flash = 0, in_memory = 0, in_std = 0;
 	int in_security = 0, in_run = 0, in_threads = 0, in_cpu = 0, in_bench = 0, in_shader = 0;
@@ -2142,9 +2282,10 @@ static int toml_load(struct ct_project *pr, const char *path)
 				a++;
 			in_app = b - a == 3 && !strncmp(t.s + a, "app", 3);
 			in_ios = b - a == 3 && !strncmp(t.s + a, "ios", 3);
-			if (in_app || in_ios) {
-				span *where = in_app ? &pr->cfg.app.table : &pr->cfg.ios.table;
-				const char *name = in_app ? "app" : "ios";
+			in_android = b - a == 7 && !strncmp(t.s + a, "android", 7);
+			if (in_app || in_ios || in_android) {
+				span *where = in_app ? &pr->cfg.app.table : in_ios ? &pr->cfg.ios.table : &pr->cfg.android.table;
+				const char *name = in_app ? "app" : in_ios ? "ios" : "android";
 				if (where->end || t.i == t.len || t.s[t.i] != ']') {
 					error_at(tspan(&t, a, b), "duplicate or incomplete [%s] table", name);
 					t.errors++;
@@ -2196,6 +2337,10 @@ static int toml_load(struct ct_project *pr, const char *path)
 		}
 		if (in_app) {
 			toml_app_key(&t, &pr->cfg.app, &app_seen);
+			continue;
+		}
+		if (in_android) {
+			toml_android_key(&t, &pr->cfg.android);
 			continue;
 		}
 		if (in_ios) {
@@ -2284,8 +2429,16 @@ static int toml_load(struct ct_project *pr, const char *path)
 			skip_line(&t);
 		}
 	}
+	if (pr->cfg.android.icon_background[0] && !pr->cfg.app.icon[0]) {
+		error_at(pr->cfg.android.table, "[android] icon_background needs an [app] icon as foreground");
+		t.errors++;
+	}
+	if (pr->cfg.android.target_sdk && pr->cfg.android.target_sdk < pr->cfg.android.min_sdk) {
+		error_at(pr->cfg.android.table, "[android] target_sdk must be at least min_sdk");
+		t.errors++;
+	}
 	if (!t.errors && pr->cfg.app.table.end)
-		return desktop_validate(&pr->cfg.app);
+		return desktop_validate(&pr->cfg.app, android);
 	return t.errors ? -1 : 0;
 }
 
@@ -2304,7 +2457,7 @@ int ct_project_load(struct ct_project *pr, const struct program *p)
 		return 0;
 	char path[CT_MAX_PATH + 16];
 	snprintf(path, sizeof path, "%sgyr.toml", prefix);
-	return toml_load(pr, path);
+	return toml_load(pr, path, p->family && !strcmp(p->family, "android"));
 }
 
 void ct_project_free(struct ct_project *pr)

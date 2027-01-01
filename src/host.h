@@ -29,6 +29,7 @@ enum host_os {
 	HOST_OS_WASI    = 4,
 	HOST_OS_IOS     = 5,
 	HOST_OS_IOS_SIM = 6,
+	HOST_OS_ANDROID = 7,
 };
 
 enum host_abi {
@@ -189,16 +190,21 @@ static inline int host_is_ios(const struct host_manifest *h)
 	return h && (h->os == HOST_OS_IOS || h->os == HOST_OS_IOS_SIM);
 }
 
+static inline int host_is_mobile(const struct host_manifest *h)
+{
+	return h && (host_is_ios(h) || h->os == HOST_OS_ANDROID);
+}
+
 static inline int host_is_darwin(const struct host_manifest *h)
 {
 	return h && (h->os == HOST_OS_MACOS || host_is_ios(h));
 }
 
-/* Native code linked into a UIKit app can call Gyr exports by name.
+/* Native code linked into a mobile app can call Gyr exports by name.
  * A WebAssembly embedding can do the same, even when it runs main. */
 static inline int host_keeps_exports(const struct host_manifest *h)
 {
-	return h && (h->arch == HOST_ARCH_WASM32 || host_is_ios(h));
+	return h && (h->arch == HOST_ARCH_WASM32 || host_is_mobile(h));
 }
 
 /* [c.ios] selects dependencies for both the simulator and the device. */
@@ -210,6 +216,8 @@ static inline uint8_t host_c_os(const struct host_manifest *h)
 /* Target spellings accepted by both --host and --target. */
 const char *host_wasm_name(const char *name);
 const char *host_ios_name(const char *name);
+const char *host_android_name(const char *name);
+const char *host_mobile_name(const char *name);
 
 /* The canonical Apple host name for the C parser before host_check. */
 const char *host_darwin_name(const char *name);

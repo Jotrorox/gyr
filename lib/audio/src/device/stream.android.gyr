@@ -1,0 +1,19 @@
+// AAudio supplies a stereo float buffer on its audio thread.
+use hal.host
+use audio.mixer
+
+extern "C" {
+    fn gyr_android_playback(rate: i32, fill: fn(&mut [f32])) -> usize
+    fn gyr_android_playback_close(stream: usize)
+}
+
+#[c_callback]
+fn fill_stream(out: &mut [f32]) {
+    acquire()
+    let pool: &[f32] = host.view_as<f32, usize>(&POOL_ADDR, POOL_ADDR, POOL_SAMPLES)
+    mixer.render(&mut MIX, pool, out)
+    release()
+}
+
+fn open_stream() -> usize { gyr_android_playback(OUTPUT_RATE as i32, fill_stream) }
+fn close_stream(stream: usize) { gyr_android_playback_close(stream) }

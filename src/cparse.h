@@ -82,6 +82,7 @@ const struct cabi *cabi_of_arch(const char *arch);
 void cabi_arch_defines(const char *arch, char *buf, size_t cap);
 /* Additional macros for a canonical WebAssembly host and its feature set. */
 void cabi_wasm_defines(const char *host, int scalar, char *buf, size_t cap);
+void cabi_android_defines(uint32_t minimum, char *buf, size_t cap);
 void cabi_darwin_defines(const char *host, uint32_t minimum, char *buf, size_t cap);
 /* The model used when no target is named: "ilp32". */
 const struct cabi *cabi_default(void);
@@ -271,7 +272,7 @@ int cparse_toml_headers(const char *path, arena *a, const char **dirs, int max);
 /* C imports are resolved before the full manifest is loaded. */
 struct cparse_target {
 	char name[64];
-	uint32_t ios_minimum;
+	uint32_t ios_minimum, android_minimum;
 };
 
 /* The same, and [c] defines into defs (*ndefs counts them, at most

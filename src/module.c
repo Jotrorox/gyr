@@ -429,7 +429,7 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
  * manifest.md §19): the parts' and, for a host (docs/host.md §1), the
  * host's operating system under "host", the files every host shares. */
 static const char *const families[] = {
-	"avr", "arm", "esp", "nrf", "host", "darwin", "macos", "ios", "linux", "windows", "wasm",
+	"avr", "arm", "esp", "nrf", "host", "darwin", "macos", "ios", "android", "mobile", "linux", "windows", "wasm",
 };
 
 /* NAME.FAMILY.gyr: the family's index and, in *stem, NAME's length; -1
@@ -480,7 +480,8 @@ static int family_parent(int k)
 		return family_index("arm");   /* an ESP part's, a Nordic nRF part's: the Arm files */
 	if (!strcmp(families[k], "macos") || !strcmp(families[k], "ios"))
 		return family_index("darwin");
-	if (!strcmp(families[k], "darwin") || !strcmp(families[k], "linux") || !strcmp(families[k], "windows") ||
+	if (!strcmp(families[k], "android") || !strcmp(families[k], "mobile") ||
+	    !strcmp(families[k], "darwin") || !strcmp(families[k], "linux") || !strcmp(families[k], "windows") ||
 	    !strcmp(families[k], "wasm"))
 		return family_index("host");   /* an OS's files fall back on every host's */
 	return -1;
@@ -490,9 +491,16 @@ static int family_parent(int k)
 static int family_rank(const char *family, int v)
 {
 	int rank = 0;
-	for (int k = family_index(family); k >= 0; k = family_parent(k), rank++)
+	for (int k = family_index(family); k >= 0; k = family_parent(k), rank++) {
 		if (k == v)
 			return rank;
+		/* Shared frame and input code precedes Darwin or host defaults. */
+		if (!strcmp(families[k], "ios") || !strcmp(families[k], "android")) {
+			rank++;
+			if (!strcmp(families[v], "mobile"))
+				return rank;
+		}
+	}
 	return -1;
 }
 

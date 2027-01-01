@@ -226,9 +226,9 @@ static int parse_shared_str_list(struct toml *t, span ksp, struct shared_ctx *sc
 	}
 }
 
-/* Parses [c] / [c.linux] / [c.macos] / [c.ios] / [c.windows] section header.
+/* Parses [c] / [c.linux] / [c.macos] / [c.ios] / [c.android] / [c.windows] section header.
  * Returns 1 if matching, with *os_only set (0 for [c], 1+HOST_OS_* for OS-specific). */
-static int match_c_section(const char *s, uint32_t n, uint8_t *os_only)
+int cabi_section(const char *s, uint32_t n, uint8_t *os_only)
 {
 	while (n && (*s == ' ' || *s == '\t')) {
 		s++;
@@ -246,6 +246,10 @@ static int match_c_section(const char *s, uint32_t n, uint8_t *os_only)
 	}
 	if (n == 7 && !memcmp(s, "c.macos", 7)) {
 		*os_only = (uint8_t)(HOST_OS_MACOS + 1);
+		return 1;
+	}
+	if (n == 9 && !memcmp(s, "c.android", 9)) {
+		*os_only = (uint8_t)(HOST_OS_ANDROID + 1);
 		return 1;
 	}
 	if (n == 5 && !memcmp(s, "c.ios", 5)) {
@@ -279,7 +283,7 @@ int cabi_dep_shared(struct c_cfg *c, const char *dir)
 			uint32_t s = ++t.i;
 			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
 				t.i++;
-			in_c = match_c_section(t.s + s, t.i - s, &os_only);
+			in_c = cabi_section(t.s + s, t.i - s, &os_only);
 			skip_value(&t);
 			continue;
 		}
@@ -304,12 +308,24 @@ int cabi_dep_shared(struct c_cfg *c, const char *dir)
 	return bad ? -1 : 0;
 }
 
+/* Native inputs are selected before host_check loads the manifest.
+ * Use the same section number as cabi_section, or zero off mobile. */
+uint8_t cabi_mobile_os(const struct program *p)
+{
+	if (p->family && !strcmp(p->family, "android"))
+		return HOST_OS_ANDROID + 1;
+	if (p->family && !strcmp(p->family, "ios"))
+		return HOST_OS_IOS + 1;
+	return 0;
+}
+
 int cabi_config(struct program *p)
 {
 	struct c_cfg *c = arena_alloc(&p->a, sizeof *c);
 	p->c = c;
 	if (!p->toml)
 		return 0;
+	uint8_t mobile_os = cabi_mobile_os(p);
 	char path[4200];
 	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
 	int file = diag_load_file(path);
@@ -327,7 +343,7 @@ int cabi_config(struct program *p)
 			uint32_t s = ++t.i;
 			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
 				t.i++;
-			in_c = match_c_section(t.s + s, t.i - s, &os_only);
+			in_c = cabi_section(t.s + s, t.i - s, &os_only);
 			skip_value(&t);
 			continue;
 		}
@@ -346,7 +362,7 @@ int cabi_config(struct program *p)
 		t.i++;
 		ws(&t, 0);
 		span ksp = {t.file, ka, kb};
-		if (!os_only && (!strcmp(key, "archives") || !strcmp(key, "objects"))) {
+		if ((!os_only || os_only == mobile_os) && (!strcmp(key, "archives") || !strcmp(key, "objects"))) {
 			bad |= str_list(&t, ksp, key, add_file, c) != 0;
 		} else if (!os_only && !strcmp(key, "symbols")) {
 			bad |= str_list(&t, ksp, key, add_symbols, c) != 0;
@@ -595,9 +611,9 @@ int cabi_names(struct program *p)
 			error_at(x->nsp, "more than EXPORT_MAX = %d exported functions", EXPORT_MAX);
 			errors++;
 		}
-		if (host_is_ios(p->host_mf) && !p->lib && !strcmp(x->name, "gyr_frame") &&
+		if (host_is_mobile(p->host_mf) && !p->lib && !strcmp(x->name, "gyr_frame") &&
 		    symtab_get(&p->mods[0]->items, intern_cstr(&p->names, "main"))) {
-			error_at(x->nsp, "iOS: choose one entry point: async fn main() or pub extern \"C\" fn gyr_frame()");
+			error_at(x->nsp, "choose one entry point: async fn main() or pub extern \"C\" fn gyr_frame()");
 			errors++;
 		} else if (!strcmp(x->name, "gyr_trap")) {
 			error_at(x->nsp, "the name gyr_trap is the library's trap hook (docs/toolchain.md)");

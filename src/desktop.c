@@ -45,7 +45,7 @@ static int letter(char c)
 static int digit(char c) { return c >= '0' && c <= '9'; }
 
 /* These strings become launcher names, file names and registration keys. */
-static int identifier(const char *id)
+static int identifier(const char *id, int android)
 {
 	int dot = 0;
 	if (!letter(*id))
@@ -55,7 +55,7 @@ static int identifier(const char *id)
 			if (!letter(id[1]))
 				return 0;
 			dot = 1;
-		} else if (!letter(*id) && !digit(*id) && *id != '-')
+		} else if (!letter(*id) && !digit(*id) && *id != (android ? '_' : '-'))
 			return 0;
 	}
 	return dot;
@@ -112,7 +112,7 @@ int ios_usage_valid(const char *text)
 	return visible;
 }
 
-int desktop_validate(struct desktop_app *app)
+int desktop_validate(struct desktop_app *app, int android)
 {
 	int before = diag_error_count();
 	const char *p = app->name;
@@ -123,8 +123,10 @@ int desktop_validate(struct desktop_app *app)
 	}
 	if (!ok)
 		error_at(app->table, "[app] name must be a display name without path separators or control characters");
-	if (!identifier(app->id))
-		error_at(app->table, "[app] identifier must be a dotted identifier such as com.example.MyApp");
+	if (!identifier(app->id, android))
+		error_at(app->table, android ? "[app] Android identifier needs at least two dot-separated names "
+			 "starting with a letter and containing only letters, digits or underscores"
+			 : "[app] identifier must be a dotted identifier such as com.example.MyApp");
 	if (!app->version[0])
 		strcpy(app->version, "1.0.0");
 	if (!version_parts(app->version, app->parts))
@@ -150,27 +152,38 @@ static uint32_t be32(const uint8_t *p)
 
 /* ICNS and modern PE resources can carry PNG directly. Xcode's asset
  * compiler makes the smaller iPhone sizes from one 1024px PNG. */
-int app_icon(struct desktop_app *app, const uint8_t *png, size_t n, int ios)
+int app_icon(struct desktop_app *app, const uint8_t *png, size_t n, enum icon_target target)
 {
-	if (n < 45 || n > (ios ? IOS_ICON_BYTES_MAX : APP_ICON_BYTES_MAX) ||
+	if (n < 45 || n > (target == ICON_DESKTOP ? APP_ICON_BYTES_MAX : MOBILE_ICON_BYTES_MAX) ||
 	    memcmp(png, "\211PNG\r\n\032\n\0\0\0\rIHDR", 16))
 		goto invalid;
 	uint32_t w = be32(png + 16);
-	if (w != be32(png + 20) || png[24] != 8 || png[26] || png[27] || png[28] > 1)
+	int indexed = (target == ICON_ANDROID || target == ICON_ANDROID_SPLASH) && png[25] == 3;
+	if (w != be32(png + 20) || png[26] || png[27] || png[28] > 1 ||
+	    (png[24] != 8 && !(indexed && (png[24] == 1 || png[24] == 2 || png[24] == 4))))
 		goto invalid;
-	if (ios ? w != 1024 || (png[25] != 2 && png[25] != 6)
-		: w < 16 || w > 256 || (w & (w - 1u)) || png[25] != 6)
+	if (target == ICON_DESKTOP) {
+		if (w < 16 || w > 256 || (w & (w - 1u)) || png[25] != 6)
+			goto invalid;
+	} else if (w < 16 || w > 1024 || (target == ICON_IOS && w != 1024) ||
+		   (!indexed && png[25] != 2 && png[25] != 6)) {
 		goto invalid;
-	int data = 0;
+	}
+	int data = 0, palette = 0;
 	for (size_t off = 8; n - off >= 12;) {
 		const uint8_t *chunk = png + off;
 		uint32_t len = be32(chunk);
 		if (len > n - off - 12)
 			goto invalid;
 		off += len + 12;
+		if (indexed && !memcmp(chunk + 4, "PLTE", 4)) {
+			if (data || palette || !len || len % 3 || len / 3 > (1u << png[24]))
+				goto invalid;
+			palette = 1;
+		}
 		if (!memcmp(chunk + 4, "IDAT", 4) && len)
 			data = 1;
-		if (!memcmp(chunk + 4, "IEND", 4) && !len && data && off == n) {
+		if (!memcmp(chunk + 4, "IEND", 4) && !len && data && (!indexed || palette) && off == n) {
 			app->png = png;
 			app->png_len = (uint32_t)n;
 			app->pixels = w;
@@ -178,7 +191,10 @@ int app_icon(struct desktop_app *app, const uint8_t *png, size_t n, int ios)
 		}
 	}
 invalid:
-	if (ios)
+	if (target == ICON_ANDROID || target == ICON_ANDROID_SPLASH)
+		error_at(app->table, "%s needs a square RGB, RGBA or indexed PNG of 16 to 1024 pixels",
+			 target == ICON_ANDROID ? "[app] Android icon" : "[android] splash_icon");
+	else if (target == ICON_IOS)
 		error_at(app->table, "[app] iOS icon needs a 1024 by 1024 8-bit RGB or RGBA PNG");
 	else
 		error_at(app->table, "[app] icon needs a square 8-bit RGBA PNG of 16, 32, 64, 128 or 256 pixels");
@@ -552,22 +568,29 @@ static void apple_plist(FILE *f, const struct desktop_app *app, int ios)
 	}
 }
 
-int ios_resources(const struct desktop_app *app, const struct ios_config *ios, const char *project,
-		  const char *dir)
+int mobile_assets(const char *project, const char *dir)
 {
 	char src[BUNDLE_PATH_MAX], dst[BUNDLE_PATH_MAX];
 	if (snprintf(src, sizeof src, "%s/assets", project) >= BUNDLE_PATH_MAX ||
 	    snprintf(dst, sizeof dst, "%s/assets", dir) >= BUNDLE_PATH_MAX) {
-		error_plain("iOS: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
+		error_plain("bundle: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
 		return -1;
 	}
 	if (bundle_copy(src, dst, dir, 0))
 		return -1;
-	/* Xcode's folder reference must exist even in an app without assets. */
+	/* Both packaging tools expect a directory even when there are no assets. */
 	if (mkdir(dst, 0755) && errno != EEXIST) {
-		error_plain("iOS: cannot create '%s': %s", dst, strerror(errno));
+		error_plain("bundle: cannot create '%s': %s", dst, strerror(errno));
 		return -1;
 	}
+	return 0;
+}
+
+int ios_resources(const struct desktop_app *app, const struct ios_config *ios, const char *project,
+		  const char *dir)
+{
+	if (mobile_assets(project, dir))
+		return -1;
 	FILE *f = create(dir, "Info.plist", "");
 	if (!f)
 		return -1;

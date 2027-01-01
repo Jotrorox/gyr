@@ -4,7 +4,7 @@ usage: gyr build [options] [args...]
            or a host image (Mach-O, ELF, PE or WebAssembly, --lib for a library) (docs/targets.md)
 
 options:
-  --target NAME   device (e.g. attiny85), ios-aarch64, ios-sim-aarch64, wasm32 or wasm32-wasi
+  --target NAME   device, android, android-x86_64, ios-aarch64, ios-sim-aarch64, wasm32[-wasi]
   --host NAME     target host (linux-aarch64, wasm32, wasm32-wasi, native, ...)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
@@ -20,16 +20,17 @@ options:
   -o FILE         output file (fmt: - prints the one file given)
   --std DIR       standard library root (default: $GYR_STD, else
                   the std/ beside or above the gyr binary)
+  --device NAME   Android run: adb serial or avd:NAME
   --locked        refuse a dependency that gyr.lock does not record
   --cache         print what the cache under .gyr/cache gave each module
   --no-cache      neither read nor write the cache (docs/toolchain.md)
-  --release       optimize host code for speed (-O2 or -O3)
+  --release       optimize for speed and require a release key for Android package
   -O0, -O1, -Os   host debug, default or size profile (-O is -O1, -Oz is -Os)
   --no-simd       wasm32, wasm32-wasi: scalar code for engines without simd128
   --import-memory build, size: import env.memory from a Wasm embedder
   --initial-pages N  build, size, run, test, bench: initial Wasm memory (64 KiB pages)
   --max-pages N   build, size, run, test, bench: limit Wasm memory growth to N pages
-  --bundle        build: package a desktop or iOS app and its assets (-o DIR)
+  --bundle        build: package a desktop, Android or iOS app and its assets (-o PATH)
   --gpu-debug     run, build: diagnose invalid GPU operations
   --strict-timing an ISR over its cycle budget is an error, not a warning
   --strict-events a wait the two-waiters check cannot follow is an error

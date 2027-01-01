@@ -48,6 +48,8 @@ enum cache_kind {
 	CACHE_KIND_IMAGE = 2,   /* a host's finished executable (driver.c, image_key) */
 	CACHE_KIND_TEST = 3,    /* the last passing suite's inputs (gyr test --affected) */
 	CACHE_KIND_CHECK = 4,   /* successful check through async lowering */
+	CACHE_KIND_ANDROID_DEX = 5,  /* compiled activity bridge */
+	CACHE_KIND_ANDROID_APK = 6,  /* debug-signed APK */
 };
 
 /* What a line of the report says of a module (docs/cache.md §6). */

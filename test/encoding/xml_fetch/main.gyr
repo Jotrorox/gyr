@@ -1,0 +1,62 @@
+// gyr: check --host macos-aarch64
+use encoding.xml
+use encoding.xml.fetch.client
+use fmt
+use net
+use os.signal
+use os.socket
+use std.http
+use str
+use tls
+
+const KEY: [u8] = comptime io.read_bytes("../../tls/certs/p256.key.der")
+const CERT: [u8] = comptime io.read_bytes("../../tls/certs/p256.der")
+
+async fn serve(var listener: net.TcpListener) {
+    var conn = await listener.accept()
+    var buf: [u8; ..512] = []
+    let req = await http.read_request(&mut conn, &mut buf)
+    assert(str.eq(req.path, "/order.dtd"))
+    await http.respond(&mut conn, 200, "application/xml-dtd", "<!ELEMENT order EMPTY>", "Connection: close\r\n")
+    conn.close()
+
+    let raw = await listener.accept()
+    listener.stop()
+    let creds = tls.credentials(&KEY, &CERT).unwrap()
+    var secure = (await tls.accept(raw, &creds, "http/1.1")).unwrap()
+    var request: [u8; ..512] = []
+    let get = await http.read_request(&mut secure, &mut request)
+    assert(str.eq(get.path, "/order.xsd"))
+    let xsd = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='order' type='xs:string'/></xs:schema>"
+    await http.respond(&mut secure, 200, "application/xml", xsd, "Connection: close\r\n")
+    await secure.shutdown()
+    secure.close()
+}
+
+async fn main() {
+    var port = 20000 + (signal.id() % 20000) as u16
+    var listener = net.listen_addr(socket.localhost(port), 1)
+    while listener.is_err() && port < 50000 {
+        port += 1
+        listener = net.listen_addr(socket.localhost(port), 1)
+    }
+    let _ = spawn serve(listener.unwrap())
+    var head: [u8; 512] = [0; 512]
+    var body: [u8; 128] = [0; 128]
+    let uri = fmt.text(n = 64, "http://127.0.0.1:{}/order.dtd", port)
+    let dtd = (await client.download(uri.bytes(), "", &mut head, &mut body)).unwrap()
+    let catalog: [xml.Resource; 1] = [dtd]
+    let s = fmt.text(n = 128, "<!DOCTYPE order SYSTEM '{}'><order/>", uri.bytes())
+    var nodes: [xml.Node; 8] = [xml.NODE; 8]
+    var store: [u8; 256] = [0; 256]
+    let doc = xml.parse_with_resources(s.bytes(), &mut nodes, &catalog, &mut store).unwrap()
+    doc.validate_dtd(&mut head).unwrap()
+
+    let schema_uri = fmt.text(n = 64, "https://localhost:{}/order.xsd", port)
+    var data: [u8; 256] = [0; 256]
+    let schema = (await client.download(schema_uri.bytes(), &CERT, &mut head, &mut data)).unwrap()
+    var rules: [xml.Node; 12] = [xml.NODE; 12]
+    doc.validate(xml.parse(schema.data, &mut rules).unwrap(), &mut head).unwrap()
+    assert((await client.download("https://example.invalid/", "", &mut head, &mut body)).is_err())
+    fmt.println("validated")
+}

@@ -1,0 +1,404 @@
+use str
+use str.utf8
+
+struct Parser {
+    s: &[u8],
+    i: usize,
+    line: usize,
+    nodes: &mut [Node],
+    count: usize,
+    first: usize,
+    directives: usize,
+    header_end: usize,
+}
+
+fn peek(p: &Parser) -> u8 { if p.i < p.s.len() { p.s[p.i] } else { 0 } }
+fn blank(c: u8) -> bool { c == b' ' || c == 9 }
+fn newline(c: u8) -> bool { c == 10 || c == 13 }
+fn space(c: u8) -> bool { blank(c) || newline(c) }
+fn delimiter(c: u8) -> bool { c == b',' || c == b'[' || c == b']' || c == b'{' || c == b'}' }
+
+fn check_chars(s: &[u8]) -> Result<(), Error> {
+    var i: usize = 0
+    while i < s.len() {
+        let (cp, n) = utf8.decode(&s[i..s.len()]).ok_or(err(Fault.Character, i))?
+        if (cp < 32 && cp != 9 && cp != 10 && cp != 13) || (cp >= 127 && cp < 160 && cp != 133) ||
+            cp == 0xFFFE || cp == 0xFFFF { return Err(err(Fault.Character, i)) }
+        i += n
+    }
+    Ok(())
+}
+
+fn indicator(p: &Parser, word: &[u8], flow: bool) -> bool {
+    if !str.starts_with(&p.s[p.i..p.s.len()], word) { return false }
+    let j = p.i + word.len()
+    j == p.s.len() || space(p.s[j]) || (flow && delimiter(p.s[j]))
+}
+
+fn marker(p: &Parser) -> bool {
+    p.i == p.line && (indicator(p, "---", false) || indicator(p, "...", false))
+}
+
+fn blanks(p: &mut Parser) {
+    while blank(peek(p)) { p.i += 1 }
+}
+
+fn line_break(p: &mut Parser) {
+    let c = peek(p)
+    if newline(c) {
+        p.i += 1
+        if c == 13 && peek(p) == 10 { p.i += 1 }
+        p.line = p.i
+    }
+}
+
+// Stop on the next token, keeping its physical column for block collections.
+fn skip(p: &mut Parser) -> Result<(), Error> {
+    loop {
+        let indent = p.i == p.line
+        while peek(p) == b' ' { p.i += 1 }
+        if indent && peek(p) == 9 { return Err(err(Fault.Indent, p.i)) }
+        blanks(p)
+        if peek(p) == b'#' {
+            while peek(p) != 0 && !newline(peek(p)) { p.i += 1 }
+        }
+        if !newline(peek(p)) { return Ok(()) }
+        line_break(p)
+    }
+}
+
+fn finish_line(p: &mut Parser) -> Result<(), Error> {
+    let line = p.line
+    if peek(p) == b'#' && p.i > p.line && !blank(p.s[p.i - 1]) { return Err(err(Fault.Syntax, p.i)) }
+    skip(p)?
+    if p.line == line && peek(p) != 0 { return Err(err(Fault.Syntax, p.i)) }
+    Ok(())
+}
+
+fn quoted(p: &mut Parser) -> Result<Token, Error> {
+    let q = peek(p)
+    p.i += 1
+    var t = Token { start: p.i, stop: p.i, style: q, escaped: false }
+    while peek(p) != 0 {
+        let c = peek(p)
+        if newline(c) {
+            line_break(p)
+            if marker(p) { return Err(err(Fault.Quote, p.i)) }
+            t.escaped = true
+        } else if c == q {
+            t.stop = p.i
+            p.i += 1
+            if q != b'\'' || peek(p) != q { return Ok(t) }
+            t.escaped = true
+            p.i += 1
+        } else if q == b'"' && c == b'\\' {
+            if p.i + 1 < p.s.len() && newline(p.s[p.i + 1]) {
+                p.i += 1
+            } else {
+                let (_, j) = escape(p.s, p.i)?
+                p.i = j
+            }
+            t.escaped = true
+        } else {
+            p.i += 1
+        }
+    }
+    Err(err(Fault.Quote, p.i))
+}
+
+// A colon in a plain scalar is data unless followed by separation or a
+// flow delimiter. Likewise, a # inside a word is not a comment.
+fn scalar(p: &mut Parser, flow: bool) -> Result<Token, Error> {
+    let c = peek(p)
+    if c == b'"' || c == b'\'' { return quoted(p) }
+    if c == b'&' || c == b'*' || c == b'!' || c == b'%' || indicator(p, "?", flow) {
+        return Err(err(Fault.Unsupported, p.i))
+    }
+    if c == b'@' || c == b'`' || c == b'|' || c == b'>' || delimiter(c) || indicator(p, "-", flow) {
+        return Err(err(Fault.Syntax, p.i))
+    }
+    let start = p.i
+    var stop = start
+    while peek(p) != 0 && !newline(peek(p)) {
+        let b = peek(p)
+        if (flow && delimiter(b)) || (b == b':' && indicator(p, ":", flow)) ||
+            (b == b'#' && (p.i == start || blank(p.s[p.i - 1]))) { break }
+        p.i += 1
+        if !blank(b) { stop = p.i }
+    }
+    if start == stop { return Err(err(Fault.Syntax, start)) }
+    Ok(Token { start: start, stop: stop, style: 0, escaped: false })
+}
+
+// A plain value may continue at a deeper indentation. Leave the first
+// non-continuation line for the enclosing collection to consume.
+fn continuation(p: &mut Parser, t: &mut Token, base: usize, flow: bool) -> Result<(), Error> {
+    while newline(peek(p)) {
+        let saved = p.i
+        let line = p.line
+        while newline(peek(p)) {
+            line_break(p)
+            while peek(p) == b' ' { p.i += 1 }
+            if peek(p) == 9 { return Err(err(Fault.Indent, p.i)) }
+        }
+        let c = peek(p)
+        if c == 0 || c == b'#' || marker(p) || (flow && delimiter(c)) ||
+            (!flow && p.count > p.first && p.i - p.line <= base) {
+            p.i = saved
+            p.line = line
+            return Ok(())
+        }
+        let start = p.i
+        while peek(p) != 0 && !newline(peek(p)) {
+            let b = peek(p)
+            if (flow && delimiter(b)) || (b == b'#' && blank(p.s[p.i - 1])) { break }
+            if b == b':' && indicator(p, ":", flow) { return Err(err(Fault.Indent, start)) }
+            p.i += 1
+            if !blank(b) { t.stop = p.i }
+        }
+        t.escaped = true
+    }
+    Ok(())
+}
+
+fn allocate(p: &mut Parser, node: Node) -> Result<usize, Error> {
+    if p.count == p.nodes.len() { return Err(err(Fault.Full, p.i)) }
+    let i = p.count
+    p.count += 1
+    p.nodes[i] = node
+    p.nodes[i].end = p.count
+    Ok(i)
+}
+
+fn unique_key(p: &Parser, parent: usize, stop: usize, k: Token) -> Result<(), Error> {
+    var i = parent + 1
+    while i < stop {
+        if p.nodes[i].pair == i { i = p.nodes[i].end }
+        let other = p.nodes[i].key
+        if (other.style == b'?') == (k.style == b'?') && equal(p.s, other, p.s, k) {
+            return Err(err(Fault.Duplicate, k.start))
+        }
+        i = p.nodes[i].end
+    }
+    Ok(())
+}
+
+fn mapping_key(p: &mut Parser, parent: usize, flow: bool) -> Result<Token, Error> {
+    let line = p.line
+    let k = scalar(p, flow)?
+    if line != p.line { return Err(err(Fault.Syntax, k.start)) }
+    blanks(p)
+    if peek(p) != b':' || (!flow && !indicator(p, ":", false)) { return Err(err(Fault.Syntax, p.i)) }
+    unique_key(p, parent, p.count, k)?
+    p.i += 1
+    Ok(k)
+}
+
+// If this value opens a collection, leave the cursor on its first member.
+// Otherwise consume the complete scalar and any trailing block comment.
+fn value(p: &mut Parser, key: Token, flow: bool, compact: bool, base: usize, empty: bool) -> Result<usize, Error> {
+    var node = NODE
+    node.key = key
+    let line = p.line
+    if !empty { properties(p, &mut node)? }
+    let below = line != p.line
+    node.indent = p.i - p.line
+    let c = peek(p)
+    let omitted = c == 0 || marker(p) || (flow && (c == b',' || c == b'}' || c == b']')) ||
+        (!flow && below && p.count > p.first && node.indent <= base && !(node.indent == base && indicator(p, "-", false)))
+    if empty || ((node.anchor != 0 || node.tag != 0) && omitted) {
+        node.kind = Kind.Null
+    } else if c == b'*' {
+        alias_node(p, &mut node)?
+        if !flow { finish_line(p)? }
+    } else if c == b'[' || c == b'{' {
+        node.kind = if c == b'[' { Kind.Sequence } else { Kind.Mapping }
+        node.value.style = c
+        p.i += 1
+        skip(p)?
+    } else if !flow && indicator(p, "?", false) {
+        if !compact && !below { return Err(err(Fault.Syntax, p.i)) }
+        node.kind = Kind.Mapping
+    } else if !flow && indicator(p, "-", false) {
+        if !compact && !below { return Err(err(Fault.Syntax, p.i)) }
+        node.kind = Kind.Sequence
+    } else if !flow && (c == b'|' || c == b'>') {
+        node.kind = Kind.String
+        block_scalar(p, &mut node, base)?
+    } else {
+        let saved = p.i
+        var t = scalar(p, flow)?
+        blanks(p)
+        if !flow && indicator(p, ":", false) {
+            if !compact && !below { return Err(err(Fault.Syntax, p.i)) }
+            node.kind = Kind.Mapping
+            if p.line > saved { return Err(err(Fault.Syntax, saved)) }
+            p.i = saved
+        } else {
+            if t.style == 0 { continuation(p, &mut t, base, flow)? }
+            node.kind = if t.style == 0 { resolve(view(p.s, t)) } else { Kind.String }
+            node.value = t
+            if !flow { finish_line(p)? }
+        }
+    }
+    if node.tag > 0 { apply_tag(p, &mut node)? }
+    allocate(p, node)
+}
+
+fn is_flow(node: Node) -> bool { node.value.style == b'[' || node.value.style == b'{' }
+
+fn flow_item(p: &mut Parser, parent: usize) -> Result<Option<usize>, Error> {
+    let map = p.nodes[parent].kind == Kind.Mapping
+    let close: u8 = if map { b'}' } else { b']' }
+    skip(p)?
+    if p.count > parent + 1 && peek(p) != close {
+        if peek(p) != b',' { return Err(err(Fault.Syntax, p.i)) }
+        p.i += 1
+        skip(p)?
+    }
+    if peek(p) == close {
+        p.i += 1
+        return Ok(None)
+    }
+    var k = EMPTY
+    if map {
+        if indicator(p, "?", true) || peek(p) == b'[' || peek(p) == b'{' {
+            return explicit_key(p, parent, true)
+        }
+        k = mapping_key(p, parent, true)?
+        skip(p)?
+    }
+    let empty = map && (peek(p) == close || peek(p) == b',')
+    Ok(Some(value(p, k, true, false, 0, empty)?))
+}
+
+fn block_item(p: &mut Parser, parent: usize) -> Result<Option<usize>, Error> {
+    let map = p.nodes[parent].kind == Kind.Mapping
+    let indent = p.nodes[parent].indent
+    if peek(p) == 0 || marker(p) || p.i - p.line < indent { return Ok(None) }
+    if p.i - p.line > indent { return Err(err(Fault.Indent, p.i)) }
+    if indicator(p, "-", false) == map { return Ok(None) }
+    var k = EMPTY
+    if map {
+        if indicator(p, "?", false) { return explicit_key(p, parent, false) }
+        k = mapping_key(p, parent, false)?
+    } else {
+        p.i += 1
+    }
+    let line = p.line
+    skip(p)?
+    let below = p.line != line
+    let col = p.i - p.line
+    // A sequence used as a mapping value may align its dashes with the key.
+    let aligned = map && col == indent && indicator(p, "-", false)
+    let empty = peek(p) == 0 || marker(p) || (below && col <= indent && !aligned)
+    Ok(Some(value(p, k, false, below || !map, indent, empty)?))
+}
+
+// Explicit keys and their values are two consecutive subtrees. Let the
+// ordinary collection stack finish the key before looking for the colon.
+fn explicit_key(p: &mut Parser, parent: usize, flow: bool) -> Result<Option<usize>, Error> {
+    let line = p.line
+    if peek(p) == b'?' {
+        p.i += 1
+        skip(p)?
+    }
+    let base = p.nodes[parent].indent
+    let a = p.i
+    let empty = peek(p) == 0 || marker(p) || indicator(p, ":", flow) ||
+        (!flow && p.line != line && p.i - p.line <= base)
+    let i = value(p, EMPTY, flow, true, base, empty)?
+    p.nodes[i].pair = i
+    p.nodes[i].key.start = a
+    p.nodes[i].key.stop = a
+    Ok(Some(i))
+}
+
+fn paired_value(p: &mut Parser, parent: usize, key_index: usize, flow: bool) -> Result<Option<usize>, Error> {
+    let indent = p.nodes[parent].indent
+    let k = p.nodes[key_index]
+    let t = if k.kind == Kind.Alias { p.nodes[k.indent] } else { k }
+    var key = t.value
+    if t.kind == Kind.Mapping || t.kind == Kind.Sequence || t.value.style == b'|' || t.value.style == b'>' ||
+        (t.value.escaped && (str.find(view(p.s, t.value), 10).is_some() || str.find(view(p.s, t.value), 13).is_some())) {
+        key = Token { start: k.key.start, stop: p.i, style: b'?', escaped: false }
+        while key.stop > key.start && space(p.s[key.stop - 1]) { key.stop -= 1 }
+    }
+    unique_key(p, parent, key_index, key)?
+    if flow { skip(p)? }
+    let colon = if flow { peek(p) == b':' } else { p.i - p.line == indent && indicator(p, ":", false) }
+    let line = p.line
+    if colon {
+        p.i += 1
+        skip(p)?
+    }
+    let below = p.line != line
+    let empty = !colon || peek(p) == 0 || marker(p) || (flow && (peek(p) == b',' || peek(p) == b'}')) ||
+        (!flow && below && p.i - p.line <= indent && !indicator(p, "-", false))
+    let i = value(p, key, flow, below, indent, empty)?
+    p.nodes[i].pair = key_index
+    Ok(Some(i))
+}
+
+fn document(p: &mut Parser) -> Result<(), Error> {
+    p.first = p.count
+    header(p)?
+    var stack: [usize; DEPTH_MAX] = [0; DEPTH_MAX]
+    var keys: [usize; DEPTH_MAX] = [0; DEPTH_MAX]
+    var depth: usize = 0
+    var index = value(p, EMPTY, false, true, 0, peek(p) == 0 || marker(p))?
+    loop {
+        let k = p.nodes[index].kind
+        if k == Kind.Sequence || k == Kind.Mapping {
+            if depth == DEPTH_MAX { return Err(err(Fault.Depth, p.i)) }
+            stack[depth] = index
+            depth += 1
+        }
+        while depth > 0 {
+            let parent = stack[depth - 1]
+            let flow = is_flow(p.nodes[parent])
+            let key = keys[depth - 1]
+            let item = if key != 0 { paired_value(p, parent, key, flow)? } else if flow { flow_item(p, parent)? } else { block_item(p, parent)? }
+            if let Some(child) = item {
+                keys[depth - 1] = if p.nodes[child].pair == child { child } else { 0 }
+                index = child
+                break
+            }
+            p.nodes[parent].end = p.count
+            depth -= 1
+            if flow && (depth == 0 || !is_flow(p.nodes[stack[depth - 1]])) { finish_line(p)? }
+        }
+        if depth == 0 { break }
+    }
+    if marker(p) && peek(p) == b'.' {
+        p.i += 3
+        finish_line(p)?
+    } else if peek(p) != 0 && !marker(p) {
+        return Err(err(Fault.Syntax, p.i))
+    }
+    Ok(())
+}
+
+fn read_documents(text: &[u8], nodes: &mut [Node], many: bool) -> Result<Iter, Error> {
+    check_chars(text)?
+    let start: usize = if str.starts_with(text, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    var p = Parser { s: text, i: start, line: start, nodes: nodes, count: 0, first: 0, directives: 0, header_end: 0 }
+    skip(&mut p)?
+    if many {
+        while p.i < text.len() { document(&mut p)? }
+    } else {
+        document(&mut p)?
+        if p.i != text.len() { return Err(err(Fault.Syntax, p.i)) }
+    }
+    let v = Value { src: text, nodes: &p.nodes[0..p.count], i: 0 }
+    Ok(Iter { v: v, pos: 0, end: p.count })
+}
+
+pub fn parse(text: &[u8], nodes: &mut [Node]) -> Result<Value, Error> {
+    let docs = read_documents(text, nodes, false)?
+    Ok(docs.v)
+}
+
+pub fn parse_all(text: &[u8], nodes: &mut [Node]) -> Result<Iter, Error> {
+    read_documents(text, nodes, true)
+}

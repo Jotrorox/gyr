@@ -150,6 +150,304 @@ fn flags<T>(x: &T) -> usize {
 - `flate.adler32` and `flate.adler32_update` are RFC 1950's checksum; the CRC-32 is `std.math.crc32`'s.
 - A call's instance depends on the memory space of its data: on a microcontroller, deflating both a flash constant and a RAM buffer compiles the deflater twice, so copy the constant to RAM first. `test/encoding/flate` pins the deflater's output for a text and a binary file next to zlib's streams for the same files, and `test/encoding/run.sh` checks the pinned streams with zlib itself when `python3` is available.
 
+#### XML and YAML
+
+`std.encoding.xml` and `std.encoding.yaml` read UTF-8 documents into a
+caller-supplied array of nodes. Keep both the input and the nodes alive
+while using a parsed value. Each parser accepts an optional UTF-8 BOM,
+uses a fixed stack of 64 levels and returns an error with a `fault`
+and a zero-based byte offset `at`. Use `xml.describe(e.fault)` or
+`yaml.describe(e.fault)` for the diagnostic. A failed lookup gives a
+missing value, so you can chain lookups and check `exists()` at the end.
+Writers use a fixed byte buffer. Call `finish()` to close open containers
+and get the number of bytes written or the first error.
+
+##### XML
+
+```gyr
+use std.encoding.xml
+use std.str
+
+fn example() {
+    var nodes: [xml.Node; 16] = [xml.NODE; 16]
+    let doc = xml.parse("<feed xmlns='urn:news'><item id='7'>A &amp; B</item></feed>", &mut nodes).unwrap()
+    let item = doc.child_ns("urn:news", "item")
+    var buf: [u8; 32] = [0; 32]
+    let title = item.text(&mut buf).unwrap()    // A & B
+    var id_buf: [u8; 8] = [0; 8]
+    let id = item.attr("id").text(&mut id_buf).unwrap()
+
+    var out: [u8; 128] = [0; 128]
+    var w = xml.writer(&mut out)
+    w.begin("entry").attribute("id", id).chars(title)
+    let n = w.finish().unwrap()
+    assert(str.eq(&out[0..n], "<entry id=\"7\">A &amp; B</entry>"))
+}
+```
+
+The root is the document element. Each element, attribute, text run,
+CDATA section, comment and processing instruction inside the root takes
+one node. `child(name)` finds the first matching direct child element.
+`iter()` visits all direct content in order, including whitespace.
+`attributes()` visits attributes separately. Check `kind()` and `name()`
+on each value. Names include the literal namespace prefix.
+
+`prefix()` and `local_name()` split a qualified name. `namespace_is(uri)`
+compares its resolved URI and `namespace_uri(&mut buf)` returns it,
+using the buffer for references or whitespace normalization. Use
+`child_ns(uri, local)` and `attr_ns(uri, local)` to look up names
+regardless of the chosen prefix. The default namespace applies to
+elements only. Pass `""` for no namespace. The parser rejects unbound
+prefixes, illegal reserved bindings and duplicate expanded attributes.
+
+`raw()` borrows the complete markup of an element or the unexpanded
+data of another node. `text(&mut buf)` decodes the five predefined
+entities and numeric references, normalizes line endings and attribute
+whitespace, and returns `None` if the value is missing or the buffer
+is too small. On an element it concatenates all descendant text and
+CDATA. XML declarations must specify version 1.0 and, if present, UTF-8
+encoding.
+
+`doc.doctype()` gives the document type node when present. Its `name()`
+is the declared root and `raw()` includes the entire declaration.
+Parsing processes general entities containing text or balanced markup,
+parameter entities that supply declarations, and default attributes.
+Allow one extra node for the document type, one per entity, element
+declaration or attribute rule, and nodes for resulting markup and
+attributes. The limits are 16 nested entities and a per-document
+expansion budget of 1 MiB, counting replacement bytes plus one per
+substitution. Recursive replacements fail.
+
+The writer escapes `attribute` and `chars` data. It also supports
+`comment`, `cdata` and `instruction`. `end()` closes the current element,
+using an empty tag if it has no content. Use `bind(prefix, uri)` on
+an open start tag, `write_doctype(markup, &mut nodes)` before the root
+and `entity_ref(name)` in element content. The declaration is checked
+before copying. `finish_checked(&mut nodes)` reparses the output to
+check references and namespace bindings across the whole document.
+
+###### XML validation
+
+Parsing and validation are separate. Call `doc.validate_dtd(&mut scratch)`
+to check the declared element content models, attributes, enumerations,
+required and fixed values, ID uniqueness and IDREF targets. Validation
+requires the external subset if the document declares one.
+
+For XML Schema, parse the XSD with its own node array. The parsed
+schema can be reused across documents.
+
+```gyr
+use std.encoding.xml
+
+fn check_port() -> Result<(), xml.Error> {
+    var nodes: [xml.Node; 4] = [xml.NODE; 4]
+    var rules: [xml.Node; 12] = [xml.NODE; 12]
+    var scratch: [u8; 32] = [0; 32]
+    let xsd = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='port' type='xs:unsignedShort'/></xs:schema>"
+    let schema = xml.parse(xsd, &mut rules)?
+    let doc = xml.parse("<port>443</port>", &mut nodes)?
+    doc.validate(schema, &mut scratch)
+}
+```
+
+For schemas that use `xs:include` or `xs:import`, give the entry ID and
+its dependencies to `validate_catalog`. This also works for a document
+without a schema location hint.
+
+```gyr
+use std.encoding.xml
+
+fn check_catalog() -> Result<(), xml.Error> {
+    let entry = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:include schemaLocation='types.xsd'/><x:element name='port' type='Port'/></x:schema>"
+    let types = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:simpleType name='Port'><x:restriction base='x:unsignedShort'><x:assertion test='$value gt 0'/></x:restriction></x:simpleType></x:schema>"
+    let catalog: [xml.Resource; 2] = [xml.resource("cfg/main.xsd", entry), xml.resource("cfg/types.xsd", types)]
+    var nodes: [xml.Node; 4] = [xml.NODE; 4]
+    var rules: [xml.Node; 32] = [xml.NODE; 32]
+    var scratch: [u8; 64] = [0; 64]
+    let doc = xml.parse("<port>443</port>", &mut nodes)?
+    doc.validate_catalog("cfg/main.xsd", &catalog, &mut rules, &mut scratch)
+}
+```
+
+Relative schema locations resolve against the referring resource ID.
+An include must share the target namespace or omit it and adopt the
+parent namespace. An import must match the declared foreign namespace.
+For an import without a location, use the namespace URI as the catalog
+ID. The loader follows reachable references only and reuses a document
+already loaded for the same namespace. The rules array holds all their
+nodes. The loader allows 16 schema documents and 2048 bytes per resolved
+URI. Multi-document schemas cannot contain DTDs. Missing resources
+return `Fault.External`, including when calling `validate` directly
+on a schema with dependencies.
+
+The validator checks these XSD features.
+
+- Named and inline types, element and attribute references, groups,
+  attribute groups, substitution groups, abstract declarations,
+  `sequence`, `choice`, `all`, occurrence bounds, and wildcards with
+  strict, lax or skip processing.
+- Simple and complex content extension and restriction, mixed content,
+  required, prohibited and fixed attributes, `xsi:nil`, `xsi:type` and
+  conditional types with `xs:alternative`. Empty simple elements can
+  use declared defaults. Validation leaves the instance tree unchanged.
+- Lists, unions, whitespace rules, strings, tokens, names, QNames,
+  booleans, integers, decimals, floating point, calendar and duration
+  types, hex and Base64. Restrictions check enumerations, length,
+  integer and decimal ranges, digit counts and patterns. Patterns use
+  a full match with `std.str.regex`.
+- Document-wide `ID`, `IDREF` and `IDREFS` checks. `xs:key`, `xs:unique`
+  and `xs:keyref` compare decoded field text, including composite keys
+  and forward references within the same element declaration.
+
+`xs:assert`, the `xs:assertion` facet and `xs:alternative` use a bounded
+XPath subset. Paths support `.`, child steps, `.//`, attributes, wildcards,
+prefixes and unions. Tests can use `$value`, decimal or string literals,
+comparisons, parentheses, `and`, `or`, `not`, `count`, `exists`, `empty`,
+`string-length`, `matches` and integer `mod` with a positive literal
+divisor. For example, `@start le @end and count(item) gt 0` checks two
+attributes and requires at least one child. Scalar comparisons require
+at most one selected node per operand.
+
+This is a subset of XSD. It does not implement full XPath, the complete
+XSD regular expression dialect, `redefine`, `override`, open content or
+all schema consistency checks. Distinct local declarations with the same
+expanded name in one content model can return `Fault.Unsupported`.
+Use a reference to a single global declaration for repeated elements.
+
+Size scratch for a decoded value plus its largest facet, an expression
+and its operands, or both values of a key comparison. Collections need
+space for a working copy of the current member. `Fault.Short` reports
+insufficient scratch. `Fault.Full` covers node capacity, the schema
+document limit and the 128 nodes tracked for IDs and references.
+Sequence and choice models allow 64 element positions after expanding
+bounded repetitions. Unbounded tails loop. A larger model returns
+`Fault.Model`. `Fault.Schema` reports schema errors and
+`Fault.Unsupported` flags unsupported constructs. Instance errors
+include `Fault.Content`, `Fault.Required`, `Fault.Fixed`, `Fault.Invalid`
+and `Fault.Identity`.
+
+###### External XML resources
+
+`xml.parse` does no I/O. It accepts `SYSTEM` and `PUBLIC` identifiers
+and returns `Fault.External` on references to unavailable entities.
+Applications choose which resources to supply. Treat document
+identifiers as untrusted input and map allowed identifiers to known
+paths or URLs before fetching anything.
+
+```gyr
+use std.encoding.xml
+
+fn check_order() -> Result<(), xml.Error> {
+    let source = "<!DOCTYPE order SYSTEM 'order.dtd'><order/>"
+    let catalog: [xml.Resource; 1] = [xml.resource("order.dtd", "<!ELEMENT order EMPTY>")]
+    var nodes: [xml.Node; 8] = [xml.NODE; 8]
+    var storage: [u8; 128] = [0; 128]
+    var scratch: [u8; 32] = [0; 32]
+    let doc = xml.parse_with_resources(source, &mut nodes, &catalog, &mut storage)?
+    doc.validate_dtd(&mut scratch)
+}
+```
+
+`parse_with_resources` loads external subsets and parsed general and
+parameter entities by system identifier. Use unique, nonempty IDs.
+A relative reference inside a resource with an absolute URI resolves
+against that URI, with a 2048-byte resolution buffer. Other IDs match
+literally. Storage must hold the document followed by all catalog data
+in order. The result borrows storage and nodes. Error offsets into
+external data use this same layout. Missing resources fail without
+falling back to the filesystem or network.
+
+For an XSD selected by `xsi:schemaLocation` or
+`xsi:noNamespaceSchemaLocation`, `doc.schema_location(&mut scratch)`
+extracts the hint for the root namespace.
+`doc.validate_location(&catalog, &mut rules, &mut scratch)` looks up
+that exact ID and calls the same catalog loader for its dependencies.
+
+The following functions return an `xml.Resource` backed by the supplied
+data buffer. A resource that does not fit returns `fetch.Error.Full`.
+
+- On hosts, `std.encoding.xml.fetch.read_file(id, path, &mut data)`
+  keeps the catalog ID separate from the file path.
+- `await fetch.get(&mut conn, uri, &mut head, &mut data)` sends one
+  GET over a dedicated stream. The caller handles connection setup,
+  TLS verification, timeouts and closing.
+- `await client.download(uri, anchors, &mut head, &mut data)` from
+  `std.encoding.xml.fetch.client` opens an HTTP or HTTPS connection.
+  Enable `features = { net = ["tls"] }` under `[std]`. HTTPS requires
+  trust anchors, for example from `tls.system_roots`. Use a DNS name
+  for HTTPS. The TLS client checks the certificate's DNS names and
+  cannot verify an IP address using an IP-only certificate entry.
+  The default `timeout_ms` is 10000. Both HTTP readers require status
+  200 and never follow redirects.
+
+##### YAML
+
+```gyr
+use std.encoding.yaml
+use std.str
+
+fn example() {
+    var nodes: [yaml.Node; 16] = [yaml.NODE; 16]
+    let input = "---\ndefaults: &base {port: 8080}\nweb: *base\n--- !!str 123"
+    var docs = yaml.parse_all(input, &mut nodes).unwrap()
+    let port = docs.next().unwrap().path("web.port").as_i64().unwrap()
+    assert(str.eq(docs.next().unwrap().as_str().unwrap(), "123"))
+
+    var out: [u8; 128] = [0; 128]
+    var w = yaml.writer(&mut out)
+    w.begin_mapping().key("ports").begin_sequence().int(port).end()
+    let n = w.finish().unwrap()
+    assert(str.eq(&out[0..n], "\"ports\":\n  - 8080"))
+}
+```
+
+`yaml.parse` expects one document. `yaml.parse_all` parses the entire
+stream into the supplied nodes and returns an iterator over its roots.
+An empty stream has zero roots. The reader supports `---` and `...`
+markers, comments, block and flow mappings and sequences, multiline
+plain and quoted scalars, and literal `|` and folded `>` block scalars
+with indentation and chomping indicators.
+
+Anchors and tag handles are local to one document. Each alias takes
+one node and refers to the most recent preceding anchor of that name.
+`is_alias()`, `alias()`, `anchor()` and `target()` expose the link.
+Lookups and conversions follow it automatically. Recursive graphs are
+possible, so bound traversal when walking every descendant. To follow
+the optional `<<` merge convention, use `get_merged(key)`. Explicit
+members take priority, followed by sources in sequence order. This
+lookup returns a result and limits traversal to 64 levels and 4096
+mapping visits. Ordinary `get` treats `<<` as a literal key.
+
+The reader accepts `%YAML 1.2`, `%TAG`, local tags, verbatim URIs and
+shorthand tags. `tag()` returns the spelling and `tag_uri(&mut buf)`
+expands its handle and decodes percent escapes. Core tags such as
+`!!str`, `!!int`, `!!bool`, `!!float`, `!!null`, `!!map` and `!!seq`
+control typing. Custom tags stay available as metadata. They never
+invoke application code.
+
+Allow one node per collection or scalar value. Use `get(key)` for a
+literal key, `at(index)` for a sequence, or `path` for dotted paths.
+`iter()` visits members in source order. `key()` borrows the original
+key without quotes and `key_text(&mut buf)` decodes escapes. Simple keys
+are strings. Explicit keys introduced by `?` can also be sequences or
+mappings. They take their own nodes. Use `key_node()` on the associated
+value to inspect the key. Duplicate simple keys are rejected.
+Use `is_null()`, `as_bool()`, `as_i64()`, `as_u64()`, `as_f64_bits()`
+or, on hosts, `as_f64()`. Integers can be decimal, hexadecimal or
+octal. Quoted values, dates and words such as `yes` stay strings.
+`as_str()` borrows a string that needs no decoding. `text(&mut buf)`
+also handles escapes and multiline blocks.
+
+The writer emits indented block collections, quotes keys and strings,
+and writes empty collections as `{}` or `[]`. Supply each key once.
+`document()` closes open collections and starts a marked document.
+Call `anchor("name")` or `tag("!!str")` before a value and
+`alias("name")` in place of a value. The caller supplies aliases
+in declaration order. Write complex keys between `begin_key()` and
+`end_key()`, then write their values.
+On a short output buffer the writer error's `needed` field gives the
+complete encoded length.
+
 #### Typed JSON
 
 `std.encoding.json` maps JSON to ordinary Gyr types using

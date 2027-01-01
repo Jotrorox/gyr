@@ -1,0 +1,234 @@
+use str
+use str.utf8
+use str.regex
+use encoding.num
+use encoding.base64
+
+fn decimal_lexical(s: &[u8], fraction: bool) -> bool {
+    var point = false
+    var digits = false
+    for i in 0..s.len() {
+        let c = s[i]
+        if i == 0 && (c == b'+' || c == b'-') { continue }
+        if fraction && c == b'.' && !point {
+            point = true
+        } else if str.is_digit(c) {
+            digits = true
+        } else { return false }
+    }
+    digits
+}
+
+fn real_lexical(s: &[u8]) -> bool {
+    if str.eq(s, "INF") || str.eq(s, "-INF") || str.eq(s, "NaN") { return true }
+    for i in 0..s.len() {
+        if s[i] == b'e' || s[i] == b'E' {
+            return decimal_lexical(&s[0..i], true) && decimal_lexical(&s[i + 1..s.len()], false)
+        }
+    }
+    decimal_lexical(s, true)
+}
+
+// Compare decimal magnitudes exactly, including values outside binary64.
+struct Decimal { negative: bool, whole: &[u8], fraction: &[u8] }
+
+fn decimal_parts(s: &[u8]) -> Decimal {
+    var i: usize = if s[0] == b'-' || s[0] == b'+' { 1 } else { 0 }
+    while i < s.len() && s[i] == b'0' { i += 1 }
+    let dot = str.find_from(s, b'.', i).unwrap_or(s.len())
+    let a = if dot == s.len() { dot } else { dot + 1 }
+    var end = s.len()
+    while end > a && s[end - 1] == b'0' { end -= 1 }
+    Decimal { negative: s[0] == b'-' && (i < dot || a < end), whole: &s[i..dot], fraction: &s[a..end] }
+}
+
+fn decimal_cmp(x: &[u8], y: &[u8]) -> i32 {
+    let a = decimal_parts(x)
+    let b = decimal_parts(y)
+    let sign: i32 = if a.negative { -1 } else { 1 }
+    if a.negative != b.negative { return sign }
+    if a.whole.len() != b.whole.len() { return if a.whole.len() < b.whole.len() { -sign } else { sign } }
+    if !str.eq(a.whole, b.whole) { return if str.less(a.whole, b.whole) { -sign } else { sign } }
+    if str.eq(a.fraction, b.fraction) { return 0 }
+    if str.less(a.fraction, b.fraction) { -sign } else { sign }
+}
+
+fn integer_type(k: &[u8]) -> bool {
+    str.eq(k, "integer") || str.eq(k, "int") || str.eq(k, "short") || str.eq(k, "byte") || str.eq(k, "long") ||
+        str.eq(k, "positiveInteger") || str.eq(k, "negativeInteger") || str.eq(k, "nonPositiveInteger") ||
+        str.eq(k, "nonNegativeInteger") || str.eq(k, "unsignedInt") || str.eq(k, "unsignedLong") ||
+        str.eq(k, "unsignedShort") || str.eq(k, "unsignedByte")
+}
+
+fn integer_valid(k: &[u8], s: &[u8]) -> bool {
+    if !decimal_lexical(s, false) { return false }
+    if str.eq(k, "integer") { return true }
+    let cmp = decimal_cmp(s, "0")
+    if str.eq(k, "positiveInteger") { return cmp > 0 }
+    if str.eq(k, "negativeInteger") { return cmp < 0 }
+    if str.eq(k, "nonPositiveInteger") { return cmp <= 0 }
+    if str.eq(k, "nonNegativeInteger") { return cmp >= 0 }
+    if str.starts_with(k, "unsigned") {
+        if cmp <= 0 { return cmp == 0 }
+        let body = if s[0] == b'+' { &s[1..s.len()] } else { s }
+        if let Some(n) = num.parse_u64(body) {
+            if str.eq(k, "unsignedByte") { return n <= 255 }
+            if str.eq(k, "unsignedShort") { return n <= 65535 }
+            if str.eq(k, "unsignedInt") { return n <= 4294967295 }
+            return true
+        }
+        return false
+    }
+    if let Some(n) = num.parse_i64(s) {
+        if str.eq(k, "byte") { return n >= -128 && n <= 127 }
+        if str.eq(k, "short") { return n >= -32768 && n <= 32767 }
+        if str.eq(k, "int") { return n >= -2147483648 && n <= 2147483647 }
+        return true
+    }
+    false
+}
+
+fn builtin_valid(k: &[u8], s: &[u8], v: Value) -> Result<bool, Error> {
+    if k.len() == 0 || str.eq(k, "string") || str.eq(k, "anySimpleType") || str.eq(k, "token") ||
+        str.eq(k, "normalizedString") || str.eq(k, "anyURI") { return Ok(true) }
+    if str.eq(k, "boolean") { return Ok(flag(s) || str.eq(s, "0") || str.eq(s, "false")) }
+    if integer_type(k) { return Ok(integer_valid(k, s)) }
+    if str.eq(k, "decimal") { return Ok(decimal_lexical(s, true)) }
+    if str.eq(k, "float") || str.eq(k, "double") { return Ok(real_lexical(s)) }
+    if str.eq(k, "date") || str.eq(k, "dateTime") || str.eq(k, "time") || str.eq(k, "dateTimeStamp") ||
+        str.eq(k, "gYear") || str.eq(k, "gYearMonth") || str.eq(k, "gMonth") || str.eq(k, "gMonthDay") || str.eq(k, "gDay") { return Ok(calendar(k, s)) }
+    if str.eq(k, "duration") || str.eq(k, "dayTimeDuration") || str.eq(k, "yearMonthDuration") { return Ok(duration_valid(k, s)) }
+    if str.eq(k, "NMTOKENS") || str.eq(k, "IDREFS") {
+        var items = str.fields(s)
+        while let Some(word) = items.next() {
+            if str.eq(k, "NMTOKENS") {
+                if !valid_nmtoken(word) { return Ok(false) }
+            } else if name_len(word) != word.len() || str.find(word, b':').is_some() { return Ok(false) }
+        }
+        return Ok(s.len() > 0)
+    }
+    if str.eq(k, "QName") {
+        if !qualified(s) { return Ok(false) }
+        let (pre, _) = split_name(s)
+        if pre.len() == 0 || str.eq(pre, "xml") { return Ok(true) }
+        var ancestor = v
+        while exists(ancestor) {
+            var it = attributes(ancestor)
+            while let Some(a) = next(&mut it) {
+                if str.eq(prefix(a), "xmlns") && str.eq(local_name(a), pre) { return Ok(true) }
+            }
+            ancestor = parent_of(ancestor)
+        }
+        return Ok(false)
+    }
+    if str.eq(k, "language") {
+        var words = str.split(s, b'-')
+        var first = true
+        while let Some(word) = words.next() {
+            if word.len() == 0 || word.len() > 8 { return Ok(false) }
+            for c in word { if !str.is_alpha(c) && (first || !str.is_digit(c)) { return Ok(false) } }
+            first = false
+        }
+        return Ok(!first)
+    }
+    if str.eq(k, "NCName") || str.eq(k, "ID") || str.eq(k, "IDREF") { return Ok(s.len() > 0 && name_len(s) == s.len() && str.find(s, b':').is_none()) }
+    if str.eq(k, "Name") { return Ok(s.len() > 0 && name_len(s) == s.len()) }
+    if str.eq(k, "NMTOKEN") { return Ok(valid_nmtoken(s)) }
+    if str.eq(k, "hexBinary") {
+        for c in s { if !str.is_hex(c) { return Ok(false) } }
+        return Ok(s.len() % 2 == 0)
+    }
+    if str.eq(k, "base64Binary") { return Ok(base64.decoded_len(s, base64.STANDARD).is_ok()) }
+    Err(problem(v, Fault.Unsupported))
+}
+
+fn facet_name(k: &[u8]) -> bool {
+    str.eq(k, "enumeration") || str.eq(k, "pattern") || str.eq(k, "length") || str.eq(k, "minLength") ||
+        str.eq(k, "maxLength") || str.eq(k, "minInclusive") || str.eq(k, "minExclusive") ||
+        str.eq(k, "maxInclusive") || str.eq(k, "maxExclusive") || str.eq(k, "totalDigits") || str.eq(k, "fractionDigits")
+}
+
+fn facets(rule: Value, v: Value, ty: &[u8], s: &[u8], scratch: &mut [u8], bad: Error) -> Result<(), Error> {
+    var enumerated = false
+    var member = false
+    var patterns = false
+    var matched = false
+    let numeric = integer_type(ty) || str.eq(ty, "decimal")
+    var it = iter(rule)
+    while let Some(f) = next(&mut it) {
+        if kind(f) != Kind.Element || xs(f, "annotation") { continue }
+        if xs(f, "attribute") || xs(f, "simpleType") || xs(f, "assert") || xs(f, "whiteSpace") { continue }
+        if xs(f, "assertion") {
+            assertion(f, v, s, scratch)?
+            continue
+        }
+        let k = local_name(f)
+        let a = attr(f, "value")
+        if !exists(a) || !facet_name(k) { return Err(problem(f, Fault.Schema)) }
+        let limit = text(a, scratch).ok_or(problem(f, Fault.Short))?
+        if str.eq(k, "enumeration") {
+            enumerated = true
+            if str.eq(s, limit) || (numeric && decimal_lexical(limit, true) && decimal_cmp(s, limit) == 0) { member = true }
+        } else if str.eq(k, "pattern") {
+            patterns = true
+            let re = match regex.new(limit) { Ok(r) => r, Err(_) => return Err(problem(f, Fault.Unsupported)) }
+            if regex.full_match(&re, s) { matched = true }
+        } else if str.eq(k, "length") || str.ends_with(k, "Length") {
+            let n = str.parse_u32(limit).ok_or(problem(f, Fault.Schema))? as usize
+            var length = utf8.count(s).unwrap()
+            if str.eq(ty, "#list") || str.eq(ty, "NMTOKENS") || str.eq(ty, "IDREFS") {
+                length = 0
+                var items = str.fields(s)
+                while let Some(_word) = items.next() { length += 1 }
+            }
+            if str.eq(ty, "hexBinary") { length = s.len() / 2 }
+            if str.eq(ty, "base64Binary") { length = base64.decoded_len(s, base64.STANDARD).unwrap() }
+            if (str.eq(k, "length") && length != n) || (str.eq(k, "minLength") && length < n) ||
+                (str.eq(k, "maxLength") && length > n) { return Err(bad) }
+        } else if str.ends_with(k, "Digits") {
+            if !numeric { return Err(problem(f, Fault.Unsupported)) }
+            let n = str.parse_u32(limit).ok_or(problem(f, Fault.Schema))? as usize
+            let d = decimal_parts(s)
+            if str.eq(k, "fractionDigits") && d.fraction.len() > n { return Err(bad) }
+            if str.eq(k, "totalDigits") && (n == 0 || d.whole.len() + d.fraction.len() > n) { return Err(bad) }
+        } else {
+            if !numeric { return Err(problem(f, Fault.Unsupported)) }
+            if !decimal_lexical(limit, true) { return Err(problem(f, Fault.Schema)) }
+            let cmp = decimal_cmp(s, limit)
+            if (str.eq(k, "minInclusive") && cmp < 0) || (str.eq(k, "maxInclusive") && cmp > 0) ||
+                (str.eq(k, "minExclusive") && cmp <= 0) || (str.eq(k, "maxExclusive") && cmp >= 0) { return Err(bad) }
+        }
+    }
+    if (enumerated && !member) || (patterns && !matched) { return Err(bad) }
+    Ok(())
+}
+
+fn normalize_value(k: &[u8], buf: &mut [u8]) -> usize {
+    if k.len() == 0 || str.eq(k, "string") || str.eq(k, "anySimpleType") { return buf.len() }
+    let replace = str.eq(k, "normalizedString")
+    let binary = str.eq(k, "base64Binary")
+    var n: usize = 0
+    var gap = false
+    for i in 0..buf.len() {
+        let c = buf[i]
+        if !replace && space(c) {
+            gap = !binary && n != 0
+            continue
+        }
+        if gap {
+            buf[n] = 32
+            n += 1
+            gap = false
+        }
+        buf[n] = if space(c) { 32 } else { c }
+        n += 1
+    }
+    n
+}
+
+fn check_simple(schema: Schemas, ty: XType, v: Value, buf: &mut [u8], ids: &mut Identities) -> Result<(), Error> {
+    let n = text(v, buf).ok_or(problem(v, Fault.Short))?.len()
+    let plan = shape(schema, ty)?
+    if plan.n != 0 { return Err(problem(v, Fault.Schema)) }
+    note_id(ids, v, scalar(schema, ty, v, buf, n, 0, &plan)?)
+}

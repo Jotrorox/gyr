@@ -1,0 +1,67 @@
+use encoding.xml
+use encoding.xml.fetch
+use std.test.pipe
+use str
+
+#[test]
+fn fetched_subset_and_entity() {
+    var conn: pipe.Pipe<200> = pipe.new("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", chunk = 2)
+    var head: [u8; 128] = [0; 128]
+    var body: [u8; 5] = [0; 5]
+    let greeting = fetch.get(&mut conn, "https://example.org/msg", &mut head, &mut body).block().unwrap()
+    assert(str.starts_with(conn.output(), "GET /msg HTTP/1.1\r\nHost: example.org\r\n"))
+    let dtd = xml.resource("https://example.org/d/schema.dtd", "<!ELEMENT r (#PCDATA)><!ENTITY hi SYSTEM '../msg'><!ATTLIST r v CDATA '1'>")
+    let catalog: [xml.Resource; 2] = [greeting, dtd]
+    var storage: [u8; 256] = [0; 256]
+    var nodes: [xml.Node; 12] = [xml.NODE; 12]
+    let s = "<!DOCTYPE r PUBLIC 'id' 'https://example.org/d/schema.dtd'><r>&hi;</r>"
+    let doc = xml.parse_with_resources(s, &mut nodes, &catalog, &mut storage).unwrap()
+    var buf: [u8; 8] = [0; 8]
+    assert(str.eq(doc.text(&mut buf).unwrap(), "hello"))
+    doc.validate_dtd(&mut buf).unwrap()
+    assert(str.eq(doc.attr("v").raw(), "1"))
+    assert(str.eq(doc.raw(), "<r>&hi;</r>"))
+    assert(xml.parse_with_resources(s, &mut nodes, &catalog[0..1], &mut storage).is_err())
+    assert(xml.parse_with_resources(s, &mut nodes, &catalog, &mut buf).is_err())
+}
+
+#[test]
+fn fetch_failures() {
+    var head: [u8; 128] = [0; 128]
+    var out: [u8; 2] = [0; 2]
+    var c: pipe.Pipe<150> = pipe.new("HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n")
+    assert(fetch.get(&mut c, "http://host/\r\nbad", &mut head, &mut out).block().is_err())
+    assert(c.sent == 0)
+    assert(fetch.get(&mut c, "http://host/", &mut head, &mut out).block().is_err())
+    var too_big: pipe.Pipe<150> = pipe.new("HTTP/1.1 200 OK\r\n\r\nabc")
+    assert(fetch.get(&mut too_big, "http://host?x", &mut head, &mut out).block().is_err())
+    assert(str.starts_with(too_big.output(), "GET /?x "))
+    var short: pipe.Pipe<150> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na")
+    assert(fetch.get(&mut short, "http://host/", &mut head, &mut out).block().is_err())
+}
+
+#[test]
+fn parameter_resources() {
+    let source = "<!DOCTYPE r [<!ENTITY % defs SYSTEM 'a'>%defs;]><r>&e;</r>"
+    let entries: [xml.Resource; 2] = [xml.resource("a", "<!ENTITY e SYSTEM 'b'>"), xml.resource("b", "<?xml encoding='UTF-8'?><n><![CDATA[&]]></n>")]
+    var storage: [u8; 256] = [0; 256]
+    var nodes: [xml.Node; 12] = [xml.NODE; 12]
+    assert(xml.parse_with_resources(source, &mut nodes, &entries, &mut storage).unwrap().child("n").exists())
+}
+
+#[test]
+fn external_text_declarations() {
+    var storage: [u8; 256] = [0; 256]
+    var nodes: [xml.Node; 12] = [xml.NODE; 12]
+    let s = "<!DOCTYPE r [<!ENTITY e SYSTEM 'a'>]><r>&e;</r>"
+    var entries: [xml.Resource; 1] = [xml.resource("a", "<?xml version='1.0' encoding='utf-8'?>text")]
+    let doc = xml.parse_with_resources(s, &mut nodes, &entries, &mut storage).unwrap()
+    var buf: [u8; 4] = [0; 4]
+    assert(str.eq(doc.text(&mut buf).unwrap(), "text"))
+    let attr = "<!DOCTYPE r [<!ENTITY e SYSTEM 'a'><!ENTITY f '&e;'>]><r v='&f;'/>"
+    assert(xml.parse_with_resources(attr, &mut nodes, &entries, &mut storage).is_err())
+    entries[0] = xml.resource("a", "<?xml version='1.0'?>text")
+    assert(xml.parse_with_resources(s, &mut nodes, &entries, &mut storage).is_err())
+    entries[0] = xml.resource("a", "<?xml encoding='UTF-16'?>text")
+    assert(xml.parse_with_resources(s, &mut nodes, &entries, &mut storage).is_err())
+}

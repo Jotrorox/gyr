@@ -1,0 +1,139 @@
+use str
+
+// Follow the base chain once per element, most derived first. Restrictions
+// replace the inherited particle, extensions append to it. Base assertions
+// and required attributes still apply across a restriction.
+struct Shape {
+    owners: [usize; DEPTH_MAX],
+    n: usize,
+    groups: usize,
+    mixed: bool,
+    simple: XType,
+}
+
+fn derivation(t: Value) -> Result<Value, Error> {
+    let c = xchild(t, "complexContent")
+    let s = xchild(t, "simpleContent")
+    if exists(c) && exists(s) { return Err(problem(t, Fault.Schema)) }
+    if !exists(c) && !exists(s) { return Ok(t) }
+    let body = if exists(c) { c } else { s }
+    let ext = xchild(body, "extension")
+    let rest = xchild(body, "restriction")
+    if exists(ext) == exists(rest) { return Err(problem(body, Fault.Schema)) }
+    Ok(if exists(ext) { ext } else { rest })
+}
+
+fn shape(schema: Schemas, ty: XType) -> Result<Shape, Error> {
+    var result = Shape { owners: [0; DEPTH_MAX], n: 0, groups: 0, mixed: false, simple: ty }
+    var t = ty
+    var collect = true
+    while xs(t.decl, "complexType") {
+        if result.n == DEPTH_MAX { return Err(problem(t.decl, Fault.Depth)) }
+        let owner = derivation(t.decl)?
+        for k in 0..result.n {
+            if result.owners[k] == owner.i { return Err(problem(owner, Fault.Schema)) }
+        }
+        result.owners[result.n] = owner.i
+        result.n += 1
+        let complex = xchild(t.decl, "complexContent")
+        let simple = exists(xchild(t.decl, "simpleContent"))
+        if collect && !simple {
+            result.groups = result.n
+            if flag(prop(t.decl, "mixed")) || flag(prop(complex, "mixed")) { result.mixed = true }
+        }
+        if owner.i == t.decl.i { break }
+        if xs(owner, "restriction") { collect = false }
+        let base = named_type(schema, owner, prop(owner, "base"))?
+        if exists(complex) && !xs(base.decl, "complexType") && !str.eq(base.builtin, "anyType") {
+            return Err(problem(owner, Fault.Schema))
+        }
+        if simple {
+            if xs(base.decl, "complexType") && !exists(xchild(base.decl, "simpleContent")) { return Err(problem(owner, Fault.Schema)) }
+            result.simple = base
+        }
+        t = base
+    }
+    Ok(result)
+}
+
+fn instance_type(schema: Schemas, d: Value, v: Value, buf: &mut [u8]) -> Result<XType, Error> {
+    var declared = declared_type(schema, d)?
+    var alternatives = iter(d)
+    while let Some(option) = next(&mut alternatives) {
+        if !xs(option, "alternative") { continue }
+        let test = attr(option, "test")
+        if exists(test) {
+            let expr = text(test, buf).ok_or(problem(test, Fault.Short))?
+            if !evaluate(option, v, str.trim(expr), &mut buf[expr.len()..buf.len()], "", 0)? { continue }
+        }
+        declared = declared_type(schema, option)?
+        break
+    }
+    let a = attr_ns(v, &XSI_URI, "type")
+    if !exists(a) {
+        if flag(prop(declared.decl, "abstract")) { return Err(problem(v, Fault.Invalid)) }
+        return Ok(declared)
+    }
+    let actual = named_type(schema, v, str.trim(raw(a)))?
+    if flag(prop(actual.decl, "abstract")) { return Err(problem(a, Fault.Invalid)) }
+    if !exists(declared.decl) && (declared.builtin.len() == 0 || str.eq(declared.builtin, "anyType")) { return Ok(actual) }
+    var t = actual
+    for _i in 0..DEPTH_MAX {
+        if !exists(t.decl) {
+            if !exists(declared.decl) && str.eq(t.builtin, declared.builtin) { return Ok(actual) }
+            break
+        }
+        if exists(declared.decl) && t.decl.i == declared.decl.i { return Ok(actual) }
+        let owner = if xs(t.decl, "simpleType") { xchild(t.decl, "restriction") } else { derivation(t.decl)? }
+        if !exists(owner) || owner.i == t.decl.i { break }
+        let block = prop(d, "block")
+        if str.eq(block, "#all") || str.contains(block, local_name(owner)) { break }
+        t = named_type(schema, owner, prop(owner, "base"))?
+    }
+    Err(problem(a, Fault.Invalid))
+}
+
+fn xsd_attributes(schema: Schemas, plan: &Shape, v: Value, buf: &mut [u8], ids: &mut Identities) -> Result<(), Error> {
+    var attrs = attributes(v)
+    while let Some(a) = next(&mut attrs) {
+        if namespace_is(a, &XMLNS_URI) || instance_hint(a) { continue }
+        var seen = false
+        var narrowed = false
+        var any = absent(v)
+        for i in 0..plan.n {
+            let owner = schema_node(schema, plan.owners[i])
+            var rules = attribute_rules(owner)
+            while let Some(rule) = next_rule(schema, &mut rules)? {
+                if xs(rule, "anyAttribute") && wildcard(schema, rule, a)? { any = rule }
+                if !xs(rule, "attribute") || !matches_decl(schema, rule, a, false)? { continue }
+                if (seen && !narrowed) || str.eq(prop(rule, "use"), "prohibited") { return Err(problem(a, Fault.Content)) }
+                seen = true
+                let d = declaration_for(schema, rule)?
+                check_fixed(d, a, buf)?
+                check_simple(schema, declared_type(schema, d)?, a, buf, ids)?
+            }
+            if xs(owner, "restriction") { narrowed = true }
+        }
+        if !seen {
+            if !exists(any) { return Err(problem(a, Fault.Content)) }
+            let d = wildcard_rule(schema, any, a)?
+            if xs(d, "attribute") {
+                check_fixed(d, a, buf)?
+                check_simple(schema, declared_type(schema, d)?, a, buf, ids)?
+            }
+        }
+    }
+    for i in 0..plan.n {
+        var rules = attribute_rules(schema_node(schema, plan.owners[i]))
+        while let Some(rule) = next_rule(schema, &mut rules)? {
+            if !xs(rule, "attribute") || !str.eq(prop(rule, "use"), "required") { continue }
+            var found = false
+            var actual = attributes(v)
+            while let Some(a) = next(&mut actual) {
+                if matches_decl(schema, rule, a, false)? { found = true }
+            }
+            if !found { return Err(problem(v, Fault.Required)) }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,107 @@
+use str
+
+fn inline_type(d: Value) -> XType { XType { decl: d, builtin: "" } }
+
+fn list_item(schema: Schemas, rule: Value) -> Result<XType, Error> {
+    let q = prop(rule, "itemType")
+    let t = xchild(rule, "simpleType")
+    if exists(t) == (q.len() > 0) { return Err(problem(rule, Fault.Schema)) }
+    if exists(t) { return Ok(inline_type(t)) }
+    named_type(schema, rule, q)
+}
+
+// Preserve the original value between union alternatives. A failed
+// alternative may already have collapsed whitespace in its own copy.
+#[recursive(max_depth = 8)]
+fn scalar(schema: Schemas, ty: XType, v: Value, buf: &mut [u8], n: usize, depth: usize, plan: &Shape) -> Result<IdentityKind, Error> {
+    var chain: [usize; DEPTH_MAX] = [0; DEPTH_MAX]
+    var count: usize = 0
+    var t = ty
+    var whitespace: &[u8] = ""
+    var list = absent(v)
+    var union_type = absent(v)
+    while exists(t.decl) {
+        if !xs(t.decl, "simpleType") { return Err(problem(t.decl, Fault.Schema)) }
+        if count == DEPTH_MAX { return Err(problem(t.decl, Fault.Depth)) }
+        let rule = xchild(t.decl, "restriction")
+        list = xchild(t.decl, "list")
+        union_type = xchild(t.decl, "union")
+        if exists(list) || exists(union_type) {
+            if exists(rule) || (exists(list) && exists(union_type)) { return Err(problem(t.decl, Fault.Schema)) }
+            break
+        }
+        if !exists(rule) { return Err(problem(t.decl, Fault.Schema)) }
+        chain[count] = rule.i
+        count += 1
+        let ws = xchild(rule, "whiteSpace")
+        if exists(ws) && whitespace.len() == 0 { whitespace = prop(ws, "value") }
+        let inner = xchild(rule, "simpleType")
+        if exists(inner) {
+            if exists(attr(rule, "base")) { return Err(problem(rule, Fault.Schema)) }
+            t = inline_type(inner)
+        } else { t = named_type(schema, rule, prop(rule, "base"))? }
+    }
+    let bad = problem(v, Fault.Invalid)
+    var k = t.builtin
+    if exists(list) { k = "#list" }
+    if exists(union_type) { k = "#union" }
+    var identity = IdentityKind.Plain
+    if str.eq(k, "ID") { identity = IdentityKind.Id }
+    if str.eq(k, "IDREF") || str.eq(k, "IDREFS") { identity = IdentityKind.Ref }
+    var mode = k
+    if str.eq(whitespace, "collapse") { mode = "token" } else if str.eq(whitespace, "replace") { mode = "normalizedString" } else if whitespace.len() != 0 && !str.eq(whitespace, "preserve") { return Err(problem(v, Fault.Schema)) }
+    let size = normalize_value(mode, &mut buf[0..n])
+    let s = &buf[0..size]
+    if exists(list) || exists(union_type) {
+        if depth >= 7 { return Err(problem(t.decl, Fault.Depth)) }
+        if exists(list) {
+            let item = list_item(schema, list)?
+            var fields = str.fields(s)
+            while let Some(word) = fields.next() {
+                if word.len() > buf.len() - size { return Err(problem(v, Fault.Short)) }
+                for i in 0..word.len() { buf[size + i] = word[i] }
+                let part = scalar(schema, item, v, &mut buf[size..buf.len()], word.len(), depth + 1, plan)?
+                if part == IdentityKind.Id { return Err(problem(list, Fault.Unsupported)) }
+                if part == IdentityKind.Ref { identity = part }
+            }
+        } else {
+            var names = str.fields(prop(union_type, "memberTypes"))
+            var inline = iter(union_type)
+            var found = false
+            var any = false
+            loop {
+                var member = t
+                if let Some(q) = names.next() { member = named_type(schema, union_type, q)? } else if let Some(child) = next(&mut inline) {
+                    if !xs(child, "simpleType") { continue }
+                    member = inline_type(child)
+                } else { break }
+                any = true
+                if size > buf.len() - size { return Err(problem(v, Fault.Short)) }
+                for i in 0..size { buf[size + i] = s[i] }
+                match scalar(schema, member, v, &mut buf[size..buf.len()], size, depth + 1, plan) {
+                    Ok(role) => {
+                        identity = role
+                        found = true
+                        break
+                    }
+                    Err(e) => { if e.fault != Fault.Invalid { return Err(e) } }
+                }
+            }
+            if !any { return Err(problem(union_type, Fault.Schema)) }
+            if !found { return Err(bad) }
+        }
+    } else if !builtin_valid(k, s, v)? { return Err(bad) }
+    while count > 0 {
+        count -= 1
+        facets(schema_node(schema, chain[count]), v, k, s, &mut buf[size..buf.len()], bad)?
+    }
+    if depth == 0 {
+        for i in 0..plan.n {
+            let owner = schema_node(schema, plan.owners[i])
+            if xs(owner, "restriction") {
+                facets(owner, v, k, s, &mut buf[size..buf.len()], bad)?
+            }
+        }
+    }
+    Ok(identity)
+}

@@ -1,0 +1,442 @@
+// UTF-8 XML 1.0. Names preserve their spelling alongside namespace bindings.
+// The nodes are in document order. An element's attributes come first,
+// then its content. end skips its entire subtree in one step.
+use str
+use str.utf8
+
+pub const DEPTH_MAX: usize = 64
+
+pub enum Kind { Missing, Element, Attribute, Text, Cdata, Comment, Instruction, Doctype, Entity, External, Default, Parameter, Model, Rule }
+
+pub struct Node {
+    kind: Kind,
+    name: usize,
+    size: usize,
+    start: usize,
+    stop: usize,
+    end: usize,
+    binding: usize,    // namespace declaration, or DTD metadata before the root
+    markup: bool,
+}
+
+pub const NODE: Node = Node { kind: Kind.Missing, name: 0, size: 0, start: 0, stop: 0, end: 0, binding: 0, markup: false }
+
+pub struct Value {
+    src: &[u8],
+    nodes: &[Node],
+    i: usize,
+}
+
+pub enum Fault {
+    Syntax, Name, Character, Reference, Declaration, Dtd, Namespace, Expansion, External, Duplicate, Mismatch, Root, Depth, Full, Short, Schema, Unsupported, Invalid, Required, Fixed, Identity, Content, Model,
+}
+
+pub struct Error { pub fault: Fault, pub at: usize }
+
+pub fn describe(f: Fault) -> &flash [u8] {
+    match f {
+        Fault.Syntax => "malformed XML markup",
+        Fault.Name => "invalid XML name",
+        Fault.Character => "invalid UTF-8 or XML character",
+        Fault.Reference => "invalid character or entity reference",
+        Fault.Declaration => "expected an XML 1.0 declaration with UTF-8 encoding",
+        Fault.Dtd => "invalid document type declaration",
+        Fault.Namespace => "invalid or unbound XML namespace",
+        Fault.Expansion => "recursive entity or entity expansion limit exceeded",
+        Fault.External => "external XML resource unavailable",
+        Fault.Schema => "malformed XML schema or unresolved schema name",
+        Fault.Unsupported => "unsupported schema construct",
+        Fault.Invalid => "value violates its declared type or restriction",
+        Fault.Required => "missing required attribute",
+        Fault.Fixed => "value differs from its fixed declaration",
+        Fault.Identity => "duplicate or missing key, ID or reference",
+        Fault.Model => "content model exceeds MODEL_MAX",
+        Fault.Content => "element or attribute violates its content model",
+        Fault.Duplicate => "duplicate attribute or resource identifier",
+        Fault.Mismatch => "unmatched opening or closing tag",
+        Fault.Root => "expected exactly one root element",
+        Fault.Depth => "element depth exceeds DEPTH_MAX",
+        Fault.Full => "XML node, schema or identity storage exhausted",
+        Fault.Short => "output buffer too short",
+    }
+}
+
+pub fn display_fault(f: Fault) -> &flash [u8] { describe(f) }
+
+fn err(f: Fault, i: usize) -> Error { Error { fault: f, at: i } }
+
+fn space(c: u8) -> bool { c == b' ' || c == 9 || c == 10 || c == 13 }
+
+fn legal(c: u32) -> bool {
+    c == 9 || c == 10 || c == 13 || (c >= 32 && c <= 0xD7FF) ||
+        (c >= 0xE000 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0x10FFFF)
+}
+
+fn valid_to(s: &[u8]) -> usize {
+    var i: usize = 0
+    while i < s.len() {
+        let (c, n) = utf8.decode(&s[i..s.len()]).unwrap_or((0, 0))
+        if !legal(c) { break }
+        i += n
+    }
+    i
+}
+
+fn name_start(c: u32) -> bool {
+    c == 58 || c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+        (c >= 0xC0 && c <= 0xD6) || (c >= 0xD8 && c <= 0xF6) ||
+        (c >= 0xF8 && c <= 0x2FF) || (c >= 0x370 && c <= 0x37D) ||
+        (c >= 0x37F && c <= 0x1FFF) || (c >= 0x200C && c <= 0x200D) ||
+        (c >= 0x2070 && c <= 0x218F) || (c >= 0x2C00 && c <= 0x2FEF) ||
+        (c >= 0x3001 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFDCF) ||
+        (c >= 0xFDF0 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0xEFFFF)
+}
+
+fn name_len(s: &[u8]) -> usize { name_run(s, true) }
+
+fn valid_nmtoken(s: &[u8]) -> bool { s.len() > 0 && name_run(s, false) == s.len() }
+
+fn name_run(s: &[u8], strict: bool) -> usize {
+    var i: usize = 0
+    while i < s.len() {
+        let (c, n) = utf8.decode(&s[i..s.len()]).unwrap_or((0, 0))
+        if !name_start(c) && ((strict && i == 0) || !(c == 45 || c == 46 || (c >= 48 && c <= 57) ||
+            c == 0xB7 || (c >= 0x300 && c <= 0x36F) || (c >= 0x203F && c <= 0x2040))) { break }
+        i += n
+    }
+    i
+}
+
+// Decode a predefined or numeric reference, including its delimiters.
+fn reference(s: &[u8]) -> Option<(u32, usize)> {
+    if str.starts_with(s, "&amp;") { return Some((38, 5)) }
+    if str.starts_with(s, "&lt;") { return Some((60, 4)) }
+    if str.starts_with(s, "&gt;") { return Some((62, 4)) }
+    if str.starts_with(s, "&quot;") { return Some((34, 6)) }
+    if str.starts_with(s, "&apos;") { return Some((39, 6)) }
+    if !str.starts_with(s, "&#") { return None }
+    let hex = str.starts_with(s, "&#x")
+    let base: u32 = if hex { 16 } else { 10 }
+    let start: usize = if hex { 3 } else { 2 }
+    var i = start
+    var cp: u32 = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == b';' && i > start && legal(cp) { return Some((cp, i + 1)) }
+        var d: u32 = 16
+        if b >= b'0' && b <= b'9' { d = (b - 48) as u32 }
+        if b >= b'A' && b <= b'F' { d = (b - 55) as u32 }
+        if b >= b'a' && b <= b'f' { d = (b - 87) as u32 }
+        if d >= base { return None }
+        cp = cp * base + d
+        if cp > 0x10FFFF { return None }
+        i += 1
+    }
+    None
+}
+
+struct Parser {
+    s: &[u8],
+    i: usize,
+    nodes: &mut [Node],
+    count: usize,
+    root: usize,
+    limit: usize,
+    budget: usize,
+    document_end: usize,
+    resources: Option<&[Resource]>,
+}
+
+fn rest(p: &Parser) -> &[u8] { &p.s[p.i..p.limit] }
+
+fn take(p: &mut Parser, token: &[u8]) -> bool {
+    if !str.starts_with(rest(p), token) { return false }
+    p.i += token.len()
+    true
+}
+
+fn spaces(p: &mut Parser) -> bool {
+    let a = p.i
+    while p.i < p.limit && space(p.s[p.i]) { p.i += 1 }
+    p.i > a
+}
+
+fn named(p: &mut Parser, k: Kind) -> Result<Node, Error> {
+    let n = name_len(rest(p))
+    if n == 0 { return Err(err(Fault.Name, p.i)) }
+    var node = NODE
+    node.kind = k
+    node.name = p.i
+    node.size = n
+    p.i += n
+    Ok(node)
+}
+
+fn label(s: &[u8], node: Node) -> &[u8] { &s[node.name..node.name + node.size] }
+
+fn append(p: &mut Parser, node: Node) -> Result<(), Error> {
+    if p.count == p.nodes.len() { return Err(err(Fault.Full, p.i)) }
+    p.nodes[p.count] = node
+    p.count += 1
+    p.nodes[p.count - 1].end = p.count
+    Ok(())
+}
+
+fn content(p: &mut Parser, quote: u8) -> Result<(), Error> {
+    while p.i < p.limit {
+        let c = p.s[p.i]
+        if c == quote { break }
+        if c == b'<' || (quote == b'<' && str.starts_with(rest(p), "]]>")) {
+            return Err(err(Fault.Syntax, p.i))
+        }
+        if c == b'&' {
+            if let Some((_, n)) = reference(rest(p)) {
+                p.i += n
+            } else {
+                let (index, after) = entity_at(p.s, &p.nodes[0..p.count], p.i, p.limit)?
+                let entity = p.nodes[index]
+                if entity.markup {
+                    if quote != b'<' { return Err(err(Fault.Reference, p.i)) }
+                    break
+                }
+                charge(p, entity.binding)?
+                p.i = after
+            }
+        } else {
+            p.i += 1
+        }
+    }
+    Ok(())
+}
+
+fn attribute_node(p: &mut Parser) -> Result<Node, Error> {
+    var a = named(p, Kind.Attribute)?
+    spaces(p)
+    if !take(p, "=") { return Err(err(Fault.Syntax, p.i)) }
+    spaces(p)
+    if p.i == p.limit || (p.s[p.i] != b'"' && p.s[p.i] != b'\'') { return Err(err(Fault.Syntax, p.i)) }
+    let q = p.s[p.i]
+    p.i += 1
+    a.start = p.i
+    content(p, q)?
+    a.stop = p.i
+    if p.i == p.limit { return Err(err(Fault.Syntax, p.i)) }
+    p.i += 1
+    Ok(a)
+}
+
+// In an external text declaration the version is optional, the encoding
+// is required, and standalone is forbidden.
+fn declaration(p: &mut Parser, external: bool) -> Result<(), Error> {
+    var stage: u8 = 0
+    loop {
+        let gap = spaces(p)
+        if stage > 0 && (!external || stage == 2) && take(p, "?>") { return Ok(()) }
+        if !gap { return Err(err(Fault.Declaration, p.i)) }
+        let a = attribute_node(p)?
+        let k = label(p.s, a)
+        let v = &p.s[a.start..a.stop]
+        if stage == 0 && str.eq(k, "version") && str.eq(v, "1.0") {
+            stage = 1
+        } else if (stage == 1 || (external && stage == 0)) && str.eq(k, "encoding") && str.eq_ignore_case(v, "UTF-8") {
+            stage = 2
+        } else if !external && stage > 0 && stage < 3 && str.eq(k, "standalone") && (str.eq(v, "yes") || str.eq(v, "no")) {
+            stage = 3
+        } else {
+            return Err(err(Fault.Declaration, a.name))
+        }
+    }
+}
+
+fn delimited(p: &mut Parser, node: Node, close: &[u8], keep: bool) -> Result<(), Error> {
+    var v = node
+    v.start = p.i
+    p.i += str.find_str(rest(p), close).ok_or(err(Fault.Syntax, p.i))?
+    v.stop = p.i
+    p.i += close.len()
+    if v.kind == Kind.Comment && !take(p, ">") { return Err(err(Fault.Syntax, p.i)) }
+    if keep { append(p, v)? }
+    Ok(())
+}
+
+fn open_tag(p: &mut Parser, stack: &[usize]) -> Result<bool, Error> {
+    let index = p.count
+    var elem = named(p, Kind.Element)?
+    elem.start = elem.name - 1
+    if index == p.root && index > 0 && !str.eq(label(p.s, elem), label(p.s, p.nodes[0])) {
+        return Err(err(Fault.Dtd, elem.name))
+    }
+    append(p, elem)?
+    loop {
+        let gap = spaces(p)
+        let open = take(p, ">")
+        if open || take(p, "/>") {
+            defaults(p, index)?
+            bind_names(p, stack)?
+            if open { return Ok(true) }
+            p.nodes[index].stop = p.i
+            p.nodes[index].end = p.count
+            return Ok(false)
+        }
+        if !gap { return Err(err(Fault.Syntax, p.i)) }
+        let a = attribute_node(p)?
+        var i = index + 1
+        while i < p.count {
+            if str.eq(label(p.s, p.nodes[i]), label(p.s, a)) { return Err(err(Fault.Duplicate, a.name)) }
+            i += 1
+        }
+        append(p, a)?
+    }
+}
+
+pub fn parse(text: &[u8], nodes: &mut [Node]) -> Result<Value, Error> {
+    return parse_document(text, text.len(), nodes, None)
+}
+
+fn parse_document(text: &[u8], end: usize, nodes: &mut [Node], catalog: Option<&[Resource]>) -> Result<Value, Error> {
+    let valid = valid_to(text)
+    if valid != text.len() { return Err(err(Fault.Character, valid)) }
+    var p = parser(text, nodes)
+    p.document_end = end
+    p.limit = end
+    p.resources = catalog
+    take(&mut p, b"\xEF\xBB\xBF")
+    let first = p.i
+    var stack: [usize; DEPTH_MAX] = [0; DEPTH_MAX]
+    var depth: usize = 0
+    var input = frames()
+    loop {
+        if p.i == p.limit {
+            if input.n == 0 { break }
+            let f = pop_frame(&mut input)
+            if depth != f.depth { return Err(err(Fault.Mismatch, p.i)) }
+            p.i = f.resume
+            p.limit = f.stop
+            continue
+        }
+        let start = p.i
+        var v = NODE
+        if !take(&mut p, "<") {
+            if depth == 0 {
+                if !spaces(&mut p) { return Err(err(Fault.Root, p.i)) }
+                continue
+            }
+            content(&mut p, b'<')?
+            if start == p.i {
+                let (idx, after) = entity_at(p.s, &p.nodes[0..p.count], p.i, p.limit)?
+                let e = p.nodes[idx]
+                charge(&mut p, e.stop - e.start + 1)?
+                push_frame(&mut input, after, p.limit, depth)?
+                p.i = e.start
+                p.limit = e.stop
+                continue
+            }
+            v.kind = Kind.Text
+            v.start = start
+            v.stop = p.i
+            append(&mut p, v)?
+        } else if take(&mut p, "!--") {
+            v.kind = Kind.Comment
+            delimited(&mut p, v, "--", depth > 0)?
+        } else if take(&mut p, "![CDATA[") {
+            if depth == 0 { return Err(err(Fault.Root, start)) }
+            v.kind = Kind.Cdata
+            delimited(&mut p, v, "]]>", true)?
+        } else if take(&mut p, "!DOCTYPE") {
+            doctype_node(&mut p, start)?
+        } else if take(&mut p, "?") {
+            v = named(&mut p, Kind.Instruction)?
+            let target = label(text, v)
+            if str.eq_ignore_case(target, "xml") {
+                if start != first || !str.eq(target, "xml") { return Err(err(Fault.Declaration, start)) }
+                declaration(&mut p, false)?
+            } else {
+                if !spaces(&mut p) && !str.starts_with(rest(&p), "?>") { return Err(err(Fault.Syntax, p.i)) }
+                delimited(&mut p, v, "?>", depth > 0)?
+            }
+        } else if take(&mut p, "/") {
+            if depth == 0 || (input.n > 0 && depth == input.items[input.n - 1].depth) { return Err(err(Fault.Mismatch, start)) }
+            depth -= 1
+            let i = stack[depth]
+            let close = named(&mut p, Kind.Element)?
+            if !str.eq(label(text, close), label(text, p.nodes[i])) { return Err(err(Fault.Mismatch, start)) }
+            spaces(&mut p)
+            if !take(&mut p, ">") { return Err(err(Fault.Syntax, p.i)) }
+            p.nodes[i].stop = p.i
+            p.nodes[i].end = p.count
+        } else {
+            if depth == 0 && p.count > p.root { return Err(err(Fault.Root, start)) }
+            if depth == DEPTH_MAX { return Err(err(Fault.Depth, start)) }
+            stack[depth] = p.count
+            if open_tag(&mut p, &stack[0..depth + 1])? { depth += 1 }
+        }
+    }
+    if depth > 0 { return Err(err(Fault.Mismatch, p.i)) }
+    if p.count == p.root { return Err(err(Fault.Root, p.i)) }
+    Ok(Value { src: text, nodes: &p.nodes[0..p.count], i: p.root })
+}
+
+pub fn exists(v: Value) -> bool { v.i < v.nodes.len() }
+pub fn kind(v: Value) -> Kind { if exists(v) { v.nodes[v.i].kind } else { Kind.Missing } }
+pub fn name(v: Value) -> &[u8] { if exists(v) { label(v.src, v.nodes[v.i]) } else { &v.src[0..0] } }
+
+// Whole markup for elements, unexpanded data (without delimiters) otherwise.
+pub fn raw(v: Value) -> &[u8] {
+    if !exists(v) { return &v.src[0..0] }
+    let n = v.nodes[v.i]
+    &v.src[n.start..n.stop]
+}
+
+pub struct Iter { v: Value, pos: usize, end: usize }
+
+fn range(v: Value, attrs: bool) -> Iter {
+    if kind(v) != Kind.Element { return Iter { v: v, pos: 0, end: 0 } }
+    let end = v.nodes[v.i].end
+    var i = v.i + 1
+    while i < end && v.nodes[i].kind == Kind.Attribute { i += 1 }
+    if attrs { Iter { v: v, pos: v.i + 1, end: i } } else { Iter { v: v, pos: i, end: end } }
+}
+
+pub fn attributes(v: Value) -> Iter { range(v, true) }
+pub fn iter(v: Value) -> Iter { range(v, false) }
+
+pub fn next(it: &mut Iter) -> Option<Value> {
+    if it.pos == it.end { return None }
+    let i = it.pos
+    it.pos = it.v.nodes[i].end
+    Some(Value { src: it.v.src, nodes: it.v.nodes, i: i })
+}
+
+fn find(v: Value, key: &[u8], k: Kind) -> Value {
+    var it = range(v, k == Kind.Attribute)
+    while let Some(item) = next(&mut it) {
+        if kind(item) == k && str.eq(name(item), key) { return item }
+    }
+    Value { src: v.src, nodes: v.nodes, i: v.nodes.len() }
+}
+
+pub fn child(v: Value, key: &[u8]) -> Value { find(v, key, Kind.Element) }
+pub fn attr(v: Value, key: &[u8]) -> Value { find(v, key, Kind.Attribute) }
+
+// For an element, concatenate descendant character data in document order.
+// Normalize line endings and literal attribute whitespace before expanding
+// references, so e.g. &#10; in an attribute still means a newline.
+pub fn text(v: Value, out: &mut [u8]) -> Option<&[u8]> {
+    if !exists(v) { return None }
+    var n: usize = 0
+    var i = v.i
+    while i < v.nodes[v.i].end {
+        let node = v.nodes[i]
+        let k = node.kind
+        let descendant = i != v.i
+        i += 1
+        if k == Kind.Element || (descendant && k != Kind.Text && k != Kind.Cdata) { continue }
+        var reader = characters(v.src, v.nodes, node)
+        while let Some(cp) = read_char(&mut reader) {
+            let count = utf8.encode(cp, &mut out[n..out.len()]).unwrap_or(0)
+            if count == 0 { return None }
+            n += count
+        }
+    }
+    Some(&out[0..n])
+}

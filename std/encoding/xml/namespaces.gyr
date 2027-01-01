@@ -1,0 +1,145 @@
+use str
+use str.utf8
+
+pub const XML_URI: [u8] = "http://www.w3.org/XML/1998/namespace"
+pub const XMLNS_URI: [u8] = "http://www.w3.org/2000/xmlns/"
+
+fn split_name(s: &[u8]) -> (&[u8], &[u8]) {
+    if let Some(i) = str.find(s, b':') { return (&s[0..i], &s[i + 1..s.len()]) }
+    (&s[0..0], s)
+}
+
+fn qualified(s: &[u8]) -> bool {
+    if s.len() == 0 || s[0] == b':' || name_len(s) != s.len() { return false }
+    let (_, part) = split_name(s)
+    part.len() > 0 && name_len(part) == part.len() && str.find(part, b':').is_none()
+}
+
+pub fn prefix(v: Value) -> &[u8] {
+    let (pre, _) = split_name(name(v))
+    pre
+}
+
+pub fn local_name(v: Value) -> &[u8] {
+    let (_, local) = split_name(name(v))
+    local
+}
+
+fn declaration_name(s: &[u8]) -> bool { str.eq(s, "xmlns") || str.starts_with(s, "xmlns:") }
+
+fn literal_uri(s: &[u8]) -> bool {
+    for c in s {
+        if c == b'&' || c == 9 || c == 10 || c == 13 { return false }
+    }
+    true
+}
+
+fn uri_eq(s: &[u8], nodes: &[Node], index: usize, uri: &[u8]) -> bool {
+    if index == 0 { return uri.len() == 0 }
+    let a = nodes[index]
+    let raw_uri = &s[a.start..a.stop]
+    if literal_uri(raw_uri) { return str.eq(raw_uri, uri) }
+    var r = characters(s, nodes, a)
+    var i: usize = 0
+    while let Some(cp) = read_char(&mut r) {
+        let (c, n) = utf8.decode(&uri[i..uri.len()]).unwrap_or((0, 0))
+        if cp != c { return false }
+        i += n
+    }
+    i == uri.len()
+}
+
+fn same_binding(s: &[u8], nodes: &[Node], a: usize, b: usize) -> bool {
+    if a == b { return true }
+    if a == 0 || b == 0 { return false }
+    var x = characters(s, nodes, nodes[a])
+    var y = characters(s, nodes, nodes[b])
+    loop {
+        let c = read_char(&mut x)
+        if c != read_char(&mut y) { return false }
+        if c.is_none() { return true }
+    }
+}
+
+// Namespace declarations belong to the entire start tag. Search the
+// current element first, then its open ancestors, never a closed sibling.
+fn lookup(p: &Parser, stack: &[usize], pre: &[u8], at: usize) -> Result<usize, Error> {
+    var depth = stack.len()
+    while depth > 0 {
+        depth -= 1
+        var i = stack[depth] + 1
+        while i < p.count && p.nodes[i].kind == Kind.Attribute {
+            let key = label(p.s, p.nodes[i])
+            if (pre.len() == 0 && str.eq(key, "xmlns")) ||
+                (pre.len() > 0 && str.starts_with(key, "xmlns:") && str.eq(&key[6..key.len()], pre)) {
+                return Ok(i)
+            }
+            i += 1
+        }
+    }
+    if pre.len() != 0 { return Err(err(Fault.Namespace, at)) }
+    Ok(0)
+}
+
+fn bind_names(p: &mut Parser, stack: &[usize]) -> Result<(), Error> {
+    let elem = stack[stack.len() - 1]
+    for i in elem..p.count {
+        let node = p.nodes[i]
+        let q = label(p.s, node)
+        if !qualified(q) { return Err(err(Fault.Namespace, node.name)) }
+        let (pre, local) = split_name(q)
+        if i != elem && declaration_name(q) {
+            let declared = if pre.len() == 0 { &q[0..0] } else { local }
+            let nodes = &p.nodes[0..p.count]
+            if str.eq(declared, "xmlns") || uri_eq(p.s, nodes, i, &XMLNS_URI) ||
+                str.eq(declared, "xml") != uri_eq(p.s, nodes, i, &XML_URI) ||
+                (declared.len() > 0 && uri_eq(p.s, nodes, i, "")) {
+                return Err(err(Fault.Namespace, node.name))
+            }
+            continue
+        }
+        if str.eq(pre, "xmlns") { return Err(err(Fault.Namespace, node.name)) }
+        // The default namespace never applies to unprefixed attributes.
+        if str.eq(pre, "xml") || (i != elem && pre.len() == 0) { continue }
+        let binding = lookup(p, stack, pre, node.name)?
+        p.nodes[i].binding = binding
+        if i == elem { continue }
+        for j in elem + 1..i {
+            let (_, other) = split_name(label(p.s, p.nodes[j]))
+            if str.eq(local, other) && same_binding(p.s, &p.nodes[0..p.count], binding, p.nodes[j].binding) {
+                return Err(err(Fault.Duplicate, node.name))
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn namespace_uri(v: Value, buf: &mut [u8]) -> Option<&[u8]> {
+    if kind(v) != Kind.Element && kind(v) != Kind.Attribute { return None }
+    if kind(v) == Kind.Attribute && declaration_name(name(v)) { return Some(&XMLNS_URI) }
+    if str.eq(prefix(v), "xml") { return Some(&XML_URI) }
+    let i = v.nodes[v.i].binding
+    if i == 0 { return Some(&v.src[0..0]) }
+    let a = Value { src: v.src, nodes: v.nodes, i: i }
+    let uri = raw(a)
+    if literal_uri(uri) { return Some(uri) }
+    text(a, buf)
+}
+
+pub fn namespace_is(v: Value, uri: &[u8]) -> bool {
+    if kind(v) != Kind.Element && kind(v) != Kind.Attribute { return false }
+    if kind(v) == Kind.Attribute && declaration_name(name(v)) { return str.eq(uri, &XMLNS_URI) }
+    if str.eq(prefix(v), "xml") { return str.eq(uri, &XML_URI) }
+    uri_eq(v.src, v.nodes, v.nodes[v.i].binding, uri)
+}
+
+fn find_ns(v: Value, uri: &[u8], local: &[u8], k: Kind) -> Value {
+    var it = range(v, k == Kind.Attribute)
+    while let Some(item) = next(&mut it) {
+        if kind(item) == k && str.eq(local_name(item), local) && namespace_is(item, uri) { return item }
+    }
+    Value { src: v.src, nodes: v.nodes, i: v.nodes.len() }
+}
+
+pub fn child_ns(v: Value, uri: &[u8], local: &[u8]) -> Value { find_ns(v, uri, local, Kind.Element) }
+pub fn attr_ns(v: Value, uri: &[u8], local: &[u8]) -> Value { find_ns(v, uri, local, Kind.Attribute) }

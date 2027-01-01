@@ -1,0 +1,252 @@
+// Block collections, two spaces per level. Reuse the JSON writer's
+// double-quoted scalars, decimal formatting and output size accounting.
+use encoding.json.write as json
+use encoding.num
+use str.utf8
+
+pub const DEPTH_MAX: usize = 64
+pub enum Fault { Full, Depth, State, Character }
+pub struct Error { pub fault: Fault, pub needed: usize }
+
+struct Level { map: bool, any: bool, explicit: bool }
+const EMPTY: Level = Level { map: false, any: false, explicit: false }
+
+pub struct Writer {
+    out: json.Writer,
+    stack: [Level; DEPTH_MAX],
+    depth: usize,
+    pending: bool,
+    root: bool,
+    properties: u8,
+    marker: bool,
+    failure: Option<Fault>,
+}
+
+pub fn writer(buf: &mut [u8]) -> Writer {
+    Writer { out: json.writer(buf), stack: [EMPTY; DEPTH_MAX], depth: 0, pending: false, root: false, properties: 0, marker: false, failure: None }
+}
+
+pub fn written(w: &Writer) -> usize { w.out.written() }
+
+fn fail(w: &mut Writer, fault: Fault) -> &mut Writer {
+    if w.failure.is_none() { w.failure = Some(fault) }
+    w
+}
+
+fn line(w: &mut Writer) {
+    if written(w) > 0 { w.out.raw("\n") }
+    var i: usize = 1
+    while i < w.depth {
+        w.out.raw("  ")
+        i += 1
+    }
+    w.stack[w.depth - 1].any = true
+}
+
+// A collection defers its first line until its first entry, so an empty
+// one can be written inline as [] or {}.
+fn prefix(w: &mut Writer, scalar: bool) -> bool {
+    if w.failure.is_some() { return false }
+    if w.properties != 0 {
+        w.properties = 0
+        if scalar { w.out.raw(" ") }
+        return true
+    }
+    if w.depth == 0 {
+        if w.root {
+            fail(w, Fault.State)
+            return false
+        }
+        if w.marker && scalar { w.out.raw(" ") }
+        w.root = true
+        return true
+    }
+    if w.stack[w.depth - 1].map {
+        if !w.pending {
+            fail(w, Fault.State)
+            return false
+        }
+        w.pending = false
+    } else {
+        line(w)
+        w.out.raw("-")
+    }
+    if scalar { w.out.raw(" ") }
+    true
+}
+
+fn begin(w: &mut Writer, map: bool) -> &mut Writer {
+    if w.depth == DEPTH_MAX { return fail(w, Fault.Depth) }
+    if prefix(w, false) {
+        w.stack[w.depth] = Level { map: map, any: false, explicit: false }
+        w.depth += 1
+    }
+    w
+}
+
+pub fn begin_mapping(w: &mut Writer) -> &mut Writer { begin(w, true) }
+pub fn begin_sequence(w: &mut Writer) -> &mut Writer { begin(w, false) }
+
+pub fn end(w: &mut Writer) -> &mut Writer {
+    if w.depth == 0 || w.pending || w.properties != 0 || w.stack[w.depth - 1].explicit { return fail(w, Fault.State) }
+    w.depth -= 1
+    let level = w.stack[w.depth]
+    if !level.any {
+        if written(w) > 0 { w.out.raw(" ") }
+        w.out.raw(if level.map { "{}" } else { "[]" })
+    }
+    w
+}
+
+pub fn finish(w: &mut Writer) -> Result<usize, Error> {
+    while w.depth > 0 && w.failure.is_none() { end(w) }
+    if !w.root || w.properties != 0 { fail(w, Fault.State) }
+    if let Some(f) = w.failure { return Err(Error { fault: f, needed: 0 }) }
+    match w.out.finish() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(Error { fault: Fault.Full, needed: e.needed }),
+    }
+}
+
+fn quoted(w: &mut Writer, s: &[u8]) -> &mut Writer {
+    var i: usize = 0
+    while i < s.len() {
+        let (cp, n) = utf8.decode(&s[i..s.len()]).unwrap_or((0, 0))
+        if n == 0 || (cp >= 127 && cp < 160 && cp != 133) || cp == 0xFFFE || cp == 0xFFFF {
+            return fail(w, Fault.Character)
+        }
+        i += n
+    }
+    w.out.str(s)
+    w
+}
+
+// A key between these calls can use the full value API, including
+// collections. The next value after end_key belongs to that key.
+pub fn begin_key(w: &mut Writer) -> &mut Writer {
+    if w.failure.is_some() { return w }
+    if w.depth == 0 || !w.stack[w.depth - 1].map || w.stack[w.depth - 1].explicit || w.pending || w.properties != 0 {
+        return fail(w, Fault.State)
+    }
+    line(w)
+    w.out.raw("?")
+    w.stack[w.depth - 1].explicit = true
+    w.pending = true
+    w
+}
+
+pub fn end_key(w: &mut Writer) -> &mut Writer {
+    if w.failure.is_some() { return w }
+    if w.depth == 0 || !w.stack[w.depth - 1].explicit || w.pending || w.properties != 0 {
+        return fail(w, Fault.State)
+    }
+    line(w)
+    w.out.raw(":")
+    w.stack[w.depth - 1].explicit = false
+    w.pending = true
+    w
+}
+
+pub fn key(w: &mut Writer, k: &[u8]) -> &mut Writer {
+    if w.failure.is_some() { return w }
+    if w.depth == 0 || !w.stack[w.depth - 1].map || w.stack[w.depth - 1].explicit || w.pending || w.properties != 0 { return fail(w, Fault.State) }
+    line(w)
+    quoted(w, k)
+    w.out.raw(":")
+    w.pending = true
+    w
+}
+
+pub fn str(w: &mut Writer, s: &[u8]) -> &mut Writer {
+    if prefix(w, true) { quoted(w, s) }
+    w
+}
+
+pub fn boolean(w: &mut Writer, b: bool) -> &mut Writer {
+    if prefix(w, true) { w.out.boolean(b) }
+    w
+}
+
+pub fn null(w: &mut Writer) -> &mut Writer {
+    if prefix(w, true) { w.out.null() }
+    w
+}
+
+pub fn int(w: &mut Writer, n: i64) -> &mut Writer {
+    if prefix(w, true) { w.out.int(n) }
+    w
+}
+
+pub fn uint(w: &mut Writer, n: u64) -> &mut Writer {
+    if prefix(w, true) { w.out.uint(n) }
+    w
+}
+
+pub fn float_bits(w: &mut Writer, bits: u64) -> &mut Writer {
+    if !prefix(w, true) { return w }
+    if ((bits >> 52) & 0x7FF) != 0x7FF {
+        w.out.float_bits(bits)
+    } else if (bits & 0x000F_FFFF_FFFF_FFFF) != 0 {
+        w.out.raw(".nan")
+    } else {
+        w.out.raw(if bits >> 63 == 0 { ".inf" } else { "-.inf" })
+    }
+    w
+}
+
+pub fn float(w: &mut Writer, n: f64) -> &mut Writer { float_bits(w, num.to_bits(n)) }
+
+// Start an explicitly marked document, closing the previous root.
+pub fn document(w: &mut Writer) -> &mut Writer {
+    while w.depth > 0 && w.failure.is_none() { end(w) }
+    if w.failure.is_some() || w.properties != 0 { return fail(w, Fault.State) }
+    if written(w) > 0 { w.out.raw("\n") }
+    w.out.raw("---")
+    w.root = false
+    w.marker = true
+    w
+}
+
+fn valid_name(s: &[u8], verbatim: bool) -> bool {
+    if s.len() == 0 || !utf8.valid(s) { return false }
+    for c in s {
+        if c <= 32 || c == 127 { return false }
+        if !verbatim && (c == b',' || c == b'[' || c == b']' || c == b'{' || c == b'}') { return false }
+    }
+    true
+}
+
+fn property(w: &mut Writer, bit: u8) -> bool {
+    if (w.properties & bit) != 0 {
+        fail(w, Fault.State)
+        return false
+    }
+    if w.properties == 0 {
+        if !prefix(w, true) { return false }
+    } else {
+        w.out.raw(" ")
+    }
+    w.properties |= bit
+    true
+}
+
+pub fn anchor(w: &mut Writer, name: &[u8]) -> &mut Writer {
+    if !valid_name(name, false) { return fail(w, Fault.Character) }
+    if property(w, 1) { w.out.raw("&").raw(name) }
+    w
+}
+
+pub fn tag(w: &mut Writer, spelling: &[u8]) -> &mut Writer {
+    let n = spelling.len()
+    let verbatim = n > 3 && spelling[1] == b'<' && spelling[n - 1] == b'>'
+    if !valid_name(spelling, verbatim) || spelling[0] != b'!' { return fail(w, Fault.Character) }
+    if property(w, 2) { w.out.raw(spelling) }
+    w
+}
+
+pub fn alias(w: &mut Writer, name: &[u8]) -> &mut Writer {
+    if w.properties != 0 { return fail(w, Fault.State) }
+    if !valid_name(name, false) { return fail(w, Fault.Character) }
+    if prefix(w, true) { w.out.raw("*").raw(name) }
+    w
+}

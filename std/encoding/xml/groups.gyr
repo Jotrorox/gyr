@@ -1,0 +1,94 @@
+use str
+
+fn global_instance(set: Schemas, what: &[u8], item: Value) -> Value {
+    for u in set.units {
+        if namespace_is(item, u.target) {
+            let d = global(schema_node(set, u.first), what, local_name(item))
+            if exists(d) { return d }
+        }
+    }
+    absent(schema_node(set, 0))
+}
+
+fn wildcard(set: Schemas, rule: Value, item: Value) -> Result<bool, Error> {
+    let list = prop(rule, "namespace")
+    let target = unit_for(set, rule.i).target
+    if list.len() == 0 || str.eq(list, "##any") { return Ok(true) }
+    if str.eq(list, "##other") { return Ok(!namespace_is(item, "") && !namespace_is(item, target)) }
+    var words = str.fields(list)
+    while let Some(word) = words.next() {
+        if str.eq(word, "##local") {
+            if namespace_is(item, "") { return Ok(true) }
+        } else if str.eq(word, "##targetNamespace") {
+            if namespace_is(item, target) { return Ok(true) }
+        } else if str.starts_with(word, "##") { return Err(problem(rule, Fault.Schema)) } else if namespace_is(item, word) { return Ok(true) }
+    }
+    Ok(false)
+}
+
+// A wildcard itself is the sentinel for a subtree that may be skipped.
+fn wildcard_rule(set: Schemas, rule: Value, item: Value) -> Result<Value, Error> {
+    let mode = prop(rule, "processContents")
+    if str.eq(mode, "skip") { return Ok(rule) }
+    let lax = str.eq(mode, "lax")
+    if !lax && mode.len() > 0 && !str.eq(mode, "strict") { return Err(problem(rule, Fault.Schema)) }
+    let what = if kind(item) == Kind.Attribute { "attribute" } else { "element" }
+    let d = global_instance(set, what, item)
+    if exists(d) { return Ok(d) }
+    if !lax { return Err(problem(item, Fault.Content)) }
+    Ok(rule)
+}
+
+fn substitution(set: Schemas, head: Value, item: Value) -> Result<Value, Error> {
+    let candidate = global_instance(set, "element", item)
+    var d = candidate
+    for _i in 0..DEPTH_MAX {
+        let q = prop(d, "substitutionGroup")
+        if q.len() == 0 { return Ok(absent(head)) }
+        d = lookup_global(set, d, "element", q)?
+        if !exists(d) { return Err(problem(candidate, Fault.Schema)) }
+        let block = prop(d, "block")
+        if str.eq(block, "#all") || str.contains(block, "substitution") { return Ok(absent(head)) }
+        if d.i == head.i { return Ok(candidate) }
+    }
+    Err(problem(candidate, Fault.Depth))
+}
+
+fn particle_match(set: Schemas, rule: Value, item: Value) -> Result<bool, Error> {
+    if xs(rule, "any") { return wildcard(set, rule, item) }
+    if matches_decl(set, rule, item, false)? { return Ok(true) }
+    if !exists(attr(rule, "ref")) { return Ok(false) }
+    Ok(exists(substitution(set, declaration_for(set, rule)?, item)?))
+}
+
+struct AttributeRules { pos: usize, end: usize, stack: [usize; DEPTH_MAX], depth: usize, steps: usize }
+fn attribute_rules(owner: Value) -> AttributeRules {
+    AttributeRules { pos: owner.i + 1, end: owner.nodes[owner.i].end, stack: [0; DEPTH_MAX], depth: 0, steps: 0 }
+}
+
+fn next_rule(set: Schemas, it: &mut AttributeRules) -> Result<Option<Value>, Error> {
+    loop {
+        if it.pos == it.end {
+            if it.depth == 0 { return Ok(None) }
+            it.depth -= 1
+            let ref = schema_node(set, it.stack[it.depth])
+            it.pos = ref.nodes[ref.i].end
+            let parent = parent_of(ref)
+            it.end = parent.nodes[parent.i].end
+            continue
+        }
+        let d = schema_node(set, it.pos)
+        it.pos = d.nodes[d.i].end
+        if xs(d, "attribute") || xs(d, "anyAttribute") { return Ok(Some(d)) }
+        if !xs(d, "attributeGroup") { continue }
+        if it.depth == DEPTH_MAX { return Err(problem(d, Fault.Depth)) }
+        if it.steps == MODEL_MAX { return Err(problem(d, Fault.Model)) }
+        let group = declaration_for(set, d)?
+        if group.i == d.i { return Err(problem(d, Fault.Schema)) }
+        it.steps += 1
+        it.stack[it.depth] = d.i
+        it.depth += 1
+        it.pos = group.i + 1
+        it.end = group.nodes[group.i].end
+    }
+}

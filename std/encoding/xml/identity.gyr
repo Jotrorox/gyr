@@ -1,0 +1,137 @@
+// Compare tuples directly in the instance tree. A second scan makes
+// forward key references independent of document and declaration order.
+use str
+
+fn field_value(field: Value, row: Value) -> Result<Value, Error> {
+    let path = prop(field, "xpath")
+    if path.len() == 0 { return Err(problem(field, Fault.Schema)) }
+    let result = select_path(field, row, path)?
+    if result.n > 1 { return Err(problem(row, Fault.Identity)) }
+    if exists(result.item) {
+        var children = iter(result.item)
+        while let Some(c) = next(&mut children) {
+            if kind(c) == Kind.Element { return Err(problem(c, Fault.Identity)) }
+        }
+        if flag(raw(attr_ns(result.item, &XSI_URI, "nil"))) { return Ok(absent(row)) }
+    }
+    Ok(result.item)
+}
+
+fn next_field(it: &mut Iter) -> Option<Value> {
+    while let Some(d) = next(it) {
+        if xs(d, "field") { return Some(d) }
+    }
+    None
+}
+
+fn complete_key(rule: Value, row: Value) -> Result<bool, Error> {
+    var fields = iter(rule)
+    var any = false
+    var full = true
+    while let Some(f) = next_field(&mut fields) {
+        any = true
+        if !exists(field_value(f, row)?) { full = false }
+    }
+    if !any { return Err(problem(rule, Fault.Schema)) }
+    Ok(full)
+}
+
+fn equal_keys(a: Value, x: Value, b: Value, y: Value, buf: &mut [u8]) -> Result<bool, Error> {
+    var left = iter(a)
+    var right = iter(b)
+    var same = true
+    while let Some(f) = next_field(&mut left) {
+        let g = next_field(&mut right).ok_or(problem(b, Fault.Schema))?
+        let xv = field_value(f, x)?
+        let yv = field_value(g, y)?
+        if !exists(yv) { return Ok(false) }
+        let s = text(xv, buf).ok_or(problem(xv, Fault.Short))?
+        let t = text(yv, &mut buf[s.len()..buf.len()]).ok_or(problem(yv, Fault.Short))?
+        if !str.eq(s, t) { same = false }
+    }
+    if next_field(&mut right).is_some() { return Err(problem(b, Fault.Schema)) }
+    Ok(same)
+}
+
+fn identity_rules(schema: Schemas, d: Value, v: Value, buf: &mut [u8]) -> Result<(), Error> {
+    var rules = iter(d)
+    while let Some(rule) = next(&mut rules) {
+        let reference = xs(rule, "keyref")
+        if !reference && !xs(rule, "key") && !xs(rule, "unique") { continue }
+        var target = rule
+        if reference {
+            let q = prop(rule, "refer")
+            let (pre, local) = split_name(q)
+            if !qualified(q) || !qname_is(rule, pre, unit_for(schema, d.i).target) { return Err(problem(rule, Fault.Schema)) }
+            var candidates = iter(d)
+            while let Some(other) = next(&mut candidates) {
+                if (xs(other, "key") || xs(other, "unique")) && str.eq(prop(other, "name"), local) { target = other }
+            }
+            if target.i == rule.i { return Err(problem(rule, Fault.Schema)) }
+        }
+        let selector = xchild(rule, "selector")
+        let other = xchild(target, "selector")
+        let path = prop(selector, "xpath")
+        let to = prop(other, "xpath")
+        if path.len() == 0 || to.len() == 0 || !exists(xchild(rule, "field")) { return Err(problem(rule, Fault.Schema)) }
+        for i in v.i..v.nodes[v.i].end {
+            let row = at_node(v, i)
+            if kind(row) != Kind.Element || !selected(selector, v, row, path)? { continue }
+            if !complete_key(rule, row)? {
+                if xs(rule, "key") { return Err(problem(row, Fault.Identity)) }
+                continue
+            }
+            var found = false
+            let stop = if reference { v.nodes[v.i].end } else { i }
+            for j in v.i..stop {
+                let candidate = at_node(v, j)
+                if kind(candidate) == Kind.Element && selected(other, v, candidate, to)? &&
+                    equal_keys(rule, row, target, candidate, buf)? {
+                    found = true
+                    break
+                }
+            }
+            if reference != found { return Err(problem(row, Fault.Identity)) }
+        }
+    }
+    Ok(())
+}
+
+// Keep node indices only. Resolve references after the final element,
+// including forward references to a simple-content element.
+pub const IDENTITY_MAX: usize = 128
+enum IdentityKind { Plain, Id, Ref }
+struct Identities { indices: [usize; IDENTITY_MAX], refs: [bool; IDENTITY_MAX], n: usize }
+
+fn note_id(ids: &mut Identities, v: Value, k: IdentityKind) -> Result<(), Error> {
+    if k == IdentityKind.Plain { return Ok(()) }
+    if ids.n > 0 && ids.indices[ids.n - 1] == v.i { return Ok(()) }
+    if ids.n == IDENTITY_MAX { return Err(problem(v, Fault.Full)) }
+    ids.indices[ids.n] = v.i
+    ids.refs[ids.n] = k == IdentityKind.Ref
+    ids.n += 1
+    Ok(())
+}
+
+fn resolve_ids(ids: &Identities, doc: Value, buf: &mut [u8]) -> Result<(), Error> {
+    for i in 0..ids.n {
+        let v = at_node(doc, ids.indices[i])
+        let source = text(v, buf).ok_or(problem(v, Fault.Short))?
+        var words = str.fields(source)
+        while let Some(word) = words.next() {
+            var found = false
+            let stop = if ids.refs[i] { ids.n } else { i }
+            for j in 0..stop {
+                if ids.refs[j] { continue }
+                let candidate = at_node(doc, ids.indices[j])
+                let data = text(candidate, &mut buf[source.len()..buf.len()]).ok_or(problem(candidate, Fault.Short))?
+                if str.eq(str.trim(data), word) {
+                    found = true
+                    break
+                }
+            }
+            if found != ids.refs[i] { return Err(problem(v, Fault.Identity)) }
+        }
+    }
+    Ok(())
+}

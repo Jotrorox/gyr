@@ -1,0 +1,168 @@
+use str
+use str.utf8
+
+pub const ENTITY_DEPTH_MAX: usize = 16
+pub const EXPANSION_MAX: usize = 1048576
+
+fn parser(s: &[u8], nodes: &mut [Node]) -> Parser {
+    Parser { s: s, i: 0, nodes: nodes, count: 0, root: 0, limit: s.len(), budget: EXPANSION_MAX, document_end: s.len(), resources: None }
+}
+
+struct Frame { resume: usize, stop: usize, depth: usize }
+struct Frames { items: [Frame; ENTITY_DEPTH_MAX], n: usize }
+
+fn frames() -> Frames {
+    Frames { items: [Frame { resume: 0, stop: 0, depth: 0 }; ENTITY_DEPTH_MAX], n: 0 }
+}
+
+fn push_frame(f: &mut Frames, resume: usize, stop: usize, depth: usize) -> Result<(), Error> {
+    if f.n == ENTITY_DEPTH_MAX { return Err(err(Fault.Expansion, resume)) }
+    f.items[f.n] = Frame { resume: resume, stop: stop, depth: depth }
+    f.n += 1
+    Ok(())
+}
+
+fn pop_frame(f: &mut Frames) -> Frame {
+    f.n -= 1
+    f.items[f.n]
+}
+
+fn charge(p: &mut Parser, cost: usize) -> Result<(), Error> {
+    if cost > p.budget { return Err(err(Fault.Expansion, p.i)) }
+    p.budget -= cost
+    Ok(())
+}
+
+fn entity_at(s: &[u8], nodes: &[Node], i: usize, stop: usize) -> Result<(usize, usize), Error> {
+    let a = i + 1
+    let j = a + name_len(&s[a..stop])
+    if a == j || j == stop || s[j] != b';' { return Err(err(Fault.Reference, i)) }
+    if nodes.len() > 0 && nodes[0].kind == Kind.Doctype {
+        var k: usize = 1
+        while k < nodes[0].end {
+            let v = nodes[k]
+            if str.eq(label(s, v), &s[a..j]) {
+                if s[i] == b'%' && v.kind == Kind.Parameter { return Ok((k, j + 1)) }
+                if s[i] == b'&' {
+                    if v.kind == Kind.External { return Err(err(Fault.External, i)) }
+                    if v.kind == Kind.Entity { return Ok((k, j + 1)) }
+                }
+            }
+            k += 1
+        }
+    }
+    Err(err(Fault.Reference, i))
+}
+
+// Check the dependency graph before reading the document. Cache replacement
+// cost and depth on each declaration. Even an empty replacement costs one,
+// and a shared subgraph is checked just once, without expanding it.
+fn check_entities(p: &mut Parser) -> Result<(), Error> {
+    var stack = frames()
+    for first in 1..p.root {
+        if p.nodes[first].kind != Kind.Entity || p.nodes[first].binding != 0 { continue }
+        var height: usize = 1
+        var k = first
+        var i = p.nodes[k].start
+        loop {
+            let stop = p.nodes[k].stop
+            if i == p.nodes[k].start && p.nodes[k].binding == 0 {
+                if stop - i >= EXPANSION_MAX { return Err(err(Fault.Expansion, i)) }
+                p.nodes[k].binding = stop - i + 1
+                p.nodes[k].end = 0    // active until the declaration is complete
+            }
+            if i == stop {
+                p.nodes[k].end = height
+                if stack.n == 0 { break }
+                let f = pop_frame(&mut stack)
+                height = f.stop
+                k = f.depth
+                i = f.resume
+                continue
+            }
+            if p.s[i] == b'<' {
+                p.nodes[k].markup = true
+                // Ampersands in these sections are literal, even when
+                // the containing parsed entity is read from a resource.
+                let tail = &p.s[i..stop]
+                let close = if str.starts_with(tail, "<![CDATA[") { "]]>" } else if str.starts_with(tail, "<!--") { "-->" } else if str.starts_with(tail, "<?") { "?>" } else { "" }
+                if close.len() != 0 {
+                    i += str.find_str(tail, close).ok_or(err(Fault.Syntax, i))? + close.len()
+                    continue
+                }
+            }
+            if p.s[i] != b'&' {
+                i += 1
+                continue
+            }
+            if let Some((_, width)) = reference(&p.s[i..stop]) {
+                i += width
+                continue
+            }
+            let (child, after) = entity_at(p.s, &p.nodes[0..p.root], i, stop)?
+            if p.nodes[child].binding == 0 {
+                push_frame(&mut stack, i, height, k)?
+                height = 1
+                k = child
+                i = p.nodes[k].start
+                continue
+            }
+            let e = p.nodes[child]
+            if e.end == 0 || e.end >= ENTITY_DEPTH_MAX || e.binding > EXPANSION_MAX - p.nodes[k].binding {
+                return Err(err(Fault.Expansion, i))
+            }
+            p.nodes[k].binding += e.binding
+            if e.markup { p.nodes[k].markup = true }
+            if height <= e.end { height = e.end + 1 }
+            i = after
+        }
+    }
+    Ok(())
+}
+
+// The document parser already checked every reference and its expansion
+// bounds. Walk decoded characters without a second copy of the input.
+struct Characters {
+    s: &[u8],
+    nodes: &[Node],
+    i: usize,
+    stop: usize,
+    refs: bool,
+    attr: bool,
+    input: Frames,
+}
+
+fn characters(s: &[u8], nodes: &[Node], node: Node) -> Characters {
+    let attr = node.kind == Kind.Attribute
+    Characters { s: s, nodes: nodes, i: node.start, stop: node.stop, refs: attr || node.kind == Kind.Text, attr: attr, input: frames() }
+}
+
+fn read_char(r: &mut Characters) -> Option<u32> {
+    loop {
+        if r.i == r.stop {
+            if r.input.n == 0 { return None }
+            let f = pop_frame(&mut r.input)
+            r.i = f.resume
+            r.stop = f.stop
+            continue
+        }
+        let s = &r.s[r.i..r.stop]
+        if r.refs && s[0] == b'&' {
+            if let Some((cp, width)) = reference(s) {
+                r.i += width
+                return Some(cp)
+            }
+            let (k, after) = entity_at(r.s, r.nodes, r.i, r.stop).unwrap()
+            push_frame(&mut r.input, after, r.stop, 0).unwrap()
+            r.i = r.nodes[k].start
+            r.stop = r.nodes[k].stop
+            continue
+        }
+        let (cp, width) = utf8.decode(s).unwrap()
+        r.i += width
+        if cp == 13 && r.i < r.stop && r.s[r.i] == 10 { r.i += 1 }
+        if r.attr && (cp == 9 || cp == 10 || cp == 13) { return Some(32) }
+        if cp == 13 { return Some(10) }
+        return Some(cp)
+    }
+}

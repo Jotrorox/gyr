@@ -1,0 +1,14 @@
+use os.file
+use encoding.xml
+
+// The file path is supplied by the application separately from the
+// identifier used by XML. Never silently return a truncated resource.
+pub fn read_file(id: &[u8], path: &[u8], buf: &mut [u8]) -> Result<xml.Resource, Error> {
+    var f = match file.open(path) { Ok(v) => v, Err(_) => return Err(Error.Io) }
+    let n = file.read_all(&mut f, buf)
+    var probe: [u8; 1] = [0; 1]
+    let extra = file.read(&mut f, &mut probe)
+    if file.close(f).is_err() || extra.is_err() || n.is_err() { return Err(Error.Io) }
+    if extra.unwrap() != 0 { return Err(Error.Full) }
+    Ok(xml.resource(id, &buf[0..n.unwrap()]))
+}

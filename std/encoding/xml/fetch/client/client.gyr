@@ -1,0 +1,41 @@
+// Download an explicit application-selected URL over a fresh connection.
+// No redirects, ambient authentication, cookies or automatic retries.
+use encoding.xml
+use encoding.xml.fetch
+use encoding.url
+use exec.full.with_timeout
+use net
+use tls
+
+async fn transfer(uri: &[u8], anchors: &[u8], head: &mut [u8], out: &mut [u8]) -> Result<usize, fetch.Error> {
+    let u = fetch.endpoint(uri)?
+    let secure = url.scheme_is(&u, "https")
+    if secure && anchors.len() == 0 { return Err(fetch.Error.Tls) }
+    let port = url.port_or_default(&u).ok_or(fetch.Error.Address)?
+    var raw = match await net.connect_host(u.host, port) {
+        Ok(s) => s,
+        Err(_) => return Err(fetch.Error.Io),
+    }
+    if !secure {
+        let response = await fetch.get_into(&mut raw, uri, head, out)
+        raw.close()
+        return response
+    }
+    let config = tls.ClientConfig { host: u.host, anchors: anchors, verify: true }
+    var stream = match await tls.connect(raw, &config, "http/1.1") {
+        Ok(s) => s,
+        Err(_) => return Err(fetch.Error.Tls),
+    }
+    let response = await fetch.get_into(&mut stream, uri, head, out)
+    await stream.shutdown()
+    stream.close()
+    response
+}
+
+pub async fn download(uri: &[u8], anchors: &[u8], head: &mut [u8], out: &mut [u8], timeout_ms: u32 = 10000) -> Result<xml.Resource, fetch.Error> {
+    match await with_timeout(timeout_ms.ms(), transfer(uri, anchors, head, out)) {
+        Ok(Ok(n)) => Ok(xml.resource(uri, &out[0..n])),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(fetch.Error.Timeout),
+    }
+}

@@ -1,0 +1,115 @@
+// Schema nodes share one index space so type chains, particles and validation
+// frames can all store indices. Each document keeps its own source and scope.
+use str
+use encoding.url
+
+pub const SCHEMA_MAX: usize = 16
+struct Unit { src: &[u8], id: &[u8], target: &[u8], first: usize, end: usize }
+struct Schemas { units: &[Unit], nodes: &[Node] }
+
+fn unit_for(set: Schemas, i: usize) -> Unit {
+    for u in set.units { if i < u.end { return u } }
+    set.units[0]
+}
+
+fn schema_node(set: Schemas, i: usize) -> Value {
+    Value { src: unit_for(set, i).src, nodes: set.nodes, i: i }
+}
+
+fn lookup_global(set: Schemas, scope: Value, what: &[u8], q: &[u8]) -> Result<Value, Error> {
+    if !qualified(q) { return Err(problem(scope, Fault.Schema)) }
+    let (pre, key) = split_name(q)
+    let home = unit_for(set, scope.i)
+    let adopted = pre.len() == 0 && home.target.len() > 0 &&
+        !exists(attr(schema_node(set, home.first), "targetNamespace")) && qname_is(scope, pre, "")
+    for u in set.units {
+        if adopted {
+            if !str.eq(u.target, home.target) { continue }
+        } else if !qname_is(scope, pre, u.target) { continue }
+        let d = global(schema_node(set, u.first), what, key)
+        if exists(d) { return Ok(d) }
+    }
+    Ok(absent(scope))
+}
+
+fn catalog_entry(catalog: &[Resource], id: &[u8], owner: Value) -> Result<Resource, Error> {
+    var index = catalog.len()
+    for i in 0..catalog.len() {
+        if str.eq(id, catalog[i].id) {
+            if index != catalog.len() { return Err(problem(owner, Fault.Duplicate)) }
+            index = i
+        }
+    }
+    if index == catalog.len() || id.len() == 0 { return Err(problem(owner, Fault.External)) }
+    Ok(catalog[index])
+}
+
+fn dependency(parent: Unit, d: Value, catalog: &[Resource], buf: &mut [u8]) -> Result<Resource, Error> {
+    let a = attr(d, "schemaLocation")
+    // An import without a location may be catalogued by namespace URI.
+    if !exists(a) {
+        if xs(d, "include") { return Err(problem(d, Fault.Schema)) }
+        return catalog_entry(catalog, prop(d, "namespace"), d)
+    }
+    let id = str.trim(text(a, buf).ok_or(problem(a, Fault.Short))?)
+    if id.len() == 0 { return Err(problem(a, Fault.Schema)) }
+    let bad = problem(a, Fault.External)
+    let base = match url.parse(parent.id) { Ok(b) => b, Err(_) => return catalog_entry(catalog, id, d) }
+    let rel = match url.parse(id) { Ok(r) => r, Err(_) => return Err(bad) }
+    if url.is_absolute(&rel) { return catalog_entry(catalog, id, d) }
+    var out: [u8; 2048] = [0; 2048]
+    let n = match url.resolve(&base, &rel, &mut out) { Ok(k) => k, Err(_) => return Err(bad) }
+    // resolve writes the scheme separator even for a relative base.
+    let start: usize = if url.is_absolute(&base) { 0 } else { 1 }
+    catalog_entry(catalog, &out[start..n], d)
+}
+
+fn load_unit(r: Resource, rules: &mut [Node], start: usize, target: &[u8], include: bool) -> Result<Unit, Error> {
+    let root = parse(r.data, &mut rules[start..rules.len()])?
+    if !xs(root, "schema") { return Err(problem(root, Fault.Schema)) }
+    if root.i != 0 && (start != 0 || exists(xchild(root, "import")) || exists(xchild(root, "include"))) {
+        return Err(problem(root, Fault.Unsupported))
+    }
+    let ns = prop(root, "targetNamespace")
+    let effective = if include && ns.len() == 0 { target } else { ns }
+    if start != 0 && !str.eq(effective, target) { return Err(problem(root, Fault.Schema)) }
+    let end = start + root.nodes.len()
+    for i in start..end {
+        rules[i].end += start
+        if rules[i].binding != 0 { rules[i].binding += start }
+    }
+    Ok(Unit { src: r.data, id: r.id, target: effective, first: start + root.i, end: end })
+}
+
+// Follow only reachable references. A chameleon include can be used once
+// per target namespace. Repeated and cyclic references reuse loaded units.
+pub fn validate_catalog(doc: Value, id: &[u8], catalog: &[Resource], rules: &mut [Node], buf: &mut [u8]) -> Result<(), Error> {
+    let root = load_unit(catalog_entry(catalog, id, doc)?, rules, 0, "", false)?
+    var units: [Unit; SCHEMA_MAX] = [root; SCHEMA_MAX]
+    var count: usize = 1
+    var i: usize = 0
+    var end = root.end
+    while i < count {
+        let u = units[i]
+        i += 1
+        let schema = Value { src: u.src, nodes: &rules[0..u.end], i: u.first }
+        var it = iter(schema)
+        while let Some(d) = next(&mut it) {
+            let include = xs(d, "include")
+            if !include && !xs(d, "import") { continue }
+            let target = if include { u.target } else { prop(d, "namespace") }
+            if !include && str.eq(u.target, target) { return Err(problem(d, Fault.Schema)) }
+            let r = dependency(u, d, catalog, buf)?
+            var seen = false
+            for j in 0..count {
+                if str.eq(units[j].id, r.id) && str.eq(units[j].target, target) { seen = true }
+            }
+            if seen { continue }
+            if count == SCHEMA_MAX { return Err(problem(d, Fault.Full)) }
+            units[count] = load_unit(r, rules, end, target, include)?
+            end = units[count].end
+            count += 1
+        }
+    }
+    validate_set(doc, Schemas { units: &units[0..count], nodes: &rules[0..end] }, buf)
+}

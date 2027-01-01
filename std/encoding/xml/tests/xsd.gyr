@@ -1,0 +1,235 @@
+use encoding.xml
+
+const ORDER: [u8] = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:shop' xmlns:t='urn:shop' elementFormDefault='qualified'><xs:simpleType name='Price'><xs:restriction base='xs:decimal'><xs:minInclusive value='0.01'/><xs:maxExclusive value='10000'/><xs:fractionDigits value='2'/></xs:restriction></xs:simpleType><xs:complexType name='Order'><xs:sequence><xs:element name='item' minOccurs='1' maxOccurs='3' type='t:Price'/><xs:choice minOccurs='0'><xs:element name='paid' type='xs:boolean'/><xs:element ref='t:due'/></xs:choice></xs:sequence><xs:attribute name='id' type='xs:positiveInteger' use='required'/></xs:complexType><xs:element name='order' type='t:Order'/><xs:element name='due' type='xs:date'/></xs:schema>"
+
+fn check_xsd(s: &[u8], xsd: &[u8]) -> Result<(), xml.Error> {
+    var nodes: [xml.Node; 32] = [xml.NODE; 32]
+    var rules: [xml.Node; 72] = [xml.NODE; 72]
+    var buf: [u8; 128] = [0; 128]
+    let schema = xml.parse(xsd, &mut rules)?
+    let doc = xml.parse(s, &mut nodes)?
+    doc.validate(schema, &mut buf)
+}
+
+fn reject_xsd(s: &[u8], xsd: &[u8], expected: xml.Fault) {
+    match check_xsd(s, xsd) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.fault == expected),
+    }
+}
+
+#[test]
+fn schema_order() {
+    check_xsd("<order xmlns='urn:shop' id='123'><item>1.5</item><item>0.010</item><paid>true</paid></order>", &ORDER).unwrap()
+    check_xsd("<s:order xmlns:s='urn:shop' id='1'><s:item>23</s:item><s:due>2024-02-29</s:due></s:order>", &ORDER).unwrap()
+    reject_xsd("<order/>", &ORDER, xml.Fault.Root)
+    reject_xsd("<order xmlns='urn:shop'/>", &ORDER, xml.Fault.Required)
+    reject_xsd("<order xmlns='urn:shop' id='-1'><item>1</item></order>", &ORDER, xml.Fault.Invalid)
+    reject_xsd("<order xmlns='urn:shop' id='1'><item>0.001</item></order>", &ORDER, xml.Fault.Invalid)
+    reject_xsd("<order xmlns='urn:shop' id='1'><item>10000</item></order>", &ORDER, xml.Fault.Invalid)
+    reject_xsd("<order xmlns='urn:shop' id='1'><paid>1</paid><item>1</item></order>", &ORDER, xml.Fault.Content)
+    reject_xsd("<order xmlns='urn:shop' id='1'><item>1</item><item>2</item><item>3</item><item>4</item></order>", &ORDER, xml.Fault.Content)
+    reject_xsd("<order xmlns='urn:shop' id='1'><item>1</item><due>2023-02-29</due></order>", &ORDER, xml.Fault.Invalid)
+}
+
+#[test]
+fn schema_facets() {
+    let rules = "<schema xmlns='http://www.w3.org/2001/XMLSchema'><element name='v'><simpleType><restriction base='token'><length value='3'/><pattern value='[A-Z]{2}[0-9]'/><enumeration value='AB1'/><enumeration value='CD2'/></restriction></simpleType></element></schema>"
+    check_xsd("<v>  CD2 </v>", rules).unwrap()
+    reject_xsd("<v>CC3</v>", rules, xml.Fault.Invalid)
+    reject_xsd("<v>CD22</v>", rules, xml.Fault.Invalid)
+    reject_xsd("<v><CD2/></v>", rules, xml.Fault.Content)
+    reject_xsd("<v extra='0'>CD2</v>", rules, xml.Fault.Content)
+}
+
+#[test]
+fn schema_all() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='r'><x:complexType><x:all><x:element name='a' type='x:byte'/><x:element name='b' type='x:string' minOccurs='0'/></x:all></x:complexType></x:element></x:schema>"
+    check_xsd("<r><b>hi</b><a>-128</a></r>", rules).unwrap()
+    reject_xsd("<r><a>128</a></r>", rules, xml.Fault.Invalid)
+    reject_xsd("<r><b/><b/></r>", rules, xml.Fault.Content)
+    reject_xsd("<r><c/><a>1</a></r>", rules, xml.Fault.Content)
+    reject_xsd("<r/>", rules, xml.Fault.Content)
+}
+
+#[test]
+fn schema_simple_content() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='v' nillable='true'><x:complexType><x:simpleContent><x:extension base='x:unsignedInt'><x:attribute name='unit' fixed='m'/></x:extension></x:simpleContent></x:complexType></x:element></x:schema>"
+    check_xsd("<v unit='m'>4294967295</v>", rules).unwrap()
+    check_xsd("<v xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:nil='true'/>", rules).unwrap()
+    reject_xsd("<v unit='cm'>9</v>", rules, xml.Fault.Fixed)
+    reject_xsd("<v>4294967296</v>", rules, xml.Fault.Invalid)
+    reject_xsd("<v/>", "<schema/>", xml.Fault.Schema)
+    reject_xsd("<v/>", "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='v' type='x:noSuchType'/></x:schema>", xml.Fault.Unsupported)
+}
+
+#[test]
+fn schema_locations() {
+    var nodes: [xml.Node; 12] = [xml.NODE; 12]
+    var rules: [xml.Node; 72] = [xml.NODE; 72]
+    var buf: [u8; 128] = [0; 128]
+    let s = "<order xmlns='urn:shop' id='123' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:schemaLocation='urn:other other.xsd urn:shop shop.xsd'><item>1.5</item></order>"
+    let doc = xml.parse(s, &mut nodes).unwrap()
+    let catalog: [xml.Resource; 1] = [xml.resource("shop.xsd", &ORDER)]
+    doc.validate_location(&catalog, &mut rules, &mut buf).unwrap()
+    assert(doc.validate_location(&catalog[0..0], &mut rules, &mut buf).is_err())
+    assert(doc.schema_location(&mut buf[0..3]).is_err())
+}
+
+#[test]
+fn schema_repetition() {
+    let rules = "<schema xmlns='http://www.w3.org/2001/XMLSchema'><element name='r'><complexType><sequence minOccurs='2' maxOccurs='unbounded'><element name='a'/><choice><element name='b'/><element name='c'/></choice></sequence></complexType></element></schema>"
+    check_xsd("<r><a/><c/><a/><b/><a/><c/></r>", rules).unwrap()
+    reject_xsd("<r><a/><b/></r>", rules, xml.Fault.Content)
+    reject_xsd("<r><a/><c/><a/><b/><a/></r>", rules, xml.Fault.Content)
+    reject_xsd("<r/>", "<schema xmlns='http://www.w3.org/2001/XMLSchema'><element name='r'><complexType><sequence><element name='a' maxOccurs='65'/></sequence></complexType></element></schema>", xml.Fault.Model)
+}
+
+#[test]
+fn schema_boundaries() {
+    reject_xsd("<v/>", "<schema xmlns='http://www.w3.org/2001/XMLSchema'><include schemaLocation='more.xsd'/><element name='v'/></schema>", xml.Fault.External)
+    reject_xsd("<v/>", "<schema xmlns='http://www.w3.org/2001/XMLSchema'><element name='v'/><element name='v' type='int'/></schema>", xml.Fault.Schema)
+    reject_xsd("<r><v/><v/></r>", "<schema xmlns='http://www.w3.org/2001/XMLSchema'><element name='r'><complexType><sequence><element name='v'/><element name='v' type='int'/></sequence></complexType></element></schema>", xml.Fault.Unsupported)
+    let pattern = "<schema xmlns='http://www.w3.org/2001/XMLSchema'><element name='v'><simpleType><restriction base='string'><pattern value='[0-9]+'/></restriction></simpleType></element></schema>"
+    reject_xsd("<v>x45</v>", pattern, xml.Fault.Invalid)
+    var nodes: [xml.Node; 4] = [xml.NODE; 4]
+    var rules: [xml.Node; 16] = [xml.NODE; 16]
+    var buf: [u8; 3] = [0; 3]
+    let schema = xml.parse(pattern, &mut rules).unwrap()
+    let doc = xml.parse("<v>42</v>", &mut nodes).unwrap()
+    match doc.validate(schema, &mut buf) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.fault == xml.Fault.Short),
+    }
+}
+
+#[test]
+fn schema_derivation() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:complexType name='A'><x:sequence><x:element name='a' type='x:int'/></x:sequence><x:attribute name='id' use='required'/></x:complexType><x:complexType name='B'><x:complexContent><x:extension base='A'><x:sequence><x:element name='b' type='x:boolean'/></x:sequence><x:attribute name='size' type='x:byte'/></x:extension></x:complexContent></x:complexType><x:element name='r' type='B'/><x:element name='v' type='A'/></x:schema>"
+    check_xsd("<r id='x' size='3'><a>1</a><b>0</b></r>", rules).unwrap()
+    check_xsd("<v xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:type='B' id='x'><a>1</a><b>true</b></v>", rules).unwrap()
+    reject_xsd("<r><a>1</a><b>0</b></r>", rules, xml.Fault.Required)
+    reject_xsd("<r id='x'><b>false</b><a>1</a></r>", rules, xml.Fault.Content)
+    reject_xsd("<r id='x'><a>bad</a><b>1</b></r>", rules, xml.Fault.Invalid)
+    reject_xsd("<r id='x'><a>1</a><b>bad</b></r>", rules, xml.Fault.Invalid)
+    reject_xsd("<r xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:type='A' id='x'><a>1</a></r>", rules, xml.Fault.Invalid)
+}
+
+#[test]
+fn schema_restriction() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:complexType name='A'><x:sequence><x:element name='a' maxOccurs='unbounded'/></x:sequence><x:attribute name='id'/></x:complexType><x:complexType name='B'><x:complexContent><x:restriction base='A'><x:sequence><x:element name='a' type='x:int'/></x:sequence><x:attribute name='id' use='prohibited'/></x:restriction></x:complexContent></x:complexType><x:element name='r' type='B'/></x:schema>"
+    check_xsd("<r><a>1</a></r>", rules).unwrap()
+    reject_xsd("<r><a>1</a><a>2</a></r>", rules, xml.Fault.Content)
+    reject_xsd("<r id='x'><a>1</a></r>", rules, xml.Fault.Content)
+    reject_xsd("<r><a>bad</a></r>", rules, xml.Fault.Invalid)
+    reject_xsd("<r/>", "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:complexType name='A'><x:complexContent><x:extension base='A'/></x:complexContent></x:complexType><x:element name='r' type='A'/></x:schema>", xml.Fault.Schema)
+}
+
+#[test]
+fn schema_assertions() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='r'><x:complexType><x:sequence><x:element name='v' maxOccurs='unbounded'/></x:sequence><x:attribute name='start'/><x:attribute name='end'/><x:assert test='@start &lt;= @end and count(v) gt 1'/><x:assert test='not(empty(@start))'/></x:complexType></x:element></x:schema>"
+    check_xsd("<r start='2' end='10'><v/><v/></r>", rules).unwrap()
+    reject_xsd("<r start='2' end='1'><v/><v/></r>", rules, xml.Fault.Invalid)
+    reject_xsd("<r start='2' end='10'><v/></r>", rules, xml.Fault.Invalid)
+    let simple = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='n'><x:simpleType><x:restriction base='x:int'><x:assertion test='$value ge 10 or $value = 0'/></x:restriction></x:simpleType></x:element></x:schema>"
+    check_xsd("<n>0</n>", simple).unwrap()
+    reject_xsd("<n>5</n>", simple, xml.Fault.Invalid)
+    reject_xsd("<r/>", "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='r'><x:complexType><x:assert test='unknown(.)'/></x:complexType></x:element></x:schema>", xml.Fault.Unsupported)
+}
+
+#[test]
+fn schema_identity_constraints() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='r'><x:key name='k'><x:selector xpath='.//item'/><x:field xpath='@id'/><x:field xpath='name'/></x:key><x:unique name='u'><x:selector xpath='.//item'/><x:field xpath='@code'/></x:unique><x:keyref name='link' refer='k'><x:selector xpath='link'/><x:field xpath='@to'/><x:field xpath='@name'/></x:keyref></x:element></x:schema>"
+    check_xsd("<r><link to='1' name='a'/><items><item id='1'><name>a</name></item><item id='1'><name>b</name></item></items></r>", rules).unwrap()
+    reject_xsd("<r><item id='1'/></r>", rules, xml.Fault.Identity)
+    reject_xsd("<r><item id='1'><name>a</name></item><item id='1'><name>a</name></item></r>", rules, xml.Fault.Identity)
+    reject_xsd("<r><item id='1' code='c'><name>a</name></item><item id='2' code='c'><name>a</name></item></r>", rules, xml.Fault.Identity)
+    reject_xsd("<r><item id='1'><name>a</name></item><link to='1' name='b'/></r>", rules, xml.Fault.Identity)
+}
+
+#[test]
+fn schema_collections() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:simpleType name='Item'><x:union memberTypes='x:byte x:boolean'/></x:simpleType><x:simpleType name='Pair'><x:list itemType='Item'/></x:simpleType><x:element name='v'><x:simpleType><x:restriction base='Pair'><x:length value='2'/></x:restriction></x:simpleType></x:element></x:schema>"
+    check_xsd("<v>  -2  true </v>", rules).unwrap()
+    reject_xsd("<v>2</v>", rules, xml.Fault.Invalid)
+    reject_xsd("<v>2 128</v>", rules, xml.Fault.Invalid)
+    let simple = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='v'><x:simpleType><x:union memberTypes='x:int'><x:simpleType><x:restriction base='x:string'><x:whiteSpace value='collapse'/><x:enumeration value='n a'/></x:restriction></x:simpleType></x:union></x:simpleType></x:element></x:schema>"
+    check_xsd("<v> n    a </v>", simple).unwrap()
+    reject_xsd("<v>none</v>", simple, xml.Fault.Invalid)
+}
+
+#[test]
+fn schema_text_restriction() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:complexType name='A'><x:simpleContent><x:extension base='x:int'><x:attribute name='code' type='x:language'/></x:extension></x:simpleContent></x:complexType><x:element name='v'><x:complexType><x:simpleContent><x:restriction base='A'><x:minInclusive value='10'/></x:restriction></x:simpleContent></x:complexType></x:element></x:schema>"
+    check_xsd("<v code='en-US'>10</v>", rules).unwrap()
+    reject_xsd("<v>1</v>", rules, xml.Fault.Invalid)
+    reject_xsd("<v code='123'>10</v>", rules, xml.Fault.Invalid)
+}
+
+#[test]
+fn schema_groups() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:group name='Pair'><x:sequence><x:element name='a' type='x:int'/><x:element name='b'/></x:sequence></x:group><x:attributeGroup name='IDs'><x:attribute name='code' type='x:byte' use='required'/></x:attributeGroup><x:element name='r'><x:complexType><x:sequence><x:group ref='Pair' maxOccurs='unbounded'/><x:element name='end'/></x:sequence><x:attributeGroup ref='IDs'/></x:complexType></x:element></x:schema>"
+    check_xsd("<r code='3'><a>1</a><b/><a>2</a><b/><end/></r>", rules).unwrap()
+    reject_xsd("<r><a>1</a><b/><end/></r>", rules, xml.Fault.Required)
+    reject_xsd("<r code='900'><a>1</a><b/><end/></r>", rules, xml.Fault.Invalid)
+    reject_xsd("<r code='3'><a>abc</a><b/><end/></r>", rules, xml.Fault.Invalid)
+    reject_xsd("<r code='3'><a>1</a><end/></r>", rules, xml.Fault.Content)
+}
+
+#[test]
+fn schema_wildcards() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='n' type='x:int'/><x:element name='r'><x:complexType><x:sequence><x:any processContents='lax' maxOccurs='unbounded'/></x:sequence><x:anyAttribute namespace='##other' processContents='skip'/></x:complexType></x:element></x:schema>"
+    check_xsd("<r xmlns:e='urn:ext' e:flag='a'><n>3</n><extra/></r>", rules).unwrap()
+    reject_xsd("<r><n>abc</n></r>", rules, xml.Fault.Invalid)
+    reject_xsd("<r flag='1'><n>3</n></r>", rules, xml.Fault.Content)
+    reject_xsd("<r><extra/></r>", "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='r'><x:complexType><x:sequence><x:any/></x:sequence></x:complexType></x:element></x:schema>", xml.Fault.Content)
+}
+
+#[test]
+fn schema_substitution() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='v' abstract='true'/><x:element name='n' substitutionGroup='v' type='x:int'/><x:element name='r'><x:complexType><x:sequence><x:element ref='v'/></x:sequence></x:complexType></x:element></x:schema>"
+    check_xsd("<r><n>3</n></r>", rules).unwrap()
+    reject_xsd("<r><n>abc</n></r>", rules, xml.Fault.Invalid)
+    reject_xsd("<r><v/></r>", rules, xml.Fault.Invalid)
+}
+
+#[test]
+fn schema_ids() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='r'><x:complexType><x:sequence><x:element name='id' type='x:ID' maxOccurs='unbounded'/></x:sequence><x:attribute name='refs' type='x:IDREFS'/></x:complexType></x:element></x:schema>"
+    check_xsd("<r refs='b a'><id> a </id><id>b</id></r>", rules).unwrap()
+    reject_xsd("<r refs='b'><id>a</id></r>", rules, xml.Fault.Identity)
+    reject_xsd("<r><id>a</id><id>a</id></r>", rules, xml.Fault.Identity)
+    reject_xsd("<r><id>1</id></r>", rules, xml.Fault.Invalid)
+}
+
+#[test]
+fn schema_alternatives() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='v'><x:alternative test=\"@kind='n'\"><x:complexType><x:simpleContent><x:extension base='x:byte'><x:attribute name='kind'/></x:extension></x:simpleContent></x:complexType></x:alternative><x:alternative type='x:boolean'/></x:element><x:element name='n' type='x:byte' default='1'/></x:schema>"
+    check_xsd("<v kind='n'>42</v>", rules).unwrap()
+    check_xsd("<v>true</v>", rules).unwrap()
+    check_xsd("<n/>", rules).unwrap()
+    reject_xsd("<v kind='n'>true</v>", rules, xml.Fault.Invalid)
+    reject_xsd("<v>42</v>", rules, xml.Fault.Invalid)
+}
+
+#[test]
+fn schema_calendars() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='stamp' type='x:dateTimeStamp'/><x:element name='day' type='x:gMonthDay'/><x:element name='d' type='x:dayTimeDuration'/><x:element name='y' type='x:yearMonthDuration'/></x:schema>"
+    check_xsd("<stamp>2024-02-29T12:00:00Z</stamp>", rules).unwrap()
+    reject_xsd("<stamp>2024-02-29T12:00:00</stamp>", rules, xml.Fault.Invalid)
+    check_xsd("<day>--02-29</day>", rules).unwrap()
+    reject_xsd("<day>--02-30</day>", rules, xml.Fault.Invalid)
+    check_xsd("<d>-P2DT1H20M0.25S</d>", rules).unwrap()
+    check_xsd("<y>P2Y1M</y>", rules).unwrap()
+    reject_xsd("<y>P1M1Y</y>", rules, xml.Fault.Invalid)
+    reject_xsd("<d>P2M</d>", rules, xml.Fault.Invalid)
+    reject_xsd("<d>P2DT</d>", rules, xml.Fault.Invalid)
+}
+
+#[test]
+fn schema_assertion_functions() {
+    let rules = "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:element name='v'><x:complexType><x:simpleContent><x:extension base='x:int'><x:attribute name='code'/><x:assert test=\"matches(@code, '^[A-Z]+$') and $value mod 2 = 0\"/></x:extension></x:simpleContent></x:complexType></x:element></x:schema>"
+    check_xsd("<v code='X'>-4</v>", rules).unwrap()
+    reject_xsd("<v code='X'>-3</v>", rules, xml.Fault.Invalid)
+    reject_xsd("<v code='123'>2</v>", rules, xml.Fault.Invalid)
+}

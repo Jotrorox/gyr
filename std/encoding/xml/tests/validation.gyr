@@ -1,0 +1,42 @@
+use encoding.xml
+
+fn check_dtd(s: &[u8]) -> Result<(), xml.Error> {
+    var nodes: [xml.Node; 40] = [xml.NODE; 40]
+    var buf: [u8; 64] = [0; 64]
+    let doc = xml.parse(s, &mut nodes)?
+    doc.validate_dtd(&mut buf)
+}
+
+fn invalid_dtd(s: &[u8], fault: xml.Fault) {
+    match check_dtd(s) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.fault == fault && e.at <= s.len()),
+    }
+}
+
+#[test]
+fn validate_content() {
+    check_dtd("<!DOCTYPE r [<!ELEMENT r (a,(b|c)+,a?)><!ELEMENT a EMPTY><!ELEMENT b (#PCDATA)><!ELEMENT c ANY>]><r> <a/><c/><b>hello</b><a/></r>").unwrap()
+    check_dtd("<!DOCTYPE r [<!ELEMENT r (#PCDATA|b)*><!ELEMENT b EMPTY>]><r>one<b/>two</r>").unwrap()
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r (a,b)><!ELEMENT a EMPTY><!ELEMENT b EMPTY>]><r><b/><a/></r>", xml.Fault.Content)
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r (a+)><!ELEMENT a EMPTY>]><r/>", xml.Fault.Content)
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r EMPTY>]><r>bad</r>", xml.Fault.Content)
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r ANY>]><r><unknown/></r>", xml.Fault.Content)
+    invalid_dtd("<!DOCTYPE r SYSTEM 'absent'><r/>", xml.Fault.External)
+}
+
+#[test]
+fn validate_attributes() {
+    check_dtd("<!DOCTYPE r [<!ELEMENT r ANY><!ATTLIST r code (a|b) #REQUIRED v CDATA #FIXED 'A&amp;B'>]><r code='b'/>").unwrap()
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r EMPTY><!ATTLIST r id ID #REQUIRED>]><r/>", xml.Fault.Required)
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r EMPTY><!ATTLIST r x (a|b) #IMPLIED>]><r x='c'/>", xml.Fault.Invalid)
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r EMPTY><!ATTLIST r x CDATA #FIXED 'yes'>]><r x='no'/>", xml.Fault.Fixed)
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r EMPTY>]><r x='no'/>", xml.Fault.Content)
+}
+
+#[test]
+fn validate_identities() {
+    check_dtd("<!DOCTYPE r [<!ELEMENT r ANY><!ATTLIST r id ID #IMPLIED refs IDREFS #IMPLIED>]><r refs='a b'><r id='  a  '/><r id='b'/></r>").unwrap()
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r ANY><!ATTLIST r id ID #REQUIRED>]><r id='a'><r id='a'/></r>", xml.Fault.Identity)
+    invalid_dtd("<!DOCTYPE r [<!ELEMENT r ANY><!ATTLIST r ref IDREF #IMPLIED>]><r ref='missing'/>", xml.Fault.Identity)
+}

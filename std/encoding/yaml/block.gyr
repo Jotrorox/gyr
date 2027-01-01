@@ -1,0 +1,88 @@
+use bytes
+
+// Find the content indentation and retain only the line breaks requested
+// by the chomping indicator. Decoding can then work on the slice alone.
+fn block_scalar(p: &mut Parser, node: &mut Node, base: usize) -> Result<(), Error> {
+    let style = peek(p)
+    p.i += 1
+    var chomp: u8 = 0
+    var indent: usize = 0
+    while peek(p) != 0 && !space(peek(p)) {
+        let c = peek(p)
+        if (c == b'+' || c == b'-') && chomp == 0 {
+            chomp = c
+        } else if c >= b'1' && c <= b'9' && indent == 0 {
+            indent = base + (c - 48) as usize
+        } else {
+            return Err(err(Fault.Syntax, p.i))
+        }
+        p.i += 1
+    }
+    blanks(p)
+    if peek(p) == b'#' {
+        while peek(p) != 0 && !newline(peek(p)) { p.i += 1 }
+    }
+    if peek(p) != 0 && !newline(peek(p)) { return Err(err(Fault.Syntax, p.i)) }
+    line_break(p)
+    let start = p.i
+    var stop = start
+    while peek(p) != 0 {
+        let a = p.i
+        while peek(p) == b' ' { p.i += 1 }
+        let spaces = p.i - a
+        let nonempty = peek(p) != 0 && !newline(peek(p))
+        if nonempty {
+            if spaces <= base || (indent > 0 && spaces < indent) {
+                p.i = a
+                break
+            }
+            if indent == 0 { indent = spaces }
+            while peek(p) != 0 && !newline(peek(p)) { p.i += 1 }
+            stop = p.i
+        }
+        line_break(p)
+        if chomp == b'+' || (nonempty && chomp != b'-') { stop = p.i }
+    }
+    node.value = Token { start: start, stop: stop, style: style, escaped: true }
+    node.indent = indent
+    skip(p)
+}
+
+// Fold the break between ordinary nonempty lines to a space. For blank
+// lines in between, retain one newline per blank line. Keep all breaks
+// around more-indented content and at both ends.
+fn block_text(s: &[u8], indent: usize, fold: bool, out: &mut [u8]) -> Option<&[u8]> {
+    var w = bytes.writer(out)
+    var i: usize = 0
+    var breaks: usize = 0
+    var ordinary = false
+    while i < s.len() {
+        let line = i
+        while i < s.len() && s[i] == b' ' && i - line < indent { i += 1 }
+        let start = i
+        while i < s.len() && !newline(s[i]) { i += 1 }
+        if i > start {
+            let normal = !blank(s[start])
+            if fold && ordinary && normal && breaks > 0 {
+                breaks -= 1
+                if breaks == 0 && w.write_u8(32).is_err() { return None }
+            }
+            while breaks > 0 {
+                if w.write_u8(10).is_err() { return None }
+                breaks -= 1
+            }
+            if w.write_bytes(&s[start..i]).is_err() { return None }
+            ordinary = normal
+        }
+        if i < s.len() {
+            if s[i] == 13 && i + 1 < s.len() && s[i + 1] == 10 { i += 1 }
+            i += 1
+            breaks += 1
+        }
+    }
+    while breaks > 0 {
+        if w.write_u8(10).is_err() { return None }
+        breaks -= 1
+    }
+    Some(&out[0..w.written().len()])
+}

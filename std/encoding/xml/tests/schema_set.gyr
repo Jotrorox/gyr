@@ -1,0 +1,53 @@
+use encoding.xml
+
+fn check_set(s: &[u8], catalog: &[xml.Resource]) -> Result<(), xml.Error> {
+    var nodes: [xml.Node; 24] = [xml.NODE; 24]
+    var rules: [xml.Node; 96] = [xml.NODE; 96]
+    var buf: [u8; 128] = [0; 128]
+    let doc = xml.parse(s, &mut nodes)?
+    doc.validate_location(catalog, &mut rules, &mut buf)
+}
+
+#[test]
+fn schema_dependencies() {
+    let root = xml.resource("https://example.org/a/root.xsd", "<schema xmlns='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:a'><include schemaLocation='parts.xsd'/></schema>")
+    let part = xml.resource("https://example.org/a/parts.xsd", "<schema xmlns='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:a' xmlns:b='urn:b'><include schemaLocation='root.xsd'/><import namespace='urn:b' schemaLocation='../b.xsd'/><element name='order'><complexType><sequence><element ref='b:cost'/></sequence></complexType></element></schema>")
+    let other = xml.resource("https://example.org/b.xsd", "<s:schema xmlns:s='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:b' xmlns:t='urn:b'><s:simpleType name='Price'><s:restriction base='s:positiveInteger'><s:maxInclusive value='50'/></s:restriction></s:simpleType><s:element name='cost' type='t:Price'/></s:schema>")
+    var catalog: [xml.Resource; 3] = [root, part, other]
+    let good = "<order xmlns='urn:a' xmlns:x='http://www.w3.org/2001/XMLSchema-instance' x:schemaLocation='urn:a https://example.org/a/root.xsd'><cost xmlns='urn:b'>49</cost></order>"
+    check_set(good, &catalog).unwrap()
+    assert(check_set(good, &catalog[0..2]).is_err())
+    let bad = "<order xmlns='urn:a' xmlns:x='http://www.w3.org/2001/XMLSchema-instance' x:schemaLocation='urn:a https://example.org/a/root.xsd'><cost xmlns='urn:b'>51</cost></order>"
+    match check_set(bad, &catalog) { Ok(_) => assert(false), Err(e) => assert(e.fault == xml.Fault.Invalid) }
+    catalog[2] = xml.resource(other.id, "<schema xmlns='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:c'/>")
+    match check_set(good, &catalog) { Ok(_) => assert(false), Err(e) => assert(e.fault == xml.Fault.Schema) }
+}
+
+#[test]
+fn schema_chameleon() {
+    let root = xml.resource("dir/root.xsd", "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:app'><x:include schemaLocation='shared.xsd'/></x:schema>")
+    let common = xml.resource("dir/shared.xsd", "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema'><x:simpleType name='N'><x:restriction base='x:byte'/></x:simpleType><x:element name='n' type='N'/></x:schema>")
+    let catalog: [xml.Resource; 2] = [root, common]
+    let s = "<n xmlns='urn:app' xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:schemaLocation='urn:app dir/root.xsd'>12</n>"
+    check_set(s, &catalog).unwrap()
+}
+
+#[test]
+fn schema_catalog_entry() {
+    let root = xml.resource("root.xsd", "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema' xmlns:t='urn:types'><x:import namespace='urn:types'/><x:element name='v' type='t:Value'/></x:schema>")
+    let types = xml.resource("urn:types", "<x:schema xmlns:x='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:types'><x:simpleType name='Value'><x:restriction base='x:int'/></x:simpleType></x:schema>")
+    let catalog: [xml.Resource; 3] = [root, types, types]
+    var nodes: [xml.Node; 4] = [xml.NODE; 4]
+    var rules: [xml.Node; 32] = [xml.NODE; 32]
+    var buf: [u8; 64] = [0; 64]
+    let doc = xml.parse("<v>42</v>", &mut nodes).unwrap()
+    doc.validate_catalog("root.xsd", &catalog[0..2], &mut rules, &mut buf).unwrap()
+    match doc.validate_catalog("root.xsd", &catalog, &mut rules, &mut buf) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.fault == xml.Fault.Duplicate),
+    }
+    match doc.validate_catalog("root.xsd", &catalog[0..2], &mut rules[0..10], &mut buf) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.fault == xml.Fault.Full),
+    }
+}

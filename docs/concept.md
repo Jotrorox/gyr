@@ -131,7 +131,7 @@ std/
 ├── crc16/         CRC-16 routines and comptime table builders
 ├── crypto/        Sha256, Aes128, Rng traits and software implementations
 ├── drivers/       aht20, ble, bmp280, ws2812
-├── encoding/      JSON, TOML, INI, CBOR, CSV, Base64, URL, DEFLATE, decimal to f64 conversion
+├── encoding/      JSON, TOML, XML, YAML, INI, CBOR, CSV, Base64, URL, DEFLATE, decimal to f64 conversion
 ├── exec/          micro executor, full executor, events, timers, Watch
 ├── fmt/           deferred logger, buffer formatter, Ryu float formatting, Gyr log decoder
 ├── gpu/           device, queue, buffers, textures, Metal and Vulkan backends, CPU lanes runtime

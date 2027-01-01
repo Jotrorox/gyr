@@ -1,0 +1,11 @@
+[project]
+name = "xml_fetch"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000
+
+[comptime]
+allow = ["../../tls/certs"]

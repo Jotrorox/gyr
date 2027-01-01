@@ -1,0 +1,223 @@
+use str
+
+fn content_group(v: Value) -> Result<Value, Error> {
+    var group = absent(v)
+    var it = iter(v)
+    while let Some(d) = next(&mut it) {
+        if kind(d) != Kind.Element || xs(d, "attribute") || xs(d, "anyAttribute") || xs(d, "attributeGroup") || xs(d, "assert") || xs(d, "annotation") { continue }
+        if exists(group) || (!xs(d, "group") && !xs(d, "sequence") && !xs(d, "choice") && !xs(d, "all")) {
+            return Err(problem(d, Fault.Schema))
+        }
+        group = d
+    }
+    Ok(group)
+}
+
+fn child_decl(schema: Schemas, t: Value, item: Value) -> Result<Value, Error> {
+    let plan = shape(schema, XType { decl: t, builtin: "" })?
+    var result = absent(t)
+    for k in 0..plan.groups {
+        let group = content_group(schema_node(schema, plan.owners[k]))?
+        if !exists(group) { continue }
+        let d = group_decl(schema, group, item)?
+        if exists(d) {
+            if exists(result) && result.i != d.i { return Err(problem(d, Fault.Unsupported)) }
+            result = d
+        }
+    }
+    if !exists(result) { return Err(problem(item, Fault.Content)) }
+    Ok(result)
+}
+
+fn group_decl(schema: Schemas, group: Value, item: Value) -> Result<Value, Error> {
+    var found = absent(group)
+    var m = Model { names: [0; MODEL_MAX], follow: [0; MODEL_MAX], n: 0, mixed: false }
+    if xs(group, "all") {
+        var it = iter(group)
+        while let Some(d) = next(&mut it) {
+            if !xs(d, "element") { continue }
+            if m.n == MODEL_MAX { return Err(problem(d, Fault.Model)) }
+            m.names[m.n] = d.i
+            m.n += 1
+        }
+    } else {
+        let _ = particles(schema, group, &mut m)?
+    }
+    for i in 0..m.n {
+        let d = schema_node(schema, m.names[i])
+        if !particle_match(schema, d, item)? { continue }
+        var rule = declaration_for(schema, d)?
+        if xs(d, "any") { rule = wildcard_rule(schema, d, item)? } else if !matches_decl(schema, d, item, false)? { rule = substitution(schema, rule, item)? }
+        if exists(found) && found.i != rule.i { return Err(problem(d, Fault.Unsupported)) }
+        found = rule
+    }
+    Ok(found)
+}
+
+struct Occurs { min: usize, max: usize, unlimited: bool }
+
+fn occurs(d: Value) -> Result<Occurs, Error> {
+    var lo: usize = 1
+    var hi: usize = 1
+    let a = attr(d, "minOccurs")
+    let b = attr(d, "maxOccurs")
+    let unlimited = str.eq(raw(b), "unbounded")
+    if exists(a) { lo = str.parse_u32(raw(a)).ok_or(problem(a, Fault.Schema))? as usize }
+    if unlimited {
+        hi = if lo > 0 { lo } else { 1 }
+    } else if exists(b) {
+        hi = str.parse_u32(raw(b)).ok_or(problem(b, Fault.Schema))? as usize
+    }
+    if lo > hi { return Err(problem(d, Fault.Schema)) }
+    Ok(Occurs { min: lo, max: hi, unlimited: unlimited })
+}
+
+// Copy a bounded particle's transitions, then concatenate the copies.
+// An unbounded tail loops back instead of growing the graph.
+fn repeated(m: &mut Model, d: Value, start: usize, part: Positions) -> Result<Positions, Error> {
+    let count = occurs(d)?
+    let width = m.n - start
+    if count.max == 0 || width == 0 {
+        m.n = start
+        return Ok(NONE)
+    }
+    if count.max > (MODEL_MAX - start) / width { return Err(problem(d, Fault.Model)) }
+    let mask: u64 = if m.n == 64 { 0xFFFF_FFFF_FFFF_FFFF } else { ((1 as u64) << m.n) - 1 }
+    var result = EMPTY_GROUP
+    for i in 0..count.max {
+        let shift = i * width
+        if i > 0 {
+            for j in start..start + width {
+                m.names[m.n] = m.names[j]
+                m.follow[m.n] = (m.follow[j] & mask) << shift
+                m.n += 1
+            }
+        }
+        let copy = Positions { first: part.first << shift, last: part.last << shift, nullable: part.nullable || i >= count.min }
+        if count.unlimited && i + 1 == count.max { join_positions(m, copy.last, copy.first) }
+        combine(m, &mut result, copy)
+    }
+    Ok(result.positions)
+}
+
+struct Particle { group: Group, index: usize, start: usize, end: usize }
+const PARTICLE: Particle = Particle { group: EMPTY_GROUP, index: 0, start: 0, end: 0 }
+
+fn particles(schema: Schemas, group: Value, m: &mut Model) -> Result<Positions, Error> {
+    var stack: [Particle; DEPTH_MAX] = [PARTICLE; DEPTH_MAX]
+    var depth: usize = 0
+    var i = group.i
+    var steps: usize = 0
+    loop {
+        var part = NONE
+        if depth > 0 && i == stack[depth - 1].end {
+            depth -= 1
+            let frame = stack[depth]
+            part = repeated(m, schema_node(schema, frame.index), frame.start, frame.group.positions)?
+            i = group.nodes[frame.index].end
+            if depth == 0 { return Ok(part) }
+        } else {
+            let d = schema_node(schema, i)
+            if xs(d, "sequence") || xs(d, "choice") || xs(d, "group") {
+                if depth == DEPTH_MAX { return Err(problem(d, Fault.Depth)) }
+                var body = d
+                if xs(d, "group") {
+                    if steps == MODEL_MAX { return Err(problem(d, Fault.Model)) }
+                    steps += 1
+                    body = declaration_for(schema, d)?
+                    if body.i == d.i { return Err(problem(d, Fault.Schema)) }
+                }
+                stack[depth] = Particle { group: EMPTY_GROUP, index: i, start: m.n, end: body.nodes[body.i].end }
+                if xs(d, "choice") { stack[depth].group.separator = b'|' }
+                depth += 1
+                i = body.i + 1
+                continue
+            }
+            i = d.nodes[d.i].end
+            if kind(d) != Kind.Element || xs(d, "annotation") { continue }
+            if !xs(d, "element") && !xs(d, "any") { return Err(problem(d, Fault.Unsupported)) }
+            let _ = declaration_for(schema, d)?
+            if m.n == MODEL_MAX { return Err(problem(d, Fault.Model)) }
+            let start = m.n
+            let bit = (1 as u64) << start
+            m.names[start] = d.i
+            m.follow[start] = 0
+            m.n += 1
+            part = repeated(m, d, start, Positions { first: bit, last: bit, nullable: false })?
+        }
+        combine(m, &mut stack[depth - 1].group, part)
+    }
+}
+
+fn xsd_all(schema: Schemas, group: Value, v: Value) -> Result<(), Error> {
+    let bounds = occurs(group)?
+    if bounds.max != 1 || bounds.unlimited { return Err(problem(group, Fault.Schema)) }
+    var group_seen = false
+    var missing = false
+    var rules = iter(group)
+    while let Some(d) = next(&mut rules) {
+        if kind(d) != Kind.Element || xs(d, "annotation") { continue }
+        if !xs(d, "element") { return Err(problem(d, Fault.Schema)) }
+        let count = occurs(d)?
+        if count.max > 1 || count.unlimited { return Err(problem(d, Fault.Schema)) }
+        var seen: usize = 0
+        var items = iter(v)
+        while let Some(item) = next(&mut items) {
+            if kind(item) == Kind.Element && particle_match(schema, d, item)? {
+                group_seen = true
+                seen += 1
+                if seen > count.max { return Err(problem(item, Fault.Content)) }
+            }
+        }
+        if seen < count.min { missing = true }
+    }
+    if missing && (group_seen || bounds.min != 0) { return Err(problem(v, Fault.Content)) }
+    Ok(())
+}
+
+fn xsd_children(schema: Schemas, plan: &Shape, v: Value) -> Result<(), Error> {
+    let mixed = plan.mixed
+    var all = false
+    var m = Model { names: [0; MODEL_MAX], follow: [0; MODEL_MAX], n: 0, mixed: mixed }
+    var groups = EMPTY_GROUP
+    var k = plan.groups
+    while k > 0 {
+        k -= 1
+        let group = content_group(schema_node(schema, plan.owners[k]))?
+        if !exists(group) { continue }
+        if all || (groups.any && xs(group, "all")) { return Err(problem(group, Fault.Unsupported)) }
+        all = xs(group, "all")
+        if all { xsd_all(schema, group, v)? } else {
+            let part = particles(schema, group, &mut m)?
+            combine(&mut m, &mut groups, part)
+        }
+    }
+    let pos = groups.positions
+    var allowed = pos.first
+    var done = pos.nullable
+    var it = iter(v)
+    while let Some(item) = next(&mut it) {
+        if kind(item) != Kind.Element {
+            if !mixed && (kind(item) == Kind.Text || kind(item) == Kind.Cdata) && !whitespace_only(item) {
+                return Err(problem(item, Fault.Content))
+            }
+            continue
+        }
+        if all { continue }    // child_decl also checks membership
+        var matched: u64 = 0
+        var following: u64 = 0
+        for j in 0..m.n {
+            let bit = (1 as u64) << j
+            if (allowed & bit) == 0 { continue }
+            if particle_match(schema, schema_node(schema, m.names[j]), item)? {
+                matched |= bit
+                following |= m.follow[j]
+            }
+        }
+        if matched == 0 { return Err(problem(item, Fault.Content)) }
+        done = (matched & pos.last) != 0
+        allowed = following
+    }
+    if !done { return Err(problem(v, Fault.Content)) }
+    Ok(())
+}

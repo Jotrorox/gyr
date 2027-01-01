@@ -1,0 +1,260 @@
+// DTD reader. Validation is opt-in. Keep declarations in front of the root so
+// values can still borrow all replacement text from the original input.
+use str
+
+pub fn doctype(v: Value) -> Value {
+    let found = v.nodes.len() > 0 && v.nodes[0].kind == Kind.Doctype
+    Value { src: v.src, nodes: v.nodes, i: if found { 0 } else { v.nodes.len() } }
+}
+
+fn required_space(p: &mut Parser) -> Result<(), Error> {
+    if !spaces(p) { return Err(err(Fault.Dtd, p.i)) }
+    Ok(())
+}
+
+fn literal(p: &mut Parser) -> Result<(usize, usize), Error> {
+    if p.i == p.limit || (p.s[p.i] != b'"' && p.s[p.i] != b'\'') { return Err(err(Fault.Dtd, p.i)) }
+    let quote = p.s[p.i]
+    p.i += 1
+    let a = p.i
+    p.i += str.find(rest(p), quote).ok_or(err(Fault.Dtd, a))?
+    p.i += 1
+    Ok((a, p.i - 1))
+}
+
+fn external_id(p: &mut Parser, notation: bool) -> Result<(usize, usize), Error> {
+    if take(p, "PUBLIC") {
+        required_space(p)?
+        literal(p)?
+        let gap = spaces(p)
+        if notation && str.starts_with(rest(p), ">") { return Ok((0, 0)) }
+        if !gap { return Err(err(Fault.Dtd, p.i)) }
+    } else if take(p, "SYSTEM") {
+        required_space(p)?
+    } else { return Err(err(Fault.Dtd, p.i)) }
+    literal(p)
+}
+
+fn entity_decl(p: &mut Parser) -> Result<(), Error> {
+    required_space(p)?
+    let parameter = take(p, "%")
+    if parameter { required_space(p)? }
+    var n = named(p, if parameter { Kind.Parameter } else { Kind.Entity })?
+    required_space(p)?
+    if str.starts_with(rest(p), "SYSTEM") || str.starts_with(rest(p), "PUBLIC") {
+        n.kind = Kind.External
+        n.start = p.i
+        let (a, b) = external_id(p, false)?
+        n.stop = p.i
+        if spaces(p) && !parameter && take(p, "NDATA") {
+            required_space(p)?
+            named(p, Kind.External)?
+            n.markup = true
+        } else if p.resources.is_some() {
+            let (start, stop) = resource_range(p, a, b)?
+            n.kind = if parameter { Kind.Parameter } else { Kind.Entity }
+            // External parsed entities must always enter a content frame.
+            // This also prevents indirect references from attribute values.
+            n.markup = !parameter
+            n.start = start
+            n.stop = stop
+        }
+    } else {
+        let (a, b) = literal(p)?
+        if str.contains(&p.s[a..b], "%") { return Err(err(Fault.Dtd, a)) }
+        n.start = a
+        n.stop = b
+    }
+    append(p, n)
+}
+
+// Skip a balanced content model or enumerated attribute type. The parser
+// checks structure but does not validate document content against it.
+fn group(p: &mut Parser) -> Result<(), Error> {
+    if !take(p, "(") { return Err(err(Fault.Dtd, p.i)) }
+    var depth: usize = 1
+    while p.i < p.limit {
+        let c = p.s[p.i]
+        p.i += 1
+        if c == b'(' { depth += 1 }
+        if c == b')' {
+            depth -= 1
+            if depth == 0 { return Ok(()) }
+        }
+        if c == b'<' || c == b'>' || c == b'"' || c == b'\'' { return Err(err(Fault.Dtd, p.i - 1)) }
+    }
+    Err(err(Fault.Dtd, p.i))
+}
+
+fn attlist(p: &mut Parser) -> Result<(), Error> {
+    required_space(p)?
+    let owner = named(p, Kind.Element)?
+    loop {
+        let gap = spaces(p)
+        if str.starts_with(rest(p), ">") { return Ok(()) }
+        if !gap { return Err(err(Fault.Dtd, p.i)) }
+        var a = named(p, Kind.Default)?
+        a.binding = owner.name
+        required_space(p)?
+        if take(p, "NOTATION") {
+            required_space(p)?
+            group(p)?
+        } else if str.starts_with(rest(p), "(") {
+            group(p)?
+        } else {
+            let t = named(p, Kind.Default)?
+            let ty = label(p.s, t)
+            if !str.eq(ty, "CDATA") && !str.eq(ty, "ID") && !str.eq(ty, "IDREF") && !str.eq(ty, "IDREFS") &&
+                !str.eq(ty, "ENTITY") && !str.eq(ty, "ENTITIES") && !str.eq(ty, "NMTOKEN") && !str.eq(ty, "NMTOKENS") {
+                return Err(err(Fault.Dtd, t.name))
+            }
+        }
+        required_space(p)?
+        let required = take(p, "#REQUIRED")
+        if required || take(p, "#IMPLIED") {
+            a.kind = Kind.Rule
+            a.markup = required
+            append(p, a)?
+            continue
+        }
+        if take(p, "#FIXED") {
+            a.markup = true
+            required_space(p)?
+        }
+        let (start, stop) = literal(p)?
+        a.start = start
+        a.stop = stop
+        append(p, a)?
+    }
+}
+
+fn subset(p: &mut Parser, external: bool) -> Result<(), Error> {
+    var input = frames()
+    loop {
+        spaces(p)
+        if input.n > 0 && p.i == p.limit {
+            let f = pop_frame(&mut input)
+            p.i = f.resume
+            p.limit = f.stop
+            continue
+        }
+        if input.n == 0 {
+            if external && p.i == p.limit { return Ok(()) }
+            if !external && take(p, "]") { return Ok(()) }
+        }
+        if str.starts_with(rest(p), "%") {
+            p.nodes[0].end = p.count
+            let (idx, after) = entity_at(p.s, &p.nodes[0..p.count], p.i, p.limit)?
+            let e = p.nodes[idx]
+            charge(p, e.stop - e.start + 1)?
+            push_frame(&mut input, after, p.limit, 0)?
+            p.i = e.start
+            p.limit = e.stop
+            continue
+        }
+        if take(p, "<!--") {
+            var comment = NODE
+            comment.kind = Kind.Comment
+            delimited(p, comment, "--", false)?
+            continue
+        } else if take(p, "<?") {
+            let pi = named(p, Kind.Instruction)?
+            if str.eq_ignore_case(label(p.s, pi), "xml") { return Err(err(Fault.Dtd, pi.name)) }
+            delimited(p, pi, "?>", false)?
+            continue
+        } else if take(p, "<!ENTITY") {
+            entity_decl(p)?
+        } else if take(p, "<!ELEMENT") {
+            required_space(p)?
+            var model = named(p, Kind.Model)?
+            required_space(p)?
+            model.start = p.i
+            if !take(p, "ANY") && !take(p, "EMPTY") {
+                group(p)?
+                if !take(p, "*") && !take(p, "+") { take(p, "?") }
+            }
+            model.stop = p.i
+            append(p, model)?
+        } else if take(p, "<!ATTLIST") {
+            attlist(p)?
+        } else if take(p, "<!NOTATION") {
+            required_space(p)?
+            named(p, Kind.External)?
+            required_space(p)?
+            external_id(p, true)?
+        } else {
+            return Err(err(Fault.Dtd, p.i))
+        }
+        spaces(p)
+        if !take(p, ">") { return Err(err(Fault.Dtd, p.i)) }
+    }
+}
+
+fn doctype_node(p: &mut Parser, at: usize) -> Result<(), Error> {
+    if p.count != 0 { return Err(err(Fault.Dtd, at)) }
+    required_space(p)?
+    var doc = named(p, Kind.Doctype)?
+    doc.start = at
+    append(p, doc)?
+    var external: Option<(usize, usize)> = None
+    if spaces(p) && (str.starts_with(rest(p), "PUBLIC") || str.starts_with(rest(p), "SYSTEM")) {
+        let (a, b) = external_id(p, false)?
+        if p.resources.is_some() {
+            external = Some(resource_range(p, a, b)?)
+        } else { p.nodes[0].markup = true }
+        spaces(p)
+    }
+    if take(p, "[") {
+        subset(p, false)?
+        spaces(p)
+    }
+    if !take(p, ">") { return Err(err(Fault.Dtd, p.i)) }
+    if let Some((a, b)) = external {
+        let resume = p.i
+        p.i = a
+        p.limit = b
+        subset(p, true)?
+        p.i = resume
+        p.limit = p.document_end
+    }
+    p.root = p.count
+    p.nodes[0].end = p.root
+    p.nodes[0].stop = p.i
+    check_entities(p)?
+    let saved = p.i
+    let limit = p.limit
+    for i in 1..p.root {
+        if p.nodes[i].kind == Kind.Default {
+            p.i = p.nodes[i].start
+            p.limit = p.nodes[i].stop
+            let before = p.budget
+            content(p, 0)?
+            p.nodes[i].end = before - p.budget
+        }
+    }
+    p.i = saved
+    p.limit = limit
+    Ok(())
+}
+
+fn defaults(p: &mut Parser, elem: usize) -> Result<(), Error> {
+    if p.root == 0 { return Ok(()) }
+    let tag = label(p.s, p.nodes[elem])
+    for i in 1..p.root {
+        var a = p.nodes[i]
+        if a.kind != Kind.Default { continue }
+        let owner = &p.s[a.binding..p.s.len()]
+        if !str.eq(tag, &owner[0..name_len(owner)]) { continue }
+        var found = false
+        for j in elem + 1..p.count {
+            if str.eq(label(p.s, p.nodes[j]), label(p.s, a)) { found = true }
+        }
+        if !found {
+            charge(p, a.end)?
+            a.kind = Kind.Attribute
+            a.binding = 0
+            append(p, a)?
+        }
+    }
+    Ok(())
+}

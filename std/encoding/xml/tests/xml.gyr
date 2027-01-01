@@ -1,0 +1,199 @@
+use encoding.xml
+use str
+
+#[test]
+fn document() {
+    var nodes: [xml.Node; 16] = [xml.NODE; 16]
+    let doc = xml.parse("<?xml version='1.0' encoding='utf-8'?><!--intro--><r xmlns:ns='urn:b' x='a &amp; b'>one<ns:b>two</ns:b><!--x--><![CDATA[&]]><?p ok?>!</r>", &mut nodes).unwrap()
+    var buf: [u8; 32] = [0; 32]
+    assert(str.eq(doc.name(), "r"))
+    assert(str.eq(doc.attr("x").text(&mut buf).unwrap(), "a & b"))
+    assert(str.eq(doc.child("ns:b").text(&mut buf).unwrap(), "two"))
+    assert(str.eq(doc.text(&mut buf).unwrap(), "onetwo&!"))
+    assert(!doc.child("b").attr("x").exists())
+    var it = doc.iter()
+    assert(it.next().unwrap().kind() == xml.Kind.Text)
+    assert(it.next().unwrap().kind() == xml.Kind.Element)
+    assert(it.next().unwrap().kind() == xml.Kind.Comment)
+    assert(it.next().unwrap().kind() == xml.Kind.Cdata)
+    assert(it.next().unwrap().kind() == xml.Kind.Instruction)
+    assert(it.next().unwrap().kind() == xml.Kind.Text)
+    assert(it.next().is_none())
+}
+
+#[test]
+fn write() {
+    var out: [u8; 128] = [0; 128]
+    var w = xml.writer(&mut out)
+    w.begin("r").attribute("a", "\"&").attribute("b", "2").begin("x").end().chars("a < b")
+    let n = w.finish().unwrap()
+    assert(str.eq(&out[0..n], "<r a=\"&quot;&amp;\" b=\"2\"><x/>a &lt; b</r>"))
+}
+
+#[test]
+fn normalization() {
+    var nodes: [xml.Node; 6] = [xml.NODE; 6]
+    let s = b"\xEF\xBB\xBF<\xC3\xA9 a='\r\n\t&#9;&#10;' b='&apos;&quot;'>&#x1F600;\r\n&amp;&lt;&gt;</\xC3\xA9> "
+    let doc = xml.parse(s, &mut nodes).unwrap()
+    var buf: [u8; 8] = [0; 8]
+    var it = doc.attributes()
+    assert(str.eq(it.next().unwrap().text(&mut buf).unwrap(), "  \t\n"))
+    assert(str.eq(it.next().unwrap().text(&mut buf).unwrap(), "'\""))
+    assert(it.next().is_none())
+    assert(doc.text(&mut buf[0..7]).is_none())
+    assert(str.eq(doc.text(&mut buf).unwrap(), b"\xF0\x9F\x98\x80\n&<>"))
+}
+
+fn reject(s: &[u8], f: xml.Fault) {
+    var nodes: [xml.Node; 8] = [xml.NODE; 8]
+    match xml.parse(s, &mut nodes) {
+        Err(e) => assert(e.fault == f && e.at <= s.len()),
+        Ok(_) => assert(false),
+    }
+}
+
+#[test]
+fn malformed() {
+    reject("", xml.Fault.Root)
+    reject("<a/><b/>", xml.Fault.Root)
+    reject("<a>]]></a>", xml.Fault.Syntax)
+    reject("<a><b></a>", xml.Fault.Mismatch)
+    reject("<a>", xml.Fault.Mismatch)
+    reject("<1/>", xml.Fault.Name)
+    reject("<a x='1' x='2'/>", xml.Fault.Duplicate)
+    reject("<a x='<x'/>", xml.Fault.Syntax)
+    reject("<a>&#xD800;</a>", xml.Fault.Reference)
+    reject("<a>&#999999999999999;</a>", xml.Fault.Reference)
+    reject("<a>&other;</a>", xml.Fault.Reference)
+    reject("<!DOCTYPE a><b/>", xml.Fault.Dtd)
+    reject("<a><!--a--b--></a>", xml.Fault.Syntax)
+    reject("<a><![CDATA[a</a>", xml.Fault.Syntax)
+    reject("<a>\0</a>", xml.Fault.Character)
+    reject(b"<a>\xFF</a>", xml.Fault.Character)
+    reject(" <?xml version='1.0'?><r/>", xml.Fault.Declaration)
+    reject("<?xml version='1.0' encoding='latin1'?><r/>", xml.Fault.Declaration)
+}
+
+#[test]
+fn bounds() {
+    var nodes: [xml.Node; 65] = [xml.NODE; 65]
+    var buf: [u8; 195] = [0; 195]
+    var i: usize = 0
+    while i < 195 {
+        buf[i] = 60
+        buf[i + 1] = 97
+        buf[i + 2] = 62
+        i += 3
+    }
+    match xml.parse(&buf, &mut nodes) {
+        Err(e) => assert(e.fault == xml.Fault.Depth && e.at == 192),
+        Ok(_) => assert(false),
+    }
+    assert(xml.parse("<a>x</a>", &mut nodes[0..1]).is_err())
+    var w = xml.writer(&mut buf[0..4])
+    assert(w.begin("a").chars("x").finish().is_err())
+    var other = xml.writer(&mut buf)
+    assert(other.begin("x").attribute("a", "1").attribute("a", "2").finish().is_err())
+}
+
+#[test]
+fn round_trip() {
+    var buf: [u8; 128] = [0; 128]
+    var w = xml.writer(&mut buf)
+    w.comment("start").begin("doc").attribute("a", "x\r\n\t\"")
+    w.instruction("view", "a").cdata("<tag>&").chars("]]>\r").end()
+    let n = w.finish().unwrap()
+    var nodes: [xml.Node; 10] = [xml.NODE; 10]
+    var out: [u8; 16] = [0; 16]
+    for i in 0..n {
+        assert(xml.parse(&buf[0..i], &mut nodes).is_err())
+    }
+    let doc = xml.parse(&buf[0..n], &mut nodes).unwrap()
+    assert(str.eq(doc.attr("a").text(&mut out).unwrap(), "x\r\n\t\""))
+    assert(str.eq(doc.text(&mut out).unwrap(), "<tag>&]]>\r"))
+    var bad = xml.writer(&mut buf)
+    assert(bad.begin("doc").cdata("]]>").finish().is_err())
+}
+
+#[test]
+fn namespaces() {
+    var nodes: [xml.Node; 24] = [xml.NODE; 24]
+    let s = "<r xmlns='urn:r' xmlns:p='one'><p:x a='1' p:a='2' xml:lang='en'><x xmlns=''/></p:x><p:x p:y='z' xmlns:p='two&amp;more'/><p:z/></r>"
+    let doc = xml.parse(s, &mut nodes).unwrap()
+    assert(doc.namespace_is("urn:r"))
+    let x = doc.child_ns("one", "x")
+    assert(str.eq(x.prefix(), "p") && str.eq(x.local_name(), "x"))
+    assert(str.eq(x.attr_ns("", "a").raw(), "1"))
+    assert(str.eq(x.attr_ns("one", "a").raw(), "2"))
+    assert(x.attr_ns(&xml.XML_URI, "lang").exists())
+    assert(x.child_ns("", "x").exists())
+    assert(doc.child_ns("one", "z").exists())
+    let y = doc.child_ns("two&more", "x").attr_ns("two&more", "y")
+    var out: [u8; 16] = [0; 16]
+    assert(str.eq(y.namespace_uri(&mut out).unwrap(), "two&more"))
+    reject("<a:b/>", xml.Fault.Namespace)
+    reject("<a xmlns:xml='bad'/>", xml.Fault.Namespace)
+    reject("<a xmlns:p=''/>", xml.Fault.Namespace)
+    reject("<a:b:c/>", xml.Fault.Namespace)
+    reject("<r xmlns:p='u' xmlns:q='&#117;' p:a='1' q:a='2'/>", xml.Fault.Duplicate)
+}
+
+#[test]
+fn dtd() {
+    var nodes: [xml.Node; 32] = [xml.NODE; 32]
+    let s = "<!DOCTYPE doc PUBLIC 'id' 'example.dtd' [<!ELEMENT doc ANY><!ENTITY greeting 'Hi &who;!'><!ENTITY who 'A &amp; B'><!ENTITY part '<p>&greeting;</p>'><!ATTLIST doc x CDATA '&who;' y CDATA #IMPLIED><!ENTITY % defs \"<!ATTLIST p a CDATA 'd'>\">%defs;]><doc>&part;<p a='override'/>&greeting;</doc>"
+    let doc = xml.parse(s, &mut nodes).unwrap()
+    var buf: [u8; 32] = [0; 32]
+    assert(str.eq(doc.doctype().name(), "doc"))
+    assert(str.starts_with(doc.doctype().raw(), "<!DOCTYPE doc PUBLIC"))
+    assert(str.eq(doc.attr("x").text(&mut buf).unwrap(), "A & B"))
+    assert(!doc.attr("y").exists())
+    assert(str.eq(doc.child("p").attr("a").raw(), "d"))
+    var it = doc.iter()
+    assert(str.eq(it.next().unwrap().text(&mut buf).unwrap(), "Hi A & B!"))
+    assert(str.eq(it.next().unwrap().attr("a").raw(), "override"))
+    assert(str.eq(doc.text(&mut buf).unwrap(), "Hi A & B!Hi A & B!"))
+}
+
+#[test]
+fn bad_declarations() {
+    reject("<!DOCTYPE a><!DOCTYPE a><a/>", xml.Fault.Dtd)
+    reject("<!DOCTYPE a [<!ENTITY x '&x;'>]><a/>", xml.Fault.Expansion)
+    reject("<!DOCTYPE a [<!ENTITY x '&z;&y;'><!ENTITY y '&x;'><!ENTITY z 'ok'>]><a/>", xml.Fault.Expansion)
+    reject("<!DOCTYPE a [<!ENTITY x SYSTEM 'missing'>]><a>&x;</a>", xml.Fault.External)
+    reject("<!DOCTYPE a [<!ENTITY x '<b>'>]><a>&x;</a>", xml.Fault.Mismatch)
+    reject("<!DOCTYPE a [<!ENTITY x '<b/>'>]><a x='&x;'/>", xml.Fault.Reference)
+    reject("<!DOCTYPE a [<!ENTITY x '&bad;'>]><a/>", xml.Fault.Reference)
+}
+
+#[test]
+fn write_namespaces_and_dtd() {
+    var nodes: [xml.Node; 12] = [xml.NODE; 12]
+    var out: [u8; 192] = [0; 192]
+    var w = xml.writer(&mut out)
+    w.write_doctype("<!DOCTYPE p:r [<!ENTITY e 'ok'>]>", &mut nodes)
+    w.begin("p:r").bind("p", "urn:p").bind("", "urn:default").begin("x").entity_ref("e")
+    let n = w.finish_checked(&mut nodes).unwrap()
+    let doc = xml.parse(&out[0..n], &mut nodes).unwrap()
+    assert(doc.namespace_is("urn:p"))
+    var buf: [u8; 3] = [0; 3]
+    assert(str.eq(doc.child_ns("urn:default", "x").text(&mut buf).unwrap(), "ok"))
+    var invalid = xml.writer(&mut out)
+    assert(invalid.begin("missing:x").finish_checked(&mut nodes).is_err())
+}
+
+#[test]
+fn declaration_limits() {
+    let s = "<!DOCTYPE a [<!ENTITY a 'abcdefghij'><!ENTITY b '&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;'><!ENTITY c '&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;'><!ENTITY d '&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;'><!ENTITY e '&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;'><!ENTITY f '&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;'>]><a>&f;</a>"
+    reject(s, xml.Fault.Expansion)
+    let doc = "<!DOCTYPE d [<!ENTITY x 'abc'><!ATTLIST d a CDATA '&x;'>]><d/>"
+    var nodes: [xml.Node; 8] = [xml.NODE; 8]
+    for i in 0..doc.len() {
+        assert(xml.parse(&doc[0..i], &mut nodes).is_err())
+    }
+    assert(xml.parse(doc, &mut nodes[0..4]).is_err())
+    assert(xml.parse(doc, &mut nodes[0..5]).is_ok())
+    var out: [u8; 80] = [0; 80]
+    var w = xml.writer(&mut out)
+    assert(w.begin("r").bind("p", "one").bind("p", "two").finish().is_err())
+}

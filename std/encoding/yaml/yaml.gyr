@@ -1,0 +1,408 @@
+// UTF-8 YAML documents. Collections occupy contiguous runs of the
+// caller's nodes in preorder. Simple keys are stored inline.
+// Aliases link to an earlier node, including an open collection.
+use str
+use str.utf8
+use encoding.num
+use encoding.yaml.write
+
+pub const DEPTH_MAX: usize = write.DEPTH_MAX
+pub enum Kind { Missing, Null, Bool, Integer, Float, String, Mapping, Sequence, Alias }
+pub enum Fault { Character, Syntax, Indent, Quote, Escape, Duplicate, Alias, Merge, Tag, Directive, Unsupported, Depth, Full }
+pub struct Error { pub fault: Fault, pub at: usize }
+
+pub fn describe(f: Fault) -> &flash [u8] {
+    match f {
+        Fault.Character => "invalid UTF-8 or YAML character",
+        Fault.Syntax => "unexpected YAML token",
+        Fault.Indent => "inconsistent indentation",
+        Fault.Quote => "unterminated quoted scalar",
+        Fault.Escape => "invalid YAML escape",
+        Fault.Duplicate => "duplicate mapping key",
+        Fault.Alias => "invalid or undefined YAML anchor",
+        Fault.Merge => "merge exceeds DEPTH_MAX or MERGE_MAX",
+        Fault.Tag => "invalid tag or incompatible tagged value",
+        Fault.Directive => "invalid YAML directive",
+        Fault.Unsupported => "unsupported YAML feature",
+        Fault.Depth => "collection depth exceeds DEPTH_MAX",
+        Fault.Full => "more YAML values than nodes",
+    }
+}
+
+pub fn display_fault(f: Fault) -> &flash [u8] { describe(f) }
+
+fn err(f: Fault, i: usize) -> Error { Error { fault: f, at: i } }
+
+// style is zero for a plain scalar, otherwise its opening delimiter.
+struct Token { start: usize, stop: usize, style: u8, escaped: bool }
+const EMPTY: Token = Token { start: 0, stop: 0, style: 0, escaped: false }
+
+pub struct Node {
+    kind: Kind,
+    key: Token,
+    pair: usize,      // index of a separately parsed key, zero for an inline key
+    value: Token,
+    anchor: usize,    // name after &, zero if absent
+    tag: usize,       // first byte after !, zero if absent
+    handle: usize,    // offset of a %TAG prefix, zero for builtin handles
+    indent: usize,    // target index for an alias
+    end: usize,
+}
+
+pub const NODE: Node = Node { kind: Kind.Missing, key: EMPTY, pair: 0, value: EMPTY, anchor: 0, tag: 0, handle: 0, indent: 0, end: 0 }
+
+pub struct Value {
+    src: &[u8],
+    nodes: &[Node],
+    i: usize,
+}
+
+pub fn writer(buf: &mut [u8]) -> write.Writer { write.writer(buf) }
+
+fn view(s: &[u8], t: Token) -> &[u8] { &s[t.start..t.stop] }
+
+fn digit(b: u8) -> bool { b >= b'0' && b <= b'9' }
+
+fn hex(b: u8) -> u32 {
+    if digit(b) { return (b - 48) as u32 }
+    if b >= b'A' && b <= b'F' { return (b - 55) as u32 }
+    if b >= b'a' && b <= b'f' { return (b - 87) as u32 }
+    16
+}
+
+fn escape(s: &[u8], i: usize) -> Result<(u32, usize), Error> {
+    if i + 1 == s.len() { return Err(err(Fault.Escape, i)) }
+    let b = s[i + 1]
+    let width: usize = match b { b'x' => 2, b'u' => 4, b'U' => 8, _ => 0 }
+    if width > 0 {
+        var cp: u32 = 0
+        var j = i + 2
+        if s.len() - j < width { return Err(err(Fault.Escape, i)) }
+        while j < i + 2 + width {
+            let d = hex(s[j])
+            if d == 16 { return Err(err(Fault.Escape, j)) }
+            cp = (cp << 4) | d
+            j += 1
+        }
+        if utf8.width(cp) == 0 { return Err(err(Fault.Escape, i)) }
+        return Ok((cp, j))
+    }
+    let c: u32 = match b {
+        b'0' => 0, b'a' => 7, b'b' => 8, b't' => 9, b'n' => 10, b'v' => 11, b'f' => 12, b'r' => 13,
+        b'e' => 27, b'N' => 0x85, b'_' => 0xA0, b'L' => 0x2028, b'P' => 0x2029,
+        9 | b' ' | b'"' | b'/' | b'\\' => b as u32,
+        _ => return Err(err(Fault.Escape, i)),
+    }
+    Ok((c, i + 2))
+}
+
+// Consume one decoded character of a previously checked key or string.
+// Comparison and duplicate detection need no scratch space.
+fn character(s: &[u8], t: &mut Token) -> u32 {
+    let i = t.start
+    if t.style == b'"' && s[i] == b'\\' {
+        let (cp, j) = escape(s, i).unwrap()
+        t.start = j
+        return cp
+    }
+    let (cp, n) = utf8.decode(&s[i..t.stop]).unwrap()
+    t.start += n
+    if t.style == b'\'' && cp == 39 { t.start += 1 }
+    cp
+}
+
+fn equal(a: &[u8], x: Token, b: &[u8], y: Token) -> bool {
+    if !x.escaped && !y.escaped { return str.eq(view(a, x), view(b, y)) }
+    var l = x
+    var r = y
+    while l.start < l.stop && r.start < r.stop {
+        if character(a, &mut l) != character(b, &mut r) { return false }
+    }
+    l.start == l.stop && r.start == r.stop
+}
+
+fn special(s: &[u8]) -> Option<u64> {
+    if s.len() < 4 || s.len() > 5 { return None }
+    if str.eq(s, ".nan") || str.eq(s, ".NaN") || str.eq(s, ".NAN") { return Some(0x7FF8_0000_0000_0000) }
+    let body = if s[0] == b'+' || s[0] == b'-' { &s[1..s.len()] } else { s }
+    if str.eq(body, ".inf") || str.eq(body, ".Inf") || str.eq(body, ".INF") {
+        if s[0] == b'-' { return Some(0xFFF0_0000_0000_0000) }
+        return Some(0x7FF0_0000_0000_0000)
+    }
+    None
+}
+
+fn resolve(s: &[u8]) -> Kind {
+    if s.len() == 0 || str.eq(s, "~") || str.eq(s, "null") || str.eq(s, "Null") || str.eq(s, "NULL") { return Kind.Null }
+    if str.eq(s, "true") || str.eq(s, "True") || str.eq(s, "TRUE") ||
+        str.eq(s, "false") || str.eq(s, "False") || str.eq(s, "FALSE") { return Kind.Bool }
+    if special(s).is_some() { return Kind.Float }
+    if s.len() > 2 && s[0] == b'0' && (s[1] == b'x' || s[1] == b'o') {
+        let base: u32 = if s[1] == b'x' { 16 } else { 8 }
+        var j: usize = 2
+        while j < s.len() {
+            if hex(s[j]) >= base { return Kind.String }
+            j += 1
+        }
+        return Kind.Integer
+    }
+    var i: usize = if s[0] == b'+' || s[0] == b'-' { 1 } else { 0 }
+    let a = i
+    while i < s.len() && digit(s[i]) { i += 1 }
+    if i == s.len() && i > a { return Kind.Integer }
+    var any = i > a
+    if i < s.len() && s[i] == b'.' {
+        i += 1
+        while i < s.len() && digit(s[i]) {
+            any = true
+            i += 1
+        }
+    }
+    if !any { return Kind.String }
+    if i < s.len() && (s[i] == b'E' || s[i] == b'e') {
+        i += 1
+        if i < s.len() && (s[i] == b'+' || s[i] == b'-') { i += 1 }
+        if i == s.len() { return Kind.String }
+        while i < s.len() && digit(s[i]) { i += 1 }
+    }
+    if i == s.len() { Kind.Float } else { Kind.String }
+}
+
+pub fn exists(v: Value) -> bool { v.i < v.nodes.len() }
+pub fn is_alias(v: Value) -> bool { exists(v) && v.nodes[v.i].kind == Kind.Alias }
+
+// Dereference only the alias itself. A recursive collection stays finite.
+pub fn target(v: Value) -> Value {
+    if !is_alias(v) { return v }
+    Value { src: v.src, nodes: v.nodes, i: v.nodes[v.i].indent }
+}
+
+pub fn kind(v: Value) -> Kind { if exists(v) { v.nodes[target(v).i].kind } else { Kind.Missing } }
+pub fn is_null(v: Value) -> bool { kind(v) == Kind.Null }
+pub fn is_mapping(v: Value) -> bool { kind(v) == Kind.Mapping }
+pub fn is_sequence(v: Value) -> bool { kind(v) == Kind.Sequence }
+pub fn is_string(v: Value) -> bool { kind(v) == Kind.String }
+
+pub struct Iter { v: Value, pos: usize, end: usize }
+
+pub fn iter(v: Value) -> Iter {
+    if !exists(v) { return Iter { v: v, pos: 0, end: 0 } }
+    let t = target(v)
+    Iter { v: t, pos: t.i + 1, end: t.nodes[t.i].end }
+}
+
+pub fn next(it: &mut Iter) -> Option<Value> {
+    if it.pos == it.end { return None }
+    var i = it.pos
+    if i != 0 && it.v.nodes[i].pair == i { i = it.v.nodes[i].end }
+    it.pos = it.v.nodes[i].end
+    Some(Value { src: it.v.src, nodes: it.v.nodes, i: i })
+}
+
+pub fn len(v: Value) -> usize {
+    var it = iter(v)
+    var n: usize = 0
+    while next(&mut it).is_some() { n += 1 }
+    n
+}
+
+fn missing(v: Value) -> Value { Value { src: v.src, nodes: v.nodes, i: v.nodes.len() } }
+
+pub fn get(v: Value, k: &[u8]) -> Value {
+    if !is_mapping(v) || !utf8.valid(k) { return missing(v) }
+    var it = iter(v)
+    let query = Token { start: 0, stop: k.len(), style: 0, escaped: false }
+    while let Some(x) = next(&mut it) {
+        if v.nodes[x.i].key.style != b'?' && equal(v.src, v.nodes[x.i].key, k, query) { return x }
+    }
+    missing(v)
+}
+
+pub fn at(v: Value, index: usize) -> Value {
+    if !is_sequence(v) { return missing(v) }
+    var it = iter(v)
+    var n: usize = 0
+    while let Some(x) = next(&mut it) {
+        if n == index { return x }
+        n += 1
+    }
+    missing(v)
+}
+
+pub fn path(v: Value, keys: &[u8]) -> Value {
+    var cur = v
+    if keys.len() == 0 { return cur }
+    var parts = str.split(keys, b'.')
+    while let Some(k) = parts.next() {
+        if is_sequence(cur) {
+            cur = at(cur, str.parse_u32(k).unwrap_or(0xFFFF_FFFF) as usize)
+        } else {
+            cur = get(cur, k)
+        }
+    }
+    cur
+}
+
+// Scalar spelling without quotes, or block content before folding.
+pub fn raw(v: Value) -> &[u8] {
+    if !exists(v) { return &v.src[0..0] }
+    view(v.src, v.nodes[target(v).i].value)
+}
+
+// Explicit keys are nodes themselves. Their companion value keeps
+// the link even when that value is an alias.
+pub fn key_node(v: Value) -> Value {
+    if !exists(v) || v.nodes[v.i].pair == 0 { return missing(v) }
+    Value { src: v.src, nodes: v.nodes, i: v.nodes[v.i].pair }
+}
+
+pub fn key(v: Value) -> &[u8] {
+    if !exists(v) { return &v.src[0..0] }
+    view(v.src, v.nodes[v.i].key)
+}
+
+pub fn as_bool(v: Value) -> Option<bool> {
+    if kind(v) != Kind.Bool { return None }
+    Some(raw(v).len() == 4)
+}
+
+pub fn as_u64(v: Value) -> Option<u64> {
+    if kind(v) != Kind.Integer { return None }
+    let s = raw(v)
+    if s.len() > 2 && s[1] == b'x' { return num.parse_radix(&s[2..s.len()], 16) }
+    if s.len() > 2 && s[1] == b'o' { return num.parse_radix(&s[2..s.len()], 8) }
+    if s[0] == b'+' { return num.parse_u64(&s[1..s.len()]) }
+    num.parse_u64(s)
+}
+
+pub fn as_i64(v: Value) -> Option<i64> {
+    if kind(v) != Kind.Integer { return None }
+    let s = raw(v)
+    if s.len() > 2 && (s[1] == b'x' || s[1] == b'o') {
+        if let Some(n) = as_u64(v) {
+            if n <= 0x7FFF_FFFF_FFFF_FFFF { return Some(n as i64) }
+        }
+        return None
+    }
+    num.parse_i64(s)
+}
+
+pub fn as_f64_bits(v: Value) -> Option<u64> {
+    if kind(v) != Kind.Integer && kind(v) != Kind.Float { return None }
+    let s = raw(v)
+    if s.len() > 2 && (s[1] == b'x' || s[1] == b'o') { return None }
+    if let Some(bits) = special(s) { return Some(bits) }
+    num.f64_bits(s)
+}
+
+pub fn as_f64(v: Value) -> Option<f64> {
+    if let Some(bits) = as_f64_bits(v) { return Some(num.from_bits(bits)) }
+    None
+}
+
+pub fn as_str(v: Value) -> Option<&[u8]> {
+    if !is_string(v) || v.nodes[target(v).i].value.escaped { return None }
+    Some(raw(v))
+}
+
+fn decode(s: &[u8], token: Token, buf: &mut [u8]) -> Option<&[u8]> {
+    if !token.escaped { return Some(view(s, token)) }
+    var t = token
+    var n: usize = 0
+    while t.start < t.stop {
+        let c = s[t.start]
+        let escaped_break = t.style == b'"' && c == 92 && t.start + 1 < t.stop && newline(s[t.start + 1])
+        if escaped_break || blank(c) || newline(c) {
+            var j = t.start
+            if escaped_break { j += 1 }
+            while j < t.stop && blank(s[j]) { j += 1 }
+            if j < t.stop && newline(s[j]) {
+                var count: usize = 0
+                while j < t.stop && newline(s[j]) {
+                    if s[j] == 13 && j + 1 < t.stop && s[j + 1] == 10 { j += 1 }
+                    j += 1
+                    count += 1
+                    while j < t.stop && blank(s[j]) { j += 1 }
+                }
+                if count == 1 && !escaped_break {
+                    if n == buf.len() { return None }
+                    buf[n] = 32
+                    n += 1
+                }
+                while count > 1 {
+                    if n == buf.len() { return None }
+                    buf[n] = 10
+                    n += 1
+                    count -= 1
+                }
+                t.start = j
+                continue
+            }
+            while t.start < j {
+                if n == buf.len() { return None }
+                buf[n] = s[t.start]
+                n += 1
+                t.start += 1
+            }
+            continue
+        }
+        let cp = character(s, &mut t)
+        let size = utf8.encode(cp, &mut buf[n..buf.len()]).unwrap_or(0)
+        if size == 0 { return None }
+        n += size
+    }
+    Some(&buf[0..n])
+}
+
+pub fn key_text(v: Value, buf: &mut [u8]) -> Option<&[u8]> {
+    if !exists(v) || v.nodes[v.i].key.style == b'?' { return None }
+    decode(v.src, v.nodes[v.i].key, buf)
+}
+
+pub fn text(v: Value, buf: &mut [u8]) -> Option<&[u8]> {
+    if !is_string(v) { return None }
+    let node = v.nodes[target(v).i]
+    if node.value.style == b'|' || node.value.style == b'>' {
+        return block_text(raw(v), node.indent, node.value.style == b'>', buf)
+    }
+    decode(v.src, node.value, buf)
+}
+
+// Opt-in support for the YAML merge-key convention. Search explicit keys
+// first, then sources in sequence order. A stack of sibling ranges avoids
+// flattening aliases. Limit total visits as well as depth for shared graphs.
+pub const MERGE_MAX: usize = 4096
+struct Sources { pos: usize, end: usize }
+
+pub fn get_merged(v: Value, k: &[u8]) -> Result<Value, Error> {
+    if !is_mapping(v) { return Ok(missing(v)) }
+    var ranges: [Sources; DEPTH_MAX] = [Sources { pos: 0, end: 0 }; DEPTH_MAX]
+    var depth: usize = 1
+    ranges[0] = Sources { pos: v.i, end: v.nodes[v.i].end }
+    var visits: usize = 0
+    while depth > 0 {
+        let i = ranges[depth - 1].pos
+        if i == ranges[depth - 1].end {
+            depth -= 1
+            continue
+        }
+        ranges[depth - 1].pos = v.nodes[i].end
+        let src = Value { src: v.src, nodes: v.nodes, i: i }
+        if !is_mapping(src) { return Err(err(Fault.Alias, v.nodes[i].value.start)) }
+        visits += 1
+        if visits > MERGE_MAX { return Err(err(Fault.Merge, v.nodes[i].value.start)) }
+        let found = get(src, k)
+        if found.exists() { return Ok(found) }
+        let merge = get(src, "<<")
+        if !merge.exists() || v.nodes[merge.i].key.style != 0 { continue }
+        if depth == DEPTH_MAX { return Err(err(Fault.Merge, v.nodes[merge.i].key.start)) }
+        if is_sequence(merge) {
+            let seq = target(merge)
+            ranges[depth] = Sources { pos: seq.i + 1, end: v.nodes[seq.i].end }
+        } else {
+            ranges[depth] = Sources { pos: merge.i, end: v.nodes[merge.i].end }
+        }
+        depth += 1
+    }
+    Ok(missing(v))
+}

@@ -1,0 +1,80 @@
+// The path subset shared by identity constraints and assertions. Match
+// backwards along the ancestor chain, without materializing a node set.
+use str
+
+fn parent_of(v: Value) -> Value {
+    var i = v.i
+    while i > 0 {
+        i -= 1
+        if v.nodes[i].kind == Kind.Element && v.nodes[i].end > v.i { return at_node(v, i) }
+    }
+    absent(v)
+}
+
+fn xpath_name(rule: Value, v: Value, key: &[u8]) -> Result<bool, Error> {
+    if str.eq(key, "*") { return Ok(true) }
+    if !qualified(key) { return Err(problem(rule, Fault.Unsupported)) }
+    let (pre, local) = split_name(key)
+    if !str.eq(local, local_name(v)) { return Ok(false) }
+    if pre.len() == 0 {
+        if kind(v) == Kind.Attribute { return Ok(namespace_is(v, "")) }
+        var context = rule
+        var ns = prop(context, "xpathDefaultNamespace")
+        while !xs(context, "schema") && exists(context) {
+            context = parent_of(context)
+            if ns.len() == 0 { ns = prop(context, "xpathDefaultNamespace") }
+        }
+        if str.eq(ns, "##targetNamespace") { ns = prop(context, "targetNamespace") }
+        if str.eq(ns, "##local") { ns = "" }
+        if !str.eq(ns, "##defaultNamespace") { return Ok(namespace_is(v, ns)) }
+    }
+    var buf: [u8; 256] = [0; 256]
+    let uri = namespace_uri(v, &mut buf).ok_or(problem(v, Fault.Short))?
+    Ok(qname_is(rule, pre, uri))
+}
+
+fn path_match(rule: Value, base: Value, item: Value, path: &[u8]) -> Result<bool, Error> {
+    if str.eq(path, ".") { return Ok(base.i == item.i) }
+    let deep = str.starts_with(path, ".//")
+    var rest = path
+    if deep { rest = &path[3..path.len()] } else if str.starts_with(path, "./") { rest = &path[2..path.len()] }
+    var v = item
+    loop {
+        var key = rest
+        if let Some((head, tail)) = str.rsplit_once(rest, b'/') {
+            rest = head
+            key = tail
+            if head.len() == 0 { return Err(problem(rule, Fault.Unsupported)) }
+        } else { rest = "" }
+        let attribute = str.starts_with(key, "@")
+        if attribute { key = &key[1..key.len()] }
+        if !qualified(key) && !str.eq(key, "*") { return Err(problem(rule, Fault.Unsupported)) }
+        if v.i == base.i || attribute != (kind(v) == Kind.Attribute) || !xpath_name(rule, v, key)? { return Ok(false) }
+        v = parent_of(v)
+        if !exists(v) { return Ok(false) }
+        if rest.len() == 0 { return Ok(deep || v.i == base.i) }
+    }
+}
+
+fn selected(rule: Value, base: Value, item: Value, path: &[u8]) -> Result<bool, Error> {
+    if kind(item) != Kind.Element && kind(item) != Kind.Attribute { return Ok(false) }
+    if kind(item) == Kind.Attribute && namespace_is(item, &XMLNS_URI) { return Ok(false) }
+    var choices = str.split(path, b'|')
+    while let Some(p) = choices.next() {
+        if path_match(rule, base, item, str.trim(p))? { return Ok(true) }
+    }
+    Ok(false)
+}
+
+struct Selection { item: Value, n: usize }
+fn select_path(rule: Value, base: Value, path: &[u8]) -> Result<Selection, Error> {
+    var result = Selection { item: absent(base), n: 0 }
+    for i in base.i..base.nodes[base.i].end {
+        let v = at_node(base, i)
+        if selected(rule, base, v, path)? {
+            result.n += 1
+            result.item = v
+        }
+    }
+    Ok(result)
+}

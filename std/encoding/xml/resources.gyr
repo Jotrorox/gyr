@@ -1,0 +1,103 @@
+// Resource IDs are keys, never implicit file paths or URLs. A caller may
+// populate the catalog with embedded data or the fetch module's readers.
+use str
+use encoding.url
+
+pub struct Resource {
+    pub id: &[u8],
+    pub data: &[u8],
+}
+
+pub fn resource(id: &[u8], data: &[u8]) -> Resource { Resource { id: id, data: data } }
+
+// Keep one address space for offsets, even in replacement markup. Document
+// offsets begin at zero. Resources follow in the order supplied.
+pub fn parse_with_resources(text: &[u8], nodes: &mut [Node], catalog: &[Resource], storage: &mut [u8]) -> Result<Value, Error> {
+    if text.len() > storage.len() { return Err(err(Fault.Short, 0)) }
+    for i in 0..text.len() { storage[i] = text[i] }
+    var n = text.len()
+    for i in 0..catalog.len() {
+        let r = catalog[i]
+        if r.id.len() == 0 { return Err(err(Fault.External, n)) }
+        for j in 0..i {
+            if str.eq(catalog[j].id, r.id) { return Err(err(Fault.Duplicate, n)) }
+        }
+        if r.data.len() > storage.len() - n { return Err(err(Fault.Short, n)) }
+        if valid_to(r.data) != r.data.len() { return Err(err(Fault.Character, n)) }
+        for j in 0..r.data.len() { storage[n + j] = r.data[j] }
+        n += r.data.len()
+    }
+    parse_document(&storage[0..n], text.len(), nodes, Some(catalog))
+}
+
+fn resource_range(p: &Parser, a: usize, b: usize) -> Result<(usize, usize), Error> {
+    let bad = err(Fault.External, a)
+    let catalog = p.resources.ok_or(bad)?
+    let id = &p.s[a..b]
+    var resolved: [u8; 2048] = [0; 2048]
+    var key = id
+    var pos = p.document_end
+    for r in catalog {
+        if a >= pos && a < pos + r.data.len() {
+            if let Ok(base) = url.parse(r.id) {
+                if url.is_absolute(&base) {
+                    let rel = match url.parse(id) { Ok(u) => u, Err(_) => return Err(bad) }
+                    let n = match url.resolve(&base, &rel, &mut resolved) { Ok(k) => k, Err(_) => return Err(bad) }
+                    key = &resolved[0..n]
+                }
+            }
+            break
+        }
+        pos += r.data.len()
+    }
+    pos = p.document_end
+    for r in catalog {
+        let end = pos + r.data.len()
+        if str.eq(key, r.id) {
+            var start = pos
+            if str.starts_with(&p.s[start..end], b"\xEF\xBB\xBF") { start += 3 }
+            if str.starts_with(&p.s[start..end], "<?xml") && end - start > 5 && space(p.s[start + 5]) {
+                var scratch: [Node; 1] = [NODE; 1]
+                var input = parser(p.s, &mut scratch)
+                input.i = start + 5
+                input.limit = end
+                declaration(&mut input, true)?
+                start = input.i
+            }
+            return Ok((start, end))
+        }
+        pos = end
+    }
+    Err(bad)
+}
+
+// Resolve only the location hint for the document element's namespace.
+// Return the decoded identifier so a caller can apply its own access policy.
+pub fn schema_location(doc: Value, buf: &mut [u8]) -> Result<&[u8], Error> {
+    if kind(doc) != Kind.Element { return Err(err(Fault.Root, 0)) }
+    let plain = namespace_is(doc, "")
+    let key = if plain { "noNamespaceSchemaLocation" } else { "schemaLocation" }
+    let hint = attr_ns(doc, &XSI_URI, key)
+    if !exists(hint) { return Err(problem(doc, Fault.External)) }
+    let s = text(hint, buf).ok_or(problem(hint, Fault.Short))?
+    var tokens = str.fields(s)
+    var id = &s[0..0]
+    while let Some(first) = tokens.next() {
+        if plain {
+            if tokens.next().is_some() { return Err(problem(hint, Fault.Schema)) }
+            return Ok(first)
+        }
+        let location = tokens.next().ok_or(problem(hint, Fault.Schema))?
+        if namespace_is(doc, first) {
+            if id.len() > 0 { return Err(problem(hint, Fault.Duplicate)) }
+            id = location
+        }
+    }
+    if id.len() == 0 { return Err(problem(hint, Fault.External)) }
+    Ok(id)
+}
+
+pub fn validate_location(doc: Value, catalog: &[Resource], rules: &mut [Node], buf: &mut [u8]) -> Result<(), Error> {
+    let id = schema_location(doc, buf)?
+    validate_catalog(doc, id, catalog, rules, buf)
+}

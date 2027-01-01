@@ -1,0 +1,217 @@
+// Retain the offsets of open names in the output, so the caller can
+// reuse the input immediately. The first failure sticks until finish.
+use bytes
+use str
+
+pub struct Writer {
+    out: bytes.Writer,
+    stack: [usize; DEPTH_MAX],
+    depth: usize,
+    pending: bool,
+    root: bool,
+    doctype_name: usize,
+    failure: Option<Error>,
+}
+
+pub fn writer(buf: &mut [u8]) -> Writer {
+    Writer { out: bytes.writer(buf), stack: [0; DEPTH_MAX], depth: 0, pending: false, root: false, doctype_name: 0, failure: None }
+}
+
+fn fail(w: &mut Writer, fault: Fault) -> &mut Writer {
+    if w.failure.is_none() { w.failure = Some(err(fault, w.out.written().len())) }
+    w
+}
+
+fn emit(w: &mut Writer, s: &[u8]) {
+    if w.failure.is_none() && w.out.write_bytes(s).is_err() { fail(w, Fault.Short) }
+}
+
+fn seal(w: &mut Writer) {
+    if w.pending { emit(w, ">") }
+    w.pending = false
+}
+
+pub fn begin(w: &mut Writer, tag: &[u8]) -> &mut Writer {
+    if w.failure.is_some() { return w }
+    if w.depth == 0 && w.root { return fail(w, Fault.Root) }
+    if w.depth == DEPTH_MAX { return fail(w, Fault.Depth) }
+    if !qualified(tag) { return fail(w, Fault.Name) }
+    if w.depth == 0 && w.doctype_name > 0 {
+        let s = w.out.written()
+        let expected = &s[w.doctype_name..s.len()]
+        if !str.eq(tag, &expected[0..name_len(expected)]) { return fail(w, Fault.Dtd) }
+    }
+    seal(w)
+    w.root = true
+    emit(w, "<")
+    w.stack[w.depth] = w.out.written().len()
+    w.depth += 1
+    emit(w, tag)
+    w.pending = true
+    w
+}
+
+fn escaped(w: &mut Writer, s: &[u8], attribute: bool) {
+    if w.failure.is_some() { return }
+    if valid_to(s) != s.len() {
+        fail(w, Fault.Character)
+        return
+    }
+    for c in s {
+        if c == b'&' { emit(w, "&amp;") } else if c == b'<' { emit(w, "&lt;") } else if c == b'>' { emit(w, "&gt;") } else if c == 13 { emit(w, "&#13;") } else if attribute && c == b'"' { emit(w, "&quot;") } else if attribute && c == 10 { emit(w, "&#10;") } else if attribute && c == 9 { emit(w, "&#9;") } else if w.out.write_u8(c).is_err() { fail(w, Fault.Short) }
+        if w.failure.is_some() { return }
+    }
+}
+
+// Only double quotes emitted here delimit values. Embedded quotes in the
+// caller's data are always escaped.
+fn has_attribute(s: &[u8], key: &[u8], binding: bool) -> bool {
+    var i = name_len(s)
+    while i < s.len() {
+        i += 1
+        let n = name_len(&s[i..s.len()])
+        let name = &s[i..i + n]
+        if binding {
+            if str.starts_with(name, "xmlns:") && str.eq(&name[6..n], key) { return true }
+        } else if str.eq(name, key) { return true }
+        i += n + 2
+        while i < s.len() && s[i] != b'"' { i += 1 }
+        i += 1
+    }
+    false
+}
+
+pub fn attribute(w: &mut Writer, key: &[u8], value: &[u8]) -> &mut Writer {
+    if w.failure.is_some() { return w }
+    if !w.pending { return fail(w, Fault.Syntax) }
+    if !qualified(key) { return fail(w, Fault.Name) }
+    let s = w.out.written()
+    if has_attribute(&s[w.stack[w.depth - 1]..s.len()], key, false) { return fail(w, Fault.Duplicate) }
+    emit(w, " ")
+    emit(w, key)
+    emit(w, "=\"")
+    escaped(w, value, true)
+    emit(w, "\"")
+    w
+}
+
+pub fn chars(w: &mut Writer, s: &[u8]) -> &mut Writer {
+    if w.depth == 0 { return fail(w, Fault.Root) }
+    seal(w)
+    escaped(w, s, false)
+    w
+}
+
+pub fn comment(w: &mut Writer, data: &[u8]) -> &mut Writer {
+    if valid_to(data) != data.len() { return fail(w, Fault.Character) }
+    if str.contains(data, "--") || str.ends_with(data, "-") { return fail(w, Fault.Syntax) }
+    seal(w)
+    emit(w, "<!--")
+    emit(w, data)
+    emit(w, "-->")
+    w
+}
+
+pub fn cdata(w: &mut Writer, data: &[u8]) -> &mut Writer {
+    if w.depth == 0 { return fail(w, Fault.Root) }
+    if valid_to(data) != data.len() { return fail(w, Fault.Character) }
+    if str.contains(data, "]]>") { return fail(w, Fault.Syntax) }
+    seal(w)
+    emit(w, "<![CDATA[")
+    emit(w, data)
+    emit(w, "]]>")
+    w
+}
+
+pub fn instruction(w: &mut Writer, target: &[u8], data: &[u8]) -> &mut Writer {
+    if target.len() == 0 || name_len(target) != target.len() || str.eq_ignore_case(target, "xml") {
+        return fail(w, Fault.Name)
+    }
+    if valid_to(data) != data.len() { return fail(w, Fault.Character) }
+    if str.contains(data, "?>") { return fail(w, Fault.Syntax) }
+    seal(w)
+    emit(w, "<?")
+    emit(w, target)
+    if data.len() > 0 {
+        emit(w, " ")
+        emit(w, data)
+    }
+    emit(w, "?>")
+    w
+}
+
+pub fn end(w: &mut Writer) -> &mut Writer {
+    if w.failure.is_some() { return w }
+    if w.depth == 0 { return fail(w, Fault.Mismatch) }
+    w.depth -= 1
+    if w.pending {
+        emit(w, "/>")
+        w.pending = false
+    } else {
+        let start = w.stack[w.depth]
+        let s = w.out.written()
+        let n = name_len(&s[start..s.len()])
+        emit(w, "</")
+        emit(w, &s[start..start + n])
+        emit(w, ">")
+    }
+    w
+}
+
+pub fn finish(w: &mut Writer) -> Result<usize, Error> {
+    while w.depth > 0 && w.failure.is_none() { end(w) }
+    if let Some(e) = w.failure { return Err(e) }
+    let n = w.out.written().len()
+    if !w.root { return Err(err(Fault.Root, n)) }
+    Ok(n)
+}
+
+// Validate a complete declaration before copying it. The scratch nodes
+// are reusable immediately after this call.
+pub fn write_doctype(w: &mut Writer, markup: &[u8], scratch: &mut [Node]) -> &mut Writer {
+    if w.failure.is_some() { return w }
+    if w.root || w.doctype_name != 0 { return fail(w, Fault.Dtd) }
+    if valid_to(markup) != markup.len() { return fail(w, Fault.Character) }
+    var p = parser(markup, scratch)
+    if !take(&mut p, "<!DOCTYPE") { return fail(w, Fault.Dtd) }
+    if let Err(e) = doctype_node(&mut p, 0) { return fail(w, e.fault) }
+    if p.i != p.limit { return fail(w, Fault.Dtd) }
+    w.doctype_name = w.out.written().len() + p.nodes[0].name
+    emit(w, markup)
+    w
+}
+
+pub fn entity_ref(w: &mut Writer, key: &[u8]) -> &mut Writer {
+    if w.depth == 0 { return fail(w, Fault.Root) }
+    if key.len() == 0 || name_len(key) != key.len() { return fail(w, Fault.Name) }
+    seal(w)
+    emit(w, "&")
+    emit(w, key)
+    emit(w, ";")
+    w
+}
+
+pub fn bind(w: &mut Writer, pre: &[u8], uri: &[u8]) -> &mut Writer {
+    if w.failure.is_some() { return w }
+    if !w.pending { return fail(w, Fault.Syntax) }
+    if str.eq(pre, "xmlns") || str.eq(uri, &XMLNS_URI) || str.eq(pre, "xml") != str.eq(uri, &XML_URI) {
+        return fail(w, Fault.Namespace)
+    }
+    if pre.len() == 0 { return attribute(w, "xmlns", uri) }
+    if !qualified(pre) || str.find(pre, b':').is_some() || uri.len() == 0 { return fail(w, Fault.Namespace) }
+    let s = w.out.written()
+    if has_attribute(&s[w.stack[w.depth - 1]..s.len()], pre, true) { return fail(w, Fault.Duplicate) }
+    emit(w, " xmlns:")
+    emit(w, pre)
+    emit(w, "=\"")
+    escaped(w, uri, true)
+    emit(w, "\"")
+    w
+}
+
+// Check namespace bindings, entity references and expanded attribute names.
+pub fn finish_checked(w: &mut Writer, scratch: &mut [Node]) -> Result<usize, Error> {
+    let n = finish(w)?
+    parse(w.out.written(), scratch)?
+    Ok(n)
+}

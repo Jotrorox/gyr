@@ -1,0 +1,73 @@
+// Perform one GET on a dedicated, caller-connected HTTP or HTTPS stream.
+// The caller owns connection setup, peer verification, deadline and close.
+use std.http
+use std.stream.Stream
+use encoding.url
+use encoding.xml
+use str
+
+pub enum Error { Address, Io, Status, Full, Timeout, Tls }
+
+pub fn endpoint(uri: &[u8]) -> Result<url.Uri, Error> {
+    let u = match url.parse(uri) { Ok(parsed) => parsed, Err(_) => return Err(Error.Address) }
+    if (!url.scheme_is(&u, "http") && !url.scheme_is(&u, "https")) || u.host.len() == 0 ||
+        u.userinfo.len() != 0 || u.has_fragment || url.port_or_default(&u).unwrap_or(0) == 0 ||
+        (u.port.len() != 0 && url.port_number(&u).is_none()) {
+        return Err(Error.Address)
+    }
+    let a = u.scheme.len() + 3
+    var b = a
+    while b < uri.len() && uri[b] != b'/' && uri[b] != b'?' { b += 1 }
+    let host = &uri[a..b]
+    if str.find(host, b'@').is_some() { return Err(Error.Address) }
+    Ok(u)
+}
+
+pub async fn get<T: Stream>(conn: &mut T, uri: &[u8], head: &mut [u8], body: &mut [u8]) -> Result<xml.Resource, Error> {
+    let n = (await get_into(conn, uri, head, body))?
+    Ok(xml.resource(uri, &body[0..n]))
+}
+
+pub async fn get_into<T: Stream>(conn: &mut T, uri: &[u8], head: &mut [u8], body: &mut [u8]) -> Result<usize, Error> {
+    let u = endpoint(uri)?
+    let a = u.scheme.len() + 3
+    let b = uri.len() - u.path.len() - u.query.len() - (if u.has_query { 1 } else { 0 })
+    let host = &uri[a..b]
+    let path = &uri[b..uri.len()]
+    let sent = if u.path.len() == 0 {
+        if head.len() <= path.len() { return Err(Error.Full) }
+        head[0] = b'/'
+        for i in 0..path.len() { head[i + 1] = path[i] }
+        await http.request_head(conn, http.Get, host, &head[0..path.len() + 1], "", "Connection: close\r\n", Some(0))
+    } else {
+        await http.request_head(conn, http.Get, host, path, "", "Connection: close\r\n", Some(0))
+    }
+    if sent.is_err() {
+        return Err(Error.Io)
+    }
+    var r = http.reader()
+    let h = match await http.read_response_head(conn, &mut r, head) {
+        Ok(v) => v,
+        Err(http.Error.HeadTooLarge) => return Err(Error.Full),
+        Err(_) => return Err(Error.Io),
+    }
+    if h.status != 200 { return Err(Error.Status) }
+    if h.content_length.unwrap_or(0) > body.len() { return Err(Error.Full) }
+    var n: usize = 0
+    var probe: [u8; 1] = [0; 1]
+    loop {
+        let read = if n == body.len() {
+            await http.read_body(conn, &mut r, &mut probe)
+        } else {
+            await http.read_body(conn, &mut r, &mut body[n..body.len()])
+        }
+        match read {
+            Ok(0) => return Ok(n),
+            Ok(k) => {
+                if n == body.len() { return Err(Error.Full) }
+                n += k
+            }
+            Err(_) => return Err(Error.Io),
+        }
+    }
+}

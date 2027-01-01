@@ -1,0 +1,285 @@
+use str
+use str.utf8
+
+// A position automaton for the element names in one content model.
+// Bit i denotes the ith name in the declaration, including repeated
+// names. The sets of possible next positions avoid backtracking.
+pub const MODEL_MAX: usize = 64
+struct Positions { first: u64, last: u64, nullable: bool }
+const NONE: Positions = Positions { first: 0, last: 0, nullable: true }
+struct Group { positions: Positions, separator: u8, any: bool }
+const EMPTY_GROUP: Group = Group { positions: NONE, separator: 0, any: false }
+struct Model {
+    names: [usize; MODEL_MAX],
+    follow: [u64; MODEL_MAX],
+    n: usize,
+    mixed: bool,
+}
+
+fn join_positions(m: &mut Model, left: u64, right: u64) {
+    for k in 0..m.n {
+        if (left & ((1 as u64) << k)) != 0 { m.follow[k] |= right }
+    }
+}
+
+fn combine(m: &mut Model, g: &mut Group, b: Positions) {
+    let a = g.positions
+    if !g.any {
+        g.positions = b
+    } else if g.separator == b'|' {
+        g.positions = Positions { first: a.first | b.first, last: a.last | b.last, nullable: a.nullable || b.nullable }
+    } else {
+        join_positions(m, a.last, b.first)
+        g.positions = Positions {
+            first: if a.nullable { a.first | b.first } else { a.first },
+            last: if b.nullable { a.last | b.last } else { b.last },
+            nullable: a.nullable && b.nullable,
+        }
+    }
+    g.any = true
+}
+
+fn model_positions(s: &[u8], m: &mut Model, start: usize) -> Result<Positions, Error> {
+    var stack: [Group; DEPTH_MAX] = [EMPTY_GROUP; DEPTH_MAX]
+    var depth: usize = 0
+    var i: usize = 0
+    var want = true
+    while i < s.len() {
+        let c = s[i]
+        if space(c) {
+            i += 1
+            continue
+        }
+        var part = NONE
+        if want {
+            if c == b'(' {
+                if depth == DEPTH_MAX { return Err(err(Fault.Depth, start + i)) }
+                stack[depth] = EMPTY_GROUP
+                depth += 1
+                i += 1
+                continue
+            }
+            if depth == 0 { return Err(err(Fault.Dtd, start + i)) }
+            if str.starts_with(&s[i..s.len()], "#PCDATA") && depth == 1 && !stack[0].any {
+                m.mixed = true
+                i += 7
+            } else {
+                let n = name_len(&s[i..s.len()])
+                if n == 0 { return Err(err(Fault.Dtd, start + i)) }
+                if m.n == MODEL_MAX { return Err(err(Fault.Model, start + i)) }
+                let bit = (1 as u64) << m.n
+                part = Positions { first: bit, last: bit, nullable: false }
+                m.names[m.n] = i
+                m.n += 1
+                i += n
+            }
+        } else if c == b')' {
+            depth -= 1
+            part = stack[depth].positions
+            i += 1
+        } else if c == b',' || c == b'|' {
+            let prev = stack[depth - 1].separator
+            if (prev != 0 && prev != c) || (m.mixed && c != b'|') { return Err(err(Fault.Dtd, start + i)) }
+            stack[depth - 1].separator = c
+            want = true
+            i += 1
+            continue
+        } else {
+            return Err(err(Fault.Dtd, start + i))
+        }
+        if i < s.len() && (s[i] == b'?' || s[i] == b'+' || s[i] == b'*') {
+            if s[i] != b'?' { join_positions(m, part.last, part.first) }
+            if s[i] != b'+' { part.nullable = true }
+            i += 1
+        }
+        if depth == 0 {
+            if i != s.len() || (m.mixed && m.n > 0 && s[i - 1] != b'*') { return Err(err(Fault.Dtd, start)) }
+            return Ok(part)
+        }
+        combine(m, &mut stack[depth - 1], part)
+        want = false
+    }
+    Err(err(Fault.Dtd, start))
+}
+
+fn whitespace_only(v: Value) -> bool {
+    var r = characters(v.src, v.nodes, v.nodes[v.i])
+    while let Some(c) = read_char(&mut r) {
+        if c > 32 || !space(c as u8) { return false }
+    }
+    true
+}
+
+fn dtd_children(v: Value, decl: Node) -> Result<(), Error> {
+    let s = &v.src[decl.start..decl.stop]
+    if str.eq(s, "ANY") { return Ok(()) }
+    let empty = str.eq(s, "EMPTY")
+    var m = Model { names: [0; MODEL_MAX], follow: [0; MODEL_MAX], n: 0, mixed: false }
+    let positions = if empty { NONE } else { model_positions(s, &mut m, decl.start)? }
+    var allowed = positions.first
+    var done = positions.nullable
+    var it = iter(v)
+    while let Some(item) = next(&mut it) {
+        let k = kind(item)
+        if k == Kind.Comment || k == Kind.Instruction { continue }
+        let bad = err(Fault.Content, v.nodes[item.i].start)
+        if empty { return Err(bad) }
+        if k != Kind.Element {
+            if !m.mixed && !whitespace_only(item) { return Err(bad) }
+            continue
+        }
+        var matched: u64 = 0
+        var following: u64 = 0
+        for j in 0..m.n {
+            let bit = (1 as u64) << j
+            if (allowed & bit) == 0 { continue }
+            let tail = &s[m.names[j]..s.len()]
+            if str.eq(name(item), &tail[0..name_len(tail)]) {
+                matched |= bit
+                following |= m.follow[j]
+            }
+        }
+        if matched == 0 { return Err(bad) }
+        done = (matched & positions.last) != 0
+        allowed = following
+    }
+    if !done { return Err(err(Fault.Content, v.nodes[v.i].start)) }
+    Ok(())
+}
+
+fn owner_is(s: &[u8], a: Node, owner: &[u8]) -> bool {
+    let tail = &s[a.binding..s.len()]
+    str.eq(&tail[0..name_len(tail)], owner)
+}
+
+fn attribute_rule(v: Value, key: &[u8]) -> Option<Node> {
+    for i in 1..v.nodes[0].end {
+        let d = v.nodes[i]
+        if (d.kind == Kind.Default || d.kind == Kind.Rule) && owner_is(v.src, d, name(v)) &&
+            str.eq(label(v.src, d), key) { return Some(d) }
+    }
+    None
+}
+
+fn attr_type(s: &[u8], d: Node) -> &[u8] {
+    var a = d.name + d.size
+    while a < s.len() && space(s[a]) { a += 1 }
+    if str.starts_with(&s[a..s.len()], "NOTATION") {
+        a += 8
+        while a < s.len() && space(s[a]) { a += 1 }
+    }
+    var b = a
+    if a < s.len() && s[a] == b'(' {
+        while b < s.len() && s[b] != b')' { b += 1 }
+        if b < s.len() { b += 1 }
+    } else {
+        while b < s.len() && !space(s[b]) { b += 1 }
+    }
+    &s[a..b]
+}
+
+// An ID is one token. Discard padding after attribute normalization.
+fn id_matches(a: Value, id: &[u8]) -> bool {
+    var r = characters(a.src, a.nodes, a.nodes[a.i])
+    var i: usize = 0
+    while let Some(cp) = read_char(&mut r) {
+        if cp == 32 && (i == 0 || i == id.len()) { continue }
+        let (c, width) = utf8.decode(&id[i..id.len()]).unwrap_or((0, 0))
+        if cp != c { return false }
+        i += width
+    }
+    i == id.len()
+}
+
+// Compare decoded ID values in place. A second pass also handles references
+// to elements later in the document, without an unbounded identifier table.
+fn id_count(v: Value, id: &[u8]) -> usize {
+    var count: usize = 0
+    for i in v.nodes[0].end..v.nodes.len() {
+        if v.nodes[i].kind != Kind.Element { continue }
+        let el = Value { src: v.src, nodes: v.nodes, i: i }
+        var attrs = attributes(el)
+        while let Some(a) = next(&mut attrs) {
+            if let Some(rule) = attribute_rule(el, name(a)) {
+                if str.eq(attr_type(v.src, rule), "ID") && id_matches(a, id) { count += 1 }
+            }
+        }
+    }
+    count
+}
+
+fn dtd_attr(a: Value, d: Node, buf: &mut [u8]) -> Result<(), Error> {
+    let bad = err(Fault.Invalid, a.nodes[a.i].start)
+    let ty = attr_type(a.src, d)
+    if d.kind == Kind.Default && d.markup {
+        var fixed = d
+        fixed.kind = Kind.Attribute
+        var expected = characters(a.src, a.nodes, fixed)
+        var actual = characters(a.src, a.nodes, a.nodes[a.i])
+        loop {
+            let c = read_char(&mut expected)
+            if c != read_char(&mut actual) { return Err(err(Fault.Fixed, bad.at)) }
+            if c.is_none() { break }
+        }
+    }
+    if str.eq(ty, "CDATA") { return Ok(()) }
+    let value = str.trim(text(a, buf).ok_or(err(Fault.Short, bad.at))?)
+    if value.len() == 0 || ty.len() == 0 { return Err(bad) }
+    if ty[0] == b'(' {
+        var choices = str.split(&ty[1..ty.len() - 1], b'|')
+        while let Some(choice) = choices.next() {
+            if str.eq(str.trim(choice), value) { return Ok(()) }
+        }
+        return Err(bad)
+    }
+    let many = str.eq(ty, "IDREFS") || str.eq(ty, "NMTOKENS") || str.eq(ty, "ENTITIES")
+    var words = str.split(value, b' ')
+    var count: usize = 0
+    while let Some(word) = words.next() {
+        if word.len() == 0 { continue }
+        count += 1
+        if !many && count > 1 { return Err(bad) }
+        if str.starts_with(ty, "NMTOKEN") {
+            if !valid_nmtoken(word) { return Err(bad) }
+        } else if name_len(word) != word.len() { return Err(bad) }
+        if str.starts_with(ty, "ID") && id_count(a, word) != 1 { return Err(err(Fault.Identity, bad.at)) }
+        if str.starts_with(ty, "ENTIT") {
+            var found = false
+            for i in 1..a.nodes[0].end {
+                let entity = a.nodes[i]
+                if entity.kind == Kind.External && entity.markup && str.eq(label(a.src, entity), word) { found = true }
+            }
+            if !found { return Err(bad) }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_dtd(root: Value, buf: &mut [u8]) -> Result<(), Error> {
+    let doc = doctype(root)
+    if !exists(doc) || kind(root) != Kind.Element { return Err(err(Fault.Dtd, 0)) }
+    if root.nodes[0].markup { return Err(err(Fault.External, root.nodes[0].start)) }
+    for i in root.i..root.nodes[root.i].end {
+        if root.nodes[i].kind != Kind.Element { continue }
+        let v = Value { src: root.src, nodes: root.nodes, i: i }
+        var found = false
+        for j in 1..root.nodes[0].end {
+            let d = root.nodes[j]
+            if d.kind == Kind.Model && str.eq(name(v), label(v.src, d)) {
+                if found { return Err(err(Fault.Dtd, d.name)) }
+                dtd_children(v, d)?
+                found = true
+            }
+            if d.kind == Kind.Rule && d.markup && owner_is(v.src, d, name(v)) && !exists(attr(v, label(v.src, d))) {
+                return Err(err(Fault.Required, root.nodes[i].start))
+            }
+        }
+        if !found { return Err(err(Fault.Content, root.nodes[i].start)) }
+        var attrs = attributes(v)
+        while let Some(a) = next(&mut attrs) {
+            let d = attribute_rule(v, name(a)).ok_or(err(Fault.Content, root.nodes[a.i].name))?
+            dtd_attr(a, d, buf)?
+        }
+    }
+    Ok(())
+}

@@ -1,6 +1,5 @@
 #!/bin/sh
-# std.encoding natively (docs/encoding.md §7): encoding.num's,
-# encoding.json's, encoding.toml's and encoding.flate's tests through gyr
+# std.encoding natively: run the format and number tests through gyr
 # test --host (in the simulator they run with gyr test std), and
 # test/encoding/tests: 10 000 decimals against this machine's strtod, as_f64
 # and the writers' float of both formats, on each AArch64 host that runs here
@@ -15,6 +14,7 @@
 set -u
 gyr=$1
 root=$2
+. "$root/test/timeout.sh"
 CC=${CC:-cc}
 fail=0
 pass=0
@@ -36,7 +36,7 @@ for host in macos-aarch64 linux-aarch64; do
 		echo "skip  $host: not this machine${GYR_CONTAINER:+, and no container runs macOS} (GYR_CONTAINER runs linux-aarch64)"
 		continue
 	fi
-	for d in std/encoding/num:9 std/encoding/json:24 std/encoding/toml:16 std/encoding/ini:3 std/encoding/flate:22 std/encoding/hex:3 std/encoding/base64:4 std/encoding/csv:5 std/encoding/cbor:6 std/encoding/url:8 std/time:5 test/encoding:7; do
+	for d in std/encoding/num:9 std/encoding/json:24 std/encoding/toml:16 std/encoding/xml:41 std/encoding/yaml:16 std/encoding/ini:3 std/encoding/flate:22 std/encoding/hex:3 std/encoding/base64:4 std/encoding/csv:5 std/encoding/cbor:6 std/encoding/url:8 std/time:5 test/encoding:8; do
 		dir=${d%:*}
 		least=${d#*:}
 		if (cd "$root" && "$gyr" test --host "$host" "$dir") >"$tmp/out" 2>&1 &&
@@ -47,6 +47,13 @@ for host in macos-aarch64 linux-aarch64; do
 			bad "$host: $dir's tests (at least $least, all passing)"
 		fi
 	done
+	if (cd "$root" && bounded 120 "$gyr" run --host "$host" --until 20s test/encoding/xml_fetch/main.gyr) >"$tmp/out" 2>&1 &&
+		grep -qx 'validated' "$tmp/out"; then
+		ok "$host: XML fetch and validation over loopback"
+	else
+		cat "$tmp/out"
+		bad "$host: XML fetch and validation over loopback"
+	fi
 done
 
 # encoding.flate's own streams, pinned by test/encoding/flate/zlib.gyr,

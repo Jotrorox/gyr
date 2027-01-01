@@ -1,0 +1,250 @@
+// An opt-in XML Schema validator. Both trees are immutable. Resolve QNames
+// in the declaration's own scope, independently of the instance prefixes.
+use str
+
+pub const XSD_URI: [u8] = "http://www.w3.org/2001/XMLSchema"
+pub const XSI_URI: [u8] = "http://www.w3.org/2001/XMLSchema-instance"
+
+fn at_node(v: Value, i: usize) -> Value { Value { src: v.src, nodes: v.nodes, i: i } }
+fn absent(v: Value) -> Value { at_node(v, v.nodes.len()) }
+fn problem(v: Value, f: Fault) -> Error {
+    if !exists(v) { return err(f, 0) }
+    let n = v.nodes[v.i]
+    err(f, if n.kind == Kind.Attribute { n.name } else { n.start })
+}
+fn prop(v: Value, key: &[u8]) -> &[u8] { raw(attr(v, key)) }
+fn xs(v: Value, key: &[u8]) -> bool {
+    kind(v) == Kind.Element && namespace_is(v, &XSD_URI) && str.eq(local_name(v), key)
+}
+fn xchild(v: Value, key: &[u8]) -> Value { child_ns(v, &XSD_URI, key) }
+fn flag(s: &[u8]) -> bool { str.eq(s, "1") || str.eq(s, "true") }
+
+fn global(schema: Value, what: &[u8], key: &[u8]) -> Value {
+    var it = iter(schema)
+    while let Some(d) = next(&mut it) {
+        if xs(d, what) && str.eq(prop(d, "name"), key) { return d }
+    }
+    absent(schema)
+}
+
+fn qname_is(v: Value, pre: &[u8], uri: &[u8]) -> bool {
+    if str.eq(pre, "xml") { return str.eq(uri, &XML_URI) }
+    var i = v.i + 1
+    while i > 0 {
+        i -= 1
+        if v.nodes[i].kind != Kind.Element || v.nodes[i].end <= v.i { continue }
+        var attrs = attributes(at_node(v, i))
+        while let Some(a) = next(&mut attrs) {
+            let k = name(a)
+            if (pre.len() == 0 && str.eq(k, "xmlns")) ||
+                (pre.len() != 0 && str.starts_with(k, "xmlns:") && str.eq(local_name(a), pre)) {
+                return uri_eq(v.src, v.nodes, a.i, uri)
+            }
+        }
+    }
+    pre.len() == 0 && uri.len() == 0
+}
+
+fn declaration_for(schema: Schemas, d: Value) -> Result<Value, Error> {
+    let q = prop(d, "ref")
+    if q.len() == 0 { return Ok(d) }
+    let result = lookup_global(schema, d, local_name(d), q)?
+    if !exists(result) { return Err(problem(d, Fault.Schema)) }
+    Ok(result)
+}
+
+fn matches_decl(schema: Schemas, decl: Value, instance: Value, top: bool) -> Result<bool, Error> {
+    let d = declaration_for(schema, decl)?
+    let name = prop(d, "name")
+    if name.len() == 0 { return Err(problem(d, Fault.Schema)) }
+    if !str.eq(local_name(instance), name) { return Ok(false) }
+    let home = unit_for(schema, d.i)
+    let owner = schema_node(schema, home.first)
+    let form = prop(d, "form")
+    let default_form = if xs(d, "attribute") { prop(owner, "attributeFormDefault") } else { prop(owner, "elementFormDefault") }
+    if top || d.i != decl.i || str.eq(form, "qualified") || (form.len() == 0 && str.eq(default_form, "qualified")) {
+        return Ok(namespace_is(instance, home.target))
+    }
+    Ok(namespace_is(instance, ""))
+}
+
+struct XType { decl: Value, builtin: &[u8] }
+
+fn named_type(schema: Schemas, owner: Value, q: &[u8]) -> Result<XType, Error> {
+    if !qualified(q) { return Err(problem(owner, Fault.Schema)) }
+    let (pre, local) = split_name(q)
+    if qname_is(owner, pre, &XSD_URI) { return Ok(XType { decl: absent(owner), builtin: local }) }
+    var t = lookup_global(schema, owner, "simpleType", q)?
+    if !exists(t) { t = lookup_global(schema, owner, "complexType", q)? }
+    if !exists(t) { return Err(problem(owner, Fault.Schema)) }
+    Ok(XType { decl: t, builtin: &q[0..0] })
+}
+
+fn declared_type(schema: Schemas, d: Value) -> Result<XType, Error> {
+    let q = prop(d, "type")
+    let simple = xchild(d, "simpleType")
+    let complex = xchild(d, "complexType")
+    if (exists(simple) && exists(complex)) || (q.len() > 0 && (exists(simple) || exists(complex))) {
+        return Err(problem(d, Fault.Schema))
+    }
+    if q.len() > 0 { return named_type(schema, d, q) }
+    Ok(XType { decl: if exists(simple) { simple } else { complex }, builtin: q })
+}
+
+fn check_fixed(d: Value, a: Value, buf: &mut [u8]) -> Result<(), Error> {
+    let fixed = attr(d, "fixed")
+    if exists(fixed) {
+        let s = text(a, buf).ok_or(problem(a, Fault.Short))?
+        if !uri_eq(d.src, d.nodes, fixed.i, s) { return Err(problem(a, Fault.Fixed)) }
+    }
+    Ok(())
+}
+
+fn instance_hint(a: Value) -> bool {
+    if !namespace_is(a, &XSI_URI) { return false }
+    let k = local_name(a)
+    str.eq(k, "schemaLocation") || str.eq(k, "noNamespaceSchemaLocation") || str.eq(k, "nil") || str.eq(k, "type")
+}
+
+fn xsd_element(schema: Schemas, d: Value, v: Value, buf: &mut [u8], ids: &mut Identities) -> Result<Value, Error> {
+    if xs(d, "any") { return Ok(absent(d)) }
+    if flag(prop(d, "abstract")) { return Err(problem(v, Fault.Invalid)) }
+    identity_rules(schema, d, v, buf)?
+    let ty = instance_type(schema, d, v, buf)?
+    let nil = attr_ns(v, &XSI_URI, "nil")
+    let empty = flag(raw(nil))
+    if exists(nil) && (!flag(prop(d, "nillable")) ||
+        (!empty && !str.eq(raw(nil), "false") && !str.eq(raw(nil), "0"))) { return Err(problem(nil, Fault.Invalid)) }
+    if empty {
+        var it = iter(v)
+        while let Some(item) = next(&mut it) {
+            if kind(item) != Kind.Comment && kind(item) != Kind.Instruction { return Err(problem(item, Fault.Content)) }
+        }
+    }
+    var source = v
+    if !empty {
+        var content = iter(v)
+        var populated = false
+        while let Some(part) = next(&mut content) {
+            if kind(part) != Kind.Comment && kind(part) != Kind.Instruction { populated = true }
+        }
+        if !populated && exists(attr(d, "fixed")) { source = attr(d, "fixed") } else if !populated && exists(attr(d, "default")) { source = attr(d, "default") } else { check_fixed(d, v, buf)? }
+    }
+    if !exists(ty.decl) && (ty.builtin.len() == 0 || str.eq(ty.builtin, "anyType")) { return Ok(absent(d)) }
+    let plan = shape(schema, ty)?
+    xsd_attributes(schema, &plan, v, buf, ids)?
+    if empty { return Ok(absent(d)) }
+    for i in 0..plan.n {
+        var rules = iter(schema_node(schema, plan.owners[i]))
+        while let Some(rule) = next(&mut rules) {
+            if xs(rule, "assert") {
+                if plan.groups == 0 {
+                    let s = text(source, buf).ok_or(problem(v, Fault.Short))?
+                    assertion(rule, v, s, &mut buf[s.len()..buf.len()])?
+                } else { assertion(rule, v, "", buf)? }
+            }
+        }
+    }
+    if plan.groups == 0 {
+        var it = iter(v)
+        while let Some(item) = next(&mut it) {
+            if kind(item) == Kind.Element { return Err(problem(item, Fault.Content)) }
+        }
+        let n = text(source, buf).ok_or(problem(v, Fault.Short))?.len()
+        let role = scalar(schema, plan.simple, v, buf, n, 0, &plan)?
+        if kind(source) != Kind.Element && role != IdentityKind.Plain { return Err(problem(d, Fault.Unsupported)) }
+        note_id(ids, v, role)?
+        return Ok(absent(d))
+    }
+    xsd_children(schema, &plan, v)?
+    Ok(ty.decl)
+}
+
+fn supported_schema(set: Schemas, schema: Value) -> Result<(), Error> {
+    if !xs(schema, "schema") { return Err(problem(schema, Fault.Schema)) }
+    var declarations = iter(schema)
+    while let Some(d) = next(&mut declarations) {
+        if kind(d) != Kind.Element || xs(d, "annotation") { continue }
+        if xs(d, "include") || xs(d, "import") {
+            if set.units[0].id.len() == 0 { return Err(problem(d, Fault.External)) }
+            continue
+        }
+        let ty = xs(d, "simpleType") || xs(d, "complexType")
+        if !ty && !xs(d, "element") && !xs(d, "attribute") && !xs(d, "group") && !xs(d, "attributeGroup") { return Err(problem(d, Fault.Unsupported)) }
+        let key = prop(d, "name")
+        if !qualified(key) || str.find(key, b':').is_some() || global(schema, local_name(d), key).i != d.i {
+            return Err(problem(d, Fault.Schema))
+        }
+        for u in set.units {
+            if !str.eq(u.target, unit_for(set, d.i).target) { continue }
+            let other = schema_node(set, u.first)
+            if u.first != schema.i && exists(global(other, local_name(d), key)) { return Err(problem(d, Fault.Schema)) }
+            if xs(d, "complexType") && exists(global(other, "simpleType", key)) { return Err(problem(d, Fault.Schema)) }
+        }
+    }
+    var i = schema.i + 1
+    while i < schema.nodes[schema.i].end {
+        let v = at_node(schema, i)
+        i += 1
+        if kind(v) != Kind.Element { continue }
+        if xs(v, "annotation") {
+            i = v.nodes[v.i].end
+            continue
+        }
+        if xs(v, "include") || xs(v, "import") { continue }
+        let k = local_name(v)
+        if !namespace_is(v, &XSD_URI) || !(str.eq(k, "element") || str.eq(k, "attribute") || str.eq(k, "complexType") ||
+            str.eq(k, "alternative") || str.eq(k, "group") || str.eq(k, "attributeGroup") || str.eq(k, "any") || str.eq(k, "anyAttribute") ||
+            str.eq(k, "simpleType") || str.eq(k, "restriction") || str.eq(k, "sequence") || str.eq(k, "choice") ||
+            str.eq(k, "list") || str.eq(k, "union") || str.eq(k, "whiteSpace") || str.eq(k, "assert") || str.eq(k, "assertion") || str.eq(k, "key") || str.eq(k, "unique") ||
+            str.eq(k, "keyref") || str.eq(k, "selector") || str.eq(k, "field") || str.eq(k, "all") || str.eq(k, "complexContent") || str.eq(k, "simpleContent") || str.eq(k, "extension") || facet_name(k)) {
+            return Err(problem(v, Fault.Unsupported))
+        }
+
+        if exists(attr(v, "notNamespace")) || exists(attr(v, "notQName")) {
+            return Err(problem(v, Fault.Unsupported))
+        }
+    }
+    Ok(())
+}
+
+// Validate an instance against a parsed XSD. One frame per open element,
+// independent of the number of siblings. An anyType subtree is skipped.
+pub fn validate(root: Value, schema: Value, buf: &mut [u8]) -> Result<(), Error> {
+    if !xs(schema, "schema") { return Err(problem(schema, Fault.Schema)) }
+    let units: [Unit; 1] = [Unit { src: schema.src, id: "", target: prop(schema, "targetNamespace"), first: schema.i, end: schema.nodes.len() }]
+    validate_set(root, Schemas { units: &units, nodes: schema.nodes }, buf)
+}
+
+fn validate_set(root: Value, schema: Schemas, buf: &mut [u8]) -> Result<(), Error> {
+    for u in schema.units { supported_schema(schema, schema_node(schema, u.first))? }
+    if kind(root) != Kind.Element { return Err(problem(root, Fault.Root)) }
+    let top = global_instance(schema, "element", root)
+    if !exists(top) || !matches_decl(schema, top, root, true)? { return Err(problem(root, Fault.Root)) }
+    var ids = Identities { indices: [0; IDENTITY_MAX], refs: [false; IDENTITY_MAX], n: 0 }
+    var parents: [usize; DEPTH_MAX] = [0; DEPTH_MAX]
+    var groups: [usize; DEPTH_MAX] = [0; DEPTH_MAX]
+    var depth: usize = 0
+    var i = root.i
+    while i < root.nodes[root.i].end {
+        let item = at_node(root, i)
+        if kind(item) != Kind.Element {
+            i += 1
+            continue
+        }
+        while depth > 0 && i >= parents[depth - 1] { depth -= 1 }
+        var d = top
+        if depth > 0 { d = child_decl(schema, schema_node(schema, groups[depth - 1]), item)? }
+        let group = xsd_element(schema, d, item, buf, &mut ids)?
+        if !exists(group) {
+            i = root.nodes[i].end
+        } else {
+            if depth == DEPTH_MAX { return Err(problem(item, Fault.Depth)) }
+            parents[depth] = root.nodes[i].end
+            groups[depth] = group.i
+            depth += 1
+            i += 1
+        }
+    }
+    resolve_ids(&ids, root, buf)
+}

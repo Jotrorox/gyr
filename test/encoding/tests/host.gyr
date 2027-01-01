@@ -8,6 +8,10 @@ use encoding.json
 use encoding.num
 use encoding.toml
 use str
+use encoding.xml
+use encoding.xml.fetch
+use os.file
+use os.temp
 
 const ROUND: [u8] = comptime io.read_bytes("floats.txt")
 
@@ -144,4 +148,25 @@ fn json_typed_nonfinite() {
     var out: [u8; 32] = [0; 32]
     let n = json.to_text(&p, &mut out).unwrap()
     assert(str.eq(&out[0..n], "[null,null]"))
+}
+
+#[test]
+fn schema_file() {
+    var path: [u8; >..] = []
+    var f = temp.create_file("gyr-xml-", &mut path).unwrap()
+    let schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='v' type='xs:int'/></xs:schema>"
+    file.write(&mut f, schema).unwrap()
+    file.close(f).unwrap()
+    var bytes: [u8; 256] = [0; 256]
+    let short = fetch.read_file("local.xsd", &path, &mut bytes[0..8])
+    let loaded = fetch.read_file("local.xsd", &path, &mut bytes[0..schema.len()])
+    file.remove(&path).unwrap()
+    assert(short.is_err())
+    let catalog: [xml.Resource; 1] = [loaded.unwrap()]
+    var nodes: [xml.Node; 8] = [xml.NODE; 8]
+    var rules: [xml.Node; 12] = [xml.NODE; 12]
+    var work: [u8; 64] = [0; 64]
+    let s = "<v xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:noNamespaceSchemaLocation='local.xsd'>123</v>"
+    let doc = xml.parse(s, &mut nodes).unwrap()
+    doc.validate_location(&catalog, &mut rules, &mut work).unwrap()
 }

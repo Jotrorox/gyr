@@ -1,0 +1,226 @@
+use str
+use str.utf8
+use bytes
+
+// Property names stay in the input. Anchor lookup is backwards within the
+// current document, so a later declaration can shadow an earlier one.
+fn word_end(s: &[u8], start: usize, flow: bool) -> usize {
+    var i = start
+    while i < s.len() && !space(s[i]) && !(flow && delimiter(s[i])) { i += 1 }
+    i
+}
+
+fn anchor_name(s: &[u8], start: usize) -> &[u8] {
+    if start == 0 { return &s[0..0] }
+    &s[start..word_end(s, start, true)]
+}
+
+pub fn anchor(v: Value) -> &[u8] {
+    if !exists(v) { return &v.src[0..0] }
+    anchor_name(v.src, v.nodes[v.i].anchor)
+}
+
+pub fn alias(v: Value) -> &[u8] {
+    if !is_alias(v) { return &v.src[0..0] }
+    view(v.src, v.nodes[v.i].value)
+}
+
+fn alias_node(p: &mut Parser, node: &mut Node) -> Result<(), Error> {
+    let at = p.i
+    if node.tag != 0 || node.anchor != 0 { return Err(err(Fault.Alias, at)) }
+    let name = anchor_name(p.s, at + 1)
+    if name.len() == 0 { return Err(err(Fault.Alias, at)) }
+    var i = p.count
+    while i > p.first {
+        i -= 1
+        if str.eq(name, anchor_name(p.s, p.nodes[i].anchor)) {
+            p.i += 1 + name.len()
+            node.kind = Kind.Alias
+            node.indent = i
+            node.value.start = at + 1
+            node.value.stop = p.i
+            return Ok(())
+        }
+    }
+    Err(err(Fault.Alias, at))
+}
+
+// Look up a handle in the already checked directive lines. This keeps
+// the number of handles independent of any fixed auxiliary table.
+fn prefix_at(p: &Parser, handle: &[u8]) -> usize {
+    var i = p.directives
+    while i < p.header_end {
+        if str.starts_with(&p.s[i..p.header_end], "%TAG") {
+            i += 4
+            while i < p.header_end && blank(p.s[i]) { i += 1 }
+            let end = word_end(p.s, i, false)
+            if str.eq(&p.s[i..end], handle) {
+                i = end
+                while i < p.header_end && blank(p.s[i]) { i += 1 }
+                return i
+            }
+        }
+        while i < p.header_end && !newline(p.s[i]) { i += 1 }
+        while i < p.header_end && newline(p.s[i]) { i += 1 }
+    }
+    0
+}
+
+fn header(p: &mut Parser) -> Result<(), Error> {
+    p.directives = p.i
+    p.header_end = p.i
+    var version = false
+    while p.line == p.i && peek(p) == b'%' {
+        let start = p.i
+        if indicator(p, "%YAML", false) && !version {
+            version = true
+            p.i += 5
+            blanks(p)
+            if !indicator(p, "1.2", false) { return Err(err(Fault.Directive, start)) }
+            p.i += 3
+        } else if indicator(p, "%TAG", false) {
+            p.i += 4
+            blanks(p)
+            let a = p.i
+            p.i = word_end(p.s, a, false)
+            let h = &p.s[a..p.i]
+            if h.len() == 0 || h[0] != b'!' || h[h.len() - 1] != b'!' || prefix_at(p, h) != 0 {
+                return Err(err(Fault.Directive, a))
+            }
+            blanks(p)
+            let b = p.i
+            p.i = word_end(p.s, b, false)
+            if p.i == b || p.s[b] == b'#' { return Err(err(Fault.Directive, b)) }
+        } else {
+            return Err(err(Fault.Directive, start))
+        }
+        finish_line(p)?
+        p.header_end = p.i
+    }
+    if marker(p) && peek(p) == b'-' {
+        p.i += 3
+        skip(p)?
+    } else if p.header_end > p.directives {
+        return Err(err(Fault.Directive, p.i))
+    }
+    Ok(())
+}
+
+fn tag_end(s: &[u8], a: usize) -> usize {
+    if a < s.len() && s[a] == b'<' {
+        var j = a + 1
+        while j < s.len() && !space(s[j]) && s[j] != b'>' { j += 1 }
+        if j == s.len() || s[j] != b'>' || j == a + 1 { return a }
+        return j + 1
+    }
+    word_end(s, a, true)
+}
+
+fn handle_size(tag: &[u8]) -> usize {
+    if let Some(i) = str.find_from(tag, b'!', 1) { return i + 1 }
+    1
+}
+
+fn properties(p: &mut Parser, node: &mut Node) -> Result<(), Error> {
+    while peek(p) == b'&' || peek(p) == b'!' {
+        let at = p.i
+        p.i += 1
+        if p.s[at] == b'&' {
+            if node.anchor != 0 { return Err(err(Fault.Alias, at)) }
+            node.anchor = p.i
+            p.i = word_end(p.s, p.i, true)
+            if p.i == node.anchor { return Err(err(Fault.Alias, at)) }
+        } else {
+            if node.tag != 0 { return Err(err(Fault.Tag, at)) }
+            node.tag = p.i
+            p.i = tag_end(p.s, p.i)
+            if peek(p) == b'<' { return Err(err(Fault.Tag, at)) }
+            let t = &p.s[at..p.i]
+            if t.len() > 1 && t[1] != b'<' {
+                let n = handle_size(t)
+                node.handle = prefix_at(p, &t[0..n])
+                if n == t.len() || (n > 2 && node.handle == 0) { return Err(err(Fault.Tag, at)) }
+            }
+        }
+        if peek(p) == 0 || delimiter(peek(p)) { break }
+        if !space(peek(p)) { return Err(err(Fault.Syntax, p.i)) }
+        skip(p)?
+    }
+    Ok(())
+}
+
+fn spelling(s: &[u8], n: &Node) -> &[u8] {
+    if n.tag == 0 { return &s[0..0] }
+    &s[n.tag - 1..tag_end(s, n.tag)]
+}
+
+pub fn tag(v: Value) -> &[u8] {
+    if !exists(v) { return &v.src[0..0] }
+    spelling(v.src, &v.nodes[target(v).i])
+}
+
+const CORE: [u8] = "tag:yaml.org,2002:"
+
+fn tag_parts(s: &[u8], node: &Node) -> (&[u8], &[u8]) {
+    let t = spelling(s, node)
+    if t.len() < 2 { return (&s[0..0], t) }
+    if t[1] == b'<' { return (&s[0..0], &t[2..t.len() - 1]) }
+    let width = handle_size(t)
+    let suffix = &t[width..t.len()]
+    if node.handle != 0 { return (&s[node.handle..word_end(s, node.handle, false)], suffix) }
+    if width == 2 { return (&CORE, suffix) }
+    (&s[0..0], t)
+}
+
+fn uri_part(w: &mut bytes.Writer, s: &[u8]) -> bool {
+    var i: usize = 0
+    while i < s.len() {
+        var c = s[i]
+        i += 1
+        if c == b'%' {
+            if s.len() - i < 2 || hex(s[i]) >= 16 || hex(s[i + 1]) >= 16 { return false }
+            c = (hex(s[i]) * 16 + hex(s[i + 1])) as u8
+            i += 2
+        }
+        if w.write_u8(c).is_err() { return false }
+    }
+    true
+}
+
+pub fn tag_uri(v: Value, buf: &mut [u8]) -> Option<&[u8]> {
+    if !exists(v) || tag(v).len() == 0 { return None }
+    let (a, b) = tag_parts(v.src, &v.nodes[target(v).i])
+    var w = bytes.writer(buf)
+    if !uri_part(&mut w, a) || !uri_part(&mut w, b) || !utf8.valid(w.written()) { return None }
+    Some(&buf[0..w.written().len()])
+}
+
+// Explicit core tags override implicit typing. User tags are metadata,
+// never constructors. An unknown scalar tag retains the string value.
+fn apply_tag(p: &Parser, node: &mut Node) -> Result<(), Error> {
+    let (prefix, suffix) = tag_parts(p.s, node)
+    var core = &p.s[0..0]
+    if str.eq(prefix, &CORE) { core = suffix }
+    if prefix.len() == 0 && str.starts_with(suffix, &CORE) { core = &suffix[CORE.len()..suffix.len()] }
+    let bad = err(Fault.Tag, node.tag - 1)
+    let collection = node.kind == Kind.Mapping || node.kind == Kind.Sequence
+    if str.eq(core, "map") || str.eq(core, "seq") {
+        if !collection || (str.eq(core, "map") != (node.kind == Kind.Mapping)) { return Err(bad) }
+        return Ok(())
+    }
+    if str.eq(core, "int") || str.eq(core, "bool") || str.eq(core, "null") || str.eq(core, "float") {
+        if collection || node.value.escaped { return Err(bad) }
+        let k = resolve(view(p.s, node.value))
+        if str.eq(core, "float") && (k == Kind.Float || k == Kind.Integer) {
+            node.kind = Kind.Float
+        } else if (str.eq(core, "int") && k == Kind.Integer) || (str.eq(core, "bool") && k == Kind.Bool) ||
+            (str.eq(core, "null") && k == Kind.Null) {
+            node.kind = k
+        } else { return Err(bad) }
+    } else if !collection {
+        node.kind = Kind.String
+    } else if str.eq(core, "str") {
+        return Err(bad)
+    }
+    Ok(())
+}

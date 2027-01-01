@@ -36,6 +36,7 @@ use os.clock
 use os.env
 use os.file
 use os.process
+use os.path as paths
 use os.sys
 use os.wake
 use tabs
@@ -366,9 +367,11 @@ fn ext_of(path: &[u8]) -> &[u8] {
 // The C, C++ and Objective-C files clangd is started for.
 const CLANGD_EXTS: [&[u8]; 17] = ["c", "h", "cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "ipp", "inl", "tpp", "m", "mm", "cu", "cuh"]
 
-// The server `path` wants: "gyr", "clangd", or nothing when no server is
+// The server `path` wants: "gyr", "gyr-fpga", "clangd", or nothing when no server is
 // configured for its kind of file.
 pub fn server_for(path: &[u8]) -> &flash [u8] {
+    let lang = syntax.lang_of(path)
+    if syntax.is_verilog(lang) || lang == syntax.CONSTRAINT { return "gyr-fpga" }
     let e = ext_of(path)
     if eq(e, "gyr") {
         return "gyr"
@@ -383,6 +386,10 @@ pub fn server_for(path: &[u8]) -> &flash [u8] {
 
 // The document's language for the server (LSP's languageId).
 fn language_id(path: &[u8]) -> &flash [u8] {
+    let lang = syntax.lang_of(path)
+    if lang == syntax.VERILOG { return "verilog" }
+    if lang == syntax.SYSTEMVERILOG { return "systemverilog" }
+    if lang == syntax.CONSTRAINT { return "constraints" }
     let e = ext_of(path)
     if eq(e, "gyr") {
         return "gyr"
@@ -482,6 +489,18 @@ pub fn on_path(name: &[u8], out: &mut [u8; ..1024]) -> bool {
 pub fn find(name: &[u8], out: &mut [u8; ..1024]) -> bool {
     out.clear()
     var buf: [u8; 4096] = [0; 4096]
+    if eq(name, "gyr-fpga") || eq(name, "verible-verilog-format") {
+        var exe: [u8; >..] = []
+        var sibling: [u8; >..] = []
+        if paths.exe_path(&mut exe).is_ok() {
+            paths.join(&mut sibling, paths.dirname(&exe), name)
+            if sibling.len() <= PATH_MAX && file.is_file(&sibling) {
+                copy_to(out, &sibling)
+                return true
+            }
+        }
+        return on_path(name, out)
+    }
     let key = if eq(name, "gyr") { "GYR" } else { "CLANGD" }
     if let Some(n) = env.get(key, &mut buf) {
         if n > 0 && n <= buf.len() && file.is_file(&buf[0..n]) {
@@ -1043,8 +1062,9 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
     k += 1
     n = 1
     let gyr = eq(&c.name[0..c.name.len()], "gyr")
-    let first: usize = if gyr { 0 } else { 1 }
-    let last: usize = if gyr { 1 } else { opts.len() }
+    let clang = eq(&c.name, "clangd")
+    let first: usize = if clang { 1 } else { 0 }
+    let last: usize = if clang { opts.len() } else { 1 }
     for j in first..last {
         let op = opts[j]
         starts[n] = k
@@ -1073,7 +1093,7 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
         }
         n += 1
     }
-    if !gyr && c.compile_dir.len() > 0 {
+    if clang && c.compile_dir.len() > 0 {
         starts[n] = k
         for ch in "--compile-commands-dir=" {
             argv[k] = ch
@@ -1116,7 +1136,7 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
     c.state = STARTING
     c.utf8 = false
     c.message.clear()
-    if !gyr && c.sdk.len() == 0 {
+    if clang && c.sdk.len() == 0 {
         find_sdk(&mut c.sdk)
     }
     var root_uri: [u8; ..3072] = []
@@ -2365,6 +2385,8 @@ fn positions_in_utf8_and_utf16() {
 
 #[test]
 fn servers_by_extension() {
+    assert(eq(server_for("top.svh"), "gyr-fpga") && eq(language_id("defs.vh"), "verilog"))
+    assert(eq(language_id("top.SV"), "systemverilog") && eq(server_for("pins.pcf"), "gyr-fpga"))
     assert(eq(server_for("/x/main.c"), "clangd"))
     assert(eq(server_for("/x/a.hpp"), "clangd"))
     assert(eq(server_for("/x/v.mm"), "clangd"))
@@ -3028,4 +3050,65 @@ fn incomplete_workspace_edits_are_refused() {
         uri.push(b'a')
     }
     assert(!path_of(&uri, &mut path))
+}
+
+// Optional real session in test/gui/fpga.sh. Unsaved overlays must map
+// diagnostics and definitions back to the editor's paths.
+#[test]
+fn fpga_protocol_session() {
+    var root: [u8; >..<] = []
+    if env.get_to("GYR_CODE_FPGA_TEST", &mut root).is_none() { return }
+    var path: [u8; >..<] = []
+    path.extend(&root)
+    path.extend("/top.sv")
+    var inbox: [u8; >..<] = []
+    var tape: [json.Node; >..<] = []
+    var c = client()
+    let broken = "module top(input logic clk, output logic led); assign led = ; endmodule\n"
+    let _ = sync(&mut c, &path, &root, broken, 1)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_STATE)
+    assert(!c.incremental && c.utf8)
+    let _ = sync(&mut c, &path, &root, broken, 1)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_DIAGS)
+    assert(diag_file(&c, &path).is_some())
+    let text = "module top(input logic clk, output logic led);\n    assign led = clk;\nendmodule\n"
+    let _ = sync(&mut c, &path, &root, text, 2)
+    saved(&mut c)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_DIAGS)
+    assert(diag_file(&c, &path).is_none())
+    let call = offset_in(text, Pos { line: 1, col: 18 }, true)
+    hover(&mut c, text, call)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_HOVER)
+    assert(starts_with(&c.hover, "input logic clk"))
+    definition(&mut c, text, call)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_DEFINITION)
+    assert(eq(&c.def_path, &path) && c.def_pos.line == 0)
+    complete(&mut c, text, call, 0)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_COMPLETION)
+    assert(c.items.len() > 0 && eq(item_label(&c, &c.items[0]), "clk"))
+    references(&mut c, text, call)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_REFS)
+    // The testbench connects top with .*. The testbench clock has its
+    // own declaration and assignments and must not leak into this list.
+    assert(c.locs.len() == 3)
+    let scoped = "module child(input logic clk, output logic led);\n    assign led = clk; // clk\nendmodule\nmodule top(input logic clk, output logic led);\n    child dut(.clk(clk), .led(led));\n    initial $display(\"clk\", dut.clk); /* clk */\nendmodule\n"
+    let _ = sync(&mut c, &path, &root, scoped, 3)
+    let port = offset_in(scoped, Pos { line: 4, col: 16 }, true)
+    let wire = offset_in(scoped, Pos { line: 4, col: 20 }, true)
+    definition(&mut c, scoped, wire)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_DEFINITION)
+    assert(eq(&c.def_path, &path) && c.def_pos.line == 3)
+    definition(&mut c, scoped, port)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_DEFINITION)
+    assert(eq(&c.def_path, &path) && c.def_pos.line == 0)
+    references(&mut c, scoped, port)
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_REFS)
+    assert(c.locs.len() == 4 && c.locs[0].lo.line == 0 && c.locs[1].lo.line == 1)
+    assert(c.locs[2].lo.line == 4 && c.locs[2].lo.col == 15)
+    assert(c.locs[3].lo.line == 5 && c.locs[3].lo.col == 32)
+    let dot = offset_in(scoped, Pos { line: 5, col: 32 }, true)
+    complete(&mut c, scoped, dot, b'.')
+    await_answer(&mut c, &mut inbox, &mut tape, GOT_COMPLETION)
+    assert(c.items.len() == 2 && eq(item_label(&c, &c.items[0]), "clk") && eq(item_label(&c, &c.items[1]), "led"))
+    stop(&mut c)
 }

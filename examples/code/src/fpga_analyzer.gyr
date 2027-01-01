@@ -1,0 +1,338 @@
+// The analyzer is opt-in. The normal bitstream and its UART stay separate.
+// Captured values use the same timeline as simulations and assertion traces.
+use commands.{FP_ANALYZER, FP_CAPTURE_BUILD, FP_CAPTURE_READ, FP_CAPTURE_COMPARE, FP_JUMP}
+use gui
+use gui.{layout, Size, theme}
+use mem
+use os.process
+use str
+use fmt
+use win
+
+const FP_ANALYZER_MODES = "rise\nfall\nhigh\nlow\nequal\nchange"
+const FP_ANALYZER_DEPTH = "16\n32\n64\n128\n256\n512\n1024\n2048"
+
+struct FpAnalyzer {
+    probes: [u8; ..1024],
+    filter: [u8; ..128],
+    devices: [u8; ..2048],
+    summary: [u8; ..256],
+    input: [u8; ..1024],
+    reference: [u8; ..1024],
+    result: [u8; ..1024],
+    tick: [u8; ..24],
+    pre: [u8; ..6],
+    value: [u8; ..12],
+    mode: u32,
+    device: u32,
+    depth: u32,
+    trigger: u32,
+    route: bool,
+    reset: bool,
+    mine: bool,
+}
+
+fn fp_analyzer_new() -> FpAnalyzer {
+    var a = FpAnalyzer {
+        probes: [], filter: [], devices: [], summary: [], input: [], reference: [], result: [], tick: [],
+        pre: [], value: [], mode: 0, device: 0, depth: 4, trigger: 0, route: true, reset: false, mine: false,
+    }
+    copy_to(&mut a.value, "1")
+    copy_to(&mut a.pre, "64")
+    a
+}
+
+fn fp_analyzer_record(fp: &mut Fpga, kind: u8, name: &[u8], info: &[u8], path: &[u8], line: u32) {
+    if kind == b'a' {
+        fp_add(&mut fp.analyzer, kind, name, info, path, line)
+        return
+    }
+    let a = &mut fp.state.analyzer
+    if kind == b'i' {
+        a.devices.clear()
+        a.device = 0
+        a.reset = true
+        a.mine = info.len() > 0
+        copy_to(&mut a.summary, name)
+        if a.probes.len() == 0 { copy_to(&mut a.probes, info) }
+    } else if kind == b'u' {
+        if a.devices.len() + name.len() + 1 <= 2048 {
+            if a.devices.len() > 0 { let _ = a.devices.push(b'\n') }
+            for b in name { let _ = a.devices.push(b) }
+        }
+    } else if kind == b'o' {
+        copy_to(&mut a.summary, name)
+        copy_to(&mut a.result, path)
+        if let Some(tick) = str.parse_u64(info) {
+            fp.state.filter.clear()
+            copy_to(&mut fp.state.signal, if str.ends_with(path, "compare.vcd") { "analyzer.mismatch" } else { "analyzer.trigger" })
+            fp_seek(&mut fp.state, tick)
+        }
+    }
+}
+
+fn fp_analyzer_args(cmd: &mut process.Command, fp: &Fpga, action: u32) {
+    let a = &fp.state.analyzer
+    if action == FP_CAPTURE_BUILD {
+        process.arg(cmd, &a.probes)
+        process.arg(cmd, fp_item(FP_ANALYZER_DEPTH, a.depth))
+        process.arg(cmd, &a.pre)
+        process.arg(cmd, fp_item(FP_ANALYZER_MODES, a.mode))
+        var buf: [u8; 16] = [0; 16]
+        let n = fmt.write(&mut buf, "{}", a.trigger).unwrap_or(0)
+        process.arg(cmd, &buf[0..n])
+        process.arg(cmd, if a.value.len() == 0 || a.mode != 4 { "0" } else { &a.value[0..a.value.len()] })
+        process.arg(cmd, if a.route { "build" } else { "rtl" })
+    } else if action == FP_CAPTURE_READ {
+        process.arg(cmd, &a.input)
+    } else if action == FP_CAPTURE_COMPARE {
+        process.arg(cmd, &a.reference)
+        process.arg(cmd, &a.tick)
+    }
+}
+
+fn fp_analyzer_selected(csv: &[u8], name: &[u8]) -> bool {
+    var it = str.split(csv, b',')
+    while let Some(item) = str.next(&mut it) {
+        if eq_bytes(str.trim(item), name) { return true }
+    }
+    false
+}
+
+fn fp_analyzer_toggle(a: &mut FpAnalyzer, name: &[u8]) -> bool {
+    var next: [u8; ..1024] = []
+    var it = str.split(&a.probes, b',')
+    var seen = false
+    while let Some(item) = str.next(&mut it) {
+        let wire = str.trim(item)
+        if wire.len() == 0 { continue }
+        if eq_bytes(wire, name) { seen = true; continue }
+        if next.len() > 0 { let _ = next.push(b',') }
+        for b in wire { let _ = next.push(b) }
+    }
+    if !seen {
+        if next.len() + name.len() + 1 > 1024 { return false }
+        if next.len() > 0 { let _ = next.push(b',') }
+        for b in name { let _ = next.push(b) }
+    }
+    a.probes = next
+    if seen { a.trigger = 0 }
+    true
+}
+
+fn fp_analyzer_signals(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    let scale = ui.tree.scale
+    let size = (12.0 * scale).round()
+    let h = (23.0 * scale).round()
+    let sc = gui.scroll(ui, &layout.col(0.0).grow())
+    if app.fp.state.analyzer.reset {
+        gui.set_scroll(ui, sc, 0.0)
+        app.fp.state.analyzer.reset = false
+    }
+    let a = &app.fp.state.analyzer
+    var visible: [u16; ..32768] = []
+    for i, row in mem.values(&app.fp.analyzer.rows) {
+        let name = &mem.values(&app.fp.analyzer.data)[row.a..row.b]
+        if a.filter.len() > 0 && find_forward(name, &a.filter, 0, false).is_none() { continue }
+        if i < 32768 { let _ = visible.push(i as u16) }
+    }
+    if visible.len() == 0 {
+        gui.label_clipped(ui, if a.filter.len() == 0 { "  Scan the design to choose signals. The debug image takes over the UART output." } else { "  No matching nets." })
+        gui.with_fg(ui, status_fg(app.theme_id))
+    }
+    let (begin, end) = gui.virtual_begin(ui, sc, visible.len(), h, height)
+    for k in begin..end {
+        let i = visible[k] as usize
+        let r = mem.values(&app.fp.analyzer.rows)[i]
+        let name = &mem.values(&app.fp.analyzer.data)[r.a..r.b]
+        gui.push_id(ui, i as u32)
+        var style = layout.row(ui.theme.gap).grow_w().centered()
+        style.pad = layout.pad_xy(ui.theme.pad, 0.0)
+        style.h = Size.Fixed(h)
+        style.clip = true
+        let id = gui.open(ui, &style)
+        if ui.tree.last_node != layout.NONE { ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT }
+        let selected = fp_analyzer_selected(&a.probes, name)
+        row_fill(ui, id, selected, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
+        gui.label(ui, if selected { "✓" } else { "+" })
+        gui.with_fg(ui, if selected { theme.accent(&ui.theme) } else { status_fg(app.theme_id) })
+        gui.label_clipped(ui, name)
+        gui.with_font_size(ui, size)
+        gui.label(ui, &mem.values(&app.fp.analyzer.data)[r.b..r.c])
+        gui.with_font_size(ui, size)
+        gui.with_fg(ui, status_fg(app.theme_id))
+        gui.label(ui, "bits")
+        gui.with_font_size(ui, size)
+        gui.with_fg(ui, status_fg(app.theme_id))
+        gui.end_of(ui, id)
+        gui.tooltip(ui, id, "Click to toggle the full signal. Type a slice like bus[7:0] above to capture fewer bits.")
+        let _ = app.fp.state.clicks.push((id, 720, i))
+        gui.pop_id(ui)
+    }
+    gui.virtual_end(ui, visible.len(), end, h)
+    gui.end_of(ui, sc)
+}
+
+fn fp_analyzer_tools(ui: &mut gui.Ui, app: &mut App) {
+    let scale = ui.tree.scale
+    let a = &mut app.fp.state.analyzer
+    var style = layout.flow(3.0 * scale).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * scale)
+    let bar = gui.open(ui, &style)
+    fp_button(ui, app, "Scan", FP_ANALYZER, false)
+    if gui.text_input_bind(ui, "Find signal", &mut a.filter) { a.reset = true }
+    gui.with_size(ui, Size.Fixed(156.0 * scale), Size.Fixed(ui.theme.row_h))
+    if a.mine {
+        fp_tool(ui, app, "Save", 725, false, "Trigger on flash save error")
+        fp_tool(ui, app, "Link", 726, false, "Trigger on Ethernet link loss")
+        fp_tool(ui, app, "FIFO", 727, false, "Trigger on a full action queue")
+        fp_tool(ui, app, "Water", 728, false, "Trigger on a full water queue")
+        fp_tool(ui, app, "State", 732, false, "Trigger when the gameplay machine leaves S_IDLE and capture the nearby states")
+    }
+    fp_button(ui, app, "Clear", 721, false)
+    fp_tool(ui, app, "RTL only", 722, false, "Generate and validate the isolated capture design with Yosys")
+    fp_tool(ui, app, "Build .fs", 723, false, "Build a separate Tang image. Its diagnostic UART replaces the standard status messages.")
+    gui.end_of(ui, bar)
+}
+
+fn fp_analyzer_controls(ui: &mut gui.Ui, app: &mut App) {
+    let scale = ui.tree.scale
+    let small = (11.5 * scale).round()
+    let a = &mut app.fp.state.analyzer
+    var style = layout.flow(3.0 * scale).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * scale)
+    let signals = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+    gui.label(ui, "Probes · 32 bits max")
+    gui.with_font_size(ui, small)
+    if gui.text_input_bind(ui, "Comma-separated signals, up to 32 bits", &mut a.probes) { a.trigger = 0 }
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    gui.end_of(ui, signals)
+    var names: [u8; ..1024] = []
+    for ch in &a.probes { let _ = names.push(if ch == b',' { b'\n' } else { ch }) }
+    if names.len() == 0 { copy_to(&mut names, "Choose probe") }
+    let trigger = gui.open(ui, &style)
+    gui.label(ui, "Trigger")
+    gui.with_font_size(ui, small)
+    let _ = gui.dropdown_bind(ui, &names, &mut a.trigger)
+    gui.with_size(ui, Size.Fixed(170.0 * scale), Size.Fixed(ui.theme.row_h))
+    let _ = gui.dropdown_bind(ui, "Rising bit 0\nFalling bit 0\nBit 0 high\nBit 0 low\nEquals\nChanges", &mut a.mode)
+    if a.mode == 4 {
+        let _ = gui.text_input_bind(ui, "0x0", &mut a.value)
+        gui.with_size(ui, Size.Fixed(92.0 * scale), Size.Fixed(ui.theme.row_h))
+    }
+    gui.label(ui, "Samples")
+    gui.with_font_size(ui, small)
+    if gui.dropdown_bind(ui, FP_ANALYZER_DEPTH, &mut a.depth) {
+        var buf: [u8; 8] = [0; 8]
+        let n = fmt.write(&mut buf, "{}", str.parse_u32(fp_item(FP_ANALYZER_DEPTH, a.depth)).unwrap_or(256) / 4).unwrap_or(0)
+        copy_to(&mut a.pre, &buf[0..n])
+    }
+    gui.label(ui, "Before")
+    gui.with_font_size(ui, small)
+    let _ = gui.text_input_bind(ui, "Pre", &mut a.pre)
+    gui.with_size(ui, Size.Fixed(58.0 * scale), Size.Fixed(ui.theme.row_h))
+    gui.end_of(ui, trigger)
+}
+
+fn fp_analyzer_io(ui: &mut gui.Ui, app: &mut App) {
+    let scale = ui.tree.scale
+    let small = (11.5 * scale).round()
+    let a = &mut app.fp.state.analyzer
+    var style = layout.flow(3.0 * scale).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * scale)
+    let io = gui.open(ui, &style)
+    if a.devices.len() > 0 {
+        let _ = gui.dropdown_bind(ui, &a.devices, &mut a.device)
+        gui.with_size(ui, Size.Fixed(198.0 * scale), Size.Fixed(ui.theme.row_h))
+        fp_tool(ui, app, "Read UART", 724, false, "Wait up to 60 seconds for this build's 115200 baud frame")
+    }
+    fp_tool(ui, app, "Import", 729, false, "Import a saved analyzer capture.bin or binary UART log")
+    fp_tool(ui, app, "Compare", 730, false, "Compare the last capture against a simulation VCD, aligned at the trigger")
+    let _ = gui.text_input_bind(ui, "Auto tick", &mut a.tick)
+    gui.with_size(ui, Size.Fixed(104.0 * scale), Size.Fixed(ui.theme.row_h))
+    if a.result.len() > 0 {
+        fp_button(ui, app, if fp_trace_path(&a.result) { "Waves" } else { "Show output" }, 731, true)
+    }
+    gui.end_of(ui, io)
+    gui.label_clipped(ui, &a.summary)
+    gui.with_font_size(ui, small)
+    gui.with_fg(ui, status_fg(app.theme_id))
+}
+
+fn fp_analyzer_panel(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    gui.push_id(ui, 720)
+    fp_analyzer_tools(ui, app)
+    fp_analyzer_controls(ui, app)
+    fp_analyzer_io(ui, app)
+    fp_analyzer_signals(ui, app, height)
+    gui.pop_id(ui)
+}
+
+fn fp_analyzer_hit(ui: &gui.Ui, app: &mut App, id: u32, action: u32, i: usize) {
+    let a = &mut app.fp.state.analyzer
+    match action {
+        720 => {
+            if i >= mem.len(&app.fp.analyzer.rows) { return }
+            let r = mem.values(&app.fp.analyzer.rows)[i]
+            var name: [u8; ..256] = []
+            copy_to(&mut name, &mem.values(&app.fp.analyzer.data)[r.a..r.b])
+            if !fp_analyzer_toggle(a, &name) { say(app, "Probe list is full") }
+        }
+        721 => { a.probes.clear(); a.trigger = 0 }
+        722 | 723 => {
+            if a.probes.len() == 0 { say(app, "Select a probe first"); return }
+            a.route = action == 723
+            app.pending_cmd = FP_CAPTURE_BUILD
+        }
+        724 => {
+            if app.fp.state.monitor.connected { say(app, "Disconnect the UART monitor before capture"); return }
+            copy_to(&mut a.input, fp_item(&a.devices, a.device))
+            app.pending_cmd = FP_CAPTURE_READ
+        }
+        725 | 726 | 727 | 728 | 732 => {
+            a.trigger = 0
+            a.mode = if action == 726 || action == 732 { 1 } else { 2 }
+            copy_to(&mut a.probes, match action {
+                725 => "save_err,fl_start,fl_ready,fl_op,blk_count",
+                726 => "link_up,w5500_ok,ip_valid,tcp_status,dbg_state,dbg_s0_sr",
+                727 => "u_net.u_mc.u_play.af_full,u_net.u_mc.u_play.af_we,u_net.u_mc.u_play.af_wp,u_net.u_mc.u_play.af_rp",
+                732 => "u_net.u_mc.u_play.st[17],u_net.u_mc.u_play.st[31:18],u_net.u_mc.u_play.st[16:0]",
+                _ => "u_net.u_mc.u_play.fq_full,u_net.u_mc.u_play.fq_we,u_net.u_mc.u_play.fq_wp,u_net.u_mc.u_play.fq_rp",
+            })
+        }
+        729 | 730 => {
+            var path: [u8; 1024] = [0; 1024]
+            let n = win.open_file_dialog(if action == 729 { "Import binary capture" } else { "Compare with a simulation VCD" }, &mut path)
+            if n > 0 {
+                if action == 729 { copy_to(&mut a.input, &path[0..n]) } else { copy_to(&mut a.reference, &path[0..n]) }
+                app.pending_cmd = if action == 729 { FP_CAPTURE_READ } else { FP_CAPTURE_COMPARE }
+            }
+        }
+        731 => {
+            if fp_trace_path(&a.result) && eq_bytes(&a.result, &app.fp.state.trace) {
+                app.fp.state.view = 3
+            } else {
+                app.fp.state.jump = a.result
+                app.fp.state.line = 1
+                app.pending_cmd = FP_JUMP
+            }
+        }
+        _ => {}
+    }
+}
+
+fn fp_analyzer_test(app: &mut App, fp: &mut Fpga) {
+    var ui = gui.new()
+    let saved = app.pending_cmd
+    fp_analyzer_record(fp, b'i', "3 nets", "valid", "", 0)
+    fp_analyzer_record(fp, b'a', "dut.q", "7", "/tmp/r.sv", 8)
+    fp_analyzer_hit(&ui, app, 0, 720, 0)
+    assert(eq_bytes(&fp.state.analyzer.probes, "valid,dut.q"))
+    fp_analyzer_hit(&ui, app, 0, 720, 0)
+    assert(eq_bytes(&fp.state.analyzer.probes, "valid"))
+    fp_analyzer_hit(&ui, app, 0, 727, 0)
+    assert(fp_analyzer_selected(&fp.state.analyzer.probes, "u_net.u_mc.u_play.af_full"))
+    fp_analyzer_hit(&ui, app, 0, 722, 0)
+    assert(app.pending_cmd == FP_CAPTURE_BUILD && !fp.state.analyzer.route)
+    app.pending_cmd = saved
+}

@@ -1,0 +1,578 @@
+use commands.{FP_HIERARCHY, FP_CHECK, FP_WAVES, FP_SETTINGS, FP_PINS, FP_SURFER, FP_UART}
+use commands.{FP_BOARD, FP_ASSIGN, FP_JUMP, FP_TESTS, FP_STATES, FP_ASSETS, FP_SWEEP, FP_FLASH}
+use commands.{FP_RUN_TEST, FP_RUN_ALL, FP_RUN_FAILED, FP_REGEN_ROM, FP_PROGRAM}
+use commands.{FP_RUN_AFFECTED, FP_REPLAY, FP_WATCH, FP_CHECKPOINT, FP_DEBUG, FP_COVERAGE, FP_SCHEMATIC, FP_PROFILE, FP_ANALYZER}
+use mem
+use syntax
+use fmt
+use str
+use gfx
+use gui
+use gui.{layout, Size, theme}
+
+fn fp_button(ui: &mut gui.Ui, app: &mut App, label: &[u8], action: u32, active: bool) {
+    let id = status_button(ui, label, (12.0 * ui.tree.scale).round(), status_fg(app.theme_id), active)
+    let _ = app.fp.state.clicks.push((id, action, 0))
+}
+
+fn fp_rows(ui: &mut gui.Ui, app: &mut App, list: &FpList, view: u32, height: f32) -> u32 {
+    gui.push_id(ui, 410 + view)
+    let scale = ui.tree.scale
+    let row_h = (if view == 3 { 32.0 * scale } else { 23.0 * scale }).round()
+    let small = (12.0 * scale).round()
+    let muted = status_fg(app.theme_id)
+    let sc = gui.scroll(ui, &layout.col(0.0).grow())
+    let total = if view == 3 { app.fp.state.order.len() } else { mem.values(&list.rows).len() }
+    if view == 3 && app.fp.state.focus_track {
+        for position, track in &app.fp.state.order {
+            if track == app.fp.state.selected { gui.set_scroll(ui, sc, position as f32 * row_h) }
+        }
+        app.fp.state.focus_track = false
+    }
+    if view == 0 && app.fp.state.follow {
+        gui.set_scroll(ui, sc, (total as f32 * row_h - 4.0 * row_h).max(0.0))
+        app.fp.state.follow = false
+    }
+    if total == 0 {
+        gui.spacer(ui, ui.theme.pad)
+        gui.label_clipped(ui, match view {
+            1 => "  Synthesize for resource counts or build a bitstream for timing paths.",
+            2 => "  Select a board and check the top module.",
+            3 => if app.fp.state.tracks.len() == 0 { "  Open a VCD or FST file, or simulate with $dumpvars." } else { "  No matching signals. Clear the filter to show all tracks." },
+            5 => "  Refresh to load the design.",
+            6 => "  Refresh to discover testbenches or add tests to fpga.json.",
+            10 => "  Refresh to inspect generated files and dependencies.",
+            _ => if app.fp_task.running || app.fp_task.queued { "  Running…" } else { "  Choose a tool and press Run." },
+        })
+        gui.with_fg(ui, muted)
+    }
+    let (first, last) = gui.virtual_begin(ui, sc, total, row_h, height)
+    for position in first..last {
+        let i = if view == 3 { app.fp.state.order[position] } else { position }
+        let rec = mem.values(&list.rows)[i]
+        let name = &mem.values(&list.data)[rec.a..rec.b]
+        let info = &mem.values(&list.data)[rec.b..rec.c]
+        gui.push_id(ui, i as u32)
+        var style = layout.row(ui.theme.gap).grow_w().centered()
+        style.clip = true
+        style.h = Size.Fixed(row_h)
+        let depth = if rec.kind == b'H' { str.count_str(name, ".").min(16) } else { 0 }
+        style.pad = [ui.theme.pad + depth as f32 * scale * 12.0, 0.0, ui.theme.pad, 0.0]
+        let row = gui.open(ui, &style)
+        if ui.tree.last_node != layout.NONE { ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT }
+        let active = (view == 2 && i == app.fp.state.port) || (view == 3 && i == app.fp.state.selected) ||
+            (view == 6 && eq_bytes(&mem.values(&list.data)[rec.c..rec.end], &app.fp.state.test_id)) ||
+            (view == 7 && rec.kind == b'V' && i + 1 == app.fp.state.world.position.round() as usize)
+        row_fill(ui, row, active, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
+        if view == 3 {
+            var value: [u8; ..512] = []
+            let bits = fp_value(app.fp, i)
+            fp_number(bits, app.fp.state.radix, &mut value)
+            let label = if layout.text_w(&ui.tree, name, small) > 126.0 * scale { fp_leaf(name) } else { name }
+            gui.label_clipped(ui, label)
+            gui.with_size(ui, Size.Fixed(126.0 * scale), Size.Fixed(row_h))
+            gui.with_font_size(ui, small)
+            if fp_pinned(app.fp, name) { gui.with_fg(ui, theme.accent(&ui.theme)) }
+            gui.label_clipped(ui, &value)
+            gui.with_size(ui, Size.Fixed(72.0 * scale), Size.Fixed(row_h))
+            gui.with_font_size(ui, small)
+            gui.with_fg(ui, if fp_unknown(bits) { error_fg(app.theme_id) } else { muted })
+            var dto: [u8; 1088] = [0; 1088]
+            let n = fmt.write(&mut dto, "{} = {}", name, &value[0..value.len()]).unwrap_or(0)
+            gui.tooltip(ui, row, &dto[0..n])
+            gui.flex(ui)
+        } else {
+            if rec.kind == b'L' && info.len() > 0 {
+                gui.label(ui, info)
+                gui.with_fg(ui, theme.accent(&ui.theme))
+                gui.with_font_size(ui, small)
+            }
+            gui.label_clipped(ui, if rec.kind == b'H' { fp_leaf(name) } else { name })
+            gui.with_font_size(ui, small)
+            if rec.kind == b'B' || rec.kind == b'A' { gui.with_fg(ui, theme.accent(&ui.theme)) }
+            if str.starts_with(name, "Error") || str.starts_with(name, "FATAL") { gui.with_fg(ui, error_fg(app.theme_id)) }
+            if info.len() > 0 && rec.kind != b'L' {
+                if rec.kind == b'H' || rec.kind == b'R' || rec.kind == b'T' { gui.label_clipped(ui, info) } else { gui.label(ui, info) }
+                gui.with_font_size(ui, small)
+                gui.with_fg(ui, if str.starts_with(info, "FAIL") || str.starts_with(info, "MISSING") { error_fg(app.theme_id) } else if str.starts_with(info, "PASS") { git_added_fg(app.theme_id) } else if str.starts_with(info, "RUN") || str.starts_with(info, "STALE") { theme.accent(&ui.theme) } else { muted })
+            }
+        }
+        gui.end_of(ui, row)
+        if view != 3 { gui.tooltip(ui, row, if rec.kind == b'H' || rec.kind == b'R' || rec.kind == b'T' { info } else { name }) }
+        let _ = app.fp.state.clicks.push((row, if view == 10 { 350 } else { 320 + view }, i))
+        gui.pop_id(ui)
+    }
+    gui.virtual_end(ui, total, last, row_h)
+    gui.end_of(ui, sc)
+    gui.pop_id(ui)
+    sc
+}
+
+fn fp_pins(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    let bar = gui.open(ui, &layout.row(ui.theme.gap).centered().grow_w())
+    let _ = gui.dropdown_bind(ui, FP_BOARDS, &mut app.fp.state.choice)
+    if app.fp.state.choice != app.fp.state.board && app.fp.state.choice != 0 { fp_button(ui, app, "Set board", FP_BOARD, true) }
+    if app.fp.state.port < mem.values(&app.fp.pins.rows).len() {
+        let port = mem.values(&app.fp.pins.rows)[app.fp.state.port]
+        gui.label_clipped(ui, &mem.values(&app.fp.pins.data)[port.a..port.b])
+        let _ = gui.text_input_bind(ui, "Pin", &mut app.fp.state.pin)
+        gui.with_size(ui, Size.Fixed(72.0 * ui.tree.scale), Size.Fixed(ui.theme.row_h))
+        fp_button(ui, app, "Assign", FP_ASSIGN, app.fp.state.pin.len() > 0)
+    }
+    gui.end_of(ui, bar)
+    let body = gui.open(ui, &layout.row(ui.theme.gap).grow())
+    let _ = fp_rows(ui, app, &app.fp.pins, 2, height)
+    let grid = gui.scroll(ui, &layout.col(1.0).grow())
+    var items = str.lines(&app.fp.state.package)
+    var index: usize = 0
+    while index < 512 {
+        let row = gui.open(ui, &layout.row(1.0).grow_w())
+        var done = false
+        for _ in 0..6 {
+            let item = str.next(&mut items).unwrap_or("")
+            if item.len() == 0 { done = true; break }
+            gui.push_id(ui, index as u32)
+            var assigned = &mem.values(&app.fp.pins.data)[0..0]
+            for port in mem.values(&app.fp.pins.rows) {
+                if eq_bytes(&mem.values(&app.fp.pins.data)[port.b..port.c], item) {
+                    assigned = &mem.values(&app.fp.pins.data)[port.a..port.b]
+                    break
+                }
+            }
+            let fg = if assigned.len() == 0 { status_fg(app.theme_id) } else { git_added_fg(app.theme_id) }
+            let id = status_button(ui, item, (12.0 * ui.tree.scale).round(), fg, eq_bytes(item, &app.fp.state.pin))
+            gui.with_size(ui, Size.Fixed(43.0 * ui.tree.scale), Size.Fixed(23.0 * ui.tree.scale))
+            if assigned.len() > 0 { gui.tooltip(ui, id, assigned) } else { gui.tooltip(ui, id, "Available package pin") }
+            let _ = app.fp.state.clicks.push((id, 311, index))
+            index += 1
+            gui.pop_id(ui)
+        }
+        gui.end_of(ui, row)
+        if done { break }
+    }
+    gui.end_of(ui, grid)
+    gui.end_of(ui, body)
+}
+
+fn declare_fpga(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    let busy = app.fp_task.running || app.fp_task.queued
+    var style = layout.row(ui.theme.gap).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * ui.tree.scale)
+    var nav = layout.flow((3.0 * ui.tree.scale).round()).grow_w().centered()
+    nav.pad = style.pad
+    let tools = gui.open(ui, &nav)
+    let _ = gui.dropdown_bind(ui, "Check\nSimulate\nWaveforms\nSynthesize\nBitstream\nProgram\nFormal", &mut app.fp_task.selected)
+    fp_button(ui, app, if busy { "Stop" } else { "Run" }, 300, true)
+    fp_button(ui, app, "Log", 301, app.fp.state.view == 0)
+    fp_button(ui, app, "Tests", 306, app.fp.state.view == 6)
+    fp_button(ui, app, "Waves", 304, app.fp.state.view == 3)
+    fp_button(ui, app, "States", 308, app.fp.state.view == 8)
+    fp_button(ui, app, "Debug", 5600, app.fp.state.view == 11)
+    fp_button(ui, app, "Coverage", 5601, app.fp.state.view == 12)
+    fp_button(ui, app, "Schematic", 5602, app.fp.state.view == 13)
+    fp_button(ui, app, "Timing", 302, app.fp.state.view == 1)
+    fp_button(ui, app, "Profile", 5603, app.fp.state.view == 14)
+    fp_button(ui, app, "Pins", 303, app.fp.state.view == 2)
+    fp_button(ui, app, "Analyzer", 5604, app.fp.state.view == 15)
+    fp_button(ui, app, "UART", 305, app.fp.state.view == 4)
+    fp_button(ui, app, "World", 307, app.fp.state.view == 7)
+    fp_button(ui, app, "Packets", 309, app.fp.state.view == 9)
+    fp_button(ui, app, "Assets", 315, app.fp.state.view == 10)
+    fp_button(ui, app, "Project", FP_SETTINGS, false)
+    fp_tool(ui, app, if app.fp.state.wide { "Restore" } else { "Expand" }, 316, app.fp.state.wide, "Resize the FPGA panel")
+    if app.fp.state.view == 3 {
+        if app.fp.state.failure.is_some() { fp_button(ui, app, "Assertion", 312, false) }
+        fp_button(ui, app, "Reload", 314, false)
+        fp_button(ui, app, "Surfer", FP_SURFER, false)
+    }
+    gui.end_of(ui, tools)
+    if app.fp.state.paused {
+        let resume = gui.open(ui, &style)
+        fp_tool(ui, app, "Next scenario", 780, false, "Run this scenario and pause before the next one")
+        fp_tool(ui, app, "Continue", 781, false, "Run the rest of the simulation")
+        gui.label_clipped(ui, &app.fp.state.milestone)
+        gui.with_fg(ui, status_fg(app.theme_id))
+        gui.end_of(ui, resume)
+    }
+    gui.separator(ui)
+    let view = app.fp.state.view
+    if view == 11 {
+        fp_debug_panel(ui, app, height)
+    } else if view == 12 || view == 14 {
+        fp_sheet_panel(ui, app, height, view == 12)
+    } else if view == 13 {
+        fp_schematic_panel(ui, app, height)
+    } else if view == 15 {
+        fp_analyzer_panel(ui, app, height)
+    } else if view == 2 {
+        fp_pins(ui, app, height)
+    } else if view == 4 {
+        fp_monitor_panel(ui, app, height)
+    } else if view == 6 {
+        let bar = gui.open(ui, &nav)
+        fp_button(ui, app, "Run Selected", FP_RUN_TEST, app.fp.state.test_id.len() > 0)
+        fp_button(ui, app, "Run All", FP_RUN_ALL, false)
+        fp_button(ui, app, "Rerun Failed", FP_RUN_FAILED, false)
+        fp_tool(ui, app, "Affected", FP_RUN_AFFECTED, false, "Run benches that use the current source file")
+        fp_tool(ui, app, "Live", FP_CHECKPOINT, app.fp.state.paused, "Pause Icarus at the start of a MinePGA server or worldgen scenario")
+        fp_tool(ui, app, "Replay", FP_REPLAY, false, "Open a matching saved recording of the selected test")
+        fp_tool(ui, app, "Fast", 782, app.fp.state.fast, "Request Verilator for tests in this session. Off uses project defaults.")
+        fp_tool(ui, app, "Counters", 783, app.fp.state.counters, "Collect coverage counters during tests. Off uses project defaults.")
+        fp_tool(ui, app, "On save", FP_WATCH, app.fp.state.verify.on, "Toggle background tests of affected RTL for this project session")
+        fp_button(ui, app, "Refresh", FP_TESTS, false)
+        gui.label_clipped(ui, &app.fp.state.test_id)
+        gui.with_font_size(ui, (12.0 * ui.tree.scale).round())
+        gui.with_fg(ui, status_fg(app.theme_id))
+        gui.end_of(ui, bar)
+        let _ = fp_rows(ui, app, &app.fp.tests, 6, height)
+    } else if view == 7 {
+        fp_world_panel(ui, app, height)
+    } else if view == 8 {
+        fp_states_panel(ui, app, height)
+    } else if view == 9 {
+        fp_packets_panel(ui, app, height)
+    } else if view == 10 {
+        let bar = gui.open(ui, &style)
+        fp_button(ui, app, "Refresh", FP_ASSETS, true)
+        fp_tool(ui, app, "Regenerate ROMs…", FP_REGEN_ROM, false, "Run the project's generator and replace ROMs and headers")
+        gui.flex(ui)
+        gui.end_of(ui, bar)
+        let _ = fp_rows(ui, app, &app.fp.assets, 10, height)
+    } else if view == 3 {
+        let bar = gui.open(ui, &style)
+        if gui.text_input_bind(ui, "Filter signals", &mut app.fp.state.filter) { fp_filter(app.fp) }
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+        if app.fp.state.filter.len() > 0 { fp_tool(ui, app, "×", 337, false, "Clear signal filter") }
+        let _ = gui.dropdown_bind(ui, "Binary\nHex\nUnsigned\nSigned", &mut app.fp.state.radix)
+        if app.fp.state.order.len() > 0 {
+            let pinned = fp_pinned(app.fp, &app.fp.state.signal)
+            fp_tool(ui, app, if pinned { "Unpin" } else { "Pin" }, 313, pinned, "Keep this signal at the top")
+            fp_tool(ui, app, "Prev", 330, false, "Previous change on the selected signal")
+            fp_tool(ui, app, "Next", 331, false, "Next change on the selected signal")
+            fp_tool(ui, app, "X/Z", 332, false, "Find the next unknown or high-impedance value")
+        }
+        let marked = app.fp.state.marker.is_some()
+        fp_tool(ui, app, if marked { "Clear A" } else { "Mark A" }, 336, marked, "Measure from the cursor. Shift-click the plot to move A.")
+        fp_tool(ui, app, "−", 333, false, "Zoom out at cursor")
+        fp_tool(ui, app, "+", 334, false, "Zoom in at cursor")
+        fp_tool(ui, app, "Fit", 335, false, "Show the entire recording")
+        gui.end_of(ui, bar)
+        if app.fp.state.tracks.len() > 0 { fp_ruler(ui, app) }
+        let _ = fp_rows(ui, app, &app.fp.wave, 3, height)
+    } else if view == 1 {
+        fp_timing_panel(ui, app, height)
+    } else {
+        let _ = fp_rows(ui, app, &app.fp.log, 0, height)
+    }
+}
+
+fn fp_hit(app: &mut App, list: &FpList, i: usize) {
+    if i >= mem.values(&list.rows).len() { return }
+    let row = mem.values(&list.rows)[i]
+    if row.kind == b'A' {
+        let tick = str.parse_u64(&mem.values(&list.data)[row.a..row.b]).unwrap_or(0)
+        fp_seek(&mut app.fp.state, tick)
+        app.fp.state.view = 3
+    } else if row.kind == b'B' {
+        open_panel(app, PANEL_FPGA)
+        app.fp.state.view = 2
+    } else if row.end > row.c && row.end - row.c <= 1024 {
+        var path: [u8; ..1024] = []
+        copy_to(&mut path, &mem.values(&list.data)[row.c..row.end])
+        copy_to(&mut app.fp.state.jump, &path)
+        app.fp.state.line = row.line
+        app.pending_cmd = FP_JUMP
+    }
+}
+
+fn fp_answers(ui: &gui.Ui, app: &mut App) -> bool {
+    for k in 0..app.fp.state.clicks.len() {
+        let (id, action, i) = app.fp.state.clicks[k]
+        let plot = action == 323 || action == 339
+        if id == 0 || (!gui.clicked(ui, id) && !(plot && gui.active(ui, id))) { continue }
+        if action == 327 || (action >= 400 && action < 440) { fp_world_hit(ui, app, id, action, i); return true }
+        if action == 328 || (action >= 440 && action < 480) { fp_states_hit(ui, app, id, action, i); return true }
+        if action == 329 || (action >= 480 && action < 520) { fp_packets_hit(ui, app, id, action, i); return true }
+        if action >= 520 && action < 560 { fp_monitor_hit(ui, app, id, action, i); return true }
+        if action >= 560 && action < 600 { fp_debug_hit(ui, app, id, action, i); return true }
+        if action >= 600 && action < 640 { fp_sheet_hit(app, action, i); return true }
+        if action == 3333 || (action >= 640 && action < 680) { fp_schematic_hit(ui, app, id, action, i); return true }
+        if action >= 720 && action < 780 { fp_analyzer_hit(ui, app, id, action, i); return true }
+        if action >= 5600 && action <= 5604 {
+            app.fp.state.view = 11 + action - 5600
+            if !app.fp_task.running && !app.fp_task.queued {
+                let cmd: u32 = match action {
+                    5600 => if mem.len(&app.fp.debug.rows) == 0 { FP_DEBUG } else { 0 },
+                    5601 => if app.fp.coverage.stale || mem.len(&app.fp.coverage.items.rows) == 0 { FP_COVERAGE } else { 0 },
+                    5602 => if mem.len(&app.fp.schematic.rows) == 0 { FP_SCHEMATIC } else { 0 },
+                    5603 => if app.fp.profile.stale || mem.len(&app.fp.profile.items.rows) == 0 { FP_PROFILE } else { 0 },
+                    _ => if mem.len(&app.fp.analyzer.rows) == 0 { FP_ANALYZER } else { 0 },
+                }
+                if cmd != 0 { app.pending_cmd = cmd }
+            }
+            return true
+        }
+        match action {
+            780 | 781 => {
+                if app.fp.state.paused && app.fp_task.running {
+                    copy_to(&mut app.fp_task.reply, if action == 780 { "next\n" } else { "continue\n" })
+                    app.fp.state.paused = false
+                }
+            }
+            782 => { app.fp.state.fast = !app.fp.state.fast }
+            783 => { app.fp.state.counters = !app.fp.state.counters }
+            300 => {
+                if app.fp_task.running {
+                    if app.fp_task.action == FP_BACKGROUND { fp_verify_discard(&mut app.fp.state.verify) }
+                    app.fp_task.stop = true
+                } else { app.pending_cmd = FP_CHECK + app.fp_task.selected }
+            }
+            301 | 302 | 303 | 304 | 305 | 306 | 307 | 308 | 309 | 315 => {
+                app.fp.state.view = if action == 315 { 10 } else if action >= 306 { action - 300 } else { action - 301 }
+                if app.fp_task.running || app.fp_task.queued { return true }
+                if action == 303 && mem.len(&app.fp.project.rows) == 0 { app.pending_cmd = FP_PINS }
+                if action == 305 && !app.fp.state.monitor.connected { app.pending_cmd = FP_UART }
+                if action == 306 && mem.len(&app.fp.tests.rows) == 0 { app.pending_cmd = FP_TESTS }
+                if action == 308 && mem.len(&app.fp.fsm.rows) == 0 { app.pending_cmd = FP_STATES }
+                if action == 315 && mem.len(&app.fp.assets.rows) == 0 { app.pending_cmd = FP_ASSETS }
+            }
+            316 => { app.fp.state.wide = !app.fp.state.wide }
+            317 => { app.fp.state.floorplan = !app.fp.state.floorplan }
+            326 => {
+                if i < mem.len(&app.fp.tests.rows) {
+                    let row = mem.values(&app.fp.tests.rows)[i]
+                    var key: [u8; ..512] = []
+                    copy_to(&mut key, &mem.values(&app.fp.tests.data)[row.c..row.end])
+                    app.fp.state.test_id = key
+                    if ui.inp.clicks >= 2 { app.pending_cmd = FP_RUN_TEST }
+                }
+            }
+            350 => fp_hit(app, &app.fp.assets, i),
+            310 => {
+                if app.fp.state.tree { app.fp.state.tree = false } else { app.pending_cmd = FP_HIERARCHY }
+            }
+            311 => copy_to(&mut app.fp.state.pin, fp_item(&app.fp.state.package, i as u32)),
+            312 => fp_seek(&mut app.fp.state, app.fp.state.failure.unwrap_or(0)),
+            313 => fp_toggle_track(app),
+            314 => {
+                if app.fp.state.trace.len() == 0 { app.pending_cmd = FP_WAVES } else {
+                    app.fp.state.jump = app.fp.state.trace
+                    app.pending_cmd = FP_JUMP
+                }
+            }
+            330 | 331 | 332 => {
+                if !fp_step(app.fp, action != 330, action == 332) {
+                    say(app, "{}", if action == 332 { "No later X or Z value" } else { "No further change on this signal" })
+                }
+            }
+            333 | 334 => fp_zoom(&mut app.fp.state, action == 334),
+            335 => fp_center(&mut app.fp.state, 0, app.fp.state.duration),
+            336 => {
+                if app.fp.state.marker.is_some() { app.fp.state.marker = None } else {
+                    app.fp.state.marker = Some(app.fp.state.cursor)
+                }
+            }
+            337 => {
+                app.fp.state.filter.clear()
+                fp_filter(app.fp)
+            }
+            320 => fp_hit(app, &app.fp.log, i),
+            321 => fp_hit(app, &app.fp.report, i),
+            322 => {
+                app.fp.state.port = i
+                app.fp.state.pin.clear()
+            }
+            323 | 339 => {
+                let changed = action == 323 && app.fp.state.selected != i
+                if changed { fp_select(app.fp, i) }
+                let (x, y, w, h) = gui.rect(ui, id)
+                let start = FP_AXIS * ui.tree.scale
+                if ui.inp.x >= x + start && w > start {
+                    let overview = action == 339 && ui.inp.y >= y + h - FP_OVERVIEW * ui.tree.scale
+                    return fp_scrub(&mut app.fp.state, (ui.inp.x - x - start) / (w - start), overview, ui.inp.mods.shift) || changed
+                }
+                return changed
+            }
+            325 => fp_hit(app, &app.fp.project, i),
+            _ => { app.pending_cmd = action }
+        }
+        return true
+    }
+    false
+}
+
+fn fp_inline(fp: &Fpga, bytes: &[u8], kinds: &[u8], suffix: &mut [u8; ..512]) {
+    if fp.state.selected >= fp.state.tracks.len() || fp.state.order.len() == 0 || fp.state.signal.len() == 0 { return }
+    let name = fp_leaf(&fp.state.signal)
+    if name.len() == 0 { return }
+    var pos: usize = 0
+    while pos < bytes.len() {
+        let offset = match str.find_str(&bytes[pos..bytes.len()], name) { Some(j) => j, None => return }
+        let i = pos + offset
+        let end = i + name.len()
+        pos = end
+        if i < kinds.len() && (kinds[i] == syntax.STRING || kinds[i] == syntax.COMMENT) { continue }
+        if (i > 0 && (is_ident(bytes[i - 1]) || bytes[i - 1] == b'$')) || (end < bytes.len() && (is_ident(bytes[end]) || bytes[end] == b'$')) { continue }
+        var buf: [u8; 512] = [0; 512]
+        var value: [u8; ..512] = []
+        fp_number(fp_value(fp, fp.state.selected), fp.state.radix, &mut value)
+        let n = fmt.write(&mut buf, "   {} = {}  @ {} × {}", name, &value[0..value.len()], fp.state.cursor, &fp.state.unit[0..fp.state.unit.len()]).unwrap_or(0)
+        for j in 0..n { let _ = suffix.push(buf[j]) }
+        return
+    }
+}
+
+const FP_AXIS: f32 = 220.0
+const FP_OVERVIEW: f32 = 11.0
+
+fn fp_tool(ui: &mut gui.Ui, app: &mut App, label: &[u8], action: u32, on: bool, help: &[u8]) {
+    let id = status_button(ui, label, (12.0 * ui.tree.scale).round(), status_fg(app.theme_id), on)
+    gui.tooltip(ui, id, help)
+    let _ = app.fp.state.clicks.push((id, action, 0))
+}
+
+fn fp_ruler(ui: &mut gui.Ui, app: &mut App) {
+    var style = layout.row(0.0).grow_w().centered()
+    style.h = Size.Fixed((19.0 + FP_OVERVIEW) * ui.tree.scale)
+    style.bg = theme.rgba(ui.theme.text_hex, 0.045)
+    style.pad = layout.pad_xy(ui.theme.pad, 0.0)
+    let axis = gui.open(ui, &style)
+    if ui.tree.last_node != layout.NONE { ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT }
+    let s = &app.fp.state
+    var readout: [u8; 160] = [0; 160]
+    let n = if let Some(t) = s.marker {
+        fmt.write(&mut readout, "{}   Δ {} × {}", s.cursor, fp_delta(t, s.cursor), &s.unit[0..s.unit.len()]).unwrap_or(0)
+    } else {
+        fmt.write(&mut readout, "{} × {}   ·   {} signals", s.cursor, &s.unit[0..s.unit.len()], s.order.len()).unwrap_or(0)
+    }
+    var meta = layout.col(0.0).centered()
+    meta.w = Size.Fixed((FP_AXIS - 12.0) * ui.tree.scale)
+    let labels = gui.open(ui, &meta)
+    gui.label_clipped(ui, base_name(&s.trace))
+    gui.with_font_size(ui, (10.0 * ui.tree.scale).round())
+    gui.with_fg(ui, status_fg(app.theme_id))
+    gui.label_clipped(ui, &readout[0..n])
+    gui.with_font_size(ui, (11.5 * ui.tree.scale).round())
+    gui.end_of(ui, labels)
+    gui.flex(ui)
+    gui.end_of(ui, axis)
+    var hint: [u8; 1280] = [0; 1280]
+    let len = if let Some(t) = s.marker {
+        fmt.write(&mut hint, "{}    A = {}    Cursor = {}    Δ = {} × {}", &s.trace[0..s.trace.len()], t, s.cursor, fp_delta(t, s.cursor), &s.unit[0..s.unit.len()]).unwrap_or(0)
+    } else {
+        fmt.write(&mut hint, "{}    Drag the overview to pan. Shift-click to measure.", &s.trace[0..s.trace.len()]).unwrap_or(0)
+    }
+    gui.tooltip(ui, axis, &hint[0..len])
+    let _ = app.fp.state.clicks.push((axis, 339, 0))
+}
+
+fn fp_pixel(tick: u64, a: u64, b: u64, w: f32) -> f32 {
+    ((tick.max(a).min(b) - a) as f64 / (b - a).max(1) as f64 * w as f64) as f32
+}
+
+fn fp_grid(ui: &gui.Ui, r: &mut gfx.Renderer, s: &FpState, x: f32, y: f32, w: f32, h: f32, ruler: bool) {
+    let scale = ui.tree.scale
+    let size = (11.0 * scale).round()
+    let (a, b) = fp_window(s)
+    let steps: u64 = (if w > 420.0 * scale { 4 as u64 } else { 2 as u64 }).min(b - a).max(1)
+    var edge = x
+    for part in 0..steps + 1 {
+        let t = a + ((b - a) / steps) * part + ((b - a) % steps) * part / steps
+        let tick = x + fp_pixel(t, a, b, w).round()
+        if ruler {
+            if let Some(font) = &ui.tree.font {
+                let fb = match &ui.tree.fallback { Some(f) => f, None => font }
+                var buf: [u8; 32] = [0; 32]
+                let n = fmt.write(&mut buf, "{}", t).unwrap_or(0)
+                let width = layout.text_w(&ui.tree, &buf[0..n], size)
+                let tx = (tick - width * 0.5).max(x).min(x + w - width - 3.0 * scale)
+                if tx < edge { continue }
+                let ty = y + (h - layout.line_h(&ui.tree, size)) * 0.5 + layout.baseline(&ui.tree, size)
+                let _ = gfx.text_fb(r, font, fb, size, tx.round(), ty.round(), &buf[0..n], gfx.rgba(ui.theme.text_hex, 0.76))
+                edge = tx + width + 5.0 * scale
+            }
+        } else {
+            gfx.rect(r, tick, y, scale, h, gfx.rgba(ui.theme.text_hex, 0.10))
+        }
+    }
+}
+
+fn fp_bus(ui: &gui.Ui, r: &mut gfx.Renderer, bits: &[u8], radix: u32, x: f32, y: f32, w: f32, h: f32) {
+    let font = match &ui.tree.font { Some(f) => f, None => return }
+    let fb = match &ui.tree.fallback { Some(f) => f, None => font }
+    let size = (11.0 * ui.tree.scale).round()
+    var value: [u8; ..512] = []
+    fp_number(bits, radix, &mut value)
+    let width = layout.text_w(&ui.tree, &value, size)
+    if width + 6.0 * ui.tree.scale > w { return }
+    let tx = x + (w - width) * 0.5
+    let ty = y + (h - layout.line_h(&ui.tree, size)) * 0.5 + layout.baseline(&ui.tree, size)
+    let _ = gfx.text_fb(r, font, fb, size, tx.round(), ty.round(), &value, gfx.rgb(ui.theme.text_hex))
+}
+
+// Start at the value already active on the left edge. Dense clusters
+// collapse to a transition line, including subpixel pulses.
+fn fp_draw_waves(ui: &gui.Ui, r: &mut gfx.Renderer, fp: &Fpga) {
+    let scale = ui.tree.scale
+    let (begin_tick, to) = fp_window(&fp.state)
+    for hit in &fp.state.clicks {
+        let (id, action, i) = hit
+        if action != 339 && (action != 323 || i >= fp.state.tracks.len()) { continue }
+        let (left, top, width, h) = gui.rect(ui, id)
+        let x = left + FP_AXIS * scale
+        let w = width - FP_AXIS * scale
+        let (cx, cy, cw, ch) = gui.clip_rect(ui, id)
+        if w <= 0.0 || ch <= 0.0 || top + h < cy || top > cy + ch { continue }
+        gfx.push_clip(r, cx, cy, cw, ch)
+        if action == 339 {
+            let axis_h = h - FP_OVERVIEW * scale
+            fp_grid(ui, r, &fp.state, x, top, w, axis_h, true)
+            let y = top + axis_h + scale
+            let size = h - axis_h - 3.0 * scale
+            let duration = fp.state.duration
+            let a = fp_pixel(begin_tick, 0, duration, w).round()
+            let b = fp_pixel(to, 0, duration, w).round()
+            gfx.rect(r, x, y, w, size, gfx.rgba(ui.theme.text_hex, 0.09))
+            gfx.rect(r, x + a.min(w - scale), y, (b - a).max(scale), size, gfx.rgba(ui.theme.accent_hex, 0.45))
+            let pos = fp_pixel(fp.state.cursor, 0, duration, w).round().min(w - scale)
+            gfx.rect(r, x + pos, y, scale, size, gfx.rgb(0xEE8954))
+            gfx.pop_clip(r)
+            continue
+        }
+        fp_grid(ui, r, &fp.state, x, top, w, h, false)
+        let cursor = x + fp_pixel(fp.state.cursor, begin_tick, to, w).round().min(w - scale)
+        if let Some(t) = fp.state.marker {
+            let mark = x + fp_pixel(t, begin_tick, to, w).round().min(w - scale)
+            gfx.rect(r, mark.min(cursor), top, (mark - cursor).abs(), h, gfx.rgba(0x649BED, 0.11))
+            if t >= begin_tick && t <= to { gfx.rect(r, mark, top, scale, h, gfx.rgb(0x649BED)) }
+        }
+        let (start, end) = fp.state.tracks[i]
+        let high = top + scale * 6.0
+        let low = top + h - scale * 7.0
+        let normal = if fp.state.selected == i { gfx.rgb(ui.theme.accent_hex) } else { gfx.rgb(0x35B488) }
+        var j = fp_after(fp, i, begin_tick)
+        if j > start { j -= 1 }
+        while j < end {
+            let v = mem.values(&fp.samples)[j]
+            if v.time > to { break }
+            let a = fp_pixel(v.time, begin_tick, to, w).round()
+            let b = if j + 1 < end { fp_pixel(mem.values(&fp.samples)[j + 1].time, begin_tick, to, w).round() } else { w }
+            let value = &mem.values(&fp.wave.data)[v.start..v.end]
+            let color = if fp_unknown(value) { gfx.rgb(0xE99744) } else { normal }
+            if j != start && v.time >= begin_tick { gfx.rect(r, x + a.min(w - scale), high, scale, low - high, color) }
+            if b > a {
+                if !eq_bytes(value, "0") { gfx.rect(r, x + a, high, b - a, scale, color) }
+                if !eq_bytes(value, "1") { gfx.rect(r, x + a, low, b - a, scale, color) }
+                if value.len() > 1 && b - a > 12.0 * scale { fp_bus(ui, r, value, fp.state.radix, x + a, top, b - a, h) }
+            } else if a < w && j + 1 < end {
+                // Jump to the last change in this pixel, keeping its outgoing level.
+                let at = fp_tick(&fp.state, (a + 0.49) / w)
+                let next = fp_after(fp, i, at)
+                if next > j + 2 { j = next - 1; continue }
+            }
+            j += 1
+        }
+        gfx.rect(r, cursor, top, scale, h, gfx.rgb(0xEE8954))
+        gfx.pop_clip(r)
+    }
+}

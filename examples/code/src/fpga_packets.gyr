@@ -1,0 +1,235 @@
+// The first count rows index the timeline. Each points at its field
+// records followed by 16-byte hex rows from the same captured frame.
+use commands.{FP_PACKETS, FP_JUMP}
+use gui
+use gui.{layout, Size, theme}
+use mem
+use os.file
+use str
+
+struct FpPackets {
+    count: usize,
+    selected: usize,
+    summary: [u8; ..512],
+    trace: [u8; ..1024],
+    stamp: file.Stamp,
+    filter: [u8; ..128],
+    good: bool,
+    failed_only: bool,
+    bytes: bool,
+    reveal: bool,
+    reset: bool,
+}
+
+fn fp_packets_new() -> FpPackets {
+    FpPackets {
+        count: 0, selected: 0, summary: [], trace: [], stamp: file.Stamp { mtime: 0, size: 0 },
+        filter: [], good: true, failed_only: false, bytes: false, reveal: true, reset: true,
+    }
+}
+
+fn fp_packets_record(fp: &mut Fpga, kind: u8, name: &[u8], info: &[u8], path: &[u8], line: u32) {
+    if kind == b'C' {
+        copy_to(&mut fp.state.packets.summary, name)
+        fp.state.packets.good = line != 0
+        if path.len() > 0 && path.len() <= 1024 {
+            if let Ok(stamp) = file.stamp(path) {
+                fp.state.packets.stamp = stamp
+                copy_to(&mut fp.state.packets.trace, path)
+            }
+        }
+        return
+    }
+    if kind == b'J' {
+        if fp.state.packets.count != mem.len(&fp.packets.rows) || fp.state.packets.count >= 4096 { return }
+        if str.starts_with(name, "! ") && fp.state.packets.good {
+            fp.state.packets.selected = fp.state.packets.count
+            fp.state.packets.good = false
+        }
+        fp.state.packets.count += 1
+    }
+    fp_add(&mut fp.packets, kind, name, info, path, line)
+}
+
+fn fp_packet_range(fp: &Fpga, i: usize, bytes: bool) -> (usize, usize) {
+    let count = fp.state.packets.count
+    let rows = mem.values(&fp.packets.rows)
+    if i >= count || count > rows.len() { return (0, 0) }
+    let a = (rows[i].line as usize).max(count).min(rows.len())
+    let b = if i + 1 == count { rows.len() } else { (rows[i + 1].line as usize).min(rows.len()).max(a) }
+    var j = a
+    while j < b && rows[j].kind == b'Q' { j += 1 }
+    if bytes { (j, b) } else { (a, j) }
+}
+
+fn fp_packet_jump(app: &mut App, i: usize) {
+    if i >= mem.len(&app.fp.packets.rows) { return }
+    let row = mem.values(&app.fp.packets.rows)[i]
+    let tick = str.parse_u64(&mem.values(&app.fp.packets.data)[row.c..row.end])
+    let trace = app.fp.state.packets.trace
+    if tick.is_none() || trace.len() == 0 { say(app, "Run tb_mc_server in Tests for packet timing"); return }
+    if app.fp_task.running || app.fp_task.queued { say(app, "An FPGA command is running"); return }
+    if let Ok(now) = file.stamp(&trace) {
+        let then = app.fp.state.packets.stamp
+        if now.mtime == then.mtime && now.size == then.size {
+            app.fp.state.jump = trace
+            app.fp.state.seek = tick
+            app.pending_cmd = FP_JUMP
+            return
+        }
+    }
+    say(app, "The simulation changed. Decode the recording again.")
+}
+
+fn fp_packets_hit(ui: &gui.Ui, app: &mut App, id: u32, action: u32, i: usize) {
+    match action {
+        480 => {
+            if i < app.fp.state.packets.count {
+                app.fp.state.packets.selected = i
+                app.fp.state.packets.reset = true
+            }
+        }
+        481 => {
+            app.fp.state.packets.failed_only = !app.fp.state.packets.failed_only
+            app.fp.state.packets.reveal = true
+        }
+        482 | 483 => {
+            app.fp.state.packets.bytes = action == 483
+            app.fp.state.packets.reset = true
+        }
+        484 => fp_packet_jump(app, app.fp.state.packets.selected),
+        485 => fp_packet_jump(app, i),
+        _ => {}
+    }
+}
+
+fn fp_packet_row(ui: &mut gui.Ui, app: &mut App, i: usize, h: f32, timeline: bool) {
+    let row = mem.values(&app.fp.packets.rows)[i]
+    let key = &mem.values(&app.fp.packets.data)[row.a..row.b]
+    let value = &mem.values(&app.fp.packets.data)[row.b..row.c]
+    let failed = if timeline { str.starts_with(key, "! ") } else { row.line == 2 }
+    let timed = row.end > row.c && app.fp.state.packets.trace.len() > 0
+    let size = (12.0 * ui.tree.scale).round()
+    gui.push_id(ui, i as u32)
+    var style = layout.row(ui.theme.gap).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 0.0)
+    style.h = Size.Fixed(h)
+    style.clip = true
+    let id = gui.open(ui, &style)
+    if ui.tree.last_node != layout.NONE { ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT }
+    let selected = timeline && i == app.fp.state.packets.selected
+    row_fill(ui, id, selected, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
+    gui.label_clipped(ui, key)
+    if !timeline {
+        let w: f32 = if row.kind == b'j' { 68.0 } else { 107.0 }
+        gui.with_size(ui, Size.Fixed(w * ui.tree.scale), Size.Fixed(h))
+    }
+    gui.with_font_size(ui, size)
+    if failed { gui.with_fg(ui, error_fg(app.theme_id)) } else if selected || (timed && !timeline) {
+        gui.with_fg(ui, theme.accent(&ui.theme))
+    } else if !timeline { gui.with_fg(ui, status_fg(app.theme_id)) }
+    if timeline { gui.label(ui, value) } else { gui.label_clipped(ui, value) }
+    gui.with_font_size(ui, size)
+    if failed { gui.with_fg(ui, error_fg(app.theme_id)) } else if timeline {
+        gui.with_fg(ui, status_fg(app.theme_id))
+    } else if row.line == 1 { gui.with_fg(ui, git_added_fg(app.theme_id)) }
+    gui.end_of(ui, id)
+    if timeline || timed {
+        let _ = app.fp.state.clicks.push((id, if timeline { 480 } else { 485 }, i))
+    }
+    gui.tooltip(ui, id, if timeline { key } else { value })
+    gui.pop_id(ui)
+}
+
+fn fp_packet_timeline(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    var visible: [u16; ..4096] = []
+    let h = (23.0 * ui.tree.scale).round()
+    let scroll = gui.scroll(ui, &layout.col(0.0).grow())
+    var selected = false
+    for i in 0..app.fp.state.packets.count {
+        let row = mem.values(&app.fp.packets.rows)[i]
+        let label = &mem.values(&app.fp.packets.data)[row.a..row.b]
+        if app.fp.state.packets.failed_only && !str.starts_with(label, "! ") { continue }
+        if app.fp.state.packets.filter.len() > 0 && find_forward(label, &app.fp.state.packets.filter, 0, false).is_none() { continue }
+        if i == app.fp.state.packets.selected {
+            selected = true
+            if app.fp.state.packets.reveal { gui.set_scroll(ui, scroll, visible.len() as f32 * h) }
+        }
+        let _ = visible.push(i as u16)
+    }
+    if visible.len() == 0 {
+        gui.label_clipped(ui, "  No matching packets")
+        app.fp.state.packets.selected = app.fp.state.packets.count
+    } else if !selected {
+        app.fp.state.packets.selected = visible[0] as usize
+        app.fp.state.packets.reset = true
+        gui.set_scroll(ui, scroll, 0.0)
+    }
+    app.fp.state.packets.reveal = false
+    let (a, b) = gui.virtual_begin(ui, scroll, visible.len(), h, height)
+    for k in a..b { fp_packet_row(ui, app, visible[k] as usize, h, true) }
+    gui.virtual_end(ui, visible.len(), b, h)
+    gui.end_of(ui, scroll)
+}
+
+fn fp_packets_panel(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    gui.push_id(ui, 480)
+    var style = layout.row(ui.theme.gap).centered().grow_w()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * ui.tree.scale)
+    let bar = gui.open(ui, &style)
+    fp_tool(ui, app, "Decode", FP_PACKETS, true, "Run the project's tb/decode_mc_stream.py on the captured join")
+    if app.fp.state.packets.summary.len() == 0 {
+        gui.label_clipped(ui, "Run tb_mc_server in Tests, then Decode to inspect join_tx.hex.")
+        gui.end_of(ui, bar)
+        gui.flex(ui)
+        gui.pop_id(ui)
+        return
+    }
+    if gui.text_input_bind(ui, "Filter packets", &mut app.fp.state.packets.filter) { app.fp.state.packets.reveal = true }
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    fp_button(ui, app, "Failures", 481, app.fp.state.packets.failed_only)
+    fp_button(ui, app, "Fields", 482, !app.fp.state.packets.bytes)
+    fp_button(ui, app, "Hex", 483, app.fp.state.packets.bytes)
+    if app.fp.state.packets.trace.len() > 0 && app.fp.state.packets.selected < app.fp.state.packets.count {
+        fp_tool(ui, app, "Waves", 484, false, "Jump to the first byte. Click a timed field or hex row to seek there.")
+    }
+    gui.label_clipped(ui, &app.fp.state.packets.summary)
+    gui.with_font_size(ui, (12.0 * ui.tree.scale).round())
+    gui.with_fg(ui, if app.fp.state.packets.good { git_added_fg(app.theme_id) } else { error_fg(app.theme_id) })
+    gui.end_of(ui, bar)
+    let body = gui.open(ui, &layout.row(ui.theme.gap).grow())
+    fp_packet_timeline(ui, app, height)
+    let detail = gui.scroll(ui, &layout.col(0.0).grow())
+    gui.with_size(ui, Size.Grow(1.7), Size.Grow(1.0))
+    let (a, b) = fp_packet_range(app.fp, app.fp.state.packets.selected, app.fp.state.packets.bytes)
+    let h = (22.0 * ui.tree.scale).round()
+    if app.fp.state.packets.reset {
+        gui.set_scroll(ui, detail, 0.0)
+        app.fp.state.packets.reset = false
+    }
+    let (first, last) = gui.virtual_begin(ui, detail, b - a, h, height)
+    for i in first..last { fp_packet_row(ui, app, a + i, h, false) }
+    gui.virtual_end(ui, b - a, last, h)
+    gui.end_of(ui, detail)
+    gui.end_of(ui, body)
+    gui.pop_id(ui)
+}
+
+fn fp_packets_test(app: &mut App, fp: &mut Fpga) {
+    fp.state.packets = fp_packets_new()
+    fp_clear(&mut fp.packets)
+    fp_record(fp, "J\t1 Login\t41 B\t10000\t2")
+    fp_record(fp, "J\t! 2 Play\t7 B\t13000\t4")
+    fp_record(fp, "Q\tName\tTester\t\t0")
+    fp_record(fp, "j\t+00000\t28 02\t10000\t0")
+    fp_record(fp, "Q\tFAIL\texpected 01, got 00\t14000\t2")
+    fp_record(fp, "j\t+00000\t00\t13000\t2")
+    fp_record(fp, "j\tExpected\t01\t13000\t1")
+    fp_record(fp, "C\tFAIL · 1 flagged\t\t\t0")
+    assert(app.fp.state.packets.selected == 1 && app.fp.state.packets.count == 2)
+    let (a, b) = fp_packet_range(app.fp, 1, false)
+    let (c, d) = fp_packet_range(app.fp, 1, true)
+    assert(a == 4 && b == 5 && c == 5 && d == 7)
+    // Keep this fixture in the packet panel for the subsequent headless
+    // layout pass, which also exercises the virtualized timeline.
+}

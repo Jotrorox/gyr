@@ -1,0 +1,531 @@
+use commands.{FP_STATES}
+use fmt
+use gfx
+use gui
+use gui.{layout, Size, theme}
+use mem
+use str
+
+// A machine header is followed by declaration rows and then direct edges.
+// Only the visible machine has a cache. Two bits per ordered pair distinguish
+// static branches from transitions actually observed in the waveform.
+struct FpStates {
+    ready: bool,
+    cached_tracks: usize,
+    cached_selection: usize,
+    machines: [usize; ..64],
+    names: [u8; ..8192],
+    choice: u32,
+    start: usize,
+    count: usize,
+    one_hot: bool,
+    ordinal: bool,
+    codes: [u64; 256],
+    quick: [u16; 256],
+    edges: [u8; 16384],
+    dwell: [u64; 256],
+    longest: [u64; 256],
+    period: u64,
+    threshold: [u8; ..12],
+    track: usize,
+    follow: bool,
+    selected: usize,
+    reveal: bool,
+}
+
+const FSM_NONE: usize = 512
+
+fn fp_states_new() -> FpStates {
+    FpStates {
+        ready: false, cached_tracks: 0, cached_selection: 0, machines: [], names: [], choice: 0, start: 0, count: 0, one_hot: false, ordinal: false,
+        codes: [0; 256], quick: [0; 256], edges: [0; 16384], dwell: [0; 256], longest: [0; 256],
+        period: 0, threshold: [b'1', b'0', b'2', b'4'], track: FSM_NONE, follow: true, selected: 0, reveal: true,
+    }
+}
+
+fn fp_states_record(fp: &mut Fpga, kind: u8, name: &[u8], info: &[u8], path: &[u8], line: u32) {
+    if kind == b'I' {
+        if fp.state.fsm.machines.len() >= 64 || fp.state.fsm.names.len() + name.len() + 1 > 8192 { return }
+        let _ = fp.state.fsm.machines.push(mem.len(&fp.fsm.rows))
+        if fp.state.fsm.names.len() > 0 { let _ = fp.state.fsm.names.push(b'\n') }
+        for c in name { let _ = fp.state.fsm.names.push(c) }
+    }
+    fp_add(&mut fp.fsm, kind, name, info, path, line)
+    fp.state.fsm.ready = false
+}
+
+fn fsm_edge(s: &FpStates, a: usize, b: usize) -> u8 {
+    (s.edges[a * 64 + b / 4] >> ((b % 4) * 2) as u8) & 3
+}
+
+fn fsm_connect(s: &mut FpStates, a: usize, b: usize, flag: u8) {
+    if a < s.count && b < s.count { s.edges[a * 64 + b / 4] |= flag << ((b % 4) * 2) as u8 }
+}
+
+// An unknown or multi-hot word must not light the wrong state.
+fn fsm_decode(s: &FpStates, bits: &[u8]) -> usize {
+    var code: u64 = 0
+    if s.one_hot && !s.ordinal {
+        var seen = false
+        for i, bit in bits {
+            if bit == b'0' { continue }
+            if bit != b'1' || seen { return FSM_NONE }
+            code = (bits.len() - i - 1) as u64
+            seen = true
+        }
+        if !seen { return FSM_NONE }
+    } else {
+        code = match str.parse_u64_radix(bits, 2) { Some(v) => v, None => return FSM_NONE }
+    }
+    if code < 256 { return s.quick[code as usize] as usize }
+    for i in 0..s.count {
+        if s.codes[i] == code { return i }
+    }
+    FSM_NONE
+}
+
+fn fsm_sample(fp: &Fpga, j: usize) -> usize {
+    let v = mem.values(&fp.samples)[j]
+    fsm_decode(&fp.state.fsm, &mem.values(&fp.wave.data)[v.start..v.end])
+}
+
+// Estimate cycles from adjacent rising edges. Prefer the closest clock
+// in the selected instance hierarchy, then a testbench clock. Otherwise
+// keep durations in trace ticks.
+fn fsm_period(fp: &Fpga) -> u64 {
+    if fp.state.fsm.track >= fp.state.tracks.len() { return 0 }
+    let signal = mem.values(&fp.wave.rows)[fp.state.fsm.track]
+    let path = &mem.values(&fp.wave.data)[signal.a..signal.b]
+    var best: usize = 0
+    var period: u64 = 0
+    for i, row in mem.values(&fp.wave.rows) {
+        let full = &mem.values(&fp.wave.data)[row.a..row.b]
+        let n = fp_leaf(full)
+        if !eq_bytes(n, "clk") && !eq_bytes(n, "clock") && !eq_bytes(n, "gyr_clk") && !eq_bytes(n, "i_clk") && !eq_bytes(n, "clk_i") { continue }
+        let parent = &full[0..full.len() - n.len()]
+        let score = if str.starts_with(path, parent) { parent.len() + 2 } else { 1 }
+        if score <= best { continue }
+        let (a, b) = fp.state.tracks[i]
+        var last: Option<u64> = None
+        for j in a..b.min(a + 16) {
+            let v = mem.values(&fp.samples)[j]
+            if !eq_bytes(&mem.values(&fp.wave.data)[v.start..v.end], "1") { continue }
+            if let Some(t) = last {
+                if v.time > t {
+                    best = score
+                    period = v.time - t
+                    break
+                }
+            }
+            last = Some(v.time)
+        }
+    }
+    period
+}
+
+// Match instance paths emitted by the worker, including a simulator's TOP
+// prefix. Prefer the selected waveform when there are multiple instances.
+fn fsm_track(fp: &Fpga, header: &FpRow) -> usize {
+    let data = mem.values(&fp.fsm.data)
+    let name = &data[header.a..header.b]
+    let info = &data[header.b..header.c]
+    var best = FSM_NONE
+    var captured = FSM_NONE
+    for i, row in mem.values(&fp.wave.rows) {
+        let track = &mem.values(&fp.wave.data)[row.a..row.b]
+        // The long MinePGA bench records this 131-bit controller as its
+        // active bit index so a full run fits in the preview.
+        if eq_bytes(name, "mc_play.st") && eq_bytes(fp_leaf(track), "gyr_play_st") { captured = i }
+        if !eq_bytes(fp_leaf(name), fp_leaf(track)) { continue }
+        var matched = eq_bytes(track, name)
+        var offset: usize = 2
+        while offset < info.len() && !matched {
+            let end = str.find_from(info, b'|', offset).unwrap_or(info.len())
+            let path = &info[offset..end]
+            matched = eq_bytes(track, path) || (track.len() > path.len() && track[track.len() - path.len() - 1] == b'.' && str.ends_with(track, path))
+            offset = end + 1
+        }
+        if matched {
+            if i == fp.state.selected { return i }
+            if best == FSM_NONE { best = i }
+        }
+    }
+    if best == FSM_NONE { captured } else { best }
+}
+
+fn fsm_interval(fp: &Fpga, j: usize, end: usize) -> u64 {
+    let t = mem.values(&fp.samples)[j].time
+    let until = if j + 1 < end { mem.values(&fp.samples)[j + 1].time } else { fp.state.duration }
+    until.max(t) - t
+}
+
+fn fsm_prepare(fp: &mut Fpga) {
+    let index = fp.state.fsm.choice as usize
+    if index >= fp.state.fsm.machines.len() { return }
+    let base = fp.state.fsm.machines[index]
+    if fp.state.fsm.ready && fp.state.fsm.cached_tracks == fp.state.tracks.len() && fp.state.fsm.cached_selection == fp.state.selected && fp.state.fsm.start == base + 1 { return }
+    fp.state.fsm.cached_tracks = fp.state.tracks.len()
+    fp.state.fsm.cached_selection = fp.state.selected
+    let header = mem.values(&fp.fsm.rows)[base]
+    let track = fsm_track(fp, &header)
+    fp.state.fsm.track = track
+    fp.state.fsm.period = fsm_period(fp)
+    fp.state.fsm.one_hot = header.c > header.b && mem.values(&fp.fsm.data)[header.b] == b'1'
+    fp.state.fsm.ordinal = false
+    if track < mem.len(&fp.wave.rows) {
+        let signal = mem.values(&fp.wave.rows)[track]
+        fp.state.fsm.ordinal = eq_bytes(fp_leaf(&mem.values(&fp.wave.data)[signal.a..signal.b]), "gyr_play_st")
+    }
+    fp.state.fsm.start = base + 1
+    fp.state.fsm.count = 0
+    fp.state.fsm.selected = 0
+    fp.state.fsm.follow = true
+    fp.state.fsm.reveal = true
+    fp.state.fsm.quick = [512; 256]
+    fp.state.fsm.edges = [0; 16384]
+    fp.state.fsm.dwell = [0; 256]
+    fp.state.fsm.longest = [0; 256]
+    for j in base + 1..mem.len(&fp.fsm.rows) {
+        let row = mem.values(&fp.fsm.rows)[j]
+        if row.kind == b'I' { break }
+        let detail = &mem.values(&fp.fsm.data)[row.b..row.c]
+        if row.kind == b'S' && fp.state.fsm.count < 256 {
+            let i = fp.state.fsm.count
+            let code = str.parse_u64(detail).unwrap_or(0)
+            fp.state.fsm.codes[i] = code
+            if code < 256 { fp.state.fsm.quick[code as usize] = i as u16 }
+            fp.state.fsm.count += 1
+        } else if row.kind == b'E' {
+            let a = str.parse_u32(&mem.values(&fp.fsm.data)[row.a..row.b]).unwrap_or(512)
+            let b = str.parse_u32(detail).unwrap_or(512)
+            fsm_connect(&mut fp.state.fsm, a as usize, b as usize, 1)
+        }
+    }
+    if track < fp.state.tracks.len() {
+        let (begin, end) = fp.state.tracks[track]
+        var previous = FSM_NONE
+        for j in begin..end {
+            let state = fsm_sample(fp, j)
+            if state < fp.state.fsm.count {
+                let elapsed = fsm_interval(fp, j, end)
+                fp.state.fsm.dwell[state] += elapsed
+                fp.state.fsm.longest[state] = fp.state.fsm.longest[state].max(elapsed)
+                fsm_connect(&mut fp.state.fsm, previous, state, 2)
+            }
+            previous = state
+        }
+    }
+    fp.state.fsm.ready = true
+}
+
+fn fsm_current(fp: &Fpga) -> (usize, u64) {
+    let track = fp.state.fsm.track
+    if track >= fp.state.tracks.len() { return (FSM_NONE, 0) }
+    let (a, _) = fp.state.tracks[track]
+    let after = fp_after(fp, track, fp.state.cursor)
+    if after <= a { return (FSM_NONE, 0) }
+    (fsm_sample(fp, after - 1), fp.state.cursor - mem.values(&fp.samples)[after - 1].time)
+}
+
+fn fsm_limit(s: &FpStates) -> u64 { str.parse_u64(&s.threshold).unwrap_or(1024).max(1) }
+
+// Find the next matching entry, wrapping once. A long dwell can be an
+// intentional wait, so report the duration rather than asserting a deadlock.
+fn fsm_find(fp: &mut Fpga, holds: bool) -> bool {
+    let track = fp.state.fsm.track
+    if track >= fp.state.tracks.len() { return false }
+    let (a, b) = fp.state.tracks[track]
+    var j = fp_after(fp, track, fp.state.cursor)
+    for _ in a..b {
+        if j == b { j = a }
+        let state = fsm_sample(fp, j)
+        let dwell = fsm_interval(fp, j, b) / fp.state.fsm.period.max(1)
+        if state < fp.state.fsm.count && (if holds { dwell >= fsm_limit(&fp.state.fsm) } else { state == fp.state.fsm.selected }) {
+            let at = mem.values(&fp.samples)[j].time
+            fp_seek(&mut fp.state, at)
+            fp.state.fsm.follow = true
+            fp.state.fsm.reveal = true
+            return true
+        }
+        j += 1
+    }
+    false
+}
+
+fn fsm_name(fp: &Fpga, i: usize) -> &mapped [u8] {
+    let row = mem.values(&fp.fsm.rows)[fp.state.fsm.start + i]
+    &mem.values(&fp.fsm.data)[row.a..row.b]
+}
+
+// List, inbound, outbound and focused nodes use the same keyboard-sized
+// hit area. Browsing the graph does not move the cursor until Visit.
+fn fsm_node(ui: &mut gui.Ui, app: &mut App, i: usize, active: usize, action: u32) {
+    gui.push_id(ui, action)
+    gui.push_id(ui, i as u32)
+    let s = &app.fp.state.fsm
+    let scale = ui.tree.scale
+    let small = (11.5 * scale).round()
+    let focused = i == s.selected
+    let edge = if action == 441 { fsm_edge(s, i, s.selected) } else { fsm_edge(s, s.selected, i) }
+    var box = layout.row(ui.theme.gap).grow_w().centered()
+    box.clip = true
+    box.h = Size.Fixed(24.0 * scale)
+    box.pad = layout.pad_xy(6.0 * scale, 0.0)
+    if action != 440 {
+        box.radius = 5.0 * scale
+        box.border = theme.rgba(ui.theme.accent_hex, if edge & 2 != 0 || focused { 0.85 } else { 0.28 })
+        box.border_w = scale
+    }
+    let id = gui.open(ui, &box)
+    if ui.tree.last_node != layout.NONE { ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT }
+    row_fill(ui, id, focused, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
+    if i == active { gui.label(ui, "●"); gui.with_fg(ui, git_added_fg(app.theme_id)); gui.with_font_size(ui, small) }
+    gui.label_clipped(ui, fsm_name(app.fp, i))
+    gui.with_font_size(ui, small)
+    if action == 440 && s.track != FSM_NONE {
+        gui.labelf(ui, "{}", s.dwell[i] / s.period.max(1))
+        gui.with_font_size(ui, small)
+        gui.with_fg(ui, if s.longest[i] / s.period.max(1) >= fsm_limit(s) { error_fg(app.theme_id) } else { status_fg(app.theme_id) })
+    }
+    gui.end_of(ui, id)
+    if action == 440 {
+        var hint: [u8; 512] = [0; 512]
+        let n = fmt.write(&mut hint, "{}   {} {}    Longest visit {} {}", fsm_name(app.fp, i), if s.one_hot { "bit" } else { "value" }, s.codes[i], s.longest[i] / s.period.max(1), if s.period > 0 { "cycles" } else { "ticks" }).unwrap_or(0)
+        gui.tooltip(ui, id, &hint[0..n])
+    } else if action == 443 {
+        gui.tooltip(ui, id, "Open the state in RTL")
+    } else {
+        gui.tooltip(ui, id, if edge == 3 { "RTL branch seen in this trace" } else if edge == 2 { "Observed transition" } else { "Direct RTL branch" })
+    }
+    let _ = app.fp.state.clicks.push((id, action, i))
+    gui.pop_id(ui)
+    gui.pop_id(ui)
+}
+
+fn fsm_side(ui: &mut gui.Ui, app: &mut App, active: usize, height: f32, incoming: bool) {
+    let side = gui.open(ui, &layout.col(2.0 * ui.tree.scale).grow())
+    gui.label(ui, if incoming { "Incoming" } else { "Outgoing" })
+    gui.with_font_size(ui, (11.0 * ui.tree.scale).round())
+    gui.with_fg(ui, status_fg(app.theme_id))
+    gui.push_id(ui, if incoming { 441 } else { 442 })
+    let scroll = gui.scroll(ui, &layout.col(0.0).grow())
+    var list: [usize; ..256] = []
+    let center = app.fp.state.fsm.selected
+    for i in 0..app.fp.state.fsm.count {
+        let edge = if incoming { fsm_edge(&app.fp.state.fsm, i, center) } else { fsm_edge(&app.fp.state.fsm, center, i) }
+        if edge > 0 { let _ = list.push(i) }
+    }
+    let row_h = 28.0 * ui.tree.scale
+    let (a, b) = gui.virtual_begin(ui, scroll, list.len(), row_h, height)
+    for j in a..b {
+        fsm_node(ui, app, list[j], active, if incoming { 441 } else { 442 })
+        gui.spacer(ui, 4.0 * ui.tree.scale)
+    }
+    if list.len() == 0 { gui.label_clipped(ui, "—") }
+    gui.virtual_end(ui, list.len(), b, row_h)
+    gui.end_of(ui, scroll)
+    gui.pop_id(ui)
+    gui.end_of(ui, side)
+}
+
+fn fp_states_panel(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    let scale = ui.tree.scale
+    let small = (11.5 * scale).round()
+    var style = layout.row(3.0 * scale).centered().grow_w()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * scale)
+    let bar = gui.open(ui, &style)
+    if app.fp.state.fsm.machines.len() == 0 {
+        gui.label_clipped(ui, "Scan RTL for enum and one-hot state machines.")
+        fp_button(ui, app, "Scan", FP_STATES, true)
+        gui.end_of(ui, bar)
+        gui.flex(ui)
+        return
+    }
+    let _ = gui.dropdown_bind(ui, &app.fp.state.fsm.names, &mut app.fp.state.fsm.choice)
+    fsm_prepare(app.fp)
+    let linked = app.fp.state.fsm.track < app.fp.state.tracks.len()
+    let (active, elapsed) = fsm_current(app.fp)
+    if app.fp.state.fsm.follow && active < app.fp.state.fsm.count && app.fp.state.fsm.selected != active {
+        app.fp.state.fsm.selected = active
+        app.fp.state.fsm.reveal = true
+    }
+    if linked {
+        fp_tool(ui, app, "Prev", 444, false, "Previous state transition")
+        fp_tool(ui, app, "Next", 445, false, "Next state transition")
+        fp_tool(ui, app, "Visit", 446, false, "Seek the next visit to the focused state")
+        fp_tool(ui, app, "Long hold", 447, false, "Seek the next uninterrupted visit at least this long")
+        let _ = gui.text_input_bind(ui, "1024", &mut app.fp.state.fsm.threshold)
+        gui.with_size(ui, Size.Fixed(58.0 * scale), Size.Fixed(ui.theme.row_h))
+        gui.label(ui, if app.fp.state.fsm.period > 0 { "cycles" } else { "ticks" })
+        gui.with_font_size(ui, small)
+        fp_tool(ui, app, "Waves", 448, false, "Reveal this state signal at the current time")
+    }
+    gui.flex(ui)
+    fp_button(ui, app, "Refresh", FP_STATES, false)
+    gui.end_of(ui, bar)
+    if app.fp.state.fsm.count == 0 { gui.flex(ui); return }
+    let status = gui.open(ui, &style)
+    let mode = if app.fp.state.fsm.ordinal { "one-hot index" } else if app.fp.state.fsm.one_hot { "one-hot" } else { "encoded" }
+    gui.labelf(ui, "{} states · {}", app.fp.state.fsm.count, mode)
+    gui.with_font_size(ui, small)
+    gui.with_fg(ui, status_fg(app.theme_id))
+    if linked {
+        let row = mem.values(&app.fp.wave.rows)[app.fp.state.fsm.track]
+        let track = &mem.values(&app.fp.wave.data)[row.a..row.b]
+        let period = app.fp.state.fsm.period
+        if active < app.fp.state.fsm.count {
+            gui.labelf(ui, "  {}   ·   {} {}  @ {}", fsm_name(app.fp, active), elapsed / period.max(1), if period > 0 { "cycles" } else { "ticks" }, app.fp.state.cursor)
+            gui.with_fg(ui, git_added_fg(app.theme_id))
+        } else { gui.label(ui, "  No decoded state at cursor") }
+        gui.with_font_size(ui, small)
+        gui.label_clipped(ui, track)
+    } else { gui.label_clipped(ui, "  Load a trace containing this signal to see cycle counts and observed transitions.") }
+    gui.with_font_size(ui, small)
+    gui.with_fg(ui, status_fg(app.theme_id))
+    fp_tool(ui, app, "Go to RTL", 449, false, "Open the focused state in its source file")
+    gui.end_of(ui, status)
+    var area = layout.row(20.0 * scale).grow()
+    area.pad = layout.pad_xy(ui.theme.pad, 2.0 * scale)
+    let body = gui.open(ui, &area)
+    var col = layout.col(0.0).grow()
+    col.w = Size.Grow(1.35)
+    let sc = gui.scroll(ui, &col)
+    let row_h = 24.0 * scale
+    let count = app.fp.state.fsm.count
+    let chosen = app.fp.state.fsm.selected
+    if app.fp.state.fsm.reveal {
+        gui.set_scroll(ui, sc, chosen as f32 * row_h)
+        app.fp.state.fsm.reveal = false
+    }
+    let (first, last) = gui.virtual_begin(ui, sc, count, row_h, height)
+    for i in first..last { fsm_node(ui, app, i, active, 440) }
+    gui.virtual_end(ui, count, last, row_h)
+    gui.end_of(ui, sc)
+    fsm_side(ui, app, active, height, true)
+    let middle = gui.open(ui, &layout.col(2.0 * scale).grow())
+    gui.flex(ui)
+    fsm_node(ui, app, chosen, active, 443)
+    gui.flex(ui)
+    gui.end_of(ui, middle)
+    fsm_side(ui, app, active, height, false)
+    gui.end_of(ui, body)
+}
+
+fn fp_states_draw(ui: &gui.Ui, r: &mut gfx.Renderer, fp: &Fpga) {
+    var center: u32 = 0
+    for hit in &fp.state.clicks {
+        let (id, action, _) = hit
+        if action == 443 { center = id }
+    }
+    if center == 0 { return }
+    let (x, y, w, h) = gui.rect(ui, center)
+    let (_, cy, cw, ch) = gui.clip_rect(ui, center)
+    let scale = ui.tree.scale
+    let mid = y + h * 0.5
+    if mid < cy || mid > cy + ch || cw == 0.0 { return }
+    for hit in &fp.state.clicks {
+        let (id, action, i) = hit
+        if action != 441 && action != 442 { continue }
+        let (left, top, width, row_h) = gui.rect(ui, id)
+        let (_, sy, _, sh) = gui.clip_rect(ui, id)
+        let side = top + row_h * 0.5
+        if side < sy || side > sy + sh { continue }
+        let incoming = action == 441
+        let a = if incoming { left + width } else { x + w }
+        let b = if incoming { x } else { left }
+        let row_a = if incoming { side } else { mid }
+        let row_b = if incoming { mid } else { side }
+        let state = fp.state.fsm.selected
+        let edge = if incoming { fsm_edge(&fp.state.fsm, i, state) } else { fsm_edge(&fp.state.fsm, state, i) }
+        let ink = if edge & 2 != 0 { gfx.rgb(ui.theme.accent_hex) } else { gfx.rgba(ui.theme.text_hex, 0.38) }
+        let joint = (a + b) * 0.5
+        gfx.line(r, a, row_a, joint, row_a, scale, ink)
+        if side != mid { gfx.line(r, joint, row_a, joint, row_b, scale, ink) }
+        gfx.line(r, joint, row_b, b, row_b, scale, ink)
+        gfx.line(r, b - 4.0 * scale, row_b - 3.0 * scale, b, row_b, scale, ink)
+        gfx.line(r, b - 4.0 * scale, row_b + 3.0 * scale, b, row_b, scale, ink)
+    }
+}
+
+fn fp_states_hit(ui: &gui.Ui, app: &mut App, id: u32, action: u32, i: usize) {
+    let track = app.fp.state.fsm.track
+    if action == 440 || action == 441 || action == 442 {
+        app.fp.state.fsm.selected = i
+        app.fp.state.fsm.follow = false
+        app.fp.state.fsm.reveal = action != 440
+    } else if action == 443 || action == 449 {
+        fp_hit(app, &app.fp.fsm, app.fp.state.fsm.start + app.fp.state.fsm.selected)
+    } else if track < app.fp.state.tracks.len() {
+        if action == 444 || action == 445 {
+            let at = app.fp.state.cursor
+            if action == 444 && at == 0 { return }
+            let (a, b) = app.fp.state.tracks[track]
+            var j = fp_after(app.fp, track, if action == 444 { at - 1 } else { at })
+            if action == 444 {
+                if j <= a { return }
+                j -= 1
+            }
+            if j >= b { return }
+            let tick = mem.values(&app.fp.samples)[j].time
+            fp_seek(&mut app.fp.state, tick)
+            app.fp.state.fsm.follow = true
+            app.fp.state.fsm.reveal = true
+        } else if action == 446 || action == 447 {
+            if !fsm_find(app.fp, action == 447) { say(app, "No matching state visit in this trace") }
+        } else if action == 448 {
+            fp_select(app.fp, track)
+            app.fp.state.filter.clear()
+            fp_filter(app.fp)
+            app.fp.state.view = 3
+            app.fp.state.fsm.follow = true
+        }
+    }
+}
+
+fn fp_states_test(fp: &mut Fpga) {
+    fp_clear(&mut fp.fsm)
+    fp.state.fsm = fp_states_new()
+    fp_states_record(fp, b'I', "engine.st", "1|tb.dut.st", "/a.sv", 1)
+    fp_states_record(fp, b'S', "Wait", "0", "/a.sv", 2)
+    fp_states_record(fp, b'S', "Load", "2", "/a.sv", 6)
+    fp_states_record(fp, b'E', "0", "1", "/a.sv", 4)
+    fsm_prepare(fp)
+    assert(fp.state.fsm.count == 2 && fsm_edge(&fp.state.fsm, 0, 1) == 1)
+    assert(fsm_decode(&fp.state.fsm, "100") == 1 && fsm_decode(&fp.state.fsm, "001") == 0)
+    assert(fsm_decode(&fp.state.fsm, "000") == FSM_NONE && fsm_decode(&fp.state.fsm, "101") == FSM_NONE)
+    assert(fsm_decode(&fp.state.fsm, "x00") == FSM_NONE && fsm_decode(&fp.state.fsm, "z00") == FSM_NONE)
+    // Keep an active trace for the subsequent headless panel layout pass.
+    let cursor = fp.state.cursor
+    let origin = fp.state.origin
+    let span = fp.state.span
+    let duration = fp.state.duration
+    fp.state.duration = 30
+    fp.state.cursor = 14
+    fp.state.span = 0
+    fp_track(fp, "TOP.tb.dut.st", "0=001 8=100 24=001 ")
+    fp_track(fp, "other.clock", "0=0 2=1 8=0 14=1 ")
+    fsm_prepare(fp)
+    assert(fp.state.fsm.period == 12)
+    fp_track(fp, "TOP.tb.gyr_clk", "0=0 2=1 4=0 6=1 ")
+    fsm_prepare(fp)
+    let (current, elapsed) = fsm_current(fp)
+    assert(current == 1 && elapsed == 6 && fp.state.fsm.period == 4)
+    assert(fp.state.fsm.dwell[0] == 14 && fp.state.fsm.longest[1] == 16)
+    assert(fsm_edge(&fp.state.fsm, 0, 1) == 3 && fsm_edge(&fp.state.fsm, 1, 0) == 2)
+    assert(fsm_find(fp, false) && fp.state.cursor == 24)
+    copy_to(&mut fp.state.fsm.threshold, "4")
+    assert(fsm_find(fp, true) && fp.state.cursor == 8)
+    fp_states_record(fp, b'I', "mc_play.st", "1|tb.dut.u_play.st", "/b.sv", 1)
+    fp_states_record(fp, b'S', "Wait", "0", "/b.sv", 2)
+    fp_states_record(fp, b'S', "Load", "2", "/b.sv", 6)
+    fp_track(fp, "tb.gyr_play_st", "0=00000000 8=00000010 ")
+    fp.state.fsm.choice = 1
+    fsm_prepare(fp)
+    let (ordinal, _) = fsm_current(fp)
+    assert(fp.state.fsm.ordinal && ordinal == 1)
+    fp.state.fsm.choice = 0
+    fp.state.cursor = cursor
+    fp.state.origin = origin
+    fp.state.span = span
+    fp.state.duration = duration
+}

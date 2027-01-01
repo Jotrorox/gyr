@@ -1,6 +1,7 @@
-// Only visible lines need token colours. For C-family files, remember
+// Only visible lines need token colours. For C-family and HDL files, remember
 // which lines start inside a block comment, even across folds and scrolls.
 use fmt
+use str
 
 // What a byte is painted as: 0 is the editor's own text colour, the rest
 // index the palette the program gives the draw (KIND - 1).
@@ -23,6 +24,13 @@ pub const PLAIN_TEXT: u8 = 0
 pub const GYR: u8 = 1
 pub const C: u8 = 2          // C and its family: // and /* */ comments, 'c' literals
 pub const HASH: u8 = 3       // TOML, shell, Python, Meson: # comments
+pub const VERILOG: u8 = 4
+pub const SYSTEMVERILOG: u8 = 5
+pub const CONSTRAINT: u8 = 6
+
+pub fn is_verilog(lang: u8) -> bool { lang == VERILOG || lang == SYSTEMVERILOG }
+
+pub fn block_comments(lang: u8) -> bool { lang == C || is_verilog(lang) }
 
 // The language of the file at `path`, by its extension (or its name).
 pub fn lang_of(path: &[u8]) -> u8 {
@@ -47,9 +55,14 @@ pub fn lang_of(path: &[u8]) -> u8 {
         return PLAIN_TEXT
     }
     let ext = &name[dot + 1..name.len()]
+    for suffix in ["pcf", "lpf", "xdc", "sdc", "cst"] {
+        if str.eq_ignore_case(ext, suffix) { return CONSTRAINT }
+    }
     if eq(ext, "gyr") || eq(ext, "sim") {
         return GYR
     }
+    if str.eq_ignore_case(ext, "v") || str.eq_ignore_case(ext, "vh") { return VERILOG }
+    if str.eq_ignore_case(ext, "sv") || str.eq_ignore_case(ext, "svh") { return SYSTEMVERILOG }
     let c_like: [&[u8]; 16] = ["c", "h", "cc", "cpp", "hpp", "m", "mm", "js", "ts", "rs", "go", "java", "swift", "zig", "cs", "kt"]
     for e in c_like {
         if eq(ext, e) {
@@ -71,6 +84,9 @@ pub fn lang_name(lang: u8) -> &flash [u8] {
         1 => "Gyr",
         2 => "C",
         3 => "Script",
+        4 => "Verilog",
+        5 => "SystemVerilog",
+        6 => "Constraints",
         _ => "Plain text",
     }
 }
@@ -78,8 +94,8 @@ pub fn lang_name(lang: u8) -> &flash [u8] {
 // The language's line comment prefix, or empty when it has none.
 pub fn line_comment(lang: u8) -> &flash [u8] {
     match lang {
-        1 | 2 => "//",
-        3 => "#",
+        1 | 2 | 4 | 5 => "//",
+        3 | 6 => "#",
         _ => "",
     }
 }
@@ -156,6 +172,53 @@ fn c_type(w: &[u8]) -> bool {
     in_list(w, &words)
 }
 
+// A SystemVerilog keyword such as "logic" can be a signal name in Verilog.
+const VERILOG_TYPES: [&[u8]; 18] = [
+    "event", "integer", "real", "realtime", "reg", "supply0", "supply1", "time",
+    "tri", "tri0", "tri1", "triand", "trior", "trireg", "uwire", "wand",
+    "wire", "wor",
+]
+
+const VERILOG_KEYWORDS: [&[u8]; 106] = [
+    "always", "and", "assign", "automatic", "begin", "buf", "bufif0", "bufif1",
+    "case", "casex", "casez", "cell", "cmos", "config", "deassign", "default",
+    "defparam", "design", "disable", "edge", "else", "end", "endcase", "endconfig",
+    "endfunction", "endgenerate", "endmodule", "endprimitive", "endspecify", "endtable", "endtask", "for",
+    "force", "forever", "fork", "function", "generate", "genvar", "highz0", "highz1",
+    "if", "ifnone", "incdir", "include", "initial", "inout", "input", "instance",
+    "join", "large", "liblist", "library", "localparam", "macromodule", "medium", "module",
+    "nand", "negedge", "nmos", "nor", "noshowcancelled", "not", "notif0", "notif1",
+    "or", "output", "parameter", "pmos", "posedge", "primitive", "pull0", "pull1",
+    "pulldown", "pullup", "pulsestyle_ondetect", "pulsestyle_onevent", "rcmos", "release", "repeat", "rnmos",
+    "rpmos", "rtran", "rtranif0", "rtranif1", "scalared", "showcancelled", "signed", "small",
+    "specify", "specparam", "strong0", "strong1", "table", "task", "tran", "tranif0",
+    "tranif1", "unsigned", "use", "vectored", "wait", "weak0", "weak1", "while",
+    "xnor", "xor",
+]
+
+const SYSTEMVERILOG_TYPES: [&[u8]; 10] = [
+    "bit", "byte", "chandle", "int", "logic", "longint", "shortint", "shortreal",
+    "string", "void",
+]
+
+const SYSTEMVERILOG_KEYWORDS: [&[u8]; 114] = [
+    "accept_on", "alias", "always_comb", "always_ff", "always_latch", "assert", "assume", "before",
+    "bind", "bins", "binsof", "break", "checker", "class", "clocking", "const",
+    "constraint", "context", "continue", "cover", "covergroup", "coverpoint", "cross", "dist",
+    "do", "endchecker", "endclass", "endclocking", "endgroup", "endinterface", "endpackage", "endprogram",
+    "endproperty", "endsequence", "enum", "eventually", "expect", "export", "extends", "extern",
+    "final", "first_match", "foreach", "forkjoin", "global", "iff", "ignore_bins", "illegal_bins",
+    "implements", "implies", "import", "inside", "interconnect", "interface", "intersect", "join_any",
+    "join_none", "let", "local", "matches", "modport", "nettype", "new", "nexttime",
+    "null", "package", "packed", "priority", "program", "property", "protected", "pure",
+    "rand", "randc", "randcase", "randsequence", "ref", "reject_on", "restrict", "return",
+    "s_always", "s_eventually", "s_nexttime", "s_until", "s_until_with", "sequence", "soft", "solve",
+    "static", "strong", "struct", "super", "sync_accept_on", "sync_reject_on", "tagged", "this",
+    "throughout", "timeprecision", "timeunit", "type", "typedef", "union", "unique", "unique0",
+    "until", "until_with", "untyped", "var", "virtual", "wait_order", "weak", "wildcard",
+    "with", "within",
+]
+
 fn hash_keyword(w: &[u8]) -> bool {
     let words: [&[u8]; 36] = [
         "if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case",
@@ -202,6 +265,17 @@ fn word_kind(lang: u8, w: &[u8]) -> u8 {
         if c_type(w) {
             return TYPE
         }
+    } else if is_verilog(lang) {
+        if in_list(w, &VERILOG_TYPES) || (lang == SYSTEMVERILOG && in_list(w, &SYSTEMVERILOG_TYPES)) {
+            return TYPE
+        }
+        if in_list(w, &VERILOG_KEYWORDS) || (lang == SYSTEMVERILOG && in_list(w, &SYSTEMVERILOG_KEYWORDS)) {
+            return KEYWORD
+        }
+    } else if lang == CONSTRAINT {
+        let ops: [&[u8]; 15] = ["set_io", "set_frequency", "set_property", "create_clock", "get_ports", "get_clocks", "set_input_delay", "set_output_delay", "LOCATE", "IOBUF", "FREQUENCY", "IO_LOC", "IO_PORT", "set_false_path", "set_clock_groups"]
+        if in_list(w, &ops) { return KEYWORD }
+        if eq(w, "PACKAGE_PIN") || eq(w, "SITE") || eq(w, "COMP") || eq(w, "IOSTANDARD") { return META }
     } else if hash_keyword(w) {
         return KEYWORD
     }
@@ -247,6 +321,30 @@ fn number(s: &[u8], i: usize) -> usize {
     j
 }
 
+// The width in 16'shFF is already painted as a decimal number. Only
+// consume the apostrophe for a literal, leaving casts and patterns like
+// int'(x) and '{default: '0} to the ordinary delimiter painter.
+fn verilog_literal(s: &[u8], i: usize) -> usize {
+    var j = i + 1
+    if j == s.len() { return i }
+    let c = str.lower(s[j])
+    if c == b'0' || c == b'1' || c == b'x' || c == b'z' { return j + 1 }
+    if c == b's' { j += 1 }
+    if j == s.len() { return i }
+    let base = str.lower(s[j])
+    if base != b'b' && base != b'o' && base != b'd' && base != b'h' { return i }
+    j += 1
+    while j < s.len() && (s[j] == b' ' || s[j] == b'\t') { j += 1 }
+    while j < s.len() {
+        let d = str.lower(s[j])
+        if !is_digit(d) && d != b'_' && d != b'x' && d != b'z' && d != b'?' && !(base == b'h' && d >= b'a' && d <= b'f') {
+            break
+        }
+        j += 1
+    }
+    j
+}
+
 // Paints `s`, a line of `lang` without its newline, into `k` (as long as
 // s, all PLAIN).
 pub fn paint(lang: u8, s: &[u8], k: &mut [u8]) {
@@ -258,6 +356,7 @@ pub fn paint(lang: u8, s: &[u8], k: &mut [u8]) {
 fn paint_line(lang: u8, s: &[u8], k: &mut [u8], inside: bool) -> bool {
     if lang == PLAIN_TEXT { return false }
     let n = s.len()
+    let hdl = is_verilog(lang)
     var block = inside
     var i: usize = 0
     var first = true
@@ -265,7 +364,7 @@ fn paint_line(lang: u8, s: &[u8], k: &mut [u8], inside: bool) -> bool {
     while i < n {
         let c = s[i]
         let next = if i + 1 < n { s[i + 1] } else { 0 }
-        if block || (lang == C && c == b'/' && next == b'*') {
+        if block || (c == b'/' && next == b'*' && block_comments(lang)) {
             var j = if block { i } else { i + 2 }
             while j + 1 < n && !(s[j] == b'*' && s[j + 1] == b'/') {
                 j += 1
@@ -276,7 +375,7 @@ fn paint_line(lang: u8, s: &[u8], k: &mut [u8], inside: bool) -> bool {
             i = end
             continue
         }
-        if (lang == HASH && c == b'#') || (lang != HASH && c == b'/' && next == b'/') {
+        if ((lang == HASH || lang == CONSTRAINT) && c == b'#') || (lang != HASH && c == b'/' && next == b'/') {
             fill(k, i, n, COMMENT)
             return false
         }
@@ -296,7 +395,14 @@ fn paint_line(lang: u8, s: &[u8], k: &mut [u8], inside: bool) -> bool {
         }
         if first && lang == C && c == b'#' { directive = true }
         first = false
-        if c == b'"' || (c == b'\'' && lang != GYR) {
+        if hdl && c == b'\\' {
+            // An escaped name may itself contain quotes or /*. Skip it
+            // even while scanning offscreen lines for block comments.
+            i += 1
+            while i < n && s[i] > 32 { i += 1 }
+            continue
+        }
+        if c == b'"' || (c == b'\'' && (lang == C || lang == HASH)) {
             let end = quoted(s, i, c)
             fill(k, i, end, if directive { META } else { STRING })
             i = end
@@ -329,15 +435,31 @@ fn paint_line(lang: u8, s: &[u8], k: &mut [u8], inside: bool) -> bool {
             i = end
             continue
         }
+        if hdl && c == b'\'' {
+            let end = verilog_literal(s, i)
+            fill(k, i, end, NUMBER)
+            i = end.max(i + 1)
+            continue
+        }
+        if hdl && (c == b'`' || c == b'$') && is_word_start(next) {
+            var j = i + 2
+            while j < n && (is_word(s[j]) || s[j] == b'$') { j += 1 }
+            fill(k, i, j, if c == b'`' { META } else { CALL })
+            i = j
+            continue
+        }
         if is_digit(c) {
-            let end = number(s, i).min(n)
+            var end = number(s, i)
+            if hdl && end + 1 < n && str.lower(s[end - 1]) == b'e' && (s[end] == b'+' || s[end] == b'-') && is_digit(s[end + 1]) {
+                end = number(s, end + 1)
+            }
             fill(k, i, end, NUMBER)
             i = end
             continue
         }
         if is_word_start(c) {
             var j = i + 1
-            while j < n && is_word(s[j]) {
+            while j < n && (is_word(s[j]) || (hdl && s[j] == b'$')) {
                 j += 1
             }
             var kind = word_kind(lang, &s[i..j])
@@ -382,6 +504,7 @@ const EMPTY_INK: Ink = Ink { lang: 255, block: false, after: false, source: [], 
 pub struct Comments {
     id: u32,
     revision: u32,
+    lang: u8,
     next: usize,
     after: [bool; >..<],
     ink: [Ink; >..],
@@ -389,7 +512,7 @@ pub struct Comments {
 }
 
 pub fn comments() -> Comments {
-    Comments { id: 0, revision: 0, next: 0, after: [], ink: [], hits: 0 }
+    Comments { id: 0, revision: 0, lang: PLAIN_TEXT, next: 0, after: [], ink: [], hits: 0 }
 }
 
 pub fn prepare(c: &mut Comments, id: u32, revision: u32) {
@@ -446,21 +569,27 @@ fn paint_cached(c: &mut Comments, lang: u8, line: u32, s: &[u8], k: &mut [u8], b
 }
 
 pub fn paint_document(c: &mut Comments, lang: u8, text: &[u8], line: u32, s: &[u8], k: &mut [u8]) {
-    if lang != C {
+    if !block_comments(lang) {
         let _ = paint_cached(c, lang, line, s, k, false)
         return
+    }
+    // Changing language can change whether a quote hides a comment opener.
+    if c.lang != lang {
+        c.lang = lang
+        c.next = 0
+        c.after.clear()
     }
     let target = line as usize
     while c.after.len() < target && c.next < text.len() {
         let start = c.next
         while c.next < text.len() && text[c.next] != b'\n' { c.next += 1 }
         let block = c.after.len() > 0 && c.after[c.after.len() - 1]
-        let after = paint_line(C, &text[start..c.next], &mut k[0..0], block)
+        let after = paint_line(lang, &text[start..c.next], &mut k[0..0], block)
         c.after.push(after)
         c.next += 1
     }
     let block = target > 0 && target <= c.after.len() && c.after[target - 1]
-    let after = paint_cached(c, C, line, s, k, block)
+    let after = paint_cached(c, lang, line, s, k, block)
     if target == c.after.len() {
         c.after.push(after)
         c.next += s.len()
@@ -607,6 +736,52 @@ fn c_edit_reuses_only_lines_before_the_change() {
 }
 
 #[test]
+fn verilog_and_systemverilog_words() {
+    expect(VERILOG, "module top(input wire clk); // rtl", "1111110666011111022220000000555555")
+    expect(VERILOG, "always @(posedge clk) q <= 8'hA5;", "111111000111111100000000000444440")
+    expect(VERILOG, "reg logic; always_ff = 1'b0;", "2220000000000000000000044440")
+    expect(SYSTEMVERILOG, "logic q; always_ff @(negedge clk)", "222220000111111111000111111100000")
+    expect(SYSTEMVERILOG, "interface bus; modport out; endinterface", "1111111110000001111111000000111111111111")
+    expect(SYSTEMVERILOG, "assert property (a |-> b);", "11111101111111100000000000")
+}
+
+#[test]
+fn verilog_directives_system_tasks_and_names() {
+    expect(VERILOG, "`include \"defs.vh\" // header", "7777777703333333330555555555")
+    expect(VERILOG, "`define WIDTH 16", "7777777088888044")
+    expect(VERILOG, "wire [`WIDTH-1:0] data$reg;", "222200777777040400000000000")
+    expect(SYSTEMVERILOG, "$display(\"/* %h */\", $time);", "6666666603333333333006666600")
+    expect(VERILOG, "\\module/* /* real */ assign", "000000000055555555550111111")
+}
+
+#[test]
+fn verilog_numbers_and_apostrophes() {
+    expect(VERILOG, "16'shFA_xZ 4'b10?z 'o17 'SD42 32'HCAFE_F00D", "4444444444044444440444404444404444444444444")
+    expect(SYSTEMVERILOG, "'0 '1 'x 'Z #1.5ns 2e-6", "44044044044004444404444")
+    expect(SYSTEMVERILOG, "int'(n) '{default: '0}; // ok", "22200000001111111004400055555")
+}
+
+#[test]
+fn verilog_comment_state_follows_language_and_edits() {
+    var c = comments()
+    var k: [u8; 4] = [PLAIN; 4]
+    let text = "4'b0011 /*\nwire"
+    // In C the apostrophe starts a quoted literal and hides the opener.
+    paint_document(&mut c, C, text, 1, "wire", &mut k)
+    assert(k[0] == PLAIN)
+    paint_document(&mut c, VERILOG, text, 1, "wire", &mut k)
+    assert(k[0] == COMMENT)
+    edited(&mut c, 1, 0, 0)
+    paint_document(&mut c, VERILOG, "\\a/* // /*\nwire", 1, "wire", &mut k)
+    assert(k[0] == TYPE)
+    let sv = "'0; /*\n*/ logic"
+    var row: [u8; 8] = [PLAIN; 8]
+    paint_document(&mut c, SYSTEMVERILOG, sv, 0, "'0; /*", &mut k)
+    paint_document(&mut c, SYSTEMVERILOG, sv, 1, "*/ logic", &mut row)
+    assert(row[0] == COMMENT && row[3] == TYPE)
+}
+
+#[test]
 fn hash_lines() {
     expect(HASH, "[deps] # x", "7777777555")
     expect(HASH, "name = \"gui\" # y", "0000000333330555")
@@ -622,6 +797,16 @@ fn plain_is_plain() {
 fn langs_by_name() {
     assert(lang_of("src/main.gyr") == GYR)
     assert(lang_of("/a/b/x.c") == C)
+    assert(lang_of("top.pcf") == CONSTRAINT && lang_of("board.LPF") == CONSTRAINT)
+    assert(eq(line_comment(CONSTRAINT), "#"))
+    expect(CONSTRAINT, "set_io clk 21 # x", "11111100000440555")
+    assert(lang_of("rtl/top.v") == VERILOG)
+    assert(lang_of("rtl/defs.VH") == VERILOG)
+    assert(lang_of("sim/top.test.Sv") == SYSTEMVERILOG)
+    assert(lang_of("sim/classes.svh") == SYSTEMVERILOG)
+    assert(lang_of("top.vhd") == PLAIN_TEXT && lang_of("sim.sv/file") == PLAIN_TEXT)
+    assert(eq(lang_name(VERILOG), "Verilog") && eq(lang_name(SYSTEMVERILOG), "SystemVerilog"))
+    assert(eq(line_comment(VERILOG), "//") && eq(line_comment(SYSTEMVERILOG), "//"))
     assert(lang_of("gyr.toml") == HASH)
     assert(lang_of("meson.build") == HASH)
     assert(lang_of("README.md") == PLAIN_TEXT)

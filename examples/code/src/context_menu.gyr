@@ -1,3 +1,4 @@
+use commands.{FP_SHOW_SIGNAL, FP_BREAK}
 use win
 use gui
 use gui.{Size, layout, theme}
@@ -88,6 +89,8 @@ fn declare_file_name_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App) -> u3
 
 // The items of the two context menus, 0 for those not declared.
 struct CtxIds {
+    breakpoint: u32,
+    waveform: u32,
     cut: u32,
     copy: u32,
     paste: u32,
@@ -103,7 +106,7 @@ struct CtxIds {
 }
 
 fn empty_ctx_ids() -> CtxIds {
-    CtxIds { cut: 0, copy: 0, paste: 0, select_all: 0, definition: 0, references: 0, rename: 0, new_file: 0, new_dir: 0, file_rename: 0, file_delete: 0, file_reveal: 0 }
+    CtxIds { breakpoint: 0, waveform: 0, cut: 0, copy: 0, paste: 0, select_all: 0, definition: 0, references: 0, rename: 0, new_file: 0, new_dir: 0, file_rename: 0, file_delete: 0, file_reveal: 0 }
 }
 
 // Whether widget `id` was under the mouse in the last frame, or held what was.
@@ -135,7 +138,7 @@ fn declare_context_menus(ui: &mut gui.Ui, app: &mut App, ws: &WorkspaceIds, node
         if was_hovered(ui, ws.ed) || was_hovered(ui, ws.ed2) {
             close_popups(app)
             gui.context_menu_open(ui, CTX_EDITOR, x, y)
-        } else if was_hovered(ui, ws.side_sc) {
+        } else if !app.fp.state.tree && was_hovered(ui, ws.side_sc) {
             app.ctx_any = false
             app.ctx_dir = true
             app.ctx_rel.clear()
@@ -160,6 +163,10 @@ fn declare_context_menus(ui: &mut gui.Ui, app: &mut App, ws: &WorkspaceIds, node
         gui.menu_separator(ui)
         ids.definition = gui.menu_item(ui, "Go to Definition", "F12")
         ids.references = gui.menu_item(ui, "Find All References", "Shift+F12")
+        if fp_context(app) {
+            ids.waveform = gui.menu_item(ui, "Show in Waveform", "")
+            ids.breakpoint = gui.menu_item(ui, "Toggle RTL Breakpoint", "Shift-F9")
+        }
         ids.rename = gui.menu_item(ui, "Rename Symbol", "F2")
         gui.context_menu_end(ui)
     }
@@ -186,7 +193,9 @@ fn trash_label() -> &[u8] { if win.CTRL_SHORTCUTS { "Move to Recycle Bin" } else
 // The command a context menu's item that was chosen runs (after the
 // frame, as the menu bar's do).
 fn context_answers(ui: &gui.Ui, app: &mut App, c: &CtxIds) -> bool {
-    let pairs: [(u32, u32); 12] = [
+    let pairs: [(u32, u32); 14] = [
+        (c.waveform, FP_SHOW_SIGNAL),
+        (c.breakpoint, FP_BREAK),
         (c.cut, M_CUT),
         (c.copy, M_COPY),
         (c.paste, M_PASTE),

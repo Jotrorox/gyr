@@ -1,0 +1,107 @@
+// Watching is local to the inspected project and this editor session.
+// Queue saves independently from the frontmost tab and let the existing
+// worker drain them between foreground commands.
+use fmt
+use lsp
+use os.clock
+use os.process
+use str
+use syntax
+use win
+use commands.FP_TESTS
+
+const FP_BACKGROUND: u32 = 248
+
+struct FpVerify {
+    on: bool,
+    due: u64,
+    files: [[u8; ..1024]; ..8],
+}
+
+fn fp_verify_new() -> FpVerify { FpVerify { on: false, due: 0, files: [] } }
+
+fn fp_verify_discard(v: &mut FpVerify) {
+    v.files.clear()
+    v.due = 0
+}
+
+fn fp_verify_toggle(app: &mut App) {
+    if app.fp.state.verify.on {
+        app.fp.state.verify = fp_verify_new()
+        if app.fp_task.action == FP_BACKGROUND && app.fp_task.running { app.fp_task.stop = true }
+        say(app, "Verification on save disabled")
+        return
+    }
+    if app.fp.state.root.len() == 0 {
+        app.pending_cmd = FP_TESTS
+        say(app, "Load the project's test list first")
+        return
+    }
+    var buf: [u8; 1400] = [0; 1400]
+    let n = fmt.write(&mut buf, "Run affected simulations automatically after you save RTL in {}? Simulations execute project code. Enable only for a trusted project. This setting ends when you change projects or quit.", &app.fp.state.root[0..app.fp.state.root.len()]).unwrap_or(0)
+    if n > 0 && win.confirm("Verify on save?", &buf[0..n], "Enable", "Cancel") {
+        app.fp.state.verify.on = true
+        say(app, "Verification on save enabled for this session")
+    }
+}
+
+fn fp_verify_enqueue(v: &mut FpVerify, root: &[u8], path: &[u8], now: u64) -> bool {
+    if !v.on || root.len() == 0 || path.len() > 1024 || path.len() <= root.len() || !str.starts_with(path, root) || path[root.len()] != b'/' { return true }
+    v.due = now + 500_000_000
+    for pending in &v.files { if eq_bytes(&pending, path) { return true } }
+    var file: [u8; ..1024] = []
+    copy_to(&mut file, path)
+    v.files.push(file).is_some()
+}
+
+fn fp_verify_save(app: &mut App) {
+    if app.dirty || !syntax.is_verilog(app.lang) { return }
+    if !fp_verify_enqueue(&mut app.fp.state.verify, &app.fp.state.root, &app.path, clock.monotonic_ns()) {
+        say(app, "Verification queue full. Use Run All after saving.")
+    }
+}
+
+fn fp_run_options(cmd: &mut process.Command, state: &FpState) {
+    if state.fast { process.env(cmd, "GYR_FPGA_FAST", "1") }
+    if state.counters { process.env(cmd, "GYR_FPGA_COVERAGE", "1") }
+}
+
+fn fp_verify_next(app: &mut App) {
+    if app.fp_task.running || app.fp_task.queued || app.pending_cmd != 0 { return }
+    let v = &mut app.fp.state.verify
+    if !v.on || v.files.len() == 0 || clock.monotonic_ns() < v.due { return }
+    var exe: [u8; ..1024] = []
+    if !lsp.find("gyr-fpga", &mut exe) {
+        fp_verify_discard(v)
+        say(app, "Cannot find gyr-fpga to verify the saved file")
+        return
+    }
+    var cmd = process.command(&exe)
+    process.arg(&mut cmd, fp_action(FP_BACKGROUND))
+    process.arg(&mut cmd, &app.fp.state.root)
+    process.arg(&mut cmd, &v.files[0])
+    for i in 1..v.files.len() { v.files[i - 1] = v.files[i] }
+    let _ = v.files.pop()
+    if v.files.len() == 0 { v.due = 0 }
+    fp_clear(&mut app.fp.log)
+    app.fp.state.consumed = 0
+    app.fp.state.asset_mode = false
+    fp_run_options(&mut cmd, &app.fp.state)
+    app.fp.coverage.stale = true
+    app.fp_task.interactive = false
+    app.fp_task.cmd = cmd
+    app.fp_task.action = FP_BACKGROUND
+    app.fp_task.queued = true
+}
+
+fn fp_verify_test() {
+    var v = fp_verify_new()
+    assert(fp_verify_enqueue(&mut v, "/rtl", "/rtl/a.sv", 1) && v.files.len() == 0)
+    v.on = true
+    assert(fp_verify_enqueue(&mut v, "/rtl", "/rtl2/a.sv", 1) && v.files.len() == 0)
+    assert(fp_verify_enqueue(&mut v, "/rtl", "/rtl/a.sv", 2))
+    assert(fp_verify_enqueue(&mut v, "/rtl", "/rtl/a.sv", 3) && v.files.len() == 1)
+    assert(fp_verify_enqueue(&mut v, "/rtl", "/rtl/b.sv", 4) && v.files.len() == 2 && v.due == 500_000_004)
+    fp_verify_discard(&mut v)
+    assert(v.due == 0 && v.files.len() == 0)
+}

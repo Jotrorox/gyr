@@ -1,3 +1,4 @@
+use commands.{FP_HIERARCHY}
 use search
 use os.clock
 use os.dir
@@ -187,7 +188,11 @@ fn ctx_parent<n: usize>(app: &App, out: &mut [u8; ..n]) {
 // rename on disk).
 fn retarget_tabs(app: &mut App, docs: &mut Docs, old: &[u8], new: &[u8]) {
     var p: [u8; ..1024] = []
+    // Keep a manual mode when only the folder or the stem changes.
+    let lang = syntax.lang_of(new)
+    let changed = lang != syntax.lang_of(old)
     if let Some(k) = files.under(&app.path[0..app.path.len()], old) {
+        if changed && k == app.path.len() { app.lang = lang }
         copy_to(&mut p, new)
         for c in &app.path[k..app.path.len()] {
             if p.len() < 1024 {
@@ -209,6 +214,7 @@ fn retarget_tabs(app: &mut App, docs: &mut Docs, old: &[u8], new: &[u8]) {
                     let _ = p.push(c)
                 }
             }
+            if changed && k == tp.len() { docs.tabs.items[i].lang = lang }
             tabs.set_path(&mut docs.tabs.items[i], &p[0..p.len()])
         }
     }
@@ -299,6 +305,7 @@ fn open_folder(app: &mut App, docs: &mut Docs, nodes: &mut [Node; >..<], names: 
     }
     let t0 = clock.monotonic_us()
     search.cancel(&mut app.scan)
+    fp_leave_project(app)
     abs_path(&mut app.root, dir_path)
     let capped = scan_root(app, nodes, names)
     app.sidebar = true
@@ -407,9 +414,16 @@ fn declare_sidebar(
     hdr_s.pad = layout.pad_xy(pad * 2.0, 0.0)
     hdr_s.clip = true
     let hdr = gui.open(ui, &hdr_s)
-    gui.label_clipped(ui, base_name(&app.root[0..app.root.len()]))
+    gui.label_clipped(ui, if app.fp.state.tree { "FPGA" } else { base_name(&app.root[0..app.root.len()]) })
     gui.with_font_size(ui, (13.0 * scale).round())
+    fp_button(ui, app, if app.fp.state.tree { "Files" } else { "FPGA" }, 310, false)
+    if app.fp.state.tree { fp_button(ui, app, "↻", FP_HIERARCHY, false) }
     gui.end_of(ui, hdr)
+    if app.fp.state.tree {
+        let tree = fp_rows(ui, app, &app.fp.project, 5, h.height)
+        gui.end_of(ui, side)
+        return tree
+    }
 
     var sc_s = layout.col(0.0).grow()
     sc_s.pad = [pad, 0.0, pad * 0.5, 0.0]

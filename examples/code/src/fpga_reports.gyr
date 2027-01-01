@@ -1,0 +1,262 @@
+// Coverage and implementation reports share filtering and indexed source
+// annotations. The worker emits one mark per line in file / line order.
+use commands.{FP_PROFILE, FP_COVERAGE, FP_BREAK, FP_BUILD}
+use fmt
+use gfx
+use gui
+use gui.{layout, Size, theme}
+use mem
+use str
+
+const FP_CATEGORIES = "All coverage\nSummary\nModule\nBranch\nCondition\nToggle\nFSM\nTest\nDelta\nUnknown"
+const FP_METRICS = "All metrics\nSummary\nWarning\nModule\nMemory\nFanout\nDepth\nTiming\nSuggestion\nHistory"
+
+affine struct FpSheet {
+    items: FpList,
+    marks: FpList,
+    order: mem.Buffer<usize>,
+    count: usize,
+    query: [u8; ..128],
+    group: u32,
+    overlay: bool,
+    updated: bool,
+    stale: bool,
+}
+
+fn fp_sheet() -> FpSheet {
+    FpSheet { items: fp_list(), marks: fp_list(), order: mem.empty<usize>(), count: 0, query: [], group: 0, overlay: true, updated: false, stale: false }
+}
+
+fn fp_sheet_free(s: FpSheet) {
+    let FpSheet { items, marks, order, count: _, query: _, group: _, overlay: _, updated: _, stale: _ } = s
+    fp_free(items)
+    fp_free(marks)
+    let _ = mem.release(order)
+}
+
+fn fp_sheet_clear(s: &mut FpSheet) {
+    fp_clear(&mut s.items)
+    fp_clear(&mut s.marks)
+    mem.clear(&mut s.order)
+    s.count = 0
+    s.updated = true
+    s.stale = false
+}
+
+fn fp_sheet_record(s: &mut FpSheet, kind: u8, name: &[u8], info: &[u8], path: &[u8], line: u32) {
+    if kind == b'g' || kind == b't' {
+        if line != 0 && path.len() > 0 { fp_add(&mut s.marks, kind, name, info, path, line) }
+    } else {
+        fp_add(&mut s.items, kind, name, info, path, line)
+        mem.try_push(&mut s.order, 0).unwrap()
+        s.updated = true
+    }
+}
+
+fn fp_mark(s: &FpSheet, path: &[u8], line: u32) -> Option<FpRow> {
+    if !s.overlay || s.stale || path.len() == 0 { return None }
+    let rows = mem.values(&s.marks.rows)
+    let bytes = mem.values(&s.marks.data)
+    var lo: usize = 0
+    var hi = rows.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let r = rows[mid]
+        let cmp = str.cmp(&bytes[r.c..r.end], path)
+        if cmp == str.Ordering.Equal && r.line == line { return Some(r) }
+        if cmp == str.Ordering.Less || (cmp == str.Ordering.Equal && r.line < line) { lo = mid + 1 } else { hi = mid }
+    }
+    None
+}
+
+fn fp_sheet_index(s: &mut FpSheet, groups: &[u8]) {
+    if !s.updated { return }
+    s.updated = false
+    let category = if s.group == 0 { &groups[0..0] } else { fp_item(groups, s.group) }
+    s.count = 0
+    for i in 0..mem.len(&s.items.rows) {
+        let row = mem.values(&s.items.rows)[i]
+        if category.len() > 0 && !str.starts_with(&mem.values(&s.items.data)[row.a..row.b], category) { continue }
+        if s.query.len() > 0 && find_forward(&mem.values(&s.items.data)[row.a..row.end], &s.query, 0, false).is_none() { continue }
+        mem.values_mut(&mut s.order)[s.count] = i
+        s.count += 1
+    }
+}
+
+fn fp_sheet_panel(ui: &mut gui.Ui, app: &mut App, height: f32, cov: bool) {
+    if cov {
+        fp_sheet_body(ui, &mut app.fp.coverage, &mut app.fp.state, &app.path, app.theme_id, height, true)
+    } else {
+        fp_sheet_body(ui, &mut app.fp.profile, &mut app.fp.state, &app.path, app.theme_id, height, false)
+    }
+}
+
+fn fp_sheet_body(ui: &mut gui.Ui, s: &mut FpSheet, state: &mut FpState, current: &[u8], tid: u8, height: f32, cov: bool) {
+    let cmd = if cov { FP_COVERAGE } else { FP_PROFILE }
+    let scale = ui.tree.scale
+    let small = (12.0 * scale).round()
+    gui.push_id(ui, cmd)
+    var style = layout.row(ui.theme.gap).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * scale)
+    let controls = gui.open(ui, &style)
+    let groups = if cov { FP_CATEGORIES } else { FP_METRICS }
+    if gui.dropdown_bind(ui, groups, &mut s.group) { s.updated = true }
+    if gui.text_input_bind(ui, if cov { "Filter module, state or signal" } else { "Filter cell, path or metric" }, &mut s.query) { s.updated = true }
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    let changed = s.updated
+    fp_sheet_index(s, groups)
+    let count = s.count
+    gui.labelf(ui, "{} / {}", count, mem.len(&s.items.rows))
+    gui.with_font_size(ui, small)
+    gui.with_fg(ui, status_fg(tid))
+    let show = status_button(ui, if cov { "Gutter" } else { "Heatmap" }, small, status_fg(tid), s.overlay && !s.stale)
+    gui.tooltip(ui, show, if cov { "Show observed, partial, missing and unknown lines in the RTL gutter" } else { "Highlight high-cost RTL lines and display timing, depth and fan-out" })
+    let _ = state.clicks.push((show, if cov { 602 } else { 603 }, 0))
+    let refresh = status_button(ui, "Refresh", small, status_fg(tid), false)
+    let _ = state.clicks.push((refresh, cmd, 0))
+    if !cov {
+        let build = status_button(ui, "Build", small, status_fg(tid), false)
+        let _ = state.clicks.push((build, FP_BUILD, 0))
+    }
+    gui.end_of(ui, controls)
+    if s.stale {
+        gui.label_clipped(ui, if cov { "  Prior run · simulate again and refresh coverage to update the gutter." } else { "  Prior build · rebuild and refresh to update timing annotations." })
+        gui.with_fg(ui, status_fg(tid))
+        gui.with_font_size(ui, small)
+    }
+    let sc = gui.scroll(ui, &layout.col(0.0).grow())
+    if changed { gui.set_scroll(ui, sc, 0.0) }
+    if count == 0 {
+        gui.spacer(ui, ui.theme.pad)
+        gui.label_clipped(ui, if mem.len(&s.items.rows) > 0 { "  No matching rows. Clear the filter or choose another category." } else if cov { "  Run a simulation and refresh to see coverage for the trace." } else { "  Build a bitstream and refresh to inspect the design." })
+        gui.with_fg(ui, status_fg(tid))
+    }
+    let h = (38.0 * scale).round()
+    let (a, b) = gui.virtual_begin(ui, sc, count, h, height)
+    let bytes = mem.values(&s.items.data)
+    for pos in a..b {
+        let i = mem.values(&s.order)[pos]
+        let row = mem.values(&s.items.rows)[i]
+        let name = &bytes[row.a..row.b]
+        let info = &bytes[row.b..row.c]
+        let path = &bytes[row.c..row.end]
+        gui.push_id(ui, i as u32)
+        var item = layout.row(ui.theme.gap).centered().grow_w()
+        item.h = Size.Fixed(h)
+        item.pad = layout.pad_xy(ui.theme.pad, 0.0)
+        item.clip = true
+        let id = gui.open(ui, &item)
+        if path.len() > 0 && ui.tree.last_node != layout.NONE {
+            ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+            row_fill(ui, id, eq_bytes(path, current) && row.line == state.line, row_hover_bg(tid), row_sel_bg(tid))
+            let _ = state.clicks.push((id, if cov { 600 } else { 601 }, i))
+        }
+        let labels = gui.open(ui, &layout.col(0.0).grow_w())
+        gui.label_clipped(ui, name)
+        gui.with_font_size(ui, small)
+        if str.starts_with(name, "Warning") || str.starts_with(info, "MISS") {
+            gui.with_fg(ui, error_fg(tid))
+        } else if str.starts_with(name, "Summary") || str.starts_with(name, "Test") || str.starts_with(name, "Suggestion") {
+            gui.with_fg(ui, theme.accent(&ui.theme))
+        }
+        gui.label_clipped(ui, info)
+        gui.with_font_size(ui, small)
+        gui.with_fg(ui, status_fg(tid))
+        gui.end_of(ui, labels)
+        if path.len() != 0 {
+            gui.labelf(ui, "{}:{}", base_name(path), row.line)
+            gui.with_font_size(ui, small)
+            gui.with_fg(ui, theme.accent(&ui.theme))
+        }
+        gui.end_of(ui, id)
+        var tip: [u8; 1536] = [0; 1536]
+        let n = fmt.write(&mut tip, "{}  ·  {}", name, info).unwrap_or(0)
+        gui.tooltip(ui, id, &tip[0..n])
+        gui.pop_id(ui)
+    }
+    gui.virtual_end(ui, count, b, h)
+    gui.end_of(ui, sc)
+    gui.pop_id(ui)
+}
+
+fn fp_sheet_hit(app: &mut App, action: u32, i: usize) {
+    match action {
+        600 => fp_hit(app, &app.fp.coverage.items, i),
+        601 => fp_hit(app, &app.fp.profile.items, i),
+        602 => { app.fp.coverage.overlay = !app.fp.coverage.overlay }
+        603 => { app.fp.profile.overlay = !app.fp.profile.overlay }
+        _ => {}
+    }
+}
+
+fn fp_heat(score: u32) -> u32 {
+    if score > 85 { 0xE5554F } else if score > 60 { 0xE5933F } else if score > 30 { 0xDFBC5C } else { 0x36A38D }
+}
+
+fn fp_sheet_inline(fp: &Fpga, path: &[u8], line: u32, suffix: &mut [u8; ..512]) {
+    if let Some(row) = fp_mark(&fp.profile, path, line) {
+        let info = &mem.values(&fp.profile.marks.data)[row.b..row.c]
+        if info.len() > 0 {
+            for c in "   ·   " { let _ = suffix.push(c) }
+            for c in info { let _ = suffix.push(c) }
+        }
+    }
+}
+
+// Markers have separate columns from the Git bar at the right of the gutter.
+fn fp_gutter(ui: &gui.Ui, r: &mut gfx.Renderer, app: &mut App, id: u32, at: u32, left: f32, end: f32, y: f32, h: f32) {
+    let scale = ui.tree.scale
+    let width = (3.0 * scale).round().max(2.0)
+    if !app.dirty {
+        if let Some(row) = fp_mark(&app.fp.coverage, &app.path, at) {
+            let code = &mem.values(&app.fp.coverage.marks.data)[row.a..row.b]
+            let color: u32 = if eq_bytes(code, "HIT") { 0x4DBD85 } else if eq_bytes(code, "MISS") { 0xE35960 } else if eq_bytes(code, "PARTIAL") { 0xEBB454 } else { 0x818B99 }
+            gfx.rect(r, left, y, width, h, gfx.rgb(color))
+        }
+        if let Some(row) = fp_mark(&app.fp.profile, &app.path, at) {
+            let score = str.parse_u32(&mem.values(&app.fp.profile.marks.data)[row.a..row.b]).unwrap_or(0)
+            let color = fp_heat(score)
+            gfx.rect(r, left + width, y, width, h, gfx.rgb(color))
+            gfx.rect(r, left + width * 2.0, y, (end - left - width * 2.0).max(0.0), h, gfx.rgba(color, 0.14))
+        }
+    }
+    let rad = (4.0 * scale).round()
+    let x = left + width * 2.0 + rad
+    let hover = ui.hovered == id && ui.inp.x >= left && ui.inp.x < (x + rad + scale).min(end) && ui.inp.y >= y && ui.inp.y < y + h
+    let marked = fp_debug_mark(app.fp, &app.path, at)
+    if hover || marked {
+        gfx.round_rect(r, x - rad, y + h * 0.5 - rad, rad * 2.0, rad * 2.0, rad, gfx.rgba(0xE24F59, if marked { 1.0 } else { 0.45 }))
+    }
+    if hover && ui.inp.pressed {
+        app.fp.state.breakpoint = Some(at)
+        app.pending_cmd = FP_BREAK
+    }
+}
+
+fn fp_sheet_test(app: &mut App, fp: &mut Fpga) {
+    fp_record(fp, "c\tModule · main\t12 / 15\t/demo/top.sv\t1")
+    fp_record(fp, "c\tFSM · Busy\tMISS\t/demo/top.sv\t6")
+    fp_record(fp, "g\tHIT\t2/2 observed\t/demo/other.sv\t2")
+    fp_record(fp, "g\tPARTIAL\t1/2 observed\t/demo/top.sv\t4")
+    fp_record(fp, "g\tMISS\t0/2 observed\t/demo/top.sv\t6")
+    fp_record(fp, "p\tDepth · counter\t6 levels\t/demo/top.sv\t4")
+    fp_record(fp, "t\t91\t10.6 ns · 6 levels\t/demo/top.sv\t4")
+    assert(fp_mark(&fp.coverage, "/demo/top.sv", 4).is_some())
+    assert(fp_mark(&fp.coverage, "/demo/other.sv", 4).is_none())
+    assert(fp_mark(&fp.coverage, "/demo/top.sv", 3).is_none())
+    var suffix: [u8; ..512] = []
+    fp_sheet_inline(fp, "/demo/top.sv", 4, &mut suffix)
+    assert(str.contains(&suffix, "10.6 ns"))
+    fp_sheet_hit(app, 603, 0)
+    assert(fp_mark(&fp.profile, "/demo/top.sv", 4).is_none())
+    fp_sheet_hit(app, 603, 0)
+    fp.coverage.group = 6
+    copy_to(&mut fp.coverage.query, "bUsy")
+    fp_sheet_index(&mut fp.coverage, FP_CATEGORIES)
+    assert(fp.coverage.count == 1 && mem.values(&fp.coverage.order)[0] == 1)
+    fp_sheet_hit(app, 600, 1)
+    assert(fp.state.line == 6 && eq_bytes(&fp.state.jump, "/demo/top.sv"))
+    fp.coverage.group = 0
+    fp.coverage.query.clear()
+    fp.coverage.updated = true
+}

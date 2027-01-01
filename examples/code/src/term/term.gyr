@@ -364,6 +364,12 @@ pub async fn readable(raw: i32) {
 // flushes any DSR/DA replies to `wr`.
 // Returns: 0 = nothing ready, 1 = output processed, 2 = EOF / peer closed.
 pub fn pump(t: &mut Terminal, rd: i32, wr: i32) -> u8 {
+    pump_observed(t, rd, wr, fn(bytes: &[u8]) { let _ = bytes })
+}
+
+// Observe raw RX data before VT parsing. A serial status frame may span
+// multiple reads or be wider than the terminal's current wrap width.
+pub fn pump_observed(t: &mut Terminal, rd: i32, wr: i32, observe: fn(&[u8])) -> u8 {
     if !t.running || rd < 0 {
         return 0
     }
@@ -378,6 +384,7 @@ pub fn pump(t: &mut Terminal, rd: i32, wr: i32) -> u8 {
         match r {
             Ok(0) => return 2,
             Ok(n) => {
+                observe(&chunk[0..n])
                 feed(t, &chunk[0..n])
                 changed = true
                 if n < chunk.len() {

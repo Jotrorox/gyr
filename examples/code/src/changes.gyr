@@ -6,6 +6,7 @@ use commands.{M_DIFF}
 use files
 use files.Node
 use git
+use syntax
 use themes
 
 // ---- git status & gutter change markers ---------------------------------------------
@@ -194,7 +195,8 @@ fn declare_change(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, text: &[u8]) -> 
 }
 
 fn draw_gutter_marks(ui: &gui.Ui, r: &mut gfx.Renderer, app: &mut App, id: u32, text: &[u8], st: &editor.State) {
-    if app.git.marks.len() == 0 {
+    let rtl = syntax.is_verilog(app.lang) && app.path.len() > 0
+    if !rtl && app.git.marks.len() == 0 {
         return
     }
     let i = editor.node_of(ui, id)
@@ -227,6 +229,7 @@ fn draw_gutter_marks(ui: &gui.Ui, r: &mut gfx.Renderer, app: &mut App, id: u32, 
         if y >= bottom {
             break
         }
+        if rtl && row.s == row.ls { fp_gutter(ui, r, app, id, line + 1, g.gx, bar_x - scale, y, m.line) }
         if (line as usize) < app.git.marks.len() {
             let mk = app.git.marks[line as usize]
             if mk != git.MARK_NONE && ui.hovered == id && ui.inp.pressed && ui.inp.x >= bar_x - scale && ui.inp.x <= bar_x + tri_w && ui.inp.y >= y && ui.inp.y < y + m.line {

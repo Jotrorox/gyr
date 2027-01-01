@@ -1,3 +1,5 @@
+use commands.{FP_HIERARCHY}
+use mem
 use fmt
 use os.clock
 use os.file
@@ -303,6 +305,7 @@ fn step_hit(
 }
 
 struct PanelBtns {
+    tab_fpga: u32,
     tab_gyr: u32,
     choose: u32,
     action: u32,
@@ -324,7 +327,7 @@ struct PanelBtns {
 }
 
 fn empty_panel_btns() -> PanelBtns {
-    PanelBtns { tab_gyr: 0, choose: 0, action: 0, launch: 0, query: 0, next_match: 0, tab_problems: 0, tab_refs: 0, tab_search: 0, tab_terminal: 0, term_clear: 0, term_restart: 0, close: 0, case: 0, word: 0, run: 0, replace_all: 0, list: 0 }
+    PanelBtns { tab_fpga: 0, tab_gyr: 0, choose: 0, action: 0, launch: 0, query: 0, next_match: 0, tab_problems: 0, tab_refs: 0, tab_search: 0, tab_terminal: 0, term_clear: 0, term_restart: 0, close: 0, case: 0, word: 0, run: 0, replace_all: 0, list: 0 }
 }
 
 // The panel under the editor: its tabs, the search's fields, and the list
@@ -363,7 +366,17 @@ fn declare_panel(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, rows: &mut [(usiz
     gui.tooltip(ui, b.tab_terminal, "Integrated Terminal (Ctrl-`)")
     b.tab_gyr = status_button(ui, "GYR", small, muted, app.panel == PANEL_GYR)
     gui.tooltip(ui, b.tab_gyr, "Build, run, test and inspect compiler output")
-    if app.panel == PANEL_GYR {
+    b.tab_fpga = status_button(ui, "FPGA", small, muted, app.panel == PANEL_FPGA)
+    gui.tooltip(ui, b.tab_fpga, "FPGA project, tools and waveforms")
+    if app.panel == PANEL_FPGA {
+        gui.flex(ui)
+        if app.fp_task.action != 0 {
+            let busy = app.fp_task.running || app.fp_task.queued
+            gui.labelf(ui, "{} · {}", fp_action(app.fp_task.action), if app.fp.state.paused { "paused" } else if busy { "running" } else if app.fp_task.stop { "stopped" } else if app.fp_task.code == 0 { "done" } else { "failed" })
+            gui.with_font_size(ui, small)
+            gui.with_fg(ui, if !busy && app.fp_task.code != 0 { error_fg(app.theme_id) } else { muted })
+        }
+    } else if app.panel == PANEL_GYR {
         gui.flex(ui)
         if app.tools.action != 0 {
             if app.tools.running {
@@ -418,6 +431,13 @@ fn declare_panel(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, rows: &mut [(usiz
         return b
     }
     app.term_id = 0
+    if app.panel == PANEL_FPGA {
+        app.ps_field = 0
+        app.ps_rep_field = 0
+        declare_fpga(ui, app, h.height)
+        gui.end_of(ui, panel)
+        return b
+    }
     if app.panel == PANEL_GYR {
         app.ps_field = 0
         app.ps_rep_field = 0
@@ -573,6 +593,11 @@ fn panel_answers(ui: &mut gui.Ui, app: &mut App, b: &PanelBtns, rows: &[(usize, 
     if b.close != 0 && gui.clicked(ui, b.close) {
         app.panel = PANEL_NONE
         app.focus_editor = true
+        again = true
+    }
+    if b.tab_fpga != 0 && gui.clicked(ui, b.tab_fpga) {
+        open_panel(app, PANEL_FPGA)
+        if mem.values(&app.fp.project.rows).len() == 0 && !app.fp_task.running { app.pending_cmd = FP_HIERARCHY }
         again = true
     }
     if b.tab_gyr != 0 && gui.clicked(ui, b.tab_gyr) {

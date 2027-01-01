@@ -11,11 +11,13 @@ use str
 use gui
 use gui.{editor}
 use commands.{M_NEW, M_SPLIT, M_BACK, M_FORWARD, M_EXPAND_SELECTION, M_SHRINK_SELECTION, M_OTHER_PANE, M_DIFF}
-use commands.{M_REVERT, M_LSP_RESTART}
+use commands.{M_REVERT, M_LSP_RESTART, FP_JUMP}
+use commands.cmd_id
 use files
 use files.Node
 use git
 use navigation
+use syntax
 use tabs
 
 // Exercise the same commands and deferred tab actions as the window,
@@ -66,6 +68,17 @@ fn code_interactions(
     assert(completion_tail("a", "a\nb").len() == 0)
     assert(completion_tail("ready", "ready").len() == 0)
 
+    copy_to(&mut app.pal_query, "verilog")
+    rank_palette(app)
+    assert(app.pal_results.len() == 2)
+    for i, lang in [syntax.VERILOG, syntax.SYSTEMVERILOG] {
+        let id = cmd_id(app.pal_results[i] as usize)
+        run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, id)
+        assert(app.lang == lang && docs.tabs.items[0].lang == lang)
+    }
+    app.pal_query.clear()
+    set_language(app, docs, syntax.GYR)
+
     docs.tabs.items[0].preview = true
     app.pending_action = ACT_PIN
     app.pending_idx = 0
@@ -76,6 +89,12 @@ fn code_interactions(
     st.caret = 6
     st.anchor = 6
     app.dirty = true
+    // A trace routes to Waves and leaves the active, unsaved buffer alone.
+    assert(!open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], names, store, text, st, st2, "/tmp/test.FST"))
+    assert(app.pending_cmd == FP_JUMP && eq_bytes(&app.fp.state.jump, "/tmp/test.FST"))
+    assert(app.dirty && eq_bytes(text, "call(alpha)") && st.caret == 6 && docs.tabs.len == 1)
+    app.pending_cmd = 0
+    app.fp.state.jump.clear()
     run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_EXPAND_SELECTION)
     assert(st.anchor == 5 && st.caret == 10)
     run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_SHRINK_SELECTION)
@@ -141,6 +160,8 @@ fn code_interactions(
             run_pending_action(&mut ui, app, docs, &mut nodes[0..nodes.len()], names, store, text, st, st2)
             assert(docs.tabs.len == 3 && docs.tabs.items[app.active_tab].preview)
             assert(eq_bytes(text, if i == 0 { "first" } else { "second" }))
+            let lang = if i == 0 { syntax.VERILOG } else { syntax.SYSTEMVERILOG }
+            assert(app.lang == lang && docs.tabs.items[app.active_tab].lang == lang)
         }
         app.pending_action = ACT_OPEN_NODE
         app.pending_idx = 1
@@ -243,6 +264,14 @@ async fn tree_interactions(app: &mut App, docs: &mut Docs, nodes: &mut [Node; >.
     assert(app.disk.due == 0 && watch_of(app.disk.fw, &dst) == 0)
     assert(watch_of(app.disk.fw, &app.path) != 0)
     assert(tabs.dirty_count(&docs.tabs) == 2 && eq_bytes(text, "first"))
+
+    // A changed extension updates the active mode and parked tabs, too.
+    let old = app.path
+    retarget_tabs(app, docs, &old, "/project/one.sv")
+    assert(app.lang == syntax.SYSTEMVERILOG)
+    copy_to(&mut a, tabs.path_of(&docs.tabs.items[2]))
+    retarget_tabs(app, docs, &a, "/project/two.vh")
+    assert(docs.tabs.items[2].lang == syntax.VERILOG)
 }
 
 fn clangd_interactions(app: &mut App) {

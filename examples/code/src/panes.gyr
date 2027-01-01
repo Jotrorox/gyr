@@ -25,6 +25,12 @@ fn file_icon(ui: &mut gui.Ui, name: &[u8], lang: u8, tid: u8) {
     let s = themes.spec(tid)
     let (mark, size, color): (&[u8], f32, u32) = if lang == syntax.GYR {
         ("‹›", 18.0, s.accent)
+    } else if lang == syntax.CONSTRAINT {
+        ("IO", 10.0, s.git_added)
+    } else if lang == syntax.VERILOG {
+        ("V", 13.0, s.syntax[5])
+    } else if lang == syntax.SYSTEMVERILOG {
+        ("SV", 10.0, s.syntax[5])
     } else if ends_with(name, ".ts") {
         ("TS", 10.0, s.accent)
     } else if ends_with(name, ".js") {
@@ -164,7 +170,7 @@ fn draw_tab_dots(ui: &gui.Ui, r: &mut gfx.Renderer, bar: &TabBar) {
     }
 }
 
-fn declare_editor_pane(ui: &mut gui.Ui, app: &App, path: &[u8]) -> u32 {
+fn declare_editor_pane(ui: &mut gui.Ui, app: &App, path: &[u8], lang: u8) -> u32 {
     let base = ui.theme.font_size
     var opts = gui.editor_opts()
     opts.font_size = (base * (1.0 + app.zoom as f32 * 0.1)).round().max(6.0)
@@ -176,7 +182,8 @@ fn declare_editor_pane(ui: &mut gui.Ui, app: &App, path: &[u8]) -> u32 {
     let ed = widgets.editor_box(ui, &opts)
     if ui.tree.last_node != layout.NONE {
         let i = ui.tree.last_node as usize
-        ui.tree.nodes[i].flags = ui.tree.nodes[i].flags | layout.CODE
+        ui.tree.nodes[i].flags |= layout.CODE
+        if syntax.is_verilog(lang) { ui.tree.nodes[i].flags |= layout.LITERAL_APOSTROPHE | layout.HDL_INDENT }
     }
     gui.with_bg(ui, theme.bg(&ui.theme))
     gui.with_border(ui, theme.rgba(0, 0.0), 0.0)
@@ -188,10 +195,11 @@ fn split_pane(ui: &mut gui.Ui, app: &mut App, docs: &Docs, side: u32, active: bo
     gui.push_id(ui, side)
     let pane = gui.fill_col(ui, 0.0)
     let path = if active { &app.path[0..app.path.len()] } else { tabs.path_of(&docs.tabs.items[app.other_tab]) }
+    let lang = if active { app.lang } else { docs.tabs.items[app.other_tab].lang }
     if app.active_tab != app.other_tab {
         declare_breadcrumbs(ui, &mut app.crumbs, app, path, active, text, st)
     }
-    let id = declare_editor_pane(ui, app, path)
+    let id = declare_editor_pane(ui, app, path, lang)
     gui.end_of(ui, pane)
     gui.pop_id(ui)
     id
@@ -200,7 +208,7 @@ fn split_pane(ui: &mut gui.Ui, app: &mut App, docs: &Docs, side: u32, active: bo
 fn declare_editors(ui: &mut gui.Ui, app: &mut App, docs: &Docs, text: &[u8], st: &editor.State) -> (u32, u32) {
     if !app.split_view {
         gui.push_id(ui, 1)
-        let ed = declare_editor_pane(ui, app, &app.path[0..app.path.len()])
+        let ed = declare_editor_pane(ui, app, &app.path[0..app.path.len()], app.lang)
         gui.pop_id(ui)
         app.ed = ed
         app.ed2 = 0
@@ -234,6 +242,11 @@ fn draw_buffer(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, ed_id: u32, text: &
         syntax.paint_document(comments, lang, text, line, bytes, kinds)
     }, pal, q, app.match_case, fn(line: u32, bytes: &[u8], kinds: &mut [u8], suffix: &mut [u8; ..512]) {
         if ghost && line == ghost_line { ghost_text(app, text, st, suffix) }
+        if live && syntax.is_verilog(lang) && suffix.len() == 0 {
+            fp_inline(app.fp, bytes, kinds, suffix)
+            if app.fp.state.view == 11 { fp_debug_inline(app.fp, bytes, kinds, suffix) }
+            if !app.dirty { fp_sheet_inline(app.fp, &app.path, line + 1, suffix) }
+        }
         if live && lang == syntax.GYR && lsp_ready(app) {
             lsp.annotate(app.lsp, line, bytes, kinds, suffix)
         }

@@ -1,3 +1,4 @@
+use commands.{FP_SIMULATE, FP_WAVES, FP_SYNTH, FP_PROGRAM, FP_FORMAL, FP_BREAK}
 use search
 use os.file
 use win
@@ -47,6 +48,18 @@ fn on_event(
     let in_term = app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id && app.bar == BAR_NONE && app.popup_menu == MENU_NONE
     if !in_term {
         if let Event.KeyDown { key, mods, .. } = e {
+            if fp_context(app) && app.bar == BAR_NONE && key == Key.F9 && mods.shift && !mods.alt && !mods.cmd && !mods.ctrl && !commands.custom(&app.bindings, FP_BREAK) { return FP_BREAK }
+            if fp_context(app) && app.bar == BAR_NONE && !mods.shift && !mods.alt && !mods.cmd && !mods.ctrl {
+                let action: u32 = match key {
+                    Key.F5 => FP_SIMULATE,
+                    Key.F6 => FP_WAVES,
+                    Key.F7 => FP_SYNTH,
+                    Key.F9 => FP_PROGRAM,
+                    Key.F10 => FP_FORMAL,
+                    _ => 0,
+                }
+                if action != 0 && !commands.custom(&app.bindings, action) { return action }
+            }
             let code = commands.special(&app.bindings, key, mods)
             if code != 0 && (code == 161 || app.bar == BAR_NONE) {
                 return code

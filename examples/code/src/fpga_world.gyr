@@ -1,0 +1,373 @@
+// A 3x3 group of chunks, centered on the chunk containing the requested
+// block. The map is kept in the editor even while another tool is running.
+use commands.{FP_WORLD, FP_COMPARE_WORLD, FP_WORLD_EVENTS, FP_JUMP}
+use gui
+use gui.{layout, Size}
+use gfx
+use fmt
+use mem
+use os.process
+use str
+
+const WORLD_N: usize = 48
+const WORLD_CELLS: usize = 2304
+const WORLD_BIOMES = "Plains\nDesert\nForest\nOcean"
+const WORLD_BLOCKS = "Air\nGrass\nDirt\nStone\nSand\nSandstone\nOak\nOak leaves\nBirch\nBirch leaves\nGrass\nDandelion\nPoppy\nBush\nCactus\nGravel\nWater"
+
+struct FpWorld {
+    seed: [u8; ..16],
+    x: [u8; ..8],
+    z: [u8; ..8],
+    summary: [u8; ..128],
+    trace: [u8; ..1024],
+    base_x: i32,
+    base_z: i32,
+    spawn_y: u32,
+    rows: usize,
+    cells: [u8; 6912],
+    map: u32,
+    layer: u32,
+    picked: usize,
+    events: bool,
+    position: f32,
+    jump: usize,
+}
+
+fn fp_world_new() -> FpWorld {
+    var world = FpWorld {
+        seed: [], x: [], z: [], summary: [], trace: [], base_x: 0, base_z: 0,
+        spawn_y: 0, rows: 0, cells: [0; 6912], map: 0, layer: 0, picked: 0, events: false, position: 0.0, jump: 0,
+    }
+    copy_to(&mut world.seed, "25565")
+    copy_to(&mut world.x, "8")
+    copy_to(&mut world.z, "8")
+    world
+}
+
+fn fp_world_record(fp: &mut Fpga, kind: u8, name: &[u8], info: &[u8], path: &[u8], line: u32) {
+    if kind == b'M' {
+        var at = str.split(path, b' ')
+        let sx = str.next(&mut at).unwrap_or("")
+        let sz = str.next(&mut at).unwrap_or("")
+        let x = str.parse_i32(sx).unwrap_or(8)
+        let z = str.parse_i32(sz).unwrap_or(8)
+        if x < -32768 || x > 32767 || z < -32768 || z > 32767 { return }
+        fp_clear(&mut fp.world)
+        let w = &mut fp.state.world
+        w.rows = 0
+        w.events = false
+        w.position = 0.0
+        w.jump = str.parse_u32(str.next(&mut at).unwrap_or("")).unwrap_or(0) as usize
+        w.trace.clear()
+        w.base_x = (x & -16) - 16
+        w.base_z = (z & -16) - 16
+        w.picked = (z - w.base_z) as usize * WORLD_N + (x - w.base_x) as usize
+        w.spawn_y = line
+        copy_to(&mut w.seed, name)
+        copy_to(&mut w.x, sx)
+        copy_to(&mut w.z, sz)
+        copy_to(&mut w.summary, info)
+    } else if kind == b'N' {
+        let w = &mut fp.state.world
+        if w.rows >= WORLD_N || line as usize != w.rows + 1 || name.len() != WORLD_N * 6 { return }
+        for i in 0..WORLD_N * 3 {
+            let code = str.parse_u64_radix(&name[i * 2..i * 2 + 2], 16).unwrap_or(0)
+            w.cells[w.rows * WORLD_N * 3 + i] = code as u8
+        }
+        w.rows += 1
+    } else if (kind == b'X' || kind == b'V') && line as usize <= WORLD_CELLS {
+        if kind == b'X' && fp.state.world.trace.len() == 0 { fp.state.world.trace = fp.state.trace }
+        if kind == b'V' {
+            fp.state.world.events = true
+            let count = mem.len(&fp.world.rows) + 1
+            if fp.state.world.jump == 0 || count <= fp.state.world.jump {
+                fp.state.world.position = count as f32
+            }
+        }
+        fp_add(&mut fp.world, kind, name, info, path, line)
+    }
+}
+
+fn fp_world_args(cmd: &mut process.Command, fp: &Fpga, action: u32) {
+    if action == FP_WORLD_EVENTS {
+        var index: [u8; 16] = [0; 16]
+        let n = fmt.write(&mut index, "{}", fp.state.world.jump).unwrap_or(0)
+        process.arg(cmd, &index[0..n])
+        return
+    }
+    process.arg(cmd, &fp.state.world.seed)
+    process.arg(cmd, &fp.state.world.x)
+    process.arg(cmd, &fp.state.world.z)
+}
+
+fn fp_world_wrap(v: i32) -> i32 { ((v + 32768) & 65535) - 32768 }
+
+fn fp_world_select(fp: &mut Fpga, index: usize) {
+    let w = &mut fp.state.world
+    if index >= WORLD_CELLS { return }
+    w.picked = index
+    let x = fp_world_wrap(w.base_x + (index % WORLD_N) as i32)
+    let z = fp_world_wrap(w.base_z + (index / WORLD_N) as i32)
+    var buf: [u8; 16] = [0; 16]
+    let a = fmt.write(&mut buf, "{}", x).unwrap_or(0)
+    copy_to(&mut w.x, &buf[0..a])
+    let b = fmt.write(&mut buf, "{}", z).unwrap_or(0)
+    copy_to(&mut w.z, &buf[0..b])
+}
+
+fn fp_world_panel(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    let scale = ui.tree.scale
+    let small = (11.5 * scale).round()
+    var style = layout.row(ui.theme.gap).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * scale)
+    let bar = gui.open(ui, &style)
+    gui.label(ui, "Seed")
+    gui.with_font_size(ui, small)
+    let _ = gui.text_input_bind(ui, "25565", &mut app.fp.state.world.seed)
+    gui.with_size(ui, Size.Fixed(107.0 * scale), Size.Fixed(ui.theme.row_h))
+    gui.label(ui, "X")
+    gui.with_font_size(ui, small)
+    let _ = gui.text_input_bind(ui, "X", &mut app.fp.state.world.x)
+    gui.with_size(ui, Size.Fixed(69.0 * scale), Size.Fixed(ui.theme.row_h))
+    gui.label(ui, "Z")
+    gui.with_font_size(ui, small)
+    let _ = gui.text_input_bind(ui, "Z", &mut app.fp.state.world.z)
+    gui.with_size(ui, Size.Fixed(69.0 * scale), Size.Fixed(ui.theme.row_h))
+    fp_tool(ui, app, "Map", FP_WORLD, false, "Generate the reference terrain with tools/gen_world.py")
+    fp_tool(ui, app, "Compare RTL", FP_COMPARE_WORLD, false, "Run mc_worldgen with Icarus and compare each accepted byte and packet end")
+    fp_tool(ui, app, "Events", 405, app.fp.state.world.events, "Replay player joins, water and falling blocks. Select an arrow to center a distant event.")
+    gui.flex(ui)
+    gui.end_of(ui, bar)
+    if app.fp.state.world.rows != WORLD_N {
+        gui.spacer(ui, ui.theme.pad)
+        gui.label_clipped(ui, "  Open MinePGA and choose Map. Use Compare RTL to check nine chunks against the Python model.")
+        gui.with_fg(ui, status_fg(app.theme_id))
+        gui.flex(ui)
+        return
+    }
+
+    let body = gui.open(ui, &layout.row(ui.theme.gap).grow())
+    var map = layout.col(0.0).grow()
+    map.clip = true
+    let id = gui.open(ui, &map)
+    if ui.tree.last_node != layout.NONE { ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT }
+    gui.end_of(ui, id)
+    app.fp.state.world.map = id
+    let _ = app.fp.state.clicks.push((id, 400, 0))
+
+    var side = layout.col(2.0 * scale).grow()
+    side.w = Size.Grow(1.6)
+    side.clip = true
+    let inspector = gui.open(ui, &side)
+    let modes = gui.open(ui, &layout.row(3.0 * scale).grow_w().centered())
+    for i, label in ["Surface", "Biomes", "Height"] {
+        fp_button(ui, app, label, 401 + i as u32, app.fp.state.world.layer == i as u32)
+    }
+    gui.flex(ui)
+    fp_button(ui, app, "Spawn", 404, false)
+    gui.end_of(ui, modes)
+
+    let w = &app.fp.state.world
+    let j = w.picked
+    let x = fp_world_wrap(w.base_x + (j % WORLD_N) as i32)
+    let z = fp_world_wrap(w.base_z + (j / WORLD_N) as i32)
+    let biome = fp_item(WORLD_BIOMES, w.cells[j * 3 + 1] as u32)
+    let block = fp_item(WORLD_BLOCKS, w.cells[j * 3 + 2] as u32)
+    gui.labelf(ui, "{}  ·  {}  ·  ground Y {}  ·  chunk {}, {}", biome, block, w.cells[j * 3], x >> 4, z >> 4)
+    gui.with_font_size(ui, small)
+    gui.label_clipped(ui, &w.summary)
+    gui.with_font_size(ui, small)
+    let total = mem.len(&app.fp.world.rows)
+    if total == 0 {
+        gui.labelf(ui, "Spawn  8, {}, 8  ·  select a column to set X and Z", w.spawn_y)
+        gui.with_font_size(ui, small)
+        gui.with_fg(ui, status_fg(app.theme_id))
+        gui.flex(ui)
+    } else {
+        if w.events {
+            if gui.slider_bind(ui, "Events", &mut app.fp.state.world.position, 0.0, total as f32) {
+                let pos = app.fp.state.world.position.round() as usize
+                if pos > 0 && pos <= total {
+                    let cell = mem.values(&app.fp.world.rows)[pos - 1].line
+                    if cell > 0 { fp_world_select(app.fp, cell as usize - 1) }
+                }
+            }
+        }
+        let _ = fp_rows(ui, app, &app.fp.world, 7, height)
+    }
+    gui.end_of(ui, inspector)
+    gui.end_of(ui, body)
+}
+
+fn fp_world_rect(ui: &gui.Ui, id: u32) -> (f32, f32, f32) {
+    let (x, y, w, h) = gui.rect(ui, id)
+    let size = w.min(h)
+    (x + (w - size) * 0.5, y + (h - size) * 0.5, size / WORLD_N as f32)
+}
+
+fn fp_world_cell(ui: &gui.Ui, id: u32) -> Option<usize> {
+    let (x, y, step) = fp_world_rect(ui, id)
+    if step <= 0.0 || ui.inp.x < x || ui.inp.y < y { return None }
+    let col = ((ui.inp.x - x) / step) as usize
+    let row = ((ui.inp.y - y) / step) as usize
+    if col >= WORLD_N || row >= WORLD_N { return None }
+    Some(row * WORLD_N + col)
+}
+
+fn fp_world_hit(ui: &gui.Ui, app: &mut App, id: u32, action: u32, i: usize) {
+    if action >= 401 && action <= 403 { app.fp.state.world.layer = action - 401; return }
+    if action == 405 {
+        app.fp.state.world.jump = 0
+        app.pending_cmd = FP_WORLD_EVENTS
+        return
+    }
+    if action == 404 {
+        copy_to(&mut app.fp.state.world.x, "8")
+        copy_to(&mut app.fp.state.world.z, "8")
+        app.pending_cmd = FP_WORLD
+        return
+    }
+    var index = i
+    if action == 400 {
+        let cell = match fp_world_cell(ui, id) { Some(v) => v, None => return }
+        fp_world_select(app.fp, cell)
+        index = mem.len(&app.fp.world.rows)
+        for k, item in mem.values(&app.fp.world.rows) {
+            if item.line as usize == cell + 1 { index = k }
+        }
+    }
+    if index >= mem.len(&app.fp.world.rows) { return }
+    let row = mem.values(&app.fp.world.rows)[index]
+    if row.line > 0 { fp_world_select(app.fp, row.line as usize - 1) }
+    if row.kind == b'V' {
+        app.fp.state.world.position = index as f32 + 1.0
+        if row.line == 0 {
+            app.fp.state.world.jump = index + 1
+            app.pending_cmd = FP_WORLD_EVENTS
+        }
+    } else if row.kind == b'X' {
+        let time = str.parse_u64(&mem.values(&app.fp.world.data)[row.c..row.end]).unwrap_or(0)
+        if eq_bytes(&app.fp.state.trace, &app.fp.state.world.trace) {
+            fp_seek(&mut app.fp.state, time)
+            fp_center(&mut app.fp.state, time, 800)
+            app.fp.state.view = 3
+        } else {
+            app.fp.state.jump = app.fp.state.world.trace
+            app.fp.state.seek = Some(time)
+            app.pending_cmd = FP_JUMP
+        }
+    }
+}
+
+fn fp_world_color(w: &FpWorld, j: usize) -> u32 {
+    let terrain: [u32; 17] = [
+        0xC4CCC1, 0x74AA71, 0x977154, 0x8B8D86, 0xE2C586, 0xC8A56E, 0x514839,
+        0x246552, 0xC2BDA4, 0x35815B, 0x8DB974, 0xFFD358, 0xF18574, 0xA39060, 0x58864F, 0xAB9A90, 0x427ED4,
+    ]
+    let biomes: [u32; 4] = [0x93BD7B, 0xEDBF73, 0x26725D, 0x477FCB]
+    let h = w.cells[j * 3] as u32
+    if w.layer == 1 { return biomes[(w.cells[j * 3 + 1] & 3) as usize] }
+    if w.layer == 2 { return 0x183744 + (h.max(48).min(73) - 48) * 0x080705 }
+    let block = w.cells[j * 3 + 2]
+    if block == 16 { return 0x245493 + (h.max(48).min(63) - 48) * 0x020405 }
+    terrain[(block as usize).min(16)]
+}
+
+fn fp_world_draw(ui: &gui.Ui, r: &mut gfx.Renderer, fp: &Fpga) {
+    let w = &fp.state.world
+    let id = w.map
+    if id == 0 || w.rows != WORLD_N { return }
+    let (x, y, step) = fp_world_rect(ui, id)
+    if step <= 0.0 { return }
+    let (cx, cy, cw, ch) = gui.clip_rect(ui, id)
+    gfx.push_clip(r, cx, cy, cw, ch)
+    let scale = ui.tree.scale
+    let length = step * WORLD_N as f32
+    var colors: [u32; 2304] = [0; 2304]
+    for i, row in mem.values(&fp.world.rows) {
+        if row.kind == b'V' && i >= w.position.round() as usize { break }
+        if row.line == 0 || row.line as usize > WORLD_CELLS { continue }
+        let j = row.line as usize - 1
+        if row.kind == b'X' {
+            colors[j] = 0xF34C57
+        } else if row.c < row.end {
+            let code = mem.values(&fp.world.data)[row.c]
+            if code == b'P' && i + 1 != w.position.round() as usize { continue }
+            colors[j] = match code {
+                b'P' => 0xC598FF,
+                b'W' => 0x27CAFF,
+                b'F' => 0xFF9032,
+                _ => 0xD6D1B9,
+            }
+        }
+    }
+    let hover = fp_world_cell(ui, id).unwrap_or(WORLD_CELLS)
+    for i in 0..WORLD_CELLS {
+        let col = i % WORLD_N
+        let row = i / WORLD_N
+        let ax = (x + col as f32 * step).round()
+        let ay = (y + row as f32 * step).round()
+        let width = (x + (col + 1) as f32 * step).round() - ax
+        let height = (y + (row + 1) as f32 * step).round() - ay
+        let color = if colors[i] != 0 { colors[i] } else { fp_world_color(w, i) }
+        gfx.rect(r, ax, ay, width, height, gfx.rgb(color))
+    }
+    for k in 1..3 {
+        let d = step * (k * 16) as f32
+        gfx.rect(r, x + d, y, scale, length, gfx.rgba(0x102733, 0.6))
+        gfx.rect(r, x, y + d, length, scale, gfx.rgba(0x102733, 0.6))
+    }
+    let spawn_x = 8 - w.base_x
+    let spawn_z = 8 - w.base_z
+    if spawn_x >= 0 && spawn_x < 48 && spawn_z >= 0 && spawn_z < 48 {
+        let ax = x + (spawn_x as f32 + 0.5) * step
+        let ay = y + (spawn_z as f32 + 0.5) * step
+        let d = (step * 0.7).max(3.0 * scale)
+        gfx.round_rect(r, ax - d, ay - d, 2.0 * d, 2.0 * d, d, gfx.rgb(0xFFDA55))
+    }
+    for j in [w.picked, hover] {
+        if j >= WORLD_CELLS { continue }
+        let ax = x + ((j % WORLD_N) as f32 + 0.5) * step
+        let ay = y + ((j / WORLD_N) as f32 + 0.5) * step
+        let d = step.max(4.0 * scale)
+        gfx.border(r, ax - d, ay - d, 2.0 * d, 2.0 * d, 0.0, 2.0 * scale, gfx.rgb(0x1C2932))
+        gfx.border(r, ax - d, ay - d, 2.0 * d, 2.0 * d, 0.0, scale, gfx.rgb(if j == w.picked { 0xFFFFFF } else { 0xB6D7FF }))
+    }
+    gfx.pop_clip(r)
+}
+
+// Check the seam at +/-32768, the map's 1-based spatial records,
+// replay stepping and a mismatch jumping into its sampled trace.
+fn fp_world_headless(app: &mut App, fp: &mut Fpga) {
+    fp_record(fp, "M\t42\tComparison\t-32768 32767\t67")
+    var encoded: [u8; 288] = [b'0'; 288]
+    encoded[0] = b'4'
+    encoded[1] = b'1'
+    encoded[3] = b'2'
+    encoded[5] = b'4'
+    for k in 0..WORLD_N { fp_world_record(fp, b'N', &encoded, "", "", k as u32 + 1) }
+    assert(fp.state.world.rows == WORLD_N && fp.state.world.cells[0] == 65)
+    assert(fp.state.world.picked == 31 * WORLD_N + 16)
+    fp_world_select(fp, 0)
+    assert(eq_bytes(&fp.state.world.x, "32752") && eq_bytes(&fp.state.world.z, "32736"))
+    assert(fp_world_color(&fp.state.world, 0) == 0xE2C586)
+    fp_record(fp, "X\tBlock\tCycle 1\t1\t1")
+    let view = app.fp.state.view
+    let time = app.fp.state.cursor
+    let origin = app.fp.state.origin
+    let span = app.fp.state.span
+    var ui = gui.new()
+    fp_world_hit(&ui, app, 0, 327, 0)
+    assert(app.fp.state.view == 3 && app.fp.state.cursor == fp.state.duration.min(1))
+    app.fp.state.view = view
+    app.fp.state.cursor = time
+    app.fp.state.origin = origin
+    app.fp.state.span = span
+    fp_record(fp, "V\tWater L1\tTick 12\tW\t24")
+    fp_record(fp, "V\tFall\tTick 13\tF\t28")
+    fp_world_hit(&ui, app, 0, 327, 1)
+    assert(fp.state.world.position == 2.0 && fp.state.world.picked == 23)
+    fp_record(fp, "V\tP0 · Saved 21.5, 71, -4.25\t5000 ns\tP\t32")
+    fp_world_hit(&ui, app, 0, 327, 3)
+    assert(fp.state.world.position == 4.0 && fp.state.world.picked == 31)
+}

@@ -1,0 +1,148 @@
+use mem
+use str
+
+fn fp_trace_path(path: &[u8]) -> bool {
+    if path.len() < 4 { return false }
+    let ext = &path[path.len() - 4..path.len()]
+    str.eq_ignore_case(ext, ".vcd") || str.eq_ignore_case(ext, ".fst")
+}
+
+fn fp_matches(fp: &Fpga, name: &[u8]) -> bool {
+    let query = &fp.state.filter
+    if query.len() > 1 && query[0] == b'=' { return eq_bytes(fp_leaf(name), &query[1..query.len()]) }
+    query.len() == 0 || find_forward(name, query, 0, false).is_some()
+}
+
+fn fp_filter(fp: &mut Fpga) {
+    fp_order(fp)
+    if fp.state.order.len() > 0 && !fp_matches(fp, &fp.state.signal) {
+        fp_select(fp, fp.state.order[0])
+    }
+    fp.state.focus_track = true
+}
+
+// Zero span follows the full recording. Keep time in integer ticks until
+// the last conversion to pixels so late, short pulses stay distinguishable.
+fn fp_window(s: &FpState) -> (u64, u64) {
+    if s.span == 0 { return (0, s.duration) }
+    (s.origin, s.origin + s.span)
+}
+
+fn fp_center(s: &mut FpState, at: u64, width: u64) {
+    s.span = width.min(s.duration)
+    let half = s.span / 2
+    s.origin = (at.max(half) - half).min(s.duration - s.span)
+    if s.span == s.duration { s.span = 0 }
+}
+
+fn fp_zoom(s: &mut FpState, closer: bool) {
+    let (a, b) = fp_window(s)
+    let w = b - a
+    let size = if closer { (w / 2).max(1) } else { w + w.min(s.duration - w) }
+    fp_center(s, s.cursor, size)
+}
+
+fn fp_seek(s: &mut FpState, tick: u64) {
+    let (a, b) = fp_window(s)
+    s.cursor = tick.min(s.duration)
+    if s.cursor < a || s.cursor > b { fp_center(s, s.cursor, b - a) }
+}
+
+fn fp_tick(s: &FpState, fraction: f32) -> u64 {
+    let (a, b) = fp_window(s)
+    fp_time_at(a, b, fraction)
+}
+
+fn fp_time_at(a: u64, b: u64, fraction: f32) -> u64 {
+    if fraction >= 1.0 { return b }
+    if fraction <= 0.0 { return a }
+    a + ((b - a) as f64 * fraction as f64 + 0.5) as u64
+}
+
+fn fp_scrub(s: &mut FpState, fraction: f32, overview: bool, marking: bool) -> bool {
+    let tick = if overview { fp_time_at(0, s.duration, fraction) } else { fp_tick(s, fraction) }
+    if marking {
+        if let Some(t) = s.marker { if tick == t { return false } }
+        s.marker = Some(tick)
+        return true
+    }
+    let old = s.origin
+    let before = s.cursor
+    s.cursor = tick
+    if overview && s.span > 0 { fp_center(s, tick, s.span) }
+    tick != before || s.origin != old
+}
+
+fn fp_unknown(bits: &[u8]) -> bool { str.contains(bits, "x") || str.contains(bits, "z") }
+
+fn fp_step(fp: &mut Fpga, forward: bool, unknown: bool) -> bool {
+    let i = fp.state.selected
+    if i >= fp.state.tracks.len() || fp.state.order.len() == 0 { return false }
+    let (a, b) = fp.state.tracks[i]
+    if !forward && fp.state.cursor == 0 { return false }
+    let tick = if forward { fp.state.cursor } else { fp.state.cursor - 1 }
+    var j = fp_after(fp, i, tick)
+    if !forward {
+        if j == a { return false }
+        j -= 1
+    }
+    while j < b {
+        let v = mem.values(&fp.samples)[j]
+        if !unknown || fp_unknown(&mem.values(&fp.wave.data)[v.start..v.end]) {
+            fp_seek(&mut fp.state, v.time)
+            fp.state.focus_track = true
+            return true
+        }
+        j += 1
+    }
+    false
+}
+
+fn fp_delta(a: u64, b: u64) -> u64 { a.max(b) - a.min(b) }
+
+// Convert up to 512 bits, including signed two's complement, without
+// rounding through a float or truncating a bus to the host word size.
+fn fp_number(bits: &[u8], radix: u32, out: &mut [u8; ..512]) {
+    out.clear()
+    if bits.len() == 0 { let _ = out.push(b'-'); return }
+    if bits[0] == b'r' { copy_to(out, &bits[1..bits.len()]); return }
+    if radix == 0 || bits.len() == 1 || bits.len() > 512 || (radix != 1 && fp_unknown(bits)) {
+        copy_to(out, bits)
+        return
+    }
+    if radix == 1 {
+        let alphabet = "0123456789ABCDEF"
+        var k: usize = 0
+        while k < bits.len() {
+            let count = (bits.len() - k - 1) % 4 + 1
+            var value: usize = 0
+            var xs: usize = 0
+            var zs: usize = 0
+            for j in k..k + count {
+                value *= 2
+                if bits[j] == b'1' { value += 1 }
+                if bits[j] == b'x' { xs += 1 }
+                if bits[j] == b'z' { zs += 1 }
+            }
+            // Uppercase means that only part of the nibble is unknown.
+            let _ = out.push(if xs == count { b'x' } else if zs == count { b'z' } else if xs > 0 { b'X' } else if zs > 0 { b'Z' } else { alphabet[value] })
+            k += count
+        }
+        return
+    }
+    let negative = radix == 3 && bits[0] == b'1'
+    if negative { let _ = out.push(b'-') }
+    var digits: [u8; 156] = [0; 156]
+    var n: usize = 1
+    for i, bit in bits {
+        var carry: u8 = if (bit == b'1') != negative { 1 } else { 0 }
+        if negative && i + 1 == bits.len() { carry += 1 }
+        for j in 0..n {
+            let next = digits[j] * 2 + carry
+            digits[j] = next % 10
+            carry = next / 10
+        }
+        if carry != 0 { digits[n] = carry; n += 1 }
+    }
+    while n > 0 { n -= 1; let _ = out.push(b'0' + digits[n]) }
+}

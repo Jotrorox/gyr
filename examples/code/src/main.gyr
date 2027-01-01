@@ -7,11 +7,11 @@
 // growing array the program owns (gui.editor keeps the caret, the scroll
 // and the undo log beside it; inactive tabs are packed in src/tabs),
 // selectable color themes (Min Dark, Min Light, Dracula, Nord, Solarized
-// Dark/Light, Gruvbox Dark in src/themes), Gyr, C-family and #-comment
-// highlighting painted for the lines in view only (src/syntax), a
+// Dark/Light, Gruvbox Dark in src/themes), Gyr, C-family, Verilog,
+// SystemVerilog and #-comment highlighting for visible lines (src/syntax), a
 // floating VS Code-style find & replace widget, go to line, toggleable
 // line numbers, configurable tab width, format on save (gyr fmt /
-// clang-format), persistent preferences and recent files (src/config),
+// clang-format / Verible), persistent preferences and recent files (src/config),
 // automatic session restore and zoom. Debug builds show frame time.
 // The event loop sleeps between input, service events and caret fades.
 //
@@ -145,7 +145,7 @@ async fn main() -> u8 {
         return await large_window(&requested, !secondary)
     }
     if (env.count() == 1 && indexed_resume(&mut requested)) ||
-        (env.count() == 2 && requested.len() > 0 && !eq_bytes(&requested, "--headless") && indexed_open(&requested)) {
+        (env.count() == 2 && requested.len() > 0 && !eq_bytes(&requested, "--headless") && !fp_trace_path(&requested) && indexed_open(&requested)) {
         return await large_document(&requested)
     }
     var comments = syntax.comments()
@@ -157,6 +157,8 @@ async fn main() -> u8 {
     var res = search.results()
     var gr = git.repo()
     var trm = term.terminal()
+    var fp_task = workbench.panel()
+    var fp = fpga_state()
     var tools = workbench.panel()
     var tool_state = gui.editor_state()
     // The folder tree, open files and Git metadata share a watcher.
@@ -168,7 +170,7 @@ async fn main() -> u8 {
         }
     }
     var disk = DiskWatch { fw: &mut fw, dirs: 0, count: 0, poll: [], cursor: 0, due: 0, pending: false }
-    var app = new_app(themes.MIN_DARK, &mut disk, &mut lc, &mut res, &mut gr, &mut trm, &mut tools, &mut tool_state)
+    var app = new_app(themes.MIN_DARK, &mut disk, &mut lc, &mut res, &mut gr, &mut trm, &mut fp, &mut fp_task, &mut tools, &mut tool_state)
     // folder tree, active buffer, packed inactive tab store, and editor states
     var nodes: [Node; >..<] = []
     var names: [u8; >..<] = []
@@ -187,12 +189,17 @@ async fn main() -> u8 {
             code_interactions(&mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2)
             await tree_interactions(&mut app, &mut docs, &mut nodes, &mut names, &text)
             clangd_interactions(&mut app)
+            fp_headless(&mut app, &mut fp)
+            fp_bundle_test(&mut app, &mut fp)
+            fp_mine_test(&mut app, &mut fp, &mut docs, &mut nodes[0..nodes.len()], &names, &mut tab_store, &mut text, &mut st, &mut st2)
             let _ = watch.close(fw)
+            fp_release(fp)
             fmt.println("code interactions passed")
             return 0
         }
     }
 
+    var fp_job: Option<workbench.Job> = None
     var job: Option<workbench.Job> = None
     // the faces: the system's, else the test fonts
     var fa: [u8; >..] = []
@@ -328,6 +335,17 @@ async fn main() -> u8 {
             say(&mut app, "indexed window failed to open or closed unexpectedly")
             gui.redraw(&mut h)
         }
+        fp_verify_next(&mut app)
+        if app.fp_task.running || app.fp_task.queued {
+            fp_job = workbench.tick(app.fp_task, fp_job)
+            // A stopped worker can still report final per-test results. Drop
+            // messages from the old workspace after leaving a project.
+            if fp_task.action != 0 && fp_drain(&mut fp, &fp_task.output, fp_task.running || fp_task.stop) { gui.redraw(&mut h) }
+            if !app.fp_task.running {
+                if !fp_task.stop { fp_complete(&mut app) } else if fp_task.action != 0 { fp_stopped(&mut fp) }
+                gui.redraw(&mut h)
+            }
+        }
         if app.tools.running || app.tools.queued {
             let before = app.tools.output.len()
             let starting = app.tools.queued
@@ -342,8 +360,9 @@ async fn main() -> u8 {
             gui.redraw(&mut h)
         }
         let recover_pending = log.pending
-        let busy = app.tools.running
-        let blink = if recover_pending || busy { 0 } else { app.motion.blink_at }
+        let busy = app.tools.running || app.fp_task.running
+        let verify_due = if app.fp_task.running || app.fp_task.queued { 0 } else { app.fp.state.verify.due }
+        let blink = fp_monitor_wakeup(&app, if recover_pending || busy { 0 } else { app.motion.blink_at })
         let lsp_on = lsp.running(app.lsp)
         let fd = if lsp_on { lsp.read_fd(app.lsp) } else { -1 }
         let wf = if lsp_on { lsp.pending_fd(app.lsp) } else { -1 }
@@ -355,6 +374,7 @@ async fn main() -> u8 {
             _ = term.readable(tfd) => 4,
             _ = deadline_wakeup(blink) => 5,
             _ = deadline_wakeup(app.disk.due) => 8,
+            _ = deadline_wakeup(verify_due) => 8,
             _ = workbench.wakeup(busy) => 8,
             _ = recovery.wakeup(recover_pending) => 8,
         }
@@ -455,11 +475,13 @@ async fn main() -> u8 {
     if log.path.len() > 0 { let _ = recovery.publish(&mut log, "") }
     recovery.release(fresh_lock)
     recovery.release(recovery_lock)
+    workbench.shutdown(fp_job)
     workbench.shutdown(job)
     search.stop(&mut app.scan)
     term_stop(&mut app)
     lsp.stop(app.lsp)
     let _ = watch.close(fw)
+    fp_release(fp)
     gfx.close(r)
     sysfont.close_fallbacks(mapped_fonts)
     gfx.close_window(dev, w)

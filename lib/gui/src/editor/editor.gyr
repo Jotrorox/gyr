@@ -55,6 +55,7 @@
 // what an edit put in is still in the text when it is undone, so typing
 // and pasting take no room in the pool, and runs of them are coalesced.
 // A paste reads the clipboard straight into the text's array.
+use str
 use gfx.mono
 use gfx.mono.Mono
 use gfx.grapheme
@@ -1546,6 +1547,37 @@ pub fn matching_bracket(t: &[u8], caret: usize) -> Option<(usize, usize)> {
     None
 }
 
+// Return after an HDL block opener. Closing words align with the opener.
+fn hdl_block(s: &[u8]) -> bool {
+    let end = str.find_str(s, "//").unwrap_or(s.len())
+    let line = str.trim_end(&s[0..end])
+    if line.len() == 0 { return false }
+    var i: usize = 0
+    var opens = false
+    while i < line.len() {
+        let ch = line[i]
+        if ch == b'"' {
+            i += 1
+            while i < line.len() && line[i] != b'"' {
+                if line[i] == b'\\' { i += 1 }
+                i += 1
+            }
+            i += 1
+        } else if is_word_byte(ch) {
+            let at = i
+            while i < line.len() && is_word_byte(line[i]) { i += 1 }
+            let w = &line[at..i]
+            if str.eq(w, "begin") || str.eq(w, "case") || str.eq(w, "casex") || str.eq(w, "casez") || str.eq(w, "generate") || (str.eq(w, "module") && line[line.len() - 1] == b';') { opens = true }
+            if str.eq(w, "end") || str.eq(w, "endcase") || str.eq(w, "endmodule") || str.eq(w, "endgenerate") { opens = false }
+        } else { i += 1 }
+    }
+    opens
+}
+
+fn auto_pair(flags: u16, c: u8) -> bool {
+    flags & layout.AUTO_CLOSE != 0 && (c != b'\'' || flags & layout.LITERAL_APOSTROPHE == 0)
+}
+
 fn pair_close(c: u8) -> u8 {
     match c {
         b'(' => b')',
@@ -2982,7 +3014,8 @@ fn key_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: K
                 }
                 let close = if last > end { bracket_close(t[last - 1]) } else { 0 }
                 let pair = close != 0 && hi < n && t[hi] == close && lo == hi
-                let deeper = close != 0 && (flags & layout.CODE != 0 || (pair && close == b'}' && flags & layout.AUTO_CLOSE != 0))
+                let block = flags & layout.HDL_INDENT != 0 && hdl_block(&t[end..last])
+                let deeper = block || (close != 0 && (flags & layout.CODE != 0 || (pair && close == b'}' && flags & layout.AUTO_CLOSE != 0)))
                 t.push(b'\n')
                 for j in ls..end {
                     let byte = t[j]
@@ -3024,8 +3057,7 @@ fn key_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: K
         }
         Key.Backspace => {
             if !read_only {
-                let auto_close = ui.tree.nodes[i].flags & layout.AUTO_CLOSE != 0
-                if auto_close && lo == hi && !mods.cmd && !mods.alt && caret > 0 && caret < n && pair_close(t[caret - 1]) != 0 && pair_close(t[caret - 1]) == t[caret] {
+                if lo == hi && !mods.cmd && !mods.alt && caret > 0 && caret < n && auto_pair(ui.tree.nodes[i].flags, t[caret - 1]) && pair_close(t[caret - 1]) != 0 && pair_close(t[caret - 1]) == t[caret] {
                     changed = replace(t, st, caret - 1, caret + 1, "", RUN_NONE)
                 } else {
                     let to = if mods.cmd {
@@ -3124,9 +3156,19 @@ fn committed_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, 
     let kept = clean(&mut buf, k)
     let lo = sel_lo(st)
     let hi = sel_hi(st)
-    let auto_close = ui.tree.nodes[i].flags & layout.AUTO_CLOSE != 0
+    let flags = ui.tree.nodes[i].flags
     var changed = false
-    if ui.tree.nodes[i].flags & layout.CODE != 0 && kept == 1 && buf[0] == b'}' && lo == hi && (lo == t.len() || t[lo] != b'}') {
+    if flags & layout.HDL_INDENT != 0 && kept == 1 && buf[0] == b'd' && lo == hi && lo >= 2 && str.eq(&t[lo - 2..lo], "en") && str.trim_start(&t[line_start(t, lo)..lo - 2]).len() == 0 {
+        let ls = line_start(t, lo)
+        let tab = ui.tree.nodes[i].lo as usize
+        var start = lo - 2
+        if start > ls && t[start - 1] == b'\t' {
+            start -= 1
+        } else {
+            while start > ls && t[start - 1] == b' ' && lo - 2 - start < tab { start -= 1 }
+        }
+        changed = replace(t, st, start, lo, "end", RUN_NONE)
+    } else if flags & layout.CODE != 0 && kept == 1 && buf[0] == b'}' && lo == hi && (lo == t.len() || t[lo] != b'}') {
         // A closing brace typed on a whitespace-only prefix backs up one
         // level. Keep the removed indentation in the same undo record.
         let ls = line_start(t, lo)
@@ -3143,7 +3185,7 @@ fn committed_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, 
             }
         }
         changed = replace(t, st, at, lo, "}", RUN_NONE)
-    } else if auto_close && kept == 1 {
+    } else if kept == 1 && auto_pair(flags, buf[0]) {
         let ch = buf[0]
         let close = pair_close(ch)
         if lo != hi && close != 0 {

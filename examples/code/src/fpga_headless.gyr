@@ -1,0 +1,331 @@
+use commands.{FP_JUMP, FP_HIERARCHY, FP_TESTS, FP_STATES, FP_PACKETS, FP_COMPARE_WORLD, FP_WORLD_EVENTS, FP_RUN_TEST}
+use commands.{FP_CHECKPOINT, FP_REPLAY, FP_DEBUG, FP_COVERAGE, FP_SCHEMATIC, FP_ANALYZER, FP_PROFILE}
+use files.Node
+use gui.editor
+use fmt
+use gfx.{font, testfont}
+use gui
+use mem
+use os.clock
+use os.env
+use os.file
+use os.process
+use lsp
+use syntax
+use workbench
+use str
+
+// Feed partial records as a pipe would deliver them, carry a selection
+// through a second simulation, then arrange every panel without a window.
+fn fp_headless(app: &mut App, fp: &mut Fpga) {
+    let output = "B\tiCEBreaker\ttop\t/demo\t1\nH\ttop.u\tcounter  WIDTH=8\t/demo/top.sv\t4\nP\tclk\t21\t/demo/top.pcf\t1\nK\t21\t\t\t1\nU\t/dev/cu.fixture\t\t\t1\nR\tclk\tPASS 50 MHz\t/demo/top.sv\t2\nA\t7\tTime: 7\t\t1\nZ\t20\t1ns\t/demo/wave.vcd\t1\nW\ttop.clk\t0=0 5=1 10=0 \t\t1\nW\ttop.q\t0=x 6=101 \t\t1\n"
+    assert(fp_drain(fp, &output[0..39], true))
+    assert(fp_drain(fp, output, false))
+    assert(app.fp.state.board == 1 && mem.len(&app.fp.project.rows) == 2)
+    assert(eq_bytes(fp_item(&app.fp.state.package, 0), "21"))
+    assert(app.fp.state.tracks.len() == 2 && app.fp.state.duration == 20)
+    fp_hit(app, &app.fp.log, 0)
+    assert(app.fp.state.cursor == 7 && app.fp.state.view == 3)
+    assert(eq_bytes(fp_value(app.fp, 0), "1") && eq_bytes(fp_value(app.fp, 1), "101"))
+    copy_to(&mut app.fp.state.signal, "q")
+    assert(fp_focus(app.fp) && app.fp.state.selected == 1)
+    fp_toggle_track(app)
+    assert(app.fp.state.order[0] == 1)
+    assert(fp_trace_path("/tmp/demo.VcD") && !fp_trace_path("demo.vcd.sv"))
+    assert(fp_step(fp, false, false) && fp.state.cursor == 6)
+    assert(fp_step(fp, false, false) && fp.state.cursor == 0)
+    assert(!fp_step(fp, false, false) && fp_step(fp, true, false) && fp.state.cursor == 6)
+    copy_to(&mut fp.state.filter, "ClK")
+    fp_filter(fp)
+    assert(fp.state.order.len() == 1 && fp.state.selected == 0)
+    fp_zoom(&mut fp.state, true)
+    assert(fp_tick(&fp.state, 0.0) == 1 && fp_tick(&fp.state, 1.0) == 11)
+    assert(fp_scrub(&mut fp.state, 1.0, true, false))
+    assert(fp.state.origin == 10 && fp.state.cursor == 20)
+    assert(fp_scrub(&mut fp.state, 0.5, false, true) && fp.state.marker.unwrap() == 15)
+    assert(fp_scrub(&mut fp.state, 0.0, true, false))
+    assert(fp.state.origin == 0 && fp.state.cursor == 0)
+    assert(fp_scrub(&mut fp.state, 0.6, false, false) && fp.state.cursor == 6)
+    assert(fp_step(fp, true, false) && fp.state.cursor == 10)
+    assert(!fp_step(fp, true, false))
+    copy_to(&mut fp.state.filter, "none")
+    fp_filter(fp)
+    assert(fp.state.order.len() == 0 && !fp_step(fp, false, false))
+    fp.state.filter.clear()
+    fp_filter(fp)
+    assert(fp.state.order.len() == 2 && fp.state.order[0] == 1)
+    fp_select(fp, 1)
+    fp.state.marker = Some(5)
+    fp_seek(&mut fp.state, 7)
+    fp_record(fp, "Z\t30\t1ns\t/demo/wave.vcd\t1")
+    fp_record(fp, "W\ttop.q\t0=x 7=100 8=z \t\t1")
+    assert(fp_focus(app.fp) && app.fp.state.selected == 0 && eq_bytes(fp_value(app.fp, 0), "100"))
+    assert(fp_pinned(app.fp, "top.q"))
+    assert(fp.state.marker.unwrap() == 5 && fp.state.span == 10)
+    assert(fp_step(fp, true, true) && fp.state.cursor == 8)
+    assert(fp_delta(fp.state.cursor, fp.state.marker.unwrap()) == 3 && !fp_step(fp, true, true))
+    assert(fp_step(fp, false, false) && fp.state.cursor == 7)
+    var suffix: [u8; ..512] = []
+    let comments: [u8; 4] = [syntax.COMMENT; 4]
+    fp_inline(app.fp, "// q", &comments, &mut suffix)
+    assert(suffix.len() == 0)
+    fp_inline(app.fp, "assign q_reg = q;", "", &mut suffix)
+    assert(str.contains(&suffix, "q = 100"))
+    fp.state.radix = 3
+    suffix.clear()
+    fp_inline(app.fp, "assign out = q;", "", &mut suffix)
+    assert(str.contains(&suffix, "q = -4"))
+    fp_number("0001xxxxzzzz001x1111", 1, &mut suffix)
+    assert(eq_bytes(&suffix, "1xzXF"))
+    fp_number("001x", 2, &mut suffix)
+    assert(eq_bytes(&suffix, "001x"))
+    fp_number("11111111", 3, &mut suffix)
+    assert(eq_bytes(&suffix, "-1"))
+    fp_number("r3.1415", 1, &mut suffix)
+    assert(eq_bytes(&suffix, "3.1415"))
+    let wide: [u8; 512] = [b'1'; 512]
+    fp_number(&wide, 2, &mut suffix)
+    assert(eq_bytes(&suffix, "13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095"))
+    fp_record(fp, "T\ttb_cpu\tREADY\ttb_cpu\t1")
+    fp_record(fp, "T\t  Reset\tREADY\ttb_cpu/reset\t72")
+    fp_record(fp, "T\ttb_cpu\tPASS\ttb_cpu\t1")
+    assert(mem.len(&fp.tests.rows) == 2 && eq_bytes(&fp.state.test_id, "tb_cpu"))
+    let first_test = mem.values(&fp.tests.rows)[0]
+    assert(eq_bytes(&mem.values(&fp.tests.data)[first_test.b..first_test.c], "PASS"))
+    assert(mem.values(&fp.tests.rows)[1].line == 72)
+    fp_record(fp, "T\t  Reset\tRUN\ttb_cpu/reset\t72")
+    fp_record(fp, "k\tPAUSED\tReset · tick 30\t/demo/tb_cpu.sv\t72")
+    assert(fp.state.paused && eq_bytes(&fp.state.milestone, "Reset · tick 30"))
+    fp_record(fp, "k\tRUNNING\tReset · tick 30\t/demo/tb_cpu.sv\t72")
+    assert(!fp.state.paused)
+    fp_record(fp, "k\tPAUSED\tReset · tick 32\t/demo/tb_cpu.sv\t72")
+    fp_stopped(fp)
+    assert(!fp.state.paused && fp.state.milestone.len() == 0)
+    let stopped = mem.values(&fp.tests.rows)[1]
+    assert(eq_bytes(&mem.values(&fp.tests.data)[stopped.b..stopped.c], "STOPPED"))
+    assert(mem.values(&fp.tests.rows)[0].b == first_test.b && mem.len(&fp.tests.rows) == 2)
+    fp_record(fp, "Y\t63\tBID1234500000000000000000000000000000000000000000000000000000000\t\t1")
+    assert(fp.state.grid_rows == 64 && fp.state.grid[63][2] == b'D')
+    fp.state.floorplan = true
+    fp.state.asset_mode = true
+    fp_record(fp, "R\tworld.hex\tSTALE\t/demo/world.hex\t1")
+    assert(mem.len(&fp.assets.rows) == 1 && mem.len(&fp.report.rows) == 1)
+    fp.state.asset_mode = false
+    fp_packets_test(app, fp)
+    fp_monitor_test(app)
+    fp_states_test(fp)
+    fp_world_headless(app, fp)
+    fp_sheet_test(app, fp)
+    fp_debug_test(app, fp)
+    fp_schematic_test(app, fp)
+    fp_analyzer_test(app, fp)
+    fp_verify_test()
+    var data: [u8; >..] = []
+    testfont.ttc(&mut data)
+    let face = font.parse(&data, 0).unwrap()
+    var ui = gui.new()
+    let h = gui.host_of(900.0, 300.0, 1.0)
+    app.panel = PANEL_FPGA
+    for v in 0..16 {
+        if v == 5 { continue }
+        app.fp.state.view = v as u32
+        app.fp.state.clicks.clear()
+        gui.frame(&mut ui, &face, h.width, h.height, h.scale)
+        var rows: [(usize, u32); ..64] = []
+        let buttons = declare_panel(&mut ui, &h, app, &mut rows)
+        gui.arrange(&mut ui)
+        assert(buttons.tab_fpga != 0 && app.fp.state.clicks.len() >= 7 && ui.tree.dropped == 0)
+        if v == 1 || v == 6 || v == 10 {
+            let code: u32 = if v == 1 { 351 } else if v == 6 { 326 } else { 350 }
+            var found = false
+            for hit in &app.fp.state.clicks {
+                let (id, action, _) = hit
+                if action == code {
+                    let (_, y, w, height) = gui.rect(&ui, id)
+                    found = height > 0.0 && w > 0.0 && y < h.height
+                }
+            }
+            assert(found)
+        }
+        if v == 3 {
+            var visible = false
+            for hit in &app.fp.state.clicks {
+                let (id, action, _) = hit
+                if action == 323 {
+                    let (_, _, w, height) = gui.rect(&ui, id)
+                    visible = w > 220.0 && height >= 30.0
+                }
+            }
+            assert(visible)
+            for hit in &app.fp.state.clicks {
+                let (id, action, _) = hit
+                if action >= 330 && action <= 339 {
+                    let (x, y, w, height) = gui.rect(&ui, id)
+                    assert(w > 0.0 && height > 0.0 && x >= 0.0 && x + w <= h.width && y < h.height)
+                }
+            }
+        }
+    }
+    fp_record(fp, "W\ttop.u1.clk\t0=0 9=1 \t\t1")
+    fp_record(fp, "W\ttop.u2.clk\t0=1 9=0 \t\t1")
+    fp_record(fp, "W\ttop.clk_div\t0=0 \t\t1")
+    copy_to(&mut fp.state.signal, "clk")
+    assert(fp_focus(fp) && fp.state.order.len() == 2 && eq_bytes(&fp.state.filter, "=clk"))
+    fp_record(fp, "Z\t18446744073709551615\t1ps\t/tmp/new.fst\t1")
+    assert(fp.coverage.stale && fp_mark(&fp.coverage, "/demo/top.sv", 4).is_none())
+    assert(fp.state.marker.is_none() && fp.state.span == 0 && fp.state.failure.is_none())
+    assert(fp.state.cursor == 0 && fp.state.board == 1 && !fp.state.tree)
+    fp_center(&mut fp.state, fp.state.duration, 4)
+    assert(fp_tick(&fp.state, 0.5) == fp.state.duration - 2)
+    assert(fp_pixel(fp.state.duration - 1, fp.state.origin, fp.state.duration, 100.0) == 75.0)
+    fp_seek(&mut fp.state, 1)
+    assert(fp.state.origin == 0)
+    fp_zoom(&mut fp.state, false)
+    assert(fp.state.span == 8)
+    fp_hit(app, &app.fp.project, 1)
+    assert(app.pending_cmd == FP_JUMP && eq_bytes(&app.fp.state.jump, "/demo/top.sv") && app.fp.state.line == 4)
+}
+
+// With the app bundle, also exercise sibling discovery and the editor's
+// actual formatter and non-blocking worker pipe on the private fixture.
+fn fp_bundle_test(app: &mut App, fp: &mut Fpga) {
+    var root: [u8; 1024] = [0; 1024]
+    let n = env.get("GYR_CODE_FPGA_SMOKE", &mut root).unwrap_or(0)
+    if n == 0 { return }
+    app.lang = syntax.SYSTEMVERILOG
+    var buffer: [u8; >..<] = []
+    buffer.extend("module top(input logic a,output logic b);assign b=a;endmodule\n")
+    var st = gui.editor_state_of(&buffer)
+    var st2 = gui.editor_state_of(&buffer)
+    assert(format_text(app, &mut buffer, &mut st, &mut st2, "top.sv") == 1)
+    assert(str.contains(&buffer, "assign b = a;"))
+    var exe: [u8; ..1024] = []
+    assert(lsp.find("gyr-fpga", &mut exe))
+    var cmd = process.command(&exe)
+    process.arg(&mut cmd, "inspect")
+    process.arg(&mut cmd, &root[0..n])
+    process.arg(&mut cmd, "top.sv")
+    var task = workbench.panel()
+    task.cmd = cmd
+    task.queued = true
+    fp.state.consumed = 0
+    var job: Option<workbench.Job> = None
+    let start = clock.monotonic_us()
+    while (task.running || task.queued) && clock.monotonic_us() - start < 15000000 {
+        job = workbench.tick(&mut task, job)
+        let _ = fp_drain(fp, &task.output, task.running)
+        clock.sleep(2.ms())
+    }
+    workbench.shutdown(job)
+    assert(!task.running && task.code == 0)
+    assert(fp.state.board == 1 && mem.len(&fp.pins.rows) == 2 && mem.len(&fp.project.rows) >= 5)
+}
+
+// Optional end-to-end session against a private, unmodified copy of the
+// MinePGA sources. Exercise the same dispatch, pipe, and data as the window.
+fn fp_mine_test(
+    app: &mut App, fp: &mut Fpga, docs: &mut Docs, nodes: &mut [Node], names: &[u8],
+    store: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State,
+) {
+    var root: [u8; 1024] = [0; 1024]
+    let n = env.get("GYR_CODE_MINE_TEST", &mut root).unwrap_or(0)
+    if n == 0 { return }
+    fp_leave_project(app)
+    copy_to(&mut app.root, &root[0..n])
+    join_path(&mut app.path, &root[0..n], "src/top.sv")
+    app.dirty = false
+    for i in 0..docs.tabs.len { docs.tabs.items[i].dirty = false }
+    var ui = gui.new()
+    var tick: u64 = 0
+    var data: [u8; >..] = []
+    testfont.ttc(&mut data)
+    let face = font.parse(&data, 0).unwrap()
+    let h = gui.host_of(960.0, 440.0, 1.0)
+    var design: [u8; ..1024] = []
+    join_path(&mut design, &root[0..n], ".gyr/fpga/design.json")
+    let routed = file.exists(&design)
+    for action in [FP_HIERARCHY, FP_TESTS, FP_CHECKPOINT, FP_RUN_TEST, FP_REPLAY, FP_DEBUG, FP_COVERAGE,
+        FP_SCHEMATIC, FP_PROFILE, FP_SCHEMATIC, FP_ANALYZER, FP_PACKETS, FP_JUMP, FP_STATES, FP_WORLD_EVENTS, FP_COMPARE_WORLD] {
+        let cells = action == FP_SCHEMATIC && fp.state.schematic.end > 0
+        if !routed && (action == FP_PROFILE || cells) { continue }
+        if cells { fp.state.schematic.cells = true }
+        app.pending_cmd = 0
+        fp_command(&mut ui, app, docs, nodes, names, store, text, st, st2, action)
+        assert(app.fp_task.queued)
+        var task = workbench.panel()
+        task.cmd = app.fp_task.cmd
+        task.interactive = app.fp_task.interactive
+        var pauses: usize = 0
+        task.queued = true
+        app.fp_task.queued = false
+        var job: Option<workbench.Job> = None
+        let start = clock.monotonic_us()
+        while (task.running || task.queued) && clock.monotonic_us() - start < 180000000 {
+            job = workbench.tick(&mut task, job)
+            let _ = fp_drain(fp, &task.output, task.running)
+            if fp.state.paused {
+                assert(action == FP_CHECKPOINT && task.interactive && fp.state.milestone.len() > 0)
+                copy_to(&mut task.reply, if pauses == 0 { "next\n" } else { "continue\n" })
+                fp.state.paused = false
+                pauses += 1
+            }
+            clock.sleep(2.ms())
+        }
+        workbench.shutdown(job)
+        if task.running || task.code != 0 { fmt.println("FPGA test failed in {} (exit {})", fp_action(action), task.code) }
+        assert(!task.running && task.code == 0 && !task.clipped)
+        app.fp_task.code = task.code
+        fp_complete(app)
+        match action {
+            FP_HIERARCHY => { assert(fp.state.board == 5 && mem.len(&fp.pins.rows) >= 20 && mem.len(&fp.assets.rows) > 10) }
+            FP_TESTS => {
+                assert(fp.state.view == 6 && mem.len(&fp.tests.rows) >= 30)
+                copy_to(&mut fp.state.test_id, "tb_mc_worldgen/start")
+            }
+            FP_CHECKPOINT => {
+                assert(pauses == 2 && !fp.state.paused && fp.state.view == 6)
+                copy_to(&mut fp.state.test_id, "tb_mc_server/login")
+            }
+            FP_RUN_TEST => { assert(fp.state.view == 6 && fp.state.tracks.len() > 0) }
+            FP_REPLAY => { assert(fp.state.view == 3 && fp.state.cursor > 0 && fp.state.seek.is_none()) }
+            FP_DEBUG => { assert(fp.state.view == 11 && mem.len(&fp.debug.rows) > 0 && fp.state.tracks.len() > 0) }
+            FP_COVERAGE => { assert(fp.state.view == 12 && mem.len(&fp.coverage.items.rows) > 0 && mem.len(&fp.coverage.marks.rows) > 0) }
+            FP_SCHEMATIC => {
+                assert(fp.state.view == 13 && fp.state.schematic.end > 500)
+                if cells { assert(fp.state.schematic.cells && fp.state.schematic.nodes > 10000) }
+            }
+            FP_PROFILE => { assert(fp.state.view == 14 && mem.len(&fp.profile.items.rows) > 50 && mem.len(&fp.profile.marks.rows) > 0) }
+            FP_ANALYZER => { assert(fp.state.view == 15 && mem.len(&fp.analyzer.rows) > 100) }
+            FP_PACKETS => {
+                assert(fp.state.view == 9 && fp.state.packets.count > 30 && fp.state.packets.good)
+                fp_packet_jump(app, 1)
+                tick = fp.state.seek.unwrap()
+                assert(app.pending_cmd == FP_JUMP && tick > 0)
+            }
+            FP_JUMP => { assert(fp.state.view == 3 && fp.state.cursor == tick && fp.state.seek.is_none()) }
+            FP_STATES => {
+                assert(fp.state.view == 8 && fp.state.fsm.machines.len() >= 5)
+                for i, index in &fp.state.fsm.machines {
+                    let row = mem.values(&fp.fsm.rows)[index]
+                    if eq_bytes(&mem.values(&fp.fsm.data)[row.a..row.b], "mc_play.st") { fp.state.fsm.choice = i as u32 }
+                }
+                fsm_prepare(fp)
+                assert(fp.state.fsm.track != FSM_NONE && fp.state.fsm.count > 100 && fp.state.fsm.period > 0)
+            }
+            FP_WORLD_EVENTS => {
+                assert(fp.state.view == 7 && fp.state.world.events && mem.len(&fp.world.rows) > 0)
+                let join = mem.values(&fp.world.rows)[0]
+                assert(eq_bytes(&mem.values(&fp.world.data)[join.c..join.end], "P") && join.line > 0)
+            }
+            FP_COMPARE_WORLD => { assert(fp.state.view == 7 && fp.state.world.rows == WORLD_N && mem.len(&fp.world.rows) == 0) }
+            _ => {}
+        }
+        app.fp.state.clicks.clear()
+        gui.frame(&mut ui, &face, h.width, h.height, h.scale)
+        var rows: [(usize, u32); ..64] = []
+        let _ = declare_panel(&mut ui, &h, app, &mut rows)
+        gui.arrange(&mut ui)
+        assert(ui.tree.dropped == 0)
+        fmt.println("PASS  MinePGA {} in editor", if action == FP_JUMP { "waveform jump" } else { fp_action(action) })
+    }
+}

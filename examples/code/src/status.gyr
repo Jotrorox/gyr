@@ -11,16 +11,18 @@ use tabs.Tab
 use themes
 
 fn declare_lang_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8, u32); ..8]) -> u32 {
+    let langs: [u8; 7] = [syntax.GYR, syntax.C, syntax.VERILOG, syntax.SYSTEMVERILOG, syntax.CONSTRAINT, syntax.HASH, syntax.PLAIN_TEXT]
     let scale = h.scale
     let pad = ui.theme.pad
     let margin = (8.0 * scale).round()
     let row_h = (24.0 * scale).round()
     let pad_v = (4.0 * scale).round()
     let menu_w = (150.0 * scale).round()
-    let menu_h = row_h * 4.0 + pad_v * 2.0 + (6.0 * scale).round()
+    let gap = (2.0 * scale).round()
+    let menu_h = row_h * langs.len() as f32 + pad_v * 2.0 + gap * (langs.len() - 1) as f32
     let ox = app.lang_x.min(h.width - menu_w - margin).max(margin)
     let oy = (app.lang_y - menu_h - (4.0 * scale).round()).max(margin)
-    var ls = layout.col((2.0 * scale).round())
+    var ls = layout.col(gap)
     ls.w = Size.Fixed(menu_w)
     ls.pad = layout.pad_xy((4.0 * scale).round(), pad_v)
     ls.bg = widget_bg(app.theme_id)
@@ -33,11 +35,8 @@ fn declare_lang_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8, 
     if ov != layout.NONE {
         ui.tree.nodes[ov as usize].flags = layout.HIT
         ov_id = ui.tree.nodes[ov as usize].id
-        let langs: [u8; 4] = [syntax.GYR, syntax.C, syntax.HASH, syntax.PLAIN_TEXT]
-        let labels: [&[u8]; 4] = ["Gyr", "C / C-family", "Script (#)", "Plain text"]
         let lfont = (12.0 * scale).round()
-        for k in 0..4 {
-            let l = langs[k]
+        for k, l in langs {
             gui.push_id(ui, 2000 + k as u32)
             var rs = layout.row(0.0).grow_w().centered()
             rs.h = Size.Fixed(row_h)
@@ -48,7 +47,7 @@ fn declare_lang_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8, 
                 ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
             }
             row_fill(ui, rid, app.lang == l, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
-            gui.label(ui, labels[k])
+            gui.label(ui, if l == syntax.C { "C / C-family" } else if l == syntax.HASH { "Script (#)" } else { syntax.lang_name(l) })
             gui.with_font_size(ui, lfont)
             if app.lang == l {
                 gui.with_fg(ui, theme.accent(&ui.theme))
@@ -290,11 +289,7 @@ fn status_menu_answers(
                 if app.popup_menu == MENU_CLANGD {
                     clangd_action(app, val)
                 } else if app.popup_menu == MENU_LANG {
-                    app.lang = val
-                    if app.active_tab < docs.tabs.len {
-                        docs.tabs.items[app.active_tab].lang = val
-                    }
-                    say(app, "language: {}", syntax.lang_name(app.lang))
+                    set_language(app, docs, val)
                 } else if app.popup_menu == MENU_THEME {
                     app.theme_id = themes.clamp(val)
                     apply_theme(ui, app, h.scale)

@@ -1,0 +1,77 @@
+use commands.{FP_SWEEP, FP_FLASH, FP_PROGRAM, FP_BUILD}
+use gui
+use gui.{layout, Size, theme}
+use gfx
+use mem
+
+fn fp_timing_panel(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    var style = layout.flow(ui.theme.gap).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * ui.tree.scale)
+    let bar = gui.open(ui, &style)
+    fp_button(ui, app, "Build", FP_BUILD, false)
+    fp_tool(ui, app, "Sweep seeds", FP_SWEEP, false, "Route several placements and keep the fastest successful result")
+    if app.fp.state.board == 5 {
+        fp_tool(ui, app, "Program SRAM…", FP_PROGRAM, false, "Rebuild and load volatile configuration")
+        fp_tool(ui, app, "Write flash…", FP_FLASH, false, "Rebuild and replace the persistent boot image")
+    }
+    let has_grid = app.fp.state.grid_rows == 64
+    if has_grid { fp_button(ui, app, "Floorplan", 317, app.fp.state.floorplan) }
+    gui.end_of(ui, bar)
+    if !has_grid || !app.fp.state.floorplan {
+        let _ = fp_rows(ui, app, &app.fp.report, 1, height)
+        return
+    }
+    let body = gui.open(ui, &layout.row(ui.theme.gap).grow())
+    let side = gui.open(ui, &layout.col(0.0).grow())
+    let box = gui.open(ui, &layout.col(0.0).grow())
+    let _ = app.fp.state.clicks.push((box, 351, 0))
+    gui.end_of(ui, box)
+    let key = gui.open(ui, &layout.flow(ui.theme.gap).grow_w())
+    for i, label in ["Logic density", "BRAM", "DSP", "I/O"] {
+        gui.label(ui, label)
+        gui.with_font_size(ui, (11.0 * ui.tree.scale).round())
+        let color = match i { 1 => 0xE98640, 2 => 0xB176E5, 3 => 0x33A47A, _ => ui.theme.accent_hex }
+        gui.with_fg(ui, theme.rgba(color, 1.0))
+    }
+    gui.end_of(ui, key)
+    gui.end_of(ui, side)
+    let _ = fp_rows(ui, app, &app.fp.report, 1, height)
+    gui.end_of(ui, body)
+}
+
+// Bins are normalized to the occupied part of the device, with dedicated
+// primitives taking priority over the underlying logic density.
+fn fp_floorplan_draw(ui: &gui.Ui, r: &mut gfx.Renderer, fp: &Fpga) {
+    if !fp.state.floorplan || fp.state.grid_rows != 64 { return }
+    for hit in &fp.state.clicks {
+        let (id, action, _) = hit
+        if action != 351 { continue }
+        let (x, y, w, h) = gui.rect(ui, id)
+        let (cx, cy, cw, ch) = gui.clip_rect(ui, id)
+        let step = (w.min(h) - 6.0 * ui.tree.scale) / 64.0
+        if step < 1.0 || ch <= 0.0 { return }
+        let ox = x + (w - step * 64.0) * 0.5
+        let oy = y + (h - step * 64.0) * 0.5
+        let gap: f32 = if step >= 4.0 { 1.0 } else { 0.0 }
+        gfx.push_clip(r, cx, cy, cw, ch)
+        gfx.rect(r, ox, oy, step * 64.0, step * 64.0, gfx.rgba(ui.theme.text_hex, 0.06))
+        for row in 0..64 {
+            for j in 0..64 {
+                let v = fp.state.grid[row][j]
+                if v <= b'0' { continue }
+                let color = match v {
+                    b'B' => gfx.rgb(0xE98640),
+                    b'D' => gfx.rgb(0xB176E5),
+                    b'I' => gfx.rgb(0x33A47A),
+                    _ => gfx.rgba(ui.theme.accent_hex, 0.15 + 0.17 * (v - b'0').min(5) as f32),
+                }
+                let px = (ox + j as f32 * step).round()
+                let py = (oy + row as f32 * step).round()
+                let pw = (ox + (j + 1) as f32 * step).round() - px - gap
+                let ph = (oy + (row + 1) as f32 * step).round() - py - gap
+                gfx.rect(r, px, py, pw, ph, color)
+            }
+        }
+        gfx.pop_clip(r)
+    }
+}

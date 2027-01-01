@@ -1,12 +1,15 @@
+use commands.{FP_HIERARCHY, FP_BUILD, FP_CHECKPOINT}
 use fmt
 use os.file
 use win
 use gui
 use gui.{editor, state, theme}
 use config
+use commands
 use commands.{M_NEW, M_OPEN, M_SAVE, M_SAVE_AS, M_FIND, M_NEXT, M_PREV, M_GOTO}
 use commands.{M_BIGGER, M_SMALLER, M_ACTUAL, M_THEME, M_OPEN_FOLDER, M_SIDEBAR, M_QUICK, M_COMMENT}
-use commands.{M_DUPLICATE, M_AUTO_CLOSE, M_SPLIT, M_PALETTE, M_LANG_GYR, M_LANG_C, M_LANG_HASH, M_LANG_PLAIN}
+use commands.{M_DUPLICATE, M_AUTO_CLOSE, M_SPLIT, M_PALETTE}
+use commands.{M_LANG_GYR, M_LANG_C, M_LANG_HASH, M_LANG_PLAIN, M_LANG_VERILOG, M_LANG_SYSTEMVERILOG}
 use commands.{M_DEFINITION, M_HOVER, M_SUGGEST, M_NEXT_PROBLEM, M_LSP_RESTART, M_CLOSE_TAB, M_NEXT_TAB, M_PREV_TAB}
 use commands.{M_REPLACE, M_FORMAT, M_FORMAT_ON_SAVE, M_LINE_NUMBERS, M_TAB_2, M_TAB_4, M_TAB_8, M_RECENT}
 use commands.{M_CLEAR_RECENT, M_THEME_MIN_DARK, M_THEME_MIN_LIGHT, M_THEME_DRACULA, M_THEME_NORD, M_THEME_SOL_DARK, M_THEME_SOL_LIGHT, M_THEME_GRUVBOX}
@@ -66,7 +69,7 @@ fn run_pending_action(
         join_path(&mut path, &app.root[0..app.root.len()], files.path_of(names, &nodes[idx]))
         sync_active_to_tab(app, docs, st, st2)
         let existing = tabs.find_path(&docs.tabs, &path[0..path.len()]).is_some()
-        let preview = act == ACT_PREVIEW && !existing
+        let preview = act == ACT_PREVIEW && !existing && !fp_trace_path(&path)
         if preview && !docs.headless && indexed_open(&path) {
             indexed_dispatch(app, docs, &path)
             return
@@ -161,6 +164,15 @@ fn set_theme_cmd(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, docs: &mut Docs, 
     apply_theme(ui, app, h.scale)
     save_prefs_now(app, docs)
     say(app, "theme: {}", themes.name(app.theme_id))
+}
+
+fn set_language(app: &mut App, docs: &mut Docs, lang: u8) {
+    app.lang = lang
+    if app.active_tab < docs.tabs.len {
+        docs.tabs.items[app.active_tab].lang = lang
+    }
+    app.focus_editor = true
+    say(app, "language: {}", syntax.lang_name(lang))
 }
 
 fn set_tab_width_cmd(app: &mut App, docs: &mut Docs, w: u32) {
@@ -326,6 +338,10 @@ fn run_command_id(
     st2: &mut editor.State,
     id: u32,
 ) {
+    if id >= FP_HIERARCHY && id <= FP_CHECKPOINT || (id == 160 && fp_context(app) && !commands.custom(&app.bindings, FP_BUILD)) {
+        fp_command(ui, app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, if id == 160 { FP_BUILD } else { id })
+        return
+    }
     if id == M_DIFF || id == M_REVERT {
         git_command(app, docs, text, st, st2, id)
         return
@@ -635,33 +651,17 @@ fn standard_command(
             say(app, "auto-close pairs off")
         }
     } else if id == M_LANG_GYR {
-        app.lang = syntax.GYR
-        if app.active_tab < docs.tabs.len {
-            docs.tabs.items[app.active_tab].lang = app.lang
-        }
-        app.focus_editor = true
-        say(app, "language: Gyr")
+        set_language(app, docs, syntax.GYR)
     } else if id == M_LANG_C {
-        app.lang = syntax.C
-        if app.active_tab < docs.tabs.len {
-            docs.tabs.items[app.active_tab].lang = app.lang
-        }
-        app.focus_editor = true
-        say(app, "language: C")
+        set_language(app, docs, syntax.C)
     } else if id == M_LANG_HASH {
-        app.lang = syntax.HASH
-        if app.active_tab < docs.tabs.len {
-            docs.tabs.items[app.active_tab].lang = app.lang
-        }
-        app.focus_editor = true
-        say(app, "language: Script")
+        set_language(app, docs, syntax.HASH)
+    } else if id == M_LANG_VERILOG {
+        set_language(app, docs, syntax.VERILOG)
+    } else if id == M_LANG_SYSTEMVERILOG {
+        set_language(app, docs, syntax.SYSTEMVERILOG)
     } else if id == M_LANG_PLAIN {
-        app.lang = syntax.PLAIN_TEXT
-        if app.active_tab < docs.tabs.len {
-            docs.tabs.items[app.active_tab].lang = app.lang
-        }
-        app.focus_editor = true
-        say(app, "language: Plain text")
+        set_language(app, docs, syntax.PLAIN_TEXT)
     } else if id == M_DEFINITION || id == M_HOVER {
         lsp_sync(app, text)
         if !lsp_ready(app) {

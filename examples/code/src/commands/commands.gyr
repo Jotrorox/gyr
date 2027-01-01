@@ -5,7 +5,60 @@ use str
 use win
 use win.Mods
 
-pub const COMMANDS_MAX: usize = 91
+pub const COMMANDS_MAX: usize = 136
+
+// FPGA menu commands. Check through Formal follow the toolbar order.
+pub const FP_HIERARCHY: u32 = 200
+pub const FP_CHECK: u32 = 201
+pub const FP_SIMULATE: u32 = 202
+pub const FP_WAVES: u32 = 203
+pub const FP_SYNTH: u32 = 204
+pub const FP_BUILD: u32 = 205
+pub const FP_PROGRAM: u32 = 206
+pub const FP_FORMAL: u32 = 207
+pub const FP_SHOW_SIGNAL: u32 = 208
+pub const FP_INSTANCE: u32 = 209
+pub const FP_TESTBENCH: u32 = 210
+pub const FP_SETTINGS: u32 = 211
+pub const FP_PINS: u32 = 212
+pub const FP_SURFER: u32 = 213
+pub const FP_UART: u32 = 214
+pub const FP_TIMING: u32 = 215
+
+// Deferred actions local to the FPGA panels.
+pub const FP_BOARD: u32 = 216
+pub const FP_ASSIGN: u32 = 217
+pub const FP_CONNECT: u32 = 218
+pub const FP_JUMP: u32 = 219
+pub const FP_GENERATED: u32 = 220
+
+pub const FP_TESTS: u32 = 221
+pub const FP_RUN_TEST: u32 = 222
+pub const FP_RUN_ALL: u32 = 223
+pub const FP_RUN_FAILED: u32 = 224
+pub const FP_ASSETS: u32 = 225
+pub const FP_REGEN_ROM: u32 = 226
+pub const FP_SWEEP: u32 = 227
+pub const FP_FLASH: u32 = 228
+pub const FP_STATES: u32 = 229
+pub const FP_WORLD: u32 = 230
+pub const FP_COMPARE_WORLD: u32 = 231
+pub const FP_WORLD_EVENTS: u32 = 232
+pub const FP_PACKETS: u32 = 233
+pub const FP_DEBUG: u32 = 234
+pub const FP_BREAK: u32 = 235
+pub const FP_RUN_AFFECTED: u32 = 236
+pub const FP_COVERAGE: u32 = 237
+pub const FP_SCHEMATIC: u32 = 238
+pub const FP_PROFILE: u32 = 239
+pub const FP_ANALYZER: u32 = 240
+pub const FP_CAPTURE_BUILD: u32 = 241
+pub const FP_CAPTURE_READ: u32 = 242
+pub const FP_CAPTURE_COMPARE: u32 = 243
+pub const FP_DEBUG_RUN: u32 = 244
+pub const FP_REPLAY: u32 = 245
+pub const FP_WATCH: u32 = 246
+pub const FP_CHECKPOINT: u32 = 247
 
 // The menu's commands (Event.Menu(id)).
 pub const M_NEW: u32 = 1
@@ -87,6 +140,8 @@ pub const M_TERMINAL: u32 = 72
 pub const M_TERM_CLEAR: u32 = 73
 pub const M_TERM_RESTART: u32 = 74
 pub const M_GIT_REFRESH: u32 = 75
+pub const M_LANG_VERILOG: u32 = 76
+pub const M_LANG_SYSTEMVERILOG: u32 = 77
 
 pub const M_BACK: u32 = 140
 pub const M_FORWARD: u32 = 141
@@ -190,6 +245,51 @@ pub fn cmd_id(i: usize) -> u32 {
         88 => M_REVERT,
         89 => M_KEYMAP,
         90 => M_PALETTE,
+        91 => M_LANG_VERILOG,
+        92 => M_LANG_SYSTEMVERILOG,
+        93 => FP_HIERARCHY,
+        94 => FP_CHECK,
+        95 => FP_SIMULATE,
+        96 => FP_WAVES,
+        97 => FP_SYNTH,
+        98 => FP_BUILD,
+        99 => FP_PROGRAM,
+        100 => FP_FORMAL,
+        101 => FP_SHOW_SIGNAL,
+        102 => FP_INSTANCE,
+        103 => FP_TESTBENCH,
+        104 => FP_SETTINGS,
+        105 => FP_PINS,
+        106 => FP_SURFER,
+        107 => FP_UART,
+        108 => FP_TIMING,
+        109 => FP_TESTS,
+        110 => FP_RUN_TEST,
+        111 => FP_RUN_ALL,
+        112 => FP_RUN_FAILED,
+        113 => FP_ASSETS,
+        114 => FP_REGEN_ROM,
+        115 => FP_SWEEP,
+        116 => FP_FLASH,
+        117 => FP_STATES,
+        118 => FP_WORLD,
+        119 => FP_COMPARE_WORLD,
+        120 => FP_WORLD_EVENTS,
+        121 => FP_PACKETS,
+        122 => FP_DEBUG,
+        123 => FP_BREAK,
+        124 => FP_RUN_AFFECTED,
+        125 => FP_COVERAGE,
+        126 => FP_SCHEMATIC,
+        127 => FP_PROFILE,
+        128 => FP_ANALYZER,
+        129 => FP_CAPTURE_BUILD,
+        130 => FP_CAPTURE_READ,
+        131 => FP_CAPTURE_COMPARE,
+        132 => FP_DEBUG_RUN,
+        133 => FP_REPLAY,
+        134 => FP_WATCH,
+        135 => FP_CHECKPOINT,
         _ => 0,
     }
 }
@@ -287,12 +387,64 @@ pub fn cmd_name(i: usize) -> &flash [u8] {
         88 => "Git: Revert Change at Caret",
         89 => "Preferences: Keyboard Shortcuts",
         90 => "Find: Command Palette...",
+        91 => "Language: Verilog",
+        92 => "Language: SystemVerilog",
+        93 => "FPGA: Project Hierarchy",
+        94 => "FPGA: Check Project",
+        95 => "FPGA: Simulate",
+        96 => "FPGA: Waveforms",
+        97 => "FPGA: Synthesize",
+        98 => "FPGA: Build Bitstream",
+        99 => "FPGA: Program Board…",
+        100 => "FPGA: Formal Verification",
+        101 => "FPGA: Show in Waveform",
+        102 => "FPGA: Generate Module Instance",
+        103 => "FPGA: Generate Testbench",
+        104 => "FPGA: Project Settings",
+        105 => "FPGA: Pin Planner",
+        106 => "FPGA: Open in Surfer",
+        107 => "FPGA: UART Monitor",
+        108 => "FPGA: Timing and Utilization",
+        109 => "FPGA: Test Explorer",
+        110 => "FPGA: Run Selected Test",
+        111 => "FPGA: Run All Tests",
+        112 => "FPGA: Rerun Failed Tests",
+        113 => "FPGA: Generated Files",
+        114 => "FPGA: Regenerate ROMs…",
+        115 => "FPGA: Sweep Placement Seeds",
+        116 => "FPGA: Write Configuration Flash…",
+        117 => "FPGA: State Machines",
+        118 => "FPGA: Preview World",
+        119 => "FPGA: Compare World with RTL",
+        120 => "FPGA: Replay World Events",
+        121 => "FPGA: Decode Packets",
+        122 => "FPGA: RTL Debugger",
+        123 => "FPGA: Toggle RTL Breakpoint",
+        124 => "FPGA: Test Affected Modules",
+        125 => "FPGA: Coverage",
+        126 => "FPGA: Schematic and Signal Tracing",
+        127 => "FPGA: Performance Profiler",
+        128 => "FPGA: Logic Analyzer",
+        129 => "FPGA: Build Instrumented Design",
+        130 => "FPGA: Read Analyzer Capture",
+        131 => "FPGA: Compare Capture to Simulation",
+        132 => "FPGA: Record Debug Trace",
+        133 => "FPGA: Replay Selected Test",
+        134 => "FPGA: Toggle Verification on Save",
+        135 => "FPGA: Pause at Selected Scenario",
         _ => "",
     }
 }
 
 pub fn cmd_shortcut(i: usize) -> &flash [u8] {
     match i {
+        123 => "Shift-F9",
+        95 => "F5",
+        96 => "F6",
+        97 => "F7",
+        98 => "Cmd-Shift-B",
+        99 => "F9",
+        100 => "F10",
         0 => "Cmd-N",
         1 => "Cmd-W",
         2 => "Cmd-Shift-]",
@@ -422,16 +574,16 @@ pub fn menus(map: &Keymap) {
     add(map, "View", "Actual Size", "0", cmd, M_ACTUAL)
     win.menu_add_separator("View")
     add(map, "View", "Cycle Color Theme", "t", cmd, M_THEME)
-    for i in 0..65 {
+    for i in 0..COMMANDS_MAX {
+        let id = cmd_id(i)
         // Palette-only commands get a menu item when bound to a key.
-        if (i == 6 || (i >= 28 && i <= 34) || (i >= 38 && i <= 41) || i == 62 || i == 63) && map.items[i].custom {
-            add(map, "Code", cmd_name(i), "", win.NO_MODS, cmd_id(i))
+        if i == 6 || (i >= 28 && i <= 34) || (i >= 38 && i <= 41) || i == 62 || i == 63 || id == M_LANG_VERILOG || id == M_LANG_SYSTEMVERILOG {
+            if map.items[i].custom { add(map, "Code", cmd_name(i), "", win.NO_MODS, id) }
+        } else if i >= 65 && id != M_PALETTE {
+            let group = if id >= FP_HIERARCHY { "FPGA" } else if id >= 160 && id <= 169 { "Gyr" } else { "Code" }
+            if id == FP_TESTS || id == FP_STATES || id == FP_DEBUG || id == FP_ANALYZER { win.menu_add_separator("FPGA") }
+            add(map, group, cmd_name(i), "", win.NO_MODS, id)
         }
-    }
-    for i in 65..COMMANDS_MAX {
-        if cmd_id(i) == M_PALETTE { continue }
-        let group = if cmd_id(i) >= 160 && cmd_id(i) <= 169 { "Gyr" } else { "Code" }
-        add(map, group, cmd_name(i), "", win.NO_MODS, cmd_id(i))
     }
 }
 
@@ -493,7 +645,7 @@ fn add(m: &Keymap, menu: &[u8], title: &[u8], key: &[u8], mods: Mods, id: u32) {
     for i in 0..COMMANDS_MAX {
         if cmd_id(i) == id {
             var b = m.items[i]
-            if !b.custom && i >= 65 { b = parse(cmd_shortcut(i)) }
+            if !b.custom && i >= 65 && id < FP_HIERARCHY { b = parse(cmd_shortcut(i)) }
             if b.custom {
                 let k: [u8; 1] = [b.key]
                 win.menu_add(menu, title, &k[0..(if b.key == 0 { 0 as usize } else { 1 as usize })], b.mods, id)

@@ -1,0 +1,908 @@
+// The worker streams a row at a time. Keep a separate backing store for
+// each view so that a new log need not invalidate a trace or timing report.
+use commands.{FP_HIERARCHY, FP_CHECK, FP_SIMULATE, FP_WAVES, FP_SYNTH, FP_BUILD, FP_PROGRAM}
+use commands.{FP_FORMAL, FP_SHOW_SIGNAL, FP_INSTANCE, FP_TESTBENCH, FP_SETTINGS, FP_PINS, FP_SURFER}
+use commands.{FP_UART, FP_TIMING, FP_BOARD, FP_ASSIGN, FP_CONNECT, FP_JUMP, FP_GENERATED}
+use commands.{FP_TESTS, FP_RUN_TEST, FP_RUN_ALL, FP_RUN_FAILED, FP_ASSETS, FP_REGEN_ROM, FP_SWEEP, FP_FLASH}
+use commands.{FP_STATES, FP_WORLD, FP_COMPARE_WORLD, FP_WORLD_EVENTS, FP_PACKETS}
+use fmt
+use mem
+use os.process
+use str
+use win
+use gui
+use gui.editor
+use commands.{FP_DEBUG, FP_BREAK, FP_RUN_AFFECTED, FP_COVERAGE, FP_SCHEMATIC, FP_PROFILE, FP_ANALYZER}
+use commands.{FP_CAPTURE_BUILD, FP_CAPTURE_READ, FP_CAPTURE_COMPARE, FP_DEBUG_RUN, FP_REPLAY, FP_WATCH, FP_CHECKPOINT}
+use files.Node
+use lsp
+use navigation
+use pty
+use term
+use tabs
+use syntax
+
+struct FpRow {
+    kind: u8,
+    a: usize,
+    b: usize,
+    c: usize,
+    end: usize,
+    line: u32,
+}
+
+affine struct FpList {
+    data: mem.Buffer<u8>,
+    rows: mem.Buffer<FpRow>,
+}
+
+fn fp_list() -> FpList { FpList { data: mem.empty<u8>(), rows: mem.empty<FpRow>() } }
+
+fn fp_free(list: FpList) {
+    let FpList { data, rows } = list
+    let _ = mem.release(data)
+    let _ = mem.release(rows)
+}
+
+fn fp_release(storage: Fpga) {
+    let Fpga { state: _, project, log, report, pins, wave, tests, assets, world, fsm, packets, debug, schematic, analyzer, coverage, profile, samples } = storage
+    fp_free(project)
+    fp_free(log)
+    fp_free(report)
+    fp_free(pins)
+    fp_free(wave)
+    fp_free(tests)
+    fp_free(assets)
+    fp_free(world)
+    fp_free(fsm)
+    fp_free(packets)
+    fp_free(debug)
+    fp_free(schematic)
+    fp_free(analyzer)
+    fp_sheet_free(coverage)
+    fp_sheet_free(profile)
+    let _ = mem.release(samples)
+}
+
+fn fp_clear(list: &mut FpList) {
+    mem.clear(&mut list.data)
+    mem.clear(&mut list.rows)
+}
+
+fn fp_add(list: &mut FpList, kind: u8, name: &[u8], detail: &[u8], path: &[u8], line: u32) {
+    let a = mem.len(&list.data)
+    mem.try_extend(&mut list.data, name).unwrap()
+    let b = mem.len(&list.data)
+    mem.try_extend(&mut list.data, detail).unwrap()
+    let c = mem.len(&list.data)
+    mem.try_extend(&mut list.data, path).unwrap()
+    mem.try_push(&mut list.rows, FpRow { kind: kind, a: a, b: b, c: c, end: mem.len(&list.data), line: line }).unwrap()
+}
+
+struct FpSample {
+    time: u64,
+    start: usize,
+    end: usize,
+}
+
+const FP_BOARDS = "Select board\niCEBreaker\nULX3S-25F\nULX3S-45F\nULX3S-85F\nTang Primer 25K"
+const FP_BAUD = "115200\n9600\n19200\n38400\n57600\n230400\n460800\n921600"
+
+affine struct Fpga {
+    state: FpState,
+    project: FpList,
+    log: FpList,
+    report: FpList,
+    pins: FpList,
+    wave: FpList,
+    tests: FpList,
+    assets: FpList,
+    world: FpList,
+    fsm: FpList,
+    packets: FpList,
+    debug: FpList,
+    schematic: FpList,
+    analyzer: FpList,
+    coverage: FpSheet,
+    profile: FpSheet,
+    samples: mem.Buffer<FpSample>,
+}
+
+struct FpState {
+    consumed: usize,
+    monitor: FpMonitor,
+    world: FpWorld,
+    fsm: FpStates,
+    packets: FpPackets,
+    debug: FpDebug,
+    schematic: FpSchematic,
+    analyzer: FpAnalyzer,
+    breakpoint: Option<u32>,
+    verify: FpVerify,
+    fast: bool,
+    counters: bool,
+    paused: bool,
+    milestone: [u8; ..256],
+    seek: Option<u64>,
+    test_id: [u8; ..512],
+    asset_mode: bool,
+    grid: [[u8; 64]; 64],
+    grid_rows: usize,
+    floorplan: bool,
+    wide: bool,
+    restore_split: f32,
+    tree: bool,
+    tracks: [(usize, usize); ..512],
+    order: [usize; ..512],
+    pinned: [[u8; ..512]; ..32],
+    duration: u64,
+    cursor: u64,
+    marker: Option<u64>,
+    origin: u64,
+    span: u64,
+    filter: [u8; ..128],
+    radix: u32,
+    failure: Option<u64>,
+    unit: [u8; ..32],
+    signal: [u8; ..512],
+    selected: usize,
+    focus_track: bool,
+    trace: [u8; ..1024],
+    board: u32,
+    choice: u32,
+    pin: [u8; ..32],
+    package: [u8; ..4096],
+    port: usize,
+    devices: [u8; ..4096],
+    device: u32,
+    baud: u32,
+    root: [u8; ..1024],
+    jump: [u8; ..1024],
+    line: u32,
+    generated: [u8; ..65536],
+    view: u32,
+    follow: bool,
+    context_word: [u8; ..512],
+    clicks: [(u32, u32, usize); ..768],
+}
+
+fn fpga_state() -> Fpga {
+    Fpga {
+        project: fp_list(), log: fp_list(), report: fp_list(), pins: fp_list(), wave: fp_list(), samples: mem.empty<FpSample>(),
+        tests: fp_list(), assets: fp_list(), world: fp_list(), fsm: fp_list(), packets: fp_list(),
+        debug: fp_list(), schematic: fp_list(), analyzer: fp_list(),
+        coverage: fp_sheet(), profile: fp_sheet(),
+        state: FpState {
+            debug: fp_debug_new(), schematic: fp_schematic_new(), analyzer: fp_analyzer_new(),
+            breakpoint: None, verify: fp_verify_new(), fast: false, counters: false, paused: false, milestone: [],
+            monitor: fp_monitor(), world: fp_world_new(), fsm: fp_states_new(), packets: fp_packets_new(),
+            seek: None, test_id: [], asset_mode: false, grid: [[0; 64]; 64], grid_rows: 0,
+            floorplan: false, wide: false, restore_split: 0.0,
+            consumed: 0, tree: false,
+            tracks: [], order: [], pinned: [], duration: 0, cursor: 0,
+            marker: None, origin: 0, span: 0, filter: [], radix: 0, failure: None, unit: [], signal: [],
+            selected: 0, focus_track: false, trace: [], board: 0, choice: 0, pin: [], package: [],
+            port: 0, devices: [], device: 0, baud: 0, root: [], jump: [], line: 0, generated: [],
+            view: 0, follow: false, context_word: [], clicks: [],
+        },
+    }
+}
+
+fn fp_leave_project(app: &mut App) {
+    app.fp_task.queued = false
+    app.fp_task.stop = app.fp_task.running
+    app.fp_task.action = 0
+    fp_clear(&mut app.fp.project)
+    fp_clear(&mut app.fp.log)
+    fp_clear(&mut app.fp.report)
+    fp_clear(&mut app.fp.pins)
+    fp_reset_wave(app.fp)
+    fp_reset_views(app.fp)
+    app.fp.state.debug = fp_debug_new()
+    app.fp.state.fast = false
+    app.fp.state.counters = false
+    app.fp.state.tree = false
+    app.fp.state.board = 0
+    app.fp.state.choice = 0
+    app.fp.state.root.clear()
+    app.fp.state.pin.clear()
+    app.fp.state.package.clear()
+    app.fp.state.pinned.clear()
+    app.fp.state.filter.clear()
+    app.fp.state.signal.clear()
+    app.fp.state.failure = None
+    app.fp.state.cursor = 0
+    app.fp.state.view = 0
+}
+
+fn fp_context(app: &App) -> bool {
+    syntax.is_verilog(app.lang) || app.lang == syntax.CONSTRAINT || eq_bytes(base_name(&app.path), "fpga.json")
+}
+
+fn fp_item(items: &[u8], index: u32) -> &[u8] {
+    var it = str.lines(items)
+    for _ in 0..index { let _ = str.next(&mut it) }
+    str.next(&mut it).unwrap_or("")
+}
+
+fn fp_leaf(name: &[u8]) -> &[u8] {
+    if let Some(i) = str.rfind(name, b'.') { return &name[i + 1..name.len()] }
+    name
+}
+
+fn fp_select(fp: &mut Fpga, i: usize) {
+    let row = mem.values(&fp.wave.rows)[i]
+    var name: [u8; ..512] = []
+    copy_to(&mut name, &mem.values(&fp.wave.data)[row.a..row.b])
+    copy_to(&mut fp.state.signal, &name)
+    fp.state.selected = i
+}
+
+fn fp_track(fp: &mut Fpga, name: &[u8], changes: &[u8]) {
+    if fp.state.tracks.len() == 512 { return }
+    let start = mem.len(&fp.samples)
+    let base = mem.values(&fp.wave.data).len() + name.len()
+    fp_add(&mut fp.wave, b'W', name, changes, "", 0)
+    var pos: usize = 0
+    while pos < changes.len() {
+        let end = str.find_from(changes, b' ', pos).unwrap_or(changes.len())
+        if let Some((tick, _)) = str.split_once(&changes[pos..end], b'=') {
+            if let Some(at) = str.parse_u64(tick) {
+                mem.try_push(&mut fp.samples, FpSample { time: at, start: base + pos + tick.len() + 1, end: base + end }).unwrap()
+            }
+        }
+        pos = end + 1
+    }
+    if fp_matches(fp, name) { let _ = fp.state.order.push(fp.state.tracks.len()) }
+    let _ = fp.state.tracks.push((start, mem.len(&fp.samples)))
+}
+
+// Index of the first change strictly after tick, or the end of this track.
+fn fp_after(fp: &Fpga, i: usize, tick: u64) -> usize {
+    let (a, b) = fp.state.tracks[i]
+    var lo = a
+    var hi = b
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if mem.values(&fp.samples)[mid].time <= tick { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn fp_value(fp: &Fpga, i: usize) -> &mapped [u8] {
+    if i >= fp.state.tracks.len() { return &mem.values(&fp.wave.data)[0..0] }
+    let (a, _) = fp.state.tracks[i]
+    let lo = fp_after(fp, i, fp.state.cursor)
+    if lo == a { return &mem.values(&fp.wave.data)[0..0] }
+    let v = mem.values(&fp.samples)[lo - 1]
+    &mem.values(&fp.wave.data)[v.start..v.end]
+}
+
+fn fp_reset_wave(fp: &mut Fpga) {
+    fp.state.fsm.ready = false
+    if mem.len(&fp.coverage.items.rows) > 0 { fp.coverage.stale = true }
+    fp_clear(&mut fp.wave)
+    mem.clear(&mut fp.samples)
+    fp.state.tracks.clear()
+    fp.state.order.clear()
+    fp.state.trace.clear()
+    fp.state.duration = 0
+    fp.state.origin = 0
+    fp.state.span = 0
+    fp.state.marker = None
+    fp.state.selected = 0
+    fp.state.unit.clear()
+}
+
+fn fp_record(fp: &mut Fpga, s: &[u8]) {
+    if s.len() < 2 || s[1] != b'\t' {
+        if s.len() > 0 { fp_add(&mut fp.log, b'L', s, "", "", 0) }
+        return
+    }
+    var it = str.split(&s[2..s.len()], b'\t')
+    let name = str.next(&mut it).unwrap_or("")
+    let info = str.next(&mut it).unwrap_or("")
+    let path = str.next(&mut it).unwrap_or("")
+    let line = str.parse_u32(str.next(&mut it).unwrap_or("")).unwrap_or(1)
+    match s[0] {
+        b'D' | b'B' => {
+            if !eq_bytes(&fp.state.root, path) {
+                fp_clear(&mut fp.project)
+                fp_clear(&mut fp.pins)
+                fp.state.board = 0
+                fp.state.choice = 0
+                fp.state.pin.clear()
+                fp.state.pinned.clear()
+                fp.state.filter.clear()
+                fp.state.package.clear()
+                fp_clear(&mut fp.report)
+                fp_reset_wave(fp)
+                fp_reset_views(fp)
+                if fp.state.root.len() > 0 { fp.state.signal.clear() }
+                fp.state.failure = None
+                fp.state.cursor = 0
+                fp.state.port = 0
+            }
+            copy_to(&mut fp.state.root, path)
+            if s[0] == b'D' { return }
+            fp_clear(&mut fp.project)
+            fp_clear(&mut fp.pins)
+            fp.state.package.clear()
+            fp.state.board = 0
+            for i in 1..6 {
+                if eq_bytes(name, fp_item(FP_BOARDS, i as u32)) { fp.state.board = i as u32 }
+            }
+            fp.state.choice = fp.state.board
+            fp_add(&mut fp.project, b'B', name, info, "", 0)
+        }
+        b'F' | b'H' => {
+            if s[0] == b'F' {
+                for r in mem.values(&fp.project.rows) {
+                    if r.kind == b'F' && eq_bytes(&mem.values(&fp.project.data)[r.c..r.end], path) { return }
+                }
+            }
+            fp_add(&mut fp.project, s[0], name, info, path, line)
+        }
+        b'P' => fp_add(&mut fp.pins, b'P', name, info, path, line),
+        b'K' => {
+            if fp.state.package.len() + name.len() + 1 <= 4096 {
+                if fp.state.package.len() > 0 { let _ = fp.state.package.push(b'\n') }
+                for ch in name { let _ = fp.state.package.push(ch) }
+            }
+        }
+        b'U' => {
+            if fp.state.devices.len() + name.len() + 1 <= 4096 {
+                if fp.state.devices.len() > 0 { let _ = fp.state.devices.push(b'\n') }
+                for ch in name { let _ = fp.state.devices.push(ch) }
+            }
+        }
+        b'R' => {
+            if fp.state.asset_mode { fp_add(&mut fp.assets, b'R', name, info, path, line) } else { fp_add(&mut fp.report, b'R', name, info, path, line) }
+        }
+        b'Y' => {
+            let y = str.parse_u32(name).unwrap_or(64) as usize
+            if y < 64 && info.len() == 64 {
+                for j in 0..64 { fp.state.grid[y][j] = info[j] }
+                fp.state.grid_rows = fp.state.grid_rows.max(y + 1)
+            }
+        }
+        b'T' => fp_test_row(fp, name, info, path, line),
+        b'M' | b'N' | b'V' | b'X' => fp_world_record(fp, s[0], name, info, path, line),
+        b'S' | b'E' | b'I' => fp_states_record(fp, s[0], name, info, path, line),
+        b'C' | b'J' | b'Q' | b'j' => fp_packets_record(fp, s[0], name, info, path, line),
+        b'd' | b'b' => fp_debug_record(fp, s[0], name, info, path, line),
+        b'h' | b'n' | b'e' | b's' => fp_schematic_record(fp, s[0], name, info, path, line),
+        b'a' | b'i' | b'o' | b'u' => fp_analyzer_record(fp, s[0], name, info, path, line),
+        b'c' | b'g' => fp_sheet_record(&mut fp.coverage, s[0], name, info, path, line),
+        b'p' | b't' => fp_sheet_record(&mut fp.profile, s[0], name, info, path, line),
+        b'k' => {
+            fp.state.paused = eq_bytes(name, "PAUSED")
+            copy_to(&mut fp.state.milestone, info)
+            fp_add(&mut fp.log, b'L', name, info, path, line)
+            fp.state.follow = true
+        }
+        b'r' => {
+            fp.state.seek = str.parse_u64(name)
+            fp_add(&mut fp.log, b'L', "Replay", info, path, 1)
+        }
+        b'Z' => {
+            let same = eq_bytes(path, &fp.state.trace) && eq_bytes(info, &fp.state.unit)
+            let marker = fp.state.marker
+            let origin = fp.state.origin
+            let span = fp.state.span
+            if !same && fp.state.trace.len() > 0 {
+                fp.state.cursor = 0
+                fp.state.failure = None
+                fp.state.filter.clear()
+            }
+            fp_reset_wave(fp)
+            fp.state.duration = str.parse_u64(name).unwrap_or(0)
+            if same {
+                if let Some(t) = marker { if t <= fp.state.duration { fp.state.marker = marker } }
+                fp.state.span = span.min(fp.state.duration)
+                fp.state.origin = origin.min(fp.state.duration - fp.state.span)
+            }
+            fp.state.cursor = fp.state.cursor.min(fp.state.duration)
+            copy_to(&mut fp.state.unit, info)
+            copy_to(&mut fp.state.trace, path)
+        }
+        b'W' => fp_track(fp, name, info),
+        b'A' => {
+            fp.state.failure = str.parse_u64(name)
+            fp_add(&mut fp.log, b'A', name, "Go to assertion", "", 0)
+        }
+        b'G' => {
+            for ch in name { let _ = fp.state.generated.push(ch) }
+            let _ = fp.state.generated.push(b'\n')
+        }
+        b'O' => {
+            copy_to(&mut fp.state.jump, path)
+            fp.state.line = line
+        }
+        _ => {
+            fp_add(&mut fp.log, b'L', name, info, path, line)
+            fp.state.follow = true
+        }
+    }
+}
+
+fn fp_drain(fp: &mut Fpga, output: &[u8], running: bool) -> bool {
+    let before = fp.state.consumed
+    while fp.state.consumed < output.len() {
+        let start = fp.state.consumed
+        let end = str.find_from(output, b'\n', start).unwrap_or(output.len())
+        if end == output.len() && running { break }
+        fp_record(fp, &output[start..end])
+        fp.state.consumed = end + 1
+    }
+    before != fp.state.consumed
+}
+
+// Pin by hierarchical name. VCD identifiers and declaration order can
+// change when a different simulator or testbench is used.
+fn fp_pinned(fp: &Fpga, name: &[u8]) -> bool {
+    for pin in &fp.state.pinned {
+        if eq_bytes(&pin, name) { return true }
+    }
+    false
+}
+
+fn fp_order(fp: &mut Fpga) {
+    var used: [bool; 512] = [false; 512]
+    fp.state.order.clear()
+    for pin in &fp.state.pinned {
+        for i, row in mem.values(&fp.wave.rows) {
+            if eq_bytes(&pin, &mem.values(&fp.wave.data)[row.a..row.b]) && fp_matches(fp, &pin) {
+                let _ = fp.state.order.push(i)
+                used[i] = true
+                break
+            }
+        }
+    }
+    for i in 0..fp.state.tracks.len() {
+        let row = mem.values(&fp.wave.rows)[i]
+        if !used[i] && fp_matches(fp, &mem.values(&fp.wave.data)[row.a..row.b]) { let _ = fp.state.order.push(i) }
+    }
+}
+
+fn fp_toggle_track(app: &mut App) {
+    let name = app.fp.state.signal
+    if name.len() == 0 { return }
+    for i in 0..app.fp.state.pinned.len() {
+        if eq_bytes(&app.fp.state.pinned[i], &name) {
+            for j in i + 1..app.fp.state.pinned.len() {
+                app.fp.state.pinned[j - 1] = app.fp.state.pinned[j]
+            }
+            let _ = app.fp.state.pinned.pop()
+            fp_order(app.fp)
+            return
+        }
+    }
+    if app.fp.state.pinned.len() == 32 { say(app, "Up to 32 waveforms can be pinned"); return }
+    let _ = app.fp.state.pinned.push(name)
+    fp_order(app.fp)
+    app.fp.state.focus_track = true
+}
+
+fn fp_focus(fp: &mut Fpga) -> bool {
+    if fp.state.tracks.len() == 0 { return false }
+    var found = fp.state.signal.len() == 0
+    var index: usize = 0
+    var matches: usize = 0
+    for i in 0..mem.values(&fp.wave.rows).len() {
+        let r = mem.values(&fp.wave.rows)[i]
+        let n = &mem.values(&fp.wave.data)[r.a..r.b]
+        if eq_bytes(n, &fp.state.signal) || eq_bytes(fp_leaf(n), &fp.state.signal) {
+            if !found { index = i }
+            found = true
+            matches += 1
+        }
+    }
+    // A bare source name can occur in several instances. Show the choices
+    // together instead of silently hiding all but the first match.
+    if matches > 1 && fp.state.signal.len() < 128 && fp.state.filter.len() == 0 && !str.contains(&fp.state.signal, ".") {
+        let _ = fp.state.filter.push(b'=')
+        for ch in &fp.state.signal { let _ = fp.state.filter.push(ch) }
+    }
+    fp_order(fp)
+    if fp.state.order.len() > 0 && (!found || fp.state.signal.len() == 0 || !fp_matches(fp, &fp.state.signal)) { index = fp.state.order[0] }
+    fp_select(fp, index)
+    fp.state.focus_track = true
+    fp.state.view = 3
+    found
+}
+
+fn fp_stopped(fp: &mut Fpga) {
+    fp.state.paused = false
+    fp.state.milestone.clear()
+    fp.state.seek = None
+    // The child can exit before it sends its last status. Replace only
+    // in-flight tests, preserving rows already finalized by the worker.
+    for i in 0..mem.len(&fp.tests.rows) {
+        let row = mem.values(&fp.tests.rows)[i]
+        if !eq_bytes(&mem.values(&fp.tests.data)[row.b..row.c], "RUN") { continue }
+        var title: [u8; ..512] = []
+        var key: [u8; ..512] = []
+        copy_to(&mut title, &mem.values(&fp.tests.data)[row.a..row.b])
+        copy_to(&mut key, &mem.values(&fp.tests.data)[row.c..row.end])
+        fp_test_row(fp, &title, "STOPPED", &key, row.line)
+    }
+    fp_add(&mut fp.log, b'L', "Stopped", "", "", 0)
+}
+
+fn fp_complete(app: &mut App) {
+    let id = app.fp_task.action
+    app.fp.state.paused = false
+    app.fp.state.milestone.clear()
+    let seek = app.fp.state.seek
+    app.fp.state.seek = None
+    if id == FP_BACKGROUND {
+        say(app, "{}", if app.fp_task.code == 0 { "Affected tests passed" } else { "Verification failed. See FPGA → Log." })
+        return
+    }
+    if app.fp_task.code != 0 {
+        if (id == FP_FORMAL || id == FP_SIMULATE || id == FP_RUN_TEST || id == FP_CHECKPOINT || id == FP_DEBUG_RUN) && app.fp.state.tracks.len() > 0 {
+            let _ = fp_focus(app.fp)
+            if let Some(tick) = app.fp.state.failure { fp_seek(&mut app.fp.state, tick) }
+        }
+        app.fp.state.view = if id == FP_PACKETS && app.fp.state.packets.summary.len() > 0 { 9 } else { 0 }
+        return
+    }
+    if id == FP_SETTINGS && app.fp.state.jump.len() > 0 { app.pending_cmd = FP_JUMP }
+    if app.fp.state.generated.len() == 65536 { say(app, "Template exceeds 64 KiB") } else if app.fp.state.generated.len() > 0 { app.pending_cmd = FP_GENERATED }
+    if fp_build_action(id) && mem.len(&app.fp.report.rows) > 0 { app.fp.state.view = 1 }
+    if id == FP_SIMULATE || id == FP_WAVES || id == FP_SHOW_SIGNAL || id == FP_FORMAL || id == FP_COMPARE_WORLD || id == FP_RUN_TEST || id == FP_CHECKPOINT || id == FP_DEBUG || id == FP_DEBUG_RUN || id == FP_REPLAY || id == FP_CAPTURE_READ || id == FP_CAPTURE_COMPARE {
+        if !fp_focus(app.fp) && id == FP_SHOW_SIGNAL { say(app, "Signal missing from the trace. Check $dumpvars.") }
+    }
+    if id == FP_WAVES || id == FP_REPLAY {
+        if let Some(tick) = seek {
+            if tick <= app.fp.state.duration {
+                fp_seek(&mut app.fp.state, tick)
+            } else {
+                say(app, "Time is beyond the waveform preview. Open the full trace in Surfer.")
+            }
+        }
+    }
+    if id == FP_SIMULATE && mem.len(&app.fp.tests.rows) > 0 && app.fp.state.tracks.len() == 0 { app.fp.state.view = 6 }
+    if let Some(view) = fp_result_view(id) { app.fp.state.view = view }
+    if app.fp.state.port >= mem.values(&app.fp.pins.rows).len() { app.fp.state.port = 0 }
+}
+
+fn fp_action(id: u32) -> &flash [u8] {
+    match id {
+        FP_DEBUG => "debug",
+        FP_DEBUG_RUN => "debug-run",
+        FP_RUN_AFFECTED | FP_BACKGROUND => "run-affected",
+        FP_REPLAY => "replay-test",
+        FP_CHECKPOINT => "checkpoint",
+        FP_COVERAGE => "coverage",
+        FP_SCHEMATIC => "schematic",
+        FP_PROFILE => "profile",
+        FP_ANALYZER => "analyzer",
+        FP_CAPTURE_BUILD => "capture-build",
+        FP_CAPTURE_READ => "capture-read",
+        FP_CAPTURE_COMPARE => "capture-compare",
+        FP_CHECK => "check",
+        FP_TESTS => "tests",
+        FP_RUN_TEST => "run-test",
+        FP_RUN_ALL => "run-all",
+        FP_RUN_FAILED => "run-failed",
+        FP_ASSETS => "assets",
+        FP_REGEN_ROM => "regen-rom",
+        FP_SWEEP => "sweep",
+        FP_FLASH => "flash",
+        FP_STATES => "states",
+        FP_WORLD => "world",
+        FP_COMPARE_WORLD => "compare-world",
+        FP_WORLD_EVENTS => "world-events",
+        FP_PACKETS => "packets",
+        FP_SIMULATE => "simulate",
+        FP_WAVES | FP_SHOW_SIGNAL => "wave",
+        FP_SYNTH => "synth",
+        FP_BUILD => "build",
+        FP_PROGRAM => "program",
+        FP_FORMAL => "formal",
+        FP_INSTANCE => "instance",
+        FP_TESTBENCH => "testbench",
+        FP_SETTINGS => "settings",
+        FP_SURFER => "surfer",
+        FP_UART => "devices",
+        FP_BOARD => "board",
+        FP_ASSIGN => "pin",
+        _ => "inspect",
+    }
+}
+
+fn fp_serial(app: &mut App) {
+    let path = fp_item(&app.fp.state.devices, app.fp.state.device)
+    let baud = fp_item(FP_BAUD, app.fp.state.baud)
+    if path.len() == 0 { say(app, "Refresh the board list after connecting a serial device"); return }
+    var exe: [u8; ..1024] = []
+    if !lsp.find("gyr-fpga", &mut exe) { say(app, "Cannot find gyr-fpga"); return }
+    if app.term.running && !win.confirm("Replace the terminal session?", "Connecting to UART will stop the current terminal process.", "Connect", "Cancel") { return }
+    term_stop(app)
+    term.begin_session(app.term, 80, 16)
+    if let Some(h) = pty.pty_serial(&exe, path, baud) {
+        app.term_pty = h
+        copy_to(&mut app.term.title, path)
+        app.term.running = true
+        fp_monitor_start(app)
+    } else {
+        say(app, "Could not start the serial monitor")
+    }
+}
+
+fn fp_command(
+    ui: &mut gui.Ui, app: &mut App, docs: &mut Docs, nodes: &mut [Node], names: &[u8],
+    store: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, id: u32,
+) {
+    if id == FP_GENERATED {
+        if new_tab(app, docs, store, text, st, st2) {
+            set_language(app, docs, syntax.SYSTEMVERILOG)
+            let _ = editor.replace(text, st, 0, 0, &app.fp.state.generated, editor.RUN_NONE)
+            app.dirty = true
+            app.focus_editor = true
+        }
+        return
+    }
+    if id == FP_CONNECT { fp_serial(app); return }
+    var path: [u8; ..1024] = []
+    copy_to(&mut path, &app.path)
+    if (id == FP_SURFER || (id == FP_WAVES && path.len() == 0 && app.root.len() == 0)) && app.fp.state.trace.len() > 0 {
+        copy_to(&mut path, &app.fp.state.trace)
+    }
+    if id == FP_JUMP {
+        copy_to(&mut path, &app.fp.state.jump)
+        if path.len() == 0 { return }
+        if str.ends_with(&path, ".bin") || str.ends_with(&path, ".bit") || str.ends_with(&path, ".fs") {
+            let _ = win.reveal(&path)
+            return
+        }
+        if !fp_trace_path(&path) {
+            let here = current_place(app, docs, st, st2)
+            if !eq_bytes(&path, &app.path) && !open_file_in_tab(app, docs, nodes, names, store, text, st, st2, &path) { return }
+            navigation.record(&mut docs.jumps, here)
+            let pos = offset_of_line_col(text, app.fp.state.line.max(1) - 1, 0)
+            if app.split_view && app.active_pane == 1 && app.ed2 != 0 {
+                st2.caret = pos
+                st2.anchor = pos
+                gui.editor_reveal(ui, app.ed2, text, st2)
+            } else {
+                st.caret = pos
+                st.anchor = pos
+                gui.editor_reveal(ui, app.ed, text, st)
+            }
+            app.focus_editor = true
+            return
+        }
+    }
+    open_panel(app, PANEL_FPGA)
+    if id == FP_WATCH { fp_verify_toggle(app); return }
+    if id == FP_BREAK {
+        let requested = app.fp.state.breakpoint
+        app.fp.state.breakpoint = None
+        if !syntax.is_verilog(app.lang) || app.path.len() == 0 { say(app, "Open a saved RTL source first"); return }
+        let caret = if app.split_view && app.active_pane == 1 { st2.caret } else { st.caret }
+        let (current, _) = line_col_bytes(text, caret.min(text.len()))
+        fp_debug_break(app, requested.unwrap_or(current as u32 + 1))
+        return
+    }
+    if id == FP_TIMING { app.fp.state.view = 1; return }
+    if app.fp_task.running || app.fp_task.queued {
+        say(app, "An FPGA command is running")
+        return
+    }
+    let action: u32 = if id == FP_JUMP { FP_WAVES } else { id }
+    let at = if app.split_view && app.active_pane == 1 { st2.caret } else { st.caret }
+    let (line, _) = line_col_bytes(text, at.min(text.len()))
+    if id == FP_SHOW_SIGNAL { app.fp.state.filter.clear() }
+    if id == FP_SHOW_SIGNAL && app.fp.state.context_word.len() > 0 {
+        app.fp.state.signal = app.fp.state.context_word
+        app.fp.state.context_word.clear()
+        let requested = app.fp.state.signal
+        if app.fp.state.tracks.len() > 0 && fp_focus(app.fp) { return }
+        app.fp.state.signal = requested
+    } else if id == FP_SHOW_SIGNAL {
+        let (a, b) = word_at(text, at)
+        if a == b { say(app, "Place the caret on a signal"); return }
+        copy_to(&mut app.fp.state.signal, &text[a..b])
+        if app.fp.state.tracks.len() > 0 && fp_focus(app.fp) { return }
+        copy_to(&mut app.fp.state.signal, &text[a..b])
+    }
+    if id != FP_UART && path.len() == 0 && app.root.len() == 0 {
+        say(app, "Open an FPGA folder or save a source file first")
+        return
+    }
+    if (id == FP_RUN_TEST || id == FP_REPLAY || id == FP_CHECKPOINT) && app.fp.state.test_id.len() == 0 { say(app, "Choose a test first"); app.pending_cmd = FP_TESTS; return }
+    if id == FP_REGEN_ROM && !win.confirm("Regenerate project ROMs?", "This runs the project's generator and replaces generated ROMs and headers on disk. Save your changes first. Only proceed for a trusted project.", "Regenerate", "Cancel") { return }
+    let programming = id == FP_PROGRAM || id == FP_FLASH
+    if programming {
+        if app.fp.state.board == 0 { say(app, "Select a board in Pins first"); app.pending_cmd = FP_PINS; return }
+        var message: [u8; 1280] = [0; 1280]
+        let board = fp_item(FP_BOARDS, app.fp.state.board)
+        if id == FP_FLASH {
+            if app.fp.state.board != 5 { say(app, "Select Tang Primer 25K in Pins to write configuration flash"); return }
+            let n = fmt.write(&mut message, "Rebuild {} for {} and replace the persistent boot image? This flash also holds world saves at 0x7F0000–0x7FFFFF. Back them up first. Disconnect other programmers.", &app.fp.state.root[0..app.fp.state.root.len()], board).unwrap_or(0)
+            if !win.confirm("Write configuration flash?", &message[0..n], "Write Flash", "Cancel") { return }
+        } else {
+            let n = fmt.write(&mut message, "Rebuild {} and program {}{}? Disconnect other programmers first.", &app.fp.state.root[0..app.fp.state.root.len()], board, if app.fp.state.board == 5 { " SRAM until power-off" } else { "" }).unwrap_or(0)
+            if !win.confirm("Program FPGA?", &message[0..n], "Program", "Cancel") { return }
+        }
+    }
+    let read_only = action == FP_DEBUG || action == FP_WAVES || id == FP_SHOW_SIGNAL || id == FP_SURFER || id == FP_UART || id == FP_TESTS || id == FP_ASSETS
+    if app.dirty && !read_only {
+        if !win.confirm("Save before running FPGA tools?", "The tools read the project from disk.", "Save", "Cancel") { return }
+        save(app, docs, text, st, st2, false)
+        if app.dirty { return }
+        copy_to(&mut path, &app.path)
+    }
+    for k in 0..docs.tabs.len {
+        let lang = docs.tabs.items[k].lang
+        if !read_only && k != app.active_tab && docs.tabs.items[k].dirty && (id == FP_REGEN_ROM || syntax.is_verilog(lang) || lang == syntax.CONSTRAINT || eq_bytes(base_name(tabs.path_of(&docs.tabs.items[k])), "fpga.json")) {
+            if id == FP_BOARD || id == FP_ASSIGN || id == FP_REGEN_ROM {
+                say(app, "Save the other FPGA tabs before editing the project")
+                return
+            }
+            if !win.confirm("Use saved files?", "Another FPGA file has unsaved changes.", "Continue", "Cancel") { return }
+            break
+        }
+    }
+    var exe: [u8; ..1024] = []
+    if !lsp.find("gyr-fpga", &mut exe) {
+        say(app, "Cannot find gyr-fpga beside Gyr Code or on PATH")
+        return
+    }
+    var cmd = process.command(&exe)
+    if action == FP_SIMULATE || action == FP_RUN_AFFECTED || action == FP_REPLAY || (action >= FP_RUN_TEST && action <= FP_RUN_FAILED) { fp_run_options(&mut cmd, &app.fp.state) }
+    process.arg(&mut cmd, fp_action(action))
+    let root = if app.root.len() > 0 { &app.root[0..app.root.len()] } else { dir_name(&path) }
+    process.arg(&mut cmd, root)
+    process.arg(&mut cmd, &path)
+    var buf: [u8; 32] = [0; 32]
+    if id == FP_BOARD || programming {
+        process.arg(&mut cmd, fp_item(FP_BOARDS, if programming { app.fp.state.board } else { app.fp.state.choice }))
+        if programming { process.arg(&mut cmd, &app.fp.state.root) }
+    } else if id == FP_DEBUG_RUN {
+        fp_debug_args(&mut cmd, app.fp)
+    } else if id == FP_DEBUG || id == FP_COVERAGE {
+        process.arg(&mut cmd, &app.fp.state.trace)
+    } else if id == FP_SCHEMATIC {
+        fp_schematic_args(&mut cmd, app.fp)
+    } else if id >= FP_ANALYZER && id <= FP_CAPTURE_COMPARE {
+        fp_analyzer_args(&mut cmd, app.fp, id)
+    } else if id == FP_RUN_TEST || id == FP_REPLAY || id == FP_CHECKPOINT {
+        process.arg(&mut cmd, &app.fp.state.test_id)
+    } else if id == FP_WORLD || id == FP_COMPARE_WORLD || id == FP_WORLD_EVENTS {
+        fp_world_args(&mut cmd, app.fp, id)
+    } else if id == FP_ASSIGN {
+        if app.fp.state.port >= mem.values(&app.fp.pins.rows).len() || app.fp.state.pin.len() == 0 { say(app, "Select a port and package pin"); return }
+        let row = mem.values(&app.fp.pins.rows)[app.fp.state.port]
+        process.arg(&mut cmd, &mem.values(&app.fp.pins.data)[row.a..row.b])
+        process.arg(&mut cmd, &app.fp.state.pin)
+    } else if id == FP_INSTANCE || id == FP_TESTBENCH {
+        let n = fmt.write(&mut buf, "{}", line + 1).unwrap_or(0)
+        process.arg(&mut cmd, &buf[0..n])
+    } else if id == FP_SURFER {
+        process.arg(&mut cmd, &app.fp.state.signal)
+        let n = fmt.write(&mut buf, "{}", app.fp.state.cursor).unwrap_or(0)
+        process.arg(&mut cmd, &buf[0..n])
+    }
+    if id == FP_UART {
+        app.fp.state.devices.clear()
+        app.fp.state.device = 0
+    }
+    if action == FP_HIERARCHY || action == FP_PINS || action == FP_SETTINGS {
+        app.sidebar = true
+        app.fp.state.tree = true
+    }
+    if action >= FP_CHECK && action <= FP_FORMAL { app.fp_task.selected = action - FP_CHECK }
+    if fp_build_action(action) {
+        app.fp.profile.stale = true
+        fp_clear(&mut app.fp.report)
+        app.fp.state.grid_rows = 0
+        app.fp.state.floorplan = false
+    }
+    if action == FP_DEBUG || action == FP_DEBUG_RUN || action == FP_WAVES || action == FP_SHOW_SIGNAL || action == FP_SIMULATE || action == FP_RUN_TEST || action == FP_CHECKPOINT || action == FP_REPLAY || action == FP_CAPTURE_READ || action == FP_CAPTURE_COMPARE { fp_clear(&mut app.fp.debug) }
+    if action == FP_RUN_AFFECTED || action == FP_RUN_ALL || action == FP_RUN_FAILED { app.fp.coverage.stale = true }
+    if action == FP_SCHEMATIC { fp_clear(&mut app.fp.schematic) }
+    if action == FP_ANALYZER { fp_clear(&mut app.fp.analyzer) }
+    if action == FP_COVERAGE { fp_sheet_clear(&mut app.fp.coverage) }
+    if action == FP_PROFILE { fp_sheet_clear(&mut app.fp.profile) }
+    if action == FP_STATES { fp_clear(&mut app.fp.fsm); app.fp.state.fsm = fp_states_new() }
+    if action == FP_PACKETS { fp_clear(&mut app.fp.packets); app.fp.state.packets = fp_packets_new() }
+    if action == FP_TESTS || action == FP_SIMULATE || action == FP_CHECKPOINT || action == FP_RUN_AFFECTED || (action >= FP_RUN_TEST && action <= FP_RUN_FAILED) { fp_clear(&mut app.fp.tests) }
+    app.fp.state.asset_mode = action == FP_HIERARCHY || action == FP_PINS || action == FP_ASSETS || action == FP_REGEN_ROM
+    if app.fp.state.asset_mode { fp_clear(&mut app.fp.assets) }
+    if action != FP_WAVES { app.fp.state.seek = None }
+    if action == FP_SIMULATE || action == FP_FORMAL || action == FP_RUN_TEST || action == FP_CHECKPOINT || action == FP_COMPARE_WORLD || action == FP_DEBUG_RUN || action == FP_REPLAY {
+        fp_reset_wave(app.fp)
+        app.fp.state.failure = None
+    }
+    app.fp.state.view = match action {
+        FP_PINS | FP_BOARD | FP_ASSIGN => 2,
+        FP_UART => 4,
+        FP_TESTS | FP_RUN_TEST | FP_RUN_ALL | FP_RUN_FAILED | FP_RUN_AFFECTED | FP_CHECKPOINT => 6,
+        _ => 0,
+    }
+    fp_clear(&mut app.fp.log)
+    app.fp.state.generated.clear()
+    app.fp.state.jump.clear()
+    app.fp_task.interactive = action == FP_CHECKPOINT
+    app.fp_task.action = action
+    app.fp_task.cmd = cmd
+    app.fp_task.queued = true
+    app.fp.state.consumed = 0
+}
+
+fn fp_build_action(id: u32) -> bool {
+    id == FP_SYNTH || id == FP_BUILD || id == FP_SWEEP || id == FP_PROGRAM || id == FP_FLASH
+}
+
+fn fp_result_view(id: u32) -> Option<u32> {
+    match id {
+        FP_TESTS | FP_RUN_TEST | FP_RUN_ALL | FP_RUN_FAILED | FP_RUN_AFFECTED | FP_CHECKPOINT => Some(6),
+        FP_DEBUG | FP_DEBUG_RUN => Some(11),
+        FP_COVERAGE => Some(12),
+        FP_SCHEMATIC => Some(13),
+        FP_PROFILE => Some(14),
+        FP_ANALYZER | FP_CAPTURE_BUILD | FP_CAPTURE_READ | FP_CAPTURE_COMPARE => Some(15),
+        FP_WORLD | FP_COMPARE_WORLD | FP_WORLD_EVENTS => Some(7),
+        FP_STATES => Some(8),
+        FP_PACKETS => Some(9),
+        FP_ASSETS | FP_REGEN_ROM => Some(10),
+        _ => None,
+    }
+}
+
+fn fp_reset_views(fp: &mut Fpga) {
+    fp_clear(&mut fp.debug)
+    fp_clear(&mut fp.schematic)
+    fp_clear(&mut fp.analyzer)
+    fp_sheet_clear(&mut fp.coverage)
+    fp_sheet_clear(&mut fp.profile)
+    fp.coverage.group = 0
+    fp.coverage.query.clear()
+    fp.profile.group = 0
+    fp.profile.query.clear()
+    if fp.state.root.len() > 0 { fp.state.debug = fp_debug_new() }
+    fp.state.analyzer = fp_analyzer_new()
+    fp.state.schematic = fp_schematic_new()
+    fp.state.breakpoint = None
+    fp.state.verify = fp_verify_new()
+    fp.state.paused = false
+    fp.state.milestone.clear()
+    if fp.state.root.len() > 0 {
+        fp.state.fast = false
+        fp.state.counters = false
+    }
+    fp_clear(&mut fp.assets)
+    fp_clear(&mut fp.tests)
+    fp_clear(&mut fp.world)
+    fp_clear(&mut fp.packets)
+    fp_clear(&mut fp.fsm)
+    fp.state.fsm = fp_states_new()
+    fp.state.packets = fp_packets_new()
+    if fp.state.root.len() > 0 { fp.state.world = fp_world_new() }
+    fp.state.grid_rows = 0
+    fp.state.floorplan = false
+    fp.state.test_id.clear()
+    fp.state.seek = None
+}
+
+// Worker updates reuse the same row for the full lifetime of a run.
+fn fp_test_row(fp: &mut Fpga, name: &[u8], info: &[u8], key: &[u8], line: u32) {
+    if key.len() == 0 || key.len() > 512 { return }
+    var index = mem.len(&fp.tests.rows)
+    for i, row in mem.values(&fp.tests.rows) {
+        if eq_bytes(&mem.values(&fp.tests.data)[row.c..row.end], key) {
+            index = i
+            break
+        }
+    }
+    if fp.state.test_id.len() == 0 { copy_to(&mut fp.state.test_id, key) }
+    fp_add(&mut fp.tests, b'T', name, info, key, line)
+    if index + 1 < mem.len(&fp.tests.rows) {
+        let revised = mem.pop(&mut fp.tests.rows).unwrap()
+        mem.values_mut(&mut fp.tests.rows)[index] = revised
+    }
+}

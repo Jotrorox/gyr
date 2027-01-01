@@ -1,0 +1,550 @@
+// An elaborated design and its technology-mapped netlist are separate
+// graphs. IDs stay local to one graph. The center node drives navigation.
+use commands.{FP_SCHEMATIC, FP_SHOW_SIGNAL}
+use gui
+use gui.{layout, Size, theme}
+use gfx
+use fmt
+use str
+use mem
+use os.process
+
+struct FpSchematic {
+    cells: bool,
+    nodes: usize,
+    end: usize,
+    selected: usize,
+    cone: bool,
+    filter: [u8; ..128],
+    summary: [u8; ..256],
+    back: [usize; ..64],
+    dirty: bool,
+    reveal: bool,
+    position: usize,
+    visible: usize,
+    incoming: usize,
+    outgoing: usize,
+    tail: usize,
+    reset: bool,
+}
+
+fn fp_schematic_new() -> FpSchematic {
+    FpSchematic {
+        cells: false, nodes: 0, end: 0, selected: 0, cone: false,
+        filter: [], summary: [], back: [], dirty: true, reveal: true,
+        position: 0, visible: 0, incoming: 0, outgoing: 0, tail: 0, reset: true,
+    }
+}
+
+fn fp_schematic_args(cmd: &mut process.Command, fp: &Fpga) {
+    process.arg(cmd, if fp.state.schematic.cells { "cells" } else { "rtl" })
+}
+
+// n records precede edges. An edge stores endpoint IDs in a,b and its
+// pin name in c..end. A footer publishes the complete graph atomically.
+fn fp_schematic_record(fp: &mut Fpga, kind: u8, name: &[u8], info: &[u8], path: &[u8], line: u32) {
+    if kind == b'h' {
+        fp_clear(&mut fp.schematic)
+        fp.state.schematic = fp_schematic_new()
+        fp.state.schematic.cells = eq_bytes(name, "Cells")
+        return
+    }
+    let count = fp.state.schematic.nodes
+    if fp.state.schematic.end > 0 { return }
+    if kind == b'n' && mem.len(&fp.schematic.rows) == count {
+        fp_add(&mut fp.schematic, kind, name, info, path, line)
+        fp.state.schematic.nodes += 1
+    } else if kind == b'e' {
+        let a = str.parse_u32(name).unwrap_or(0xffffffff) as usize
+        let b = str.parse_u32(info).unwrap_or(0xffffffff) as usize
+        if a >= count || b >= count { return }
+        let c = mem.len(&fp.schematic.data)
+        mem.try_extend(&mut fp.schematic.data, path).unwrap()
+        mem.try_push(&mut fp.schematic.rows, FpRow { kind: kind, a: a, b: b, c: c, end: c + path.len(), line: line }).unwrap()
+    } else if kind == b's' && count > 0 {
+        fp.state.schematic.end = mem.len(&fp.schematic.rows)
+        // Allocate index storage while handling the worker stream. A
+        // self-loop can appear in both neighbor lists, so reserve twice.
+        let capacity = 3 * fp.state.schematic.end - count
+        while mem.len(&fp.schematic.rows) < capacity {
+            mem.try_push(&mut fp.schematic.rows, FpRow { kind: b'i', a: 0, b: 0, c: 0, end: 0, line: 0 }).unwrap()
+        }
+        fp.state.schematic.selected = (line.max(1) as usize - 1).min(count - 1)
+        copy_to(&mut fp.state.schematic.summary, info)
+    }
+}
+
+fn circuit_name(fp: &Fpga, i: usize) -> &mapped [u8] {
+    let row = mem.values(&fp.schematic.rows)[i]
+    &mem.values(&fp.schematic.data)[row.a..row.b]
+}
+
+fn circuit_info(fp: &Fpga, i: usize) -> &mapped [u8] {
+    let row = mem.values(&fp.schematic.rows)[i]
+    &mem.values(&fp.schematic.data)[row.b..row.c]
+}
+
+fn circuit_module(fp: &Fpga, i: usize) -> bool {
+    str.starts_with(circuit_info(fp, i), "Module · ")
+}
+
+fn circuit_select(fp: &mut Fpga, i: usize, remember: bool) {
+    if i >= fp.state.schematic.nodes { return }
+    let state = &mut fp.state.schematic
+    if remember && i != state.selected {
+        if state.back.len() == 64 {
+            for j in 1..64 { state.back[j - 1] = state.back[j] }
+            let _ = state.back.pop()
+        }
+        let _ = state.back.push(state.selected)
+    }
+    state.selected = i
+    state.reveal = true
+    state.reset = true
+    state.dirty = true
+}
+
+// Breadth-first expansion over data, control and port connections. Track
+// the shortest distance in the unused b field of the browser slots. A
+// register is a boundary, and a feedback loop must not revisit its root.
+fn circuit_cone(fp: &mut Fpga, cursor: usize, upstream: bool) -> usize {
+    let finish = fp.state.schematic.end
+    let nodes = fp.state.schematic.nodes
+    let chosen = fp.state.schematic.selected
+    for i in 0..nodes { mem.values_mut(&mut fp.schematic.rows)[finish + i].b = if i == chosen { 1 } else { 0 } }
+    var tail = cursor
+    for distance in 1..13 {
+        let before = tail
+        for i in nodes..finish {
+            let e = mem.values(&fp.schematic.rows)[i]
+            if e.line == 1 || e.line == 2 || e.line == 5 { continue }
+            let source = if upstream { e.b } else { e.a }
+            let to = if upstream { e.a } else { e.b }
+            if mem.values(&fp.schematic.rows)[finish + source].b != distance || mem.values(&fp.schematic.rows)[finish + to].b != 0 { continue }
+            let detail = circuit_info(fp, to)
+            let stop = str.contains(detail, "Register") || str.starts_with(detail, "Memory")
+            mem.values_mut(&mut fp.schematic.rows)[finish + to].b = if stop { 99 } else { distance + 1 }
+            mem.values_mut(&mut fp.schematic.rows)[tail] = FpRow { kind: b'k', a: to, b: distance, c: 0, end: 0, line: e.line }
+            tail += 1
+        }
+        if before == tail { break }
+    }
+    tail
+}
+
+// Append the three visible indexes to the node/edge buffer. Rebuild only
+// after navigation or a filter change, even for designs with 50,000 cells.
+fn circuit_index(fp: &mut Fpga) {
+    if !fp.state.schematic.dirty { return }
+    let n = fp.state.schematic.nodes
+    let finish = fp.state.schematic.end
+    if finish == 0 || finish > mem.len(&fp.schematic.rows) { return }
+    var cursor = finish
+    let choice = fp.state.schematic.selected
+    let query = fp.state.schematic.filter
+    let module = circuit_module(fp, choice)
+    fp.state.schematic.position = 0
+    for i in 0..n {
+        if query.len() > 0 && find_forward(circuit_name(fp, i), &query, 0, false).is_none() && find_forward(circuit_info(fp, i), &query, 0, false).is_none() { continue }
+        if i == choice { fp.state.schematic.position = cursor - finish }
+        mem.values_mut(&mut fp.schematic.rows)[cursor] = FpRow { kind: b'i', a: i, b: 0, c: 0, end: 0, line: 0 }
+        cursor += 1
+    }
+    fp.state.schematic.visible = cursor
+    cursor = finish + n
+    for pass in 0..2 {
+        if pass == 0 { fp.state.schematic.incoming = cursor } else { fp.state.schematic.outgoing = cursor }
+        if !module && fp.state.schematic.cone {
+            cursor = circuit_cone(fp, cursor, pass == 0)
+            continue
+        }
+        for i in n..finish {
+            let e = mem.values(&fp.schematic.rows)[i]
+            if e.line == 5 && !module { continue }
+            if (if pass == 0 { e.b } else { e.a }) != choice { continue }
+            let other = if pass == 0 { e.a } else { e.b }
+            mem.values_mut(&mut fp.schematic.rows)[cursor] = FpRow { kind: b'i', a: other, b: i, c: e.c, end: e.end, line: e.line }
+            cursor += 1
+        }
+    }
+    fp.state.schematic.tail = cursor
+    fp.state.schematic.dirty = false
+}
+
+fn circuit_role(role: u32) -> &flash [u8] {
+    match role {
+        1 => "Clock",
+        2 => "Reset",
+        3 => "Select",
+        4 => "Port",
+        5 => "Pin",
+        6 => "Critical",
+        _ => "Data",
+    }
+}
+
+fn circuit_color(ui: &gui.Ui, role: u32) -> u32 {
+    match role {
+        1 => 0x379DCC,
+        2 => 0xE66F71,
+        3 => 0xA98BF4,
+        4 => 0x36BAA0,
+        6 => 0xE6A334,
+        _ => ui.theme.accent_hex,
+    }
+}
+
+fn circuit_card(ui: &mut gui.Ui, app: &mut App, index: usize, action: u32) {
+    let center = action == 643
+    let item = mem.values(&app.fp.schematic.rows)[index]
+    let i = if center { index } else { item.a }
+    let name = circuit_name(app.fp, i)
+    let detail = circuit_info(app.fp, i)
+    let selected = i == app.fp.state.schematic.selected
+    let scale = ui.tree.scale
+    let role: u32 = if str.contains(detail, "Critical") { 6 } else if center { 0 } else { item.line }
+    let ink = circuit_color(ui, role)
+    gui.push_id(ui, action)
+    gui.push_id(ui, index as u32)
+    var box = layout.col(0.0).grow_w()
+    box.h = Size.Fixed(39.0 * scale)
+    box.clip = true
+    box.pad = layout.pad_xy(6.0 * scale, 2.0 * scale)
+    if action != 640 {
+        box.radius = 5.0 * scale
+        box.border = theme.rgba(ink, if center || role == 6 { 0.95 } else { 0.46 })
+        box.border_w = scale
+    }
+    let id = gui.open(ui, &box)
+    if ui.tree.last_node != layout.NONE { ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT }
+    row_fill(ui, id, selected, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
+    if app.fp.state.schematic.cells && name.len() > 30 {
+        var cut = name.len() - 30
+        while cut < name.len() && name[cut] & 0xC0 == 0x80 { cut += 1 }
+        gui.label_clipped(ui, &name[cut..name.len()])
+    } else if (action == 640 || item.line == 4) && !app.fp.state.schematic.cells {
+        // Keep the immediate instance visible for repeated names like
+        // u_uart.clk and u_net.clk, even under a deep hierarchy.
+        let last = str.rfind(name, b'.').unwrap_or(0)
+        let start = str.rfind(&name[0..last], b'.')
+        gui.label_clipped(ui, &name[if let Some(at) = start { at + 1 } else { 0 }..name.len()])
+    } else { gui.label_clipped(ui, fp_leaf(name)) }
+    gui.with_font_size(ui, (12.0 * scale).round())
+    let pin = if center || action == 640 { &mem.values(&app.fp.schematic.data)[0..0] } else { &mem.values(&app.fp.schematic.data)[item.c..item.end] }
+    if action == 640 || center {
+        gui.label_clipped(ui, detail)
+    } else {
+        var desc: [u8; 768] = [0; 768]
+        let n = if item.kind == b'k' {
+            fmt.write(&mut desc, "Depth {} · {}", item.b, detail).unwrap_or(0)
+        } else if pin.len() > 0 { fmt.write(&mut desc, "{} · {}", pin, detail).unwrap_or(0) } else { fmt.write(&mut desc, "{} · {}", circuit_role(role), detail).unwrap_or(0) }
+        gui.label_clipped(ui, &desc[0..n])
+    }
+    gui.with_font_size(ui, (10.5 * scale).round())
+    gui.with_fg(ui, if role == 6 { theme.rgba(ink, 1.0) } else { status_fg(app.theme_id) })
+    gui.end_of(ui, id)
+    var tip: [u8; 1536] = [0; 1536]
+    let n = fmt.write(&mut tip, "{}  ·  {}", name, detail).unwrap_or(0)
+    gui.tooltip(ui, id, &tip[0..n])
+    let _ = app.fp.state.clicks.push((id, action, index))
+    gui.pop_id(ui)
+    gui.pop_id(ui)
+}
+
+fn circuit_list(ui: &mut gui.Ui, app: &mut App, action: u32, title: &[u8], start: usize, end: usize, height: f32) {
+    let scale = ui.tree.scale
+    let count = end - start
+    gui.push_id(ui, action)
+    var box = layout.col(2.0 * scale).grow()
+    if action == 640 { box.w = Size.Grow(1.2) }
+    let side = gui.open(ui, &box)
+    gui.labelf(ui, "{}  {}", title, count)
+    gui.with_font_size(ui, (11.0 * scale).round())
+    gui.with_fg(ui, status_fg(app.theme_id))
+    let scroll = gui.scroll(ui, &layout.col(0.0).grow())
+    let row_h = 43.0 * scale
+    if action == 640 && app.fp.state.schematic.reveal {
+        gui.set_scroll(ui, scroll, row_h * app.fp.state.schematic.position as f32)
+    } else if action != 640 && app.fp.state.schematic.reset {
+        gui.set_scroll(ui, scroll, 0.0)
+    }
+    let (a, b) = gui.virtual_begin(ui, scroll, count, row_h, height)
+    for k in a..b {
+        circuit_card(ui, app, start + k, action)
+        gui.spacer(ui, 4.0 * scale)
+    }
+    if count == 0 { gui.label_clipped(ui, "—") }
+    gui.virtual_end(ui, count, b, row_h)
+    gui.end_of(ui, scroll)
+    gui.end_of(ui, side)
+    gui.pop_id(ui)
+}
+
+fn fp_schematic_panel(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    let scale = ui.tree.scale
+    let small = (11.5 * scale).round()
+    gui.push_id(ui, 640)
+    var style = layout.row(3.0 * scale).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * scale)
+    let bar = gui.open(ui, &style)
+    fp_tool(ui, app, "RTL", 644, !app.fp.state.schematic.cells, "Elaborate sources and trace dependencies across instances")
+    fp_tool(ui, app, "Cells", 645, app.fp.state.schematic.cells, "Trace individual technology pins and wires in the last synthesized design")
+    let state = &mut app.fp.state.schematic
+    if state.end == 0 || state.end > mem.len(&app.fp.schematic.rows) {
+        gui.label_clipped(ui, if app.fp_task.running { "Building schematic…" } else { "Choose RTL or synthesize and choose Cells." })
+        gui.end_of(ui, bar)
+        gui.flex(ui)
+        gui.pop_id(ui)
+        return
+    }
+    if gui.text_input_bind(ui, "Find signal, instance or cell", &mut state.filter) {
+        state.dirty = true
+        state.reveal = true
+    }
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    fp_tool(ui, app, "All", 646, state.filter.len() == 0, "Clear the browser filter")
+    if !state.cells { fp_tool(ui, app, "Modules", 647, false, "Show elaborated instances") }
+    fp_tool(ui, app, "Clocks", 648, false, "Show clocks and the logic they drive")
+    fp_tool(ui, app, "Reset", 649, false, "Show reset domains")
+    fp_tool(ui, app, "RAM", 650, false, "Show inferred memories")
+    fp_tool(ui, app, "Mux", 651, false, "Show multiplexers and conditional drivers")
+    if state.cells { fp_tool(ui, app, "Critical", 652, false, "Show cells and nets on the routed critical paths") }
+    gui.end_of(ui, bar)
+    circuit_index(app.fp)
+    let status = gui.open(ui, &style)
+    let s = &app.fp.state.schematic
+    let chosen = s.selected
+    fp_tool(ui, app, "Back", 653, s.back.len() > 0, "Return to the previous node")
+    if !s.cells && str.contains(circuit_name(app.fp, chosen), ".") {
+        fp_tool(ui, app, "Up", 658, false, "Select the containing instance and show its members")
+    }
+    gui.label_clipped(ui, circuit_name(app.fp, chosen))
+    gui.with_font_size(ui, small)
+    gui.label_clipped(ui, &s.summary)
+    gui.with_font_size(ui, small)
+    gui.with_fg(ui, status_fg(app.theme_id))
+    let module = circuit_module(app.fp, chosen)
+    if module { fp_tool(ui, app, "Expand", 654, false, "Show declarations inside this module") }
+    if !module { fp_tool(ui, app, "Logic cone", 657, s.cone, "Show dependencies up to 12 hops away, stopping at registers and memories") }
+    fp_tool(ui, app, "Source", 655, false, "Open the driving RTL or module declaration")
+    if !module { fp_tool(ui, app, "Waves", 656, false, "Reveal this signal in the waveform") }
+    gui.end_of(ui, status)
+    var body = layout.row(16.0 * scale).grow()
+    body.pad = layout.pad_xy(ui.theme.pad, 2.0 * scale)
+    let content = gui.open(ui, &body)
+    circuit_list(ui, app, 640, if s.cells { "Cells and nets" } else { "Instances and signals" }, s.end, s.visible, height)
+    circuit_list(ui, app, 641, if module { "Inputs" } else if s.cone { "Upstream" } else { "Drivers" }, s.incoming, s.outgoing, height)
+    let middle = gui.open(ui, &layout.col(0.0).grow())
+    gui.flex(ui)
+    circuit_card(ui, app, chosen, 643)
+    gui.flex(ui)
+    gui.end_of(ui, middle)
+    circuit_list(ui, app, 642, if module { "Outputs" } else if s.cone { "Downstream" } else { "Consumers" }, s.outgoing, s.tail, height)
+    gui.end_of(ui, content)
+    app.fp.state.schematic.reveal = false
+    app.fp.state.schematic.reset = false
+    gui.pop_id(ui)
+}
+
+fn fp_schematic_draw(ui: &gui.Ui, r: &mut gfx.Renderer, fp: &Fpga) {
+    var center: u32 = 0
+    for hit in &fp.state.clicks {
+        let (id, action, _) = hit
+        if action == 643 { center = id }
+    }
+    if center == 0 { return }
+    let (x, y, w, h) = gui.rect(ui, center)
+    let (_, cy, cw, ch) = gui.clip_rect(ui, center)
+    let scale = ui.tree.scale
+    if y + h * 0.5 < cy || y + h * 0.5 > cy + ch || cw == 0.0 { return }
+    for hit in &fp.state.clicks {
+        let (id, action, index) = hit
+        if (action != 641 && action != 642) || index >= mem.len(&fp.schematic.rows) { continue }
+        let (left, top, width, row_h) = gui.rect(ui, id)
+        let (_, sy, _, sh) = gui.clip_rect(ui, id)
+        let side = top + row_h * 0.5
+        if side < sy || side > sy + sh { continue }
+        let incoming = action == 641
+        let a = if incoming { left + width } else { x + w }
+        let b = if incoming { x } else { left }
+        if b <= a { continue }
+        let mid = y + h * 0.5
+        let src = if incoming { side } else { mid }
+        let dst = if incoming { mid } else { side }
+        let item = mem.values(&fp.schematic.rows)[index]
+        let role: u32 = if str.contains(circuit_info(fp, item.a), "Critical") { 6 } else { item.line }
+        let strong = role == 6 || gui.hovered(ui, id)
+        let ink = gfx.rgba(circuit_color(ui, role), if strong { 1.0 } else { 0.65 })
+        let stroke = if strong { 2.0 * scale } else { scale }
+        let joint = (a + b) * 0.5
+        gfx.line(r, a, src, joint, src, stroke, ink)
+        if side != mid { gfx.line(r, joint, src, joint, dst, stroke, ink) }
+        gfx.line(r, joint, dst, b, dst, stroke, ink)
+        gfx.line(r, b - 4.0 * scale, dst - 3.0 * scale, b, dst, scale, ink)
+        gfx.line(r, b - 4.0 * scale, dst + 3.0 * scale, b, dst, scale, ink)
+    }
+}
+
+fn circuit_filter(fp: &mut Fpga, text: &[u8]) {
+    copy_to(&mut fp.state.schematic.filter, text)
+    fp.state.schematic.dirty = true
+    fp.state.schematic.reveal = true
+}
+
+fn circuit_expand(fp: &mut Fpga, i: usize) {
+    var prefix: [u8; ..128] = []
+    copy_to(&mut prefix, circuit_name(fp, i))
+    let _ = prefix.push(b'.')
+    circuit_filter(fp, &prefix)
+}
+
+fn circuit_parent(fp: &Fpga, i: usize) -> usize {
+    let node = circuit_name(fp, i)
+    var match_id = i
+    var length: usize = 0
+    for k in 0..fp.state.schematic.nodes {
+        if !circuit_module(fp, k) { continue }
+        let name = circuit_name(fp, k)
+        if name.len() <= length || name.len() >= node.len() || node[name.len()] != b'.' { continue }
+        if str.starts_with(node, name) {
+            match_id = k
+            length = name.len()
+        }
+    }
+    match_id
+}
+
+fn circuit_open(app: &mut App, i: usize) {
+    let row = mem.values(&app.fp.schematic.rows)[i]
+    if row.c == row.end { say(app, "No RTL source recorded for this node"); return }
+    fp_hit(app, &app.fp.schematic, i)
+}
+
+// The testbench may replace the design root with an arbitrary DUT name.
+// Prefer the longest unambiguous common suffix, then fall back to the
+// normal Show in Waveform command, which lists matching instances.
+fn circuit_trace(fp: &Fpga, i: usize) -> usize {
+    let name = circuit_name(fp, i)
+    var suffix = name
+    while suffix.len() > 0 {
+        var match_id = mem.len(&fp.wave.rows)
+        var count: usize = 0
+        for j, r in mem.values(&fp.wave.rows) {
+            let wave = &mem.values(&fp.wave.data)[r.a..r.b]
+            if eq_bytes(suffix, wave) || (wave.len() > suffix.len() && wave[wave.len() - suffix.len() - 1] == b'.' && str.ends_with(wave, suffix)) {
+                match_id = j
+                count += 1
+            }
+        }
+        if count == 1 { return match_id }
+        if count > 1 { break }
+        let dot = str.find_from(suffix, b'.', 0).unwrap_or(suffix.len())
+        if dot == suffix.len() { break }
+        suffix = &suffix[dot + 1..suffix.len()]
+    }
+    mem.len(&fp.wave.rows)
+}
+
+fn fp_schematic_hit(ui: &gui.Ui, app: &mut App, id: u32, action: u32, i: usize) {
+    if action == 644 || action == 645 {
+        if app.fp_task.running || app.fp_task.queued { say(app, "An FPGA command is running"); return }
+        app.fp.state.schematic.cells = action == 645
+        app.pending_cmd = FP_SCHEMATIC
+        return
+    }
+    let finish = app.fp.state.schematic.end
+    if finish == 0 || finish > mem.len(&app.fp.schematic.rows) { return }
+    let chosen = app.fp.state.schematic.selected
+    if action >= 640 && action <= 642 {
+        if i < finish || i >= app.fp.state.schematic.tail { return }
+        let target = mem.values(&app.fp.schematic.rows)[i].a
+        circuit_select(app.fp, target, true)
+        if action == 640 { app.fp.state.schematic.reveal = false }
+        if ui.inp.clicks >= 2 {
+            if circuit_module(app.fp, target) { circuit_expand(app.fp, target) } else { circuit_open(app, target) }
+        }
+    } else if action == 643 || action == 655 {
+        circuit_open(app, chosen)
+    } else if action >= 646 && action <= 652 {
+        circuit_filter(app.fp, fp_item("\nModule · \nClock\nReset\nMemory\nMux\nCritical", action - 646))
+    } else if action == 653 {
+        if let Some(previous) = app.fp.state.schematic.back.pop() { circuit_select(app.fp, previous, false) }
+    } else if action == 654 {
+        circuit_expand(app.fp, chosen)
+    } else if action == 657 {
+        app.fp.state.schematic.cone = !app.fp.state.schematic.cone
+        app.fp.state.schematic.dirty = true
+        app.fp.state.schematic.reset = true
+    } else if action == 658 {
+        let parent = circuit_parent(app.fp, chosen)
+        if parent != chosen {
+            circuit_select(app.fp, parent, true)
+            circuit_expand(app.fp, parent)
+        }
+    } else if action == 656 {
+        let wave = circuit_trace(app.fp, chosen)
+        if wave < mem.len(&app.fp.wave.rows) {
+            app.fp.state.filter.clear()
+            fp_select(app.fp, wave)
+            fp_order(app.fp)
+            app.fp.state.focus_track = true
+            app.fp.state.view = 3
+        } else {
+            var word: [u8; ..512] = []
+            copy_to(&mut word, fp_leaf(circuit_name(app.fp, chosen)))
+            app.fp.state.context_word = word
+            app.pending_cmd = FP_SHOW_SIGNAL
+        }
+    }
+}
+
+fn fp_schematic_test(app: &mut App, fp: &mut Fpga) {
+    // A data loop ends at the register. Its clock and the input to the
+    // previous register must not leak into a combinational cone.
+    fp_record(fp, "h\tCells\t\t\t1")
+    for label in ["Signal", "Register", "Wire", "Logic", "Wire", "Clock"] {
+        fp_schematic_record(fp, b'n', label, label, "", 1)
+    }
+    fp_record(fp, "e\t0\t1\tD\t0")
+    fp_record(fp, "e\t1\t2\tQ\t0")
+    fp_record(fp, "e\t2\t3\tA\t0")
+    fp_record(fp, "e\t3\t4\tY\t0")
+    fp_record(fp, "e\t4\t3\tB\t0")
+    fp_record(fp, "e\t5\t3\tCLK\t1")
+    fp_record(fp, "s\tCells\t6 nodes\t\t5")
+    fp.state.schematic.cone = true
+    circuit_index(fp)
+    assert(fp.state.schematic.outgoing - fp.state.schematic.incoming == 3)
+    let boundary = mem.values(&fp.schematic.rows)[fp.state.schematic.outgoing - 1]
+    assert(boundary.a == 1 && boundary.b == 3 && fp.state.schematic.cells)
+    fp_record(fp, "h\tRTL\t\t\t1")
+    fp_record(fp, "n\ttop\tModule · top\t/demo/top.sv\t1")
+    fp_record(fp, "n\ttop.clk\tInput · Clock\t/demo/top.sv\t1")
+    fp_record(fp, "n\ttop.q\tOutput · Register · Clock clk\t/demo/top.sv\t8")
+    fp_record(fp, "n\ttop.u.d\tInput\t/demo/child.sv\t1")
+    fp_record(fp, "e\t1\t0\t\t5")
+    fp_record(fp, "e\t0\t2\t\t5")
+    fp_record(fp, "e\t1\t2\t\t1")
+    fp_record(fp, "e\t2\t3\tD\t4")
+    fp_record(fp, "e\t2\t44\t\t0")
+    assert(fp.state.schematic.end == 0)
+    fp_record(fp, "s\tRTL\t4 nodes\t\t1")
+    circuit_index(fp)
+    assert(fp.state.schematic.end == 8 && fp.state.schematic.incoming == 12 && fp.state.schematic.outgoing == 13)
+    var ui = gui.new()
+    let last = fp.state.schematic.outgoing
+    fp_schematic_hit(&ui, app, 0, 642, last)
+    circuit_index(fp)
+    assert(fp.state.schematic.selected == 2 && fp.state.schematic.outgoing == 13)
+    assert(circuit_parent(fp, 2) == 0)
+    assert(mem.values(&fp.schematic.rows)[12].line == 1 && mem.values(&fp.schematic.rows)[13].line == 4)
+    fp_schematic_hit(&ui, app, 0, 653, 0)
+    assert(fp.state.schematic.selected == 0)
+    fp_schematic_hit(&ui, app, 0, 648, 0)
+    circuit_index(fp)
+    assert(fp.state.schematic.visible == 10)
+    fp_schematic_hit(&ui, app, 0, 646, 0)
+    circuit_select(fp, 2, true)
+    circuit_index(fp)
+    assert(fp.state.schematic.incoming == 12)
+}

@@ -204,18 +204,43 @@ pub struct Panel {
     pub queued: bool,
     pub running: bool,
     pub stop: bool,
+    pub interactive: bool,
+    pub reply: [u8; ..16],
     pub cmd: process.Command,
     pub code: i32,
     pub clipped: bool,
 }
 
 pub fn panel() -> Panel {
-    Panel { output: [], choice: 0, action: 0, selected: 0, query: 0, find_next: false, pick: false, queued: false, running: false, stop: false, cmd: process.command("gyr"), code: 0, clipped: false }
+    Panel { output: [], choice: 0, action: 0, selected: 0, query: 0, find_next: false, pick: false, queued: false, running: false, stop: false, interactive: false, reply: [], cmd: process.command("gyr"), code: 0, clipped: false }
 }
 
 pub affine struct Job {
     child: process.Child,
     pipe: file.File,
+    control: Option<process.Pipe>,
+}
+
+// Keep our copy of the input reader until the job is reaped. This prevents
+// SIGPIPE if the simulator exits just as a resume command is submitted.
+fn close_control(control: Option<process.Pipe>) {
+    if let Some(pair) = control {
+        let process.Pipe { read, write } = pair
+        let _ = file.close(read)
+        let _ = file.close(write)
+    }
+}
+
+fn send_reply(p: &mut Panel, control: Option<process.Pipe>) -> Option<process.Pipe> {
+    if let Some(pair) = control {
+        var ends = pair
+        if p.reply.len() > 0 && !p.stop {
+            if file.write(&mut ends.write, &p.reply).is_err() { p.stop = true }
+            p.reply.clear()
+        }
+        return Some(ends)
+    }
+    None
 }
 
 fn failed(p: &mut Panel, msg: &[u8]) {
@@ -246,13 +271,35 @@ pub fn start(p: &mut Panel) -> Option<Job> {
     }
     process.stdout(&mut p.cmd, &write)
     process.stderr(&mut p.cmd, &write)
+    p.reply.clear()
+    let control: Option<process.Pipe> = if p.interactive {
+        let pair = match process.pipe() {
+            Ok(v) => v,
+            Err(_) => {
+                let _ = file.close(read)
+                let _ = file.close(write)
+                failed(p, "Could not open simulator input.")
+                return None
+            }
+        }
+        if sys.set_nonblocking(file.fd(&pair.write)).is_err() {
+            close_control(Some(pair))
+            let _ = file.close(read)
+            let _ = file.close(write)
+            failed(p, "Could not configure simulator input.")
+            return None
+        }
+        process.stdin(&mut p.cmd, &pair.read)
+        Some(pair)
+    } else { None }
     let child = process.start(&p.cmd)
     let _ = file.close(write)
     match child {
-        Ok(c) => Some(Job { child: c, pipe: read }),
+        Ok(c) => Some(Job { child: c, pipe: read, control: control }),
         Err(_) => {
+            close_control(control)
             let _ = file.close(read)
-            failed(p, "Could not start gyr. Check the compiler path and project directory.")
+            failed(p, "Could not start the tool. Check its path and project directory.")
             None
         }
     }
@@ -278,7 +325,8 @@ pub fn tick(p: &mut Panel, job: Option<Job>) -> Option<Job> {
     match job {
         None => if p.queued { start(p) } else { None },
         Some(j) => {
-            var active = j
+            let Job { child, pipe, control } = j
+            var active = Job { child: child, pipe: pipe, control: send_reply(p, control) }
             drain(p, &mut active.pipe)
             if p.stop { let _ = process.kill(&active.child, 15) }
             match process.try_wait(&mut active.child) {
@@ -286,7 +334,8 @@ pub fn tick(p: &mut Panel, job: Option<Job>) -> Option<Job> {
                 _ => {}
             }
             drain(p, &mut active.pipe)
-            let Job { child, pipe } = active
+            let Job { child, pipe, control } = active
+            close_control(control)
             let _ = file.close(pipe)
             p.running = false
             p.code = match process.wait(child) {
@@ -301,7 +350,8 @@ pub fn tick(p: &mut Panel, job: Option<Job>) -> Option<Job> {
 
 pub fn shutdown(job: Option<Job>) {
     if let Some(j) = job {
-        let Job { child, pipe } = j
+        let Job { child, pipe, control } = j
+        close_control(control)
         let _ = file.close(pipe)
         var stopping = child
         let _ = process.kill(&stopping, 15)

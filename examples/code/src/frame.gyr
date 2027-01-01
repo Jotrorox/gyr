@@ -134,8 +134,17 @@ fn declare_center(
     }
     let sp = gui.split(ui, &layout.col(0.0).grow())
     if !app.panel_split_set {
-        gui.set_value(ui, sp, 0.68)
+        gui.set_value(ui, sp, if app.panel == PANEL_FPGA { 0.54 } else { 0.68 })
         app.panel_split_set = true
+    }
+    if app.panel == PANEL_FPGA && app.fp.state.wide {
+        if app.fp.state.restore_split == 0.0 {
+            app.fp.state.restore_split = gui.value(ui, sp).max(0.1)
+            gui.set_value(ui, sp, 0.14)
+        }
+    } else if app.fp.state.restore_split > 0.0 {
+        gui.set_value(ui, sp, app.fp.state.restore_split)
+        app.fp.state.restore_split = 0.0
     }
     let top = gui.fill_col(ui, 0.0)
     let (e1, e2) = declare_editors(ui, app, docs, text, focused)
@@ -165,7 +174,7 @@ fn declare_workspace(
     let scale = h.scale
     var side_sc: u32 = 0
     var sp: u32 = 0
-    if app.sidebar && app.root.len() > 0 {
+    if app.sidebar && (app.root.len() > 0 || app.fp.state.tree) {
         sp = gui.split(ui, &layout.row(0.0).grow())
         if !app.split_set {
             let share = (240.0 * scale / h.width.max(1.0)).max(0.14).min(0.40)
@@ -316,6 +325,18 @@ fn frame_interact_and_draw(
     let ed2 = ws.ed2
     term_mouse_and_resize(ui, app)
     term_keys(ui, app)
+    if ui.inp.right_pressed && syntax.is_verilog(app.lang) {
+        app.fp.state.context_word.clear()
+        let second = !separate && ed2 != 0 && was_hovered(ui, ed2)
+        let index = editor.node_of(ui, if second { ed2 } else { ed })
+        if (second || was_hovered(ui, ed)) && index < ui.tree.nodes.len() {
+            let state = if second { st2 } else { st }
+            let geo = editor.geo(ui, index, state.lines)
+            let at = editor.offset_at_xy(&geo, text, state, ui.inp.right_x, ui.inp.right_y)
+            let (lo, hi) = word_at(text, at)
+            copy_to(&mut app.fp.state.context_word, &text[lo..hi])
+        }
+    }
     let before = st.gen
     let before2 = st2.gen
     gui.editor_input(ui, ed, text, st)
@@ -359,7 +380,7 @@ fn frame_interact_and_draw(
     if changed || changed2 {
         app.text_gen += 1
         let single = if changed { st.gen == before +% 1 } else { st2.gen == before2 +% 1 }
-        if app.lang == syntax.C && single && !(changed && changed2) {
+        if syntax.block_comments(app.lang) && single && !(changed && changed2) {
             let state = if changed { st } else { st2 }
             let at = state.edit_lo.min(text.len())
             let (line, _) = editor.line_of(text, state, at)
@@ -402,6 +423,16 @@ fn frame_interact_and_draw(
         if let Some(at) = pressed {
             app.tool_at = Some(at)
             app.pending_cmd = workbench.ONE
+        }
+    }
+    if app.panel == PANEL_FPGA {
+        match app.fp.state.view {
+            1 => fp_floorplan_draw(ui, r, app.fp),
+            3 => fp_draw_waves(ui, r, app.fp),
+            7 => fp_world_draw(ui, r, app.fp),
+            8 => fp_states_draw(ui, r, app.fp),
+            13 => fp_schematic_draw(ui, r, app.fp),
+            _ => {}
         }
     }
     draw_terminal(ui, r, app)
@@ -453,6 +484,7 @@ fn frame_draw(
     var tree_rows: [(usize, u32, bool); ..160] = []
     var panel_rows: [(usize, u32); ..64] = []
     app.crumbs.clear()
+    app.fp.state.clicks.clear()
     var ws = declare_workspace(ui, h, app, docs, nodes, names, text, st, st2, &mut tree_rows, &mut panel_rows)
     let sbtns = declare_status_bar(ui, h, app, ws.ed, ws.ed2, text, st, st2)
     gui.end_of(ui, page)
@@ -562,6 +594,7 @@ fn frame_finish(
     if find_bar_answers(ui, app, text, st, st2, fr.ws.ed, fr.ws.ed2, &fr.ovs.fbtns, fr.ovs.close) {
         again = true
     }
+    if fp_answers(ui, app) { again = true }
     if panel_answers(ui, app, &fr.ws.pbtns, &fr.panel_rows) {
         again = true
     }

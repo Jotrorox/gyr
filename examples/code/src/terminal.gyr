@@ -49,6 +49,7 @@ fn term_start(app: &mut App, ui: &gui.Ui) {
 }
 
 fn term_stop(app: &mut App) {
+    fp_monitor_stop(app)
     pty.pty_close(&mut app.term_pty)
     app.term.running = false
 }
@@ -63,8 +64,13 @@ fn term_pump_now(app: &mut App) -> bool {
     if !app.term.running || app.term_pty.rd < 0 {
         return false
     }
-    let res = term.pump(app.term, app.term_pty.rd, app.term_pty.wr)
+    let res = if app.fp.state.monitor.connected {
+        fp_monitor_pump(app)
+    } else {
+        term.pump(app.term, app.term_pty.rd, app.term_pty.wr)
+    }
     if res == 2 {
+        fp_monitor_stop(app)
         let code = pty.pty_poll_exit(&mut app.term_pty).unwrap_or(0)
         pty.pty_close(&mut app.term_pty)
         term.mark_exited(app.term, code)

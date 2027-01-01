@@ -40,6 +40,7 @@ const PANEL_REFS: u8 = 2
 const PANEL_SEARCH: u8 = 3
 const PANEL_TERMINAL: u8 = 4
 const PANEL_GYR: u8 = 5
+const PANEL_FPGA: u8 = 6
 
 // The panel's rows: a hit, or (this bit set) a file's header.
 const PANEL_ROWS_MAX: usize = 64
@@ -113,6 +114,8 @@ const CLANG_FORMAT_PLACES: [&[u8]; 7] = [
 // editor's state.
 struct App {
     disk: &mut DiskWatch,
+    fp: &mut Fpga,
+    fp_task: &mut workbench.Panel,
     tools: &mut workbench.Panel,
     tool_state: &mut editor.State,
     tool_ed: u32,
@@ -276,9 +279,11 @@ struct App {
 
 // Main owns the language client, panel data, Git repo, terminal and
 // compiler tools, so their growing tables each get a data stack.
-fn new_app(theme_id: u8, disk: &mut DiskWatch, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut git.Repo, trm: &mut term.Terminal, tools: &mut workbench.Panel, tool_state: &mut editor.State) -> App {
+fn new_app(theme_id: u8, disk: &mut DiskWatch, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut git.Repo, trm: &mut term.Terminal, fp: &mut Fpga, fp_task: &mut workbench.Panel, tools: &mut workbench.Panel, tool_state: &mut editor.State) -> App {
     App {
         disk: disk,
+        fp: fp,
+        fp_task: fp_task,
         tools: tools,
         tool_state: tool_state,
         tool_ed: 0,

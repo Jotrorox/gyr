@@ -248,3 +248,6 @@ pub fn pty_close(h: &mut PtyHandle) {
         h.pid = 0
     }
 }
+
+// The FPGA worker and serial monitor are packaged with the macOS app.
+pub fn pty_serial(_exe: &[u8], _device: &[u8], _baud: &[u8]) -> Option<PtyHandle> { None }

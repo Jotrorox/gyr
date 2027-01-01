@@ -71,6 +71,15 @@ fn pick_shell(out: &mut [u8; 256]) -> usize {
 }
 
 pub fn pty_spawn(cwd: &[u8], cols: u16, rows: u16) -> Option<PtyHandle> {
+    start_pty(cwd, cols, rows, "", "", "")
+}
+
+pub fn pty_serial(exe: &[u8], device: &[u8], baud: &[u8]) -> Option<PtyHandle> {
+    if exe.len() == 0 || exe.len() > 1024 || device.len() == 0 || device.len() > 255 || baud.len() == 0 || baud.len() > 15 { return None }
+    start_pty("", 80, 16, exe, device, baud)
+}
+
+fn start_pty(cwd: &[u8], cols: u16, rows: u16, exe: &[u8], device: &[u8], baud: &[u8]) -> Option<PtyHandle> {
     var shell_buf: [u8; 256] = [0; 256]
     let sh_len = pick_shell(&mut shell_buf)
     if sh_len == 0 {
@@ -85,7 +94,20 @@ pub fn pty_spawn(cwd: &[u8], cols: u16, rows: u16) -> Option<PtyHandle> {
         cwd_buf[cwd.len()] = 0
     }
     var arg_login: [u8; 3] = [b'-', b'l', 0]
-    var argv: [usize; 3] = [host.addr_of(&shell_buf), host.addr_of(&arg_login), 0]
+    var argv: [usize; 5] = [host.addr_of(&shell_buf), host.addr_of(&arg_login), 0, 0, 0]
+    var speed: [u8; 16] = [0; 16]
+    var dev: [u8; 256] = [0; 256]
+    var worker: [u8; 1025] = [0; 1025]
+    var uart: [u8; 5] = [b'u', b'a', b'r', b't', 0]
+    if device.len() > 0 {
+        for i in 0..exe.len() { worker[i] = exe[i] }
+        argv[0] = host.addr_of(&worker)
+        argv[1] = host.addr_of(&uart)
+        for i in 0..baud.len() { speed[i] = baud[i] }
+        for i in 0..device.len() { dev[i] = device[i] }
+        argv[2] = host.addr_of(&dev)
+        argv[3] = host.addr_of(&speed)
+    }
 
     // Build child envp with TERM=xterm-256color and COLORTERM=truecolor.
     var term_env: [u8; 20] = [0; 20]
@@ -132,7 +154,11 @@ pub fn pty_spawn(cwd: &[u8], cols: u16, rows: u16) -> Option<PtyHandle> {
         if has_cwd {
             let _ = chdir(&cwd_buf[0])
         }
-        let _ = execve(&shell_buf[0], host.addr_of(&argv), host.addr_of(&env_ptrs))
+        if device.len() > 0 {
+            let _ = execve(&worker[0], host.addr_of(&argv), host.addr_of(&env_ptrs))
+        } else {
+            let _ = execve(&shell_buf[0], host.addr_of(&argv), host.addr_of(&env_ptrs))
+        }
         _exit(127)
     }
     let mfd = host.fd_from_raw(master)

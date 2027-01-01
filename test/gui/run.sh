@@ -87,8 +87,8 @@ if mkdir "$tmp/previews" &&
     touch "$setup/multiple/clangd" "$setup/single/build-debug/compile_commands.json" "$setup/multiple/build-debug/compile_commands.json" \
         "$setup/multiple/out/compile_commands.json" "$setup/configured/build-debug/compile_commands.json" \
         "$setup/configured/.clangd" "$setup/meson/meson.build" "$setup/cmake/CMakeLists.txt" &&
-    printf first >"$tmp/previews/one.gyr" &&
-    printf second >"$tmp/previews/two.gyr" &&
+    printf first >"$tmp/previews/one.v" &&
+    printf second >"$tmp/previews/two.svh" &&
     bounded 45 env GYR_CODE_CONFIG="$tmp/code-config" GYR_CODE_PREVIEWS="$tmp/previews" GYR_CODE_CLANGD_SETUP="$setup" "$tmp/code$ext" --headless; then
     echo "ok    gui code interactions"
 else

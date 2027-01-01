@@ -1069,6 +1069,29 @@ fn auto_closing_pairs_insert_skip_wrap_and_backspace() {
 }
 
 #[test]
+fn literal_apostrophes_keep_other_pairs() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("")
+    var st = gui.editor_state_of(&text)
+    var opts = gui.editor_opts()
+    opts.auto_close = true
+    let id = ei_frame_with(&mut ui, &f, &mut text, &mut st, &opts)
+    let i = editor.node_of(&ui, id)
+    ui.tree.nodes[i].flags |= layout.LITERAL_APOSTROPHE
+    ei_type(&mut ui, id, &mut text, &mut st, "'")
+    ei_type(&mut ui, id, &mut text, &mut st, "{")
+    ei_type(&mut ui, id, &mut text, &mut st, "'")
+    ei_type(&mut ui, id, &mut text, &mut st, "0")
+    assert(ei_is(&text, "'{'0}") && st.caret == 4)
+    ei_type(&mut ui, id, &mut text, &mut st, "}")
+    ei_type(&mut ui, id, &mut text, &mut st, "\"")
+    assert(ei_is(&text, "'{'0}\"\"") && st.caret == 6)
+}
+
+#[test]
 fn find_in_line_and_advance_cols() {
     let line = "Foo foo FOO fo"
     // case-insensitive non-overlapping matches
@@ -1450,4 +1473,28 @@ fn code_wheel_eases_one_notch_and_preserves_precise_deltas() {
     ei_wheel(&mut ui, id, &mut text, &mut st, 50.0, 50.0, 0.0, -7.5)
     ei_answer(&mut ui, id, &mut text, &mut st)
     assert((st.scroll_y - 47.5).abs() < 0.001)
+}
+
+#[test]
+fn hdl_block_indent() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("")
+    var st = gui.editor_state_of(&text)
+    var opts = gui.editor_opts()
+    opts.tab = 2
+    let id = ei_frame_with(&mut ui, &f, &mut text, &mut st, &opts)
+    let i = editor.node_of(&ui, id)
+    ui.tree.nodes[i].flags |= layout.HDL_INDENT
+    ei_type(&mut ui, id, &mut text, &mut st, "module top;")
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Return, win.NO_MODS)
+    ei_type(&mut ui, id, &mut text, &mut st, "case (sel) // branch")
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Return, win.NO_MODS)
+    assert(ei_is(&text, "module top;\n  case (sel) // branch\n    "))
+    ei_type(&mut ui, id, &mut text, &mut st, "en")
+    ei_type(&mut ui, id, &mut text, &mut st, "d")
+    ei_type(&mut ui, id, &mut text, &mut st, "case")
+    assert(ei_is(&text, "module top;\n  case (sel) // branch\n  endcase"))
 }

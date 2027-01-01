@@ -9,7 +9,7 @@ use win
 use gui
 use gui.{editor}
 use config
-use commands.{M_BACK, M_FORWARD, M_EXPAND_SELECTION, M_OTHER_PANE}
+use commands.{FP_JUMP, M_BACK, M_FORWARD, M_EXPAND_SELECTION, M_OTHER_PANE}
 use files
 use files.Node
 use lsp
@@ -442,6 +442,7 @@ fn find_clang_format(out: &mut [u8; ..1024]) -> bool {
 }
 
 fn find_formatter(app: &App, lang: u8, out: &mut [u8; ..1024]) -> bool {
+    if syntax.is_verilog(lang) { return lsp.find("verible-verilog-format", out) }
     if lang == syntax.GYR {
         if lsp.find("gyr", out) {
             return true
@@ -522,7 +523,7 @@ fn format_text(app: &App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mu
     var tmp_dir: [u8; ..1024] = []
     temp_dir(&mut tmp_dir)
     var tmp_path: [u8; 1100] = [0; 1100]
-    let ext = if app.lang == syntax.GYR { "gyr" } else { "c" }
+    let ext = if syntax.is_verilog(app.lang) { "sv" } else if app.lang == syntax.GYR { "gyr" } else { "c" }
     let tn = fmt.write(&mut tmp_path, "{}/gyr-code-fmt-{}.{}", &tmp_dir[0..tmp_dir.len()], clock.monotonic_ns(), ext).unwrap_or(0)
     if tn == 0 {
         return 3
@@ -537,6 +538,9 @@ fn format_text(app: &App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mu
         process.arg(&mut cmd, tp)
         process.arg(&mut cmd, "-o")
         process.arg(&mut cmd, "-")
+    } else if syntax.is_verilog(app.lang) {
+        process.arg(&mut cmd, "--failsafe_success=false")
+        process.arg(&mut cmd, tp)
     } else {
         if assume_path.len() > 0 {
             var flag: [u8; ..1060] = []
@@ -741,6 +745,14 @@ fn open_file_in_tab(
     var full: [u8; ..1024] = []
     abs_path(&mut full, raw_path)
     let fp = &full[0..full.len()]
+    // Traces are panel data. Never load a binary FST into a text tab.
+    if fp_trace_path(fp) {
+        if app.fp_task.running || app.fp_task.queued { say(app, "An FPGA command is running"); return false }
+        copy_to(&mut app.fp.state.jump, fp)
+        app.pending_cmd = FP_JUMP
+        record_recent_file(app, docs, fp)
+        return false
+    }
     sync_active_to_tab(app, docs, st, st2)
     if let Some(existing) = tabs.find_path(&docs.tabs, fp) {
         let _ = switch_tab(app, docs, tab_store, text, st, st2, existing)
@@ -820,7 +832,7 @@ fn save(
         var nb: [u8; ..1024] = []
         copy_to(&mut nb, base_name(&app.path[0..app.path.len()]))
         if nb.len() == 0 {
-            copy_to(&mut nb, "untitled.gyr")
+            copy_to(&mut nb, if app.lang == syntax.VERILOG { "untitled.v" } else if app.lang == syntax.SYSTEMVERILOG { "untitled.sv" } else { "untitled.gyr" })
         }
         let name = &nb[0..nb.len()]
         let n = win.save_file_dialog("Save As", name, &mut buf)
@@ -852,6 +864,10 @@ fn save(
         app.title_set = false
         app.dirty = false
         note_disk(app)
+        if fp_context(app) {
+            app.fp.profile.stale = true
+            app.fp.coverage.stale = true
+        }
         app.lsp_saved = true
         app.git_dirty = true
         if app.active_tab < docs.tabs.len {
@@ -869,6 +885,7 @@ fn save(
         } else {
             say(app, "saved {} bytes to {}", text.len(), base_name(path))
         }
+        fp_verify_save(app)
     } else {
         app.lang = old_lang
         if fmt_res == 1 { app.dirty = true }

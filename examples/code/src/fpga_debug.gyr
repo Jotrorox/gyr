@@ -1,0 +1,784 @@
+// A breakpoint follows a project file and physical line. A recorded marker
+// means that statement ran. An ordinary VCD can still show state entries and
+// changes to a line's destination, without claiming which writer ran.
+use commands.{FP_DEBUG, FP_DEBUG_RUN, FP_BREAK, FP_JUMP}
+use gui
+use gui.{layout, Size, theme}
+use fmt
+use mem
+use str
+use syntax
+use os.process
+
+struct DebugPoint {
+    path: [u8; ..1024],
+    line: u32,
+}
+
+struct FpDebug {
+    points: [DebugPoint; ..16],
+    watches: [[u8; ..512]; ..16],
+    query: [u8; ..512],
+    condition: [u8; ..192],
+    writer: usize,
+}
+
+fn fp_debug_new() -> FpDebug {
+    FpDebug { points: [], watches: [], query: [], condition: [], writer: 0 }
+}
+
+fn fp_debug_record(fp: &mut Fpga, kind: u8, name: &[u8], info: &[u8], path: &[u8], line: u32) {
+    if name.len() == 0 || info.len() == 0 || path.len() > 1024 || line == 0 { return }
+    fp_add(&mut fp.debug, kind, name, info, path, line)
+}
+
+fn fp_debug_mark(fp: &Fpga, path: &[u8], line: u32) -> bool {
+    for point in &fp.state.debug.points {
+        if line == point.line && eq_bytes(&point.path, path) { return true }
+    }
+    false
+}
+
+fn debug_remove(s: &mut FpDebug, i: usize) {
+    if i >= s.points.len() { return }
+    for j in i + 1..s.points.len() { s.points[j - 1] = s.points[j] }
+    let _ = s.points.pop()
+}
+
+fn fp_debug_break(app: &mut App, line: u32) {
+    app.fp.state.view = 11
+    for i, point in &app.fp.state.debug.points {
+        if line == point.line && eq_bytes(&point.path, &app.path) {
+            debug_remove(&mut app.fp.state.debug, i)
+            return
+        }
+    }
+    if app.fp.state.debug.points.len() >= 16 { say(app, "Debug supports 16 breakpoints"); return }
+    if app.path.len() == 0 || str.contains(&app.path, "\n") || str.contains(&app.path, "\t") { say(app, "Choose a saved RTL file"); return }
+    var point = DebugPoint { path: [], line: line }
+    copy_to(&mut point.path, &app.path)
+    let _ = app.fp.state.debug.points.push(point)
+    if mem.len(&app.fp.debug.rows) == 0 && !app.fp_task.running && !app.fp_task.queued { app.pending_cmd = FP_DEBUG }
+}
+
+fn debug_id(ch: u8) -> bool { is_ident(ch) || ch == b'.' || ch == b'$' || ch == 39 }
+
+fn fp_debug_args(cmd: &mut process.Command, fp: &Fpga) {
+    process.arg(cmd, &fp.state.test_id)
+    var bytes: [u8; 32768] = [0; 32768]
+    var n: usize = 0
+    for p in &fp.state.debug.points {
+        n += fmt.write(&mut bytes[n..bytes.len()], "{}\t{}\n", p.line, &p.path[0..p.path.len()]).unwrap_or(0)
+    }
+    // Probe scope is the module containing the marked statement. The worker
+    // accepts only simple identifiers present in that module.
+    let s = &fp.state.debug.condition
+    var i: usize = 0
+    while i < s.len() {
+        if !debug_id(s[i]) { i += 1; continue }
+        let start = i
+        while i < s.len() && debug_id(s[i]) { i += 1 }
+        if !str.is_digit(s[start]) {
+            n += fmt.write(&mut bytes[n..bytes.len()], "0\t{}\n", fp_leaf(&s[start..i])).unwrap_or(0)
+        }
+    }
+    for name in &fp.state.debug.watches {
+        n += fmt.write(&mut bytes[n..bytes.len()], "0\t{}\n", fp_leaf(&name)).unwrap_or(0)
+    }
+    process.arg(cmd, &bytes[0..n])
+}
+
+const DEBUG_NONE: usize = 512
+
+fn debug_path(fp: &Fpga, i: usize) -> &mapped [u8] {
+    if i >= mem.len(&fp.wave.rows) { return &mem.values(&fp.wave.data)[0..0] }
+    let row = mem.values(&fp.wave.rows)[i]
+    &mem.values(&fp.wave.data)[row.a..row.b]
+}
+
+fn debug_suffix(path: &[u8], name: &[u8]) -> bool {
+    eq_bytes(path, name) || (path.len() > name.len() && path[path.len() - name.len() - 1] == b'.' && str.ends_with(path, name))
+}
+
+fn debug_binding(full: &[u8], paths: &[u8]) -> bool {
+    var offset: usize = 0
+    while offset < paths.len() {
+        let end = str.find_from(paths, b'|', offset).unwrap_or(paths.len())
+        if debug_suffix(full, &paths[offset..end]) { return true }
+        offset = end + 1
+    }
+    false
+}
+
+// A short name is accepted only if it resolves unambiguously, or the
+// selected waveform identifies the intended instance.
+fn debug_signal(fp: &Fpga, name: &[u8], paths: bool) -> usize {
+    if name.len() == 0 { return DEBUG_NONE }
+    var chosen = DEBUG_NONE
+    var score: usize = 0
+    let selected = debug_path(fp, fp.state.selected)
+    let scope = &selected[0..selected.len() - fp_leaf(selected).len()]
+    for i in 0..fp.state.tracks.len() {
+        let full = debug_path(fp, i)
+        if !paths && eq_bytes(full, name) { return i }
+        if paths {
+            if !debug_binding(full, name) { continue }
+        } else if !debug_suffix(full, name) { continue }
+        let weight: usize = if i == fp.state.selected { 3 } else if scope.len() > 0 && str.starts_with(full, scope) { 2 } else { 1 }
+        if weight > score {
+            chosen = i
+            score = weight
+        } else if weight == score { chosen = DEBUG_NONE }
+    }
+    chosen
+}
+
+// Most source rows don't reference a watch. Resolve hierarchical names
+// only for identifiers on this row, skipping comments and string literals.
+fn fp_debug_inline(fp: &Fpga, bytes: &[u8], kinds: &[u8], suffix: &mut [u8; ..512]) {
+    if fp.state.debug.watches.len() == 0 || fp.state.tracks.len() == 0 { return }
+    var seen: [bool; 16] = [false; 16]
+    var pos: usize = 0
+    while pos < bytes.len() {
+        let start = pos
+        while pos < bytes.len() && (is_ident(bytes[pos]) || bytes[pos] == b'$') { pos += 1 }
+        if start == pos { pos += 1; continue }
+        if start < kinds.len() && (kinds[start] == syntax.STRING || kinds[start] == syntax.COMMENT) { continue }
+        for i, watch in &fp.state.debug.watches {
+            if seen[i] || !str.eq(fp_leaf(&watch), &bytes[start..pos]) { continue }
+            seen[i] = true
+            let track = debug_signal(fp, &watch, false)
+            if track == DEBUG_NONE || (track == fp.state.selected && fp.state.order.len() > 0) { continue }
+            var value: [u8; ..512] = []
+            fp_number(fp_value(fp, track), fp.state.radix, &mut value)
+            var buf: [u8; 512] = [0; 512]
+            let n = fmt.write(&mut buf, "   {} = {}", &watch[0..watch.len()], &value[0..value.len()]).unwrap_or(0)
+            if n > 512 - suffix.len() { return }
+            for j in 0..n { let _ = suffix.push(buf[j]) }
+        }
+    }
+}
+
+fn debug_select(fp: &mut Fpga, track: usize) {
+    fp_select(fp, track)
+    if !fp_matches(fp, &fp.state.signal) {
+        fp.state.filter.clear()
+        fp_filter(fp)
+    }
+    fp.state.debug.writer = 0
+    fp.state.focus_track = true
+}
+
+fn debug_bits(fp: &Fpga, track: usize, time: u64) -> &mapped [u8] {
+    let (a, _) = fp.state.tracks[track]
+    let j = fp_after(fp, track, time)
+    if j <= a { return &mem.values(&fp.wave.data)[0..0] }
+    let sample = mem.values(&fp.samples)[j - 1]
+    &mem.values(&fp.wave.data)[sample.start..sample.end]
+}
+
+fn debug_code(bits: &[u8], one_hot: bool) -> Option<u64> {
+    if !one_hot { return str.parse_u64_radix(bits, 2) }
+    var found: Option<u64> = None
+    for i, ch in bits {
+        if ch == b'0' { continue }
+        if ch != b'1' || found.is_some() { return None }
+        found = Some((bits.len() - i - 1) as u64)
+    }
+    found
+}
+
+// Compile a short condition once per search. Names, unsigned literals,
+// logical negation, comparisons and && before || are evaluated directly
+// against the settled samples. User text never becomes executable HDL.
+struct DebugTerm {
+    track: usize,
+    invert: bool,
+    op: u8,
+    rhs: u64,
+    either: bool,
+}
+
+struct DebugExpr {
+    terms: [DebugTerm; ..16],
+    error: u8,
+}
+
+fn debug_number(s: &[u8]) -> Option<u64> {
+    if str.starts_with(s, "0x") { return str.parse_u64_radix(&s[2..s.len()], 16) }
+    if str.starts_with(s, "0b") { return str.parse_u64_radix(&s[2..s.len()], 2) }
+    if let Some(i) = str.find(s, 39) {
+        if i + 2 >= s.len() { return None }
+        let base: u32 = match s[i + 1] { b'b' | b'B' => 2, b'd' | b'D' => 10, b'h' | b'H' => 16, _ => return None }
+        return str.parse_u64_radix(&s[i + 2..s.len()], base)
+    }
+    str.parse_u64(s)
+}
+
+fn debug_parse(fp: &Fpga, text: &[u8]) -> DebugExpr {
+    var expr = DebugExpr { terms: [], error: 1 }
+    let s = str.trim(text)
+    var pos: usize = 0
+    var either = false
+    while pos < s.len() {
+        while pos < s.len() && s[pos] == b' ' { pos += 1 }
+        let invert = pos < s.len() && s[pos] == b'!'
+        if invert { pos += 1 }
+        while pos < s.len() && s[pos] == b' ' { pos += 1 }
+        let start = pos
+        while pos < s.len() && debug_id(s[pos]) { pos += 1 }
+        if pos == start || expr.terms.len() == 16 { return expr }
+        let track = debug_signal(fp, &s[start..pos], false)
+        if track == DEBUG_NONE { expr.error = 2; return expr }
+        while pos < s.len() && s[pos] == b' ' { pos += 1 }
+        var op: u8 = 0
+        var rhs: u64 = 0
+        if pos < s.len() && s[pos] != b'&' && s[pos] != b'|' {
+            op = s[pos]
+            pos += 1
+            if op != b'<' && op != b'>' && op != b'=' && op != b'!' { return expr }
+            if pos < s.len() && s[pos] == b'=' {
+                if op == b'<' { op = b'l' }
+                if op == b'>' { op = b'g' }
+                pos += 1
+            } else if op == b'=' || op == b'!' { return expr }
+            while pos < s.len() && s[pos] == b' ' { pos += 1 }
+            let a = pos
+            while pos < s.len() && debug_id(s[pos]) { pos += 1 }
+            rhs = match debug_number(&s[a..pos]) { Some(v) => v, None => return expr }
+            while pos < s.len() && s[pos] == b' ' { pos += 1 }
+        }
+        let _ = expr.terms.push(DebugTerm { track: track, invert: invert, op: op, rhs: rhs, either: either })
+        if pos == s.len() { break }
+        if pos + 2 >= s.len() || s[pos] != s[pos + 1] || (s[pos] != b'&' && s[pos] != b'|') { return expr }
+        either = s[pos] == b'|'
+        pos += 2
+    }
+    expr.error = 0
+    expr
+}
+
+fn debug_test_term(fp: &Fpga, term: &DebugTerm, time: u64) -> bool {
+    let bits = debug_bits(fp, term.track, time)
+    var v = match str.parse_u64_radix(bits, 2) { Some(n) => n, None => return false }
+    if term.invert { v = if v == 0 { 1 } else { 0 } }
+    match term.op {
+        b'=' => v == term.rhs, b'!' => v != term.rhs, b'<' => v < term.rhs,
+        b'>' => v > term.rhs, b'l' => v <= term.rhs, b'g' => v >= term.rhs,
+        _ => v != 0,
+    }
+}
+
+fn debug_true(fp: &Fpga, expr: &DebugExpr, time: u64) -> bool {
+    var yes = true
+    for term in &expr.terms {
+        if term.either {
+            if yes { return true }
+            yes = true
+        }
+        yes = yes && debug_test_term(fp, &term, time)
+    }
+    yes
+}
+
+// Resolve each breakpoint against the current trace. Exact probes always
+// win, followed by a state label, then an observed destination change.
+struct DebugBinding {
+    track: usize,
+    kind: u8,
+    code: u64,
+}
+
+fn debug_location(fp: &Fpga, point: &DebugPoint) -> DebugBinding {
+    var result = DebugBinding { track: DEBUG_NONE, kind: 0, code: 0 }
+    let bytes = mem.values(&fp.debug.data)
+    for row in mem.values(&fp.debug.rows) {
+        let detail = &bytes[row.b..row.c]
+        if row.line > point.line || (row.line != point.line && detail[0] != b'M') { continue }
+        if !str.eq(&bytes[row.c..row.end], &point.path) { continue }
+        if detail[0] == b'M' {
+            if point.line > str.parse_u32(&detail[1..detail.len()]).unwrap_or(0) { continue }
+            var buf: [u8; 512] = [0; 512]
+            let n = fmt.write(&mut buf, "{}{}", &bytes[row.a..row.b], point.line).unwrap_or(0)
+            let track = debug_signal(fp, &buf[0..n], false)
+            if track < DEBUG_NONE { return DebugBinding { track: track, kind: b'P', code: 0 } }
+            continue
+        }
+        let split = match str.find(detail, b'|') { Some(v) => v, None => continue }
+        let tag = &detail[0..split]
+        let paths = &detail[split + 1..detail.len()]
+        if tag.len() == 0 { continue }
+        let track = debug_signal(fp, paths, true)
+        if track == DEBUG_NONE { continue }
+        if tag[0] == b'D' && result.kind != 0 { continue }
+        let code = str.parse_u64(&tag[1..tag.len()]).unwrap_or(0)
+        let ordinal = eq_bytes(fp_leaf(debug_path(fp, track)), "gyr_play_st")
+        let kind: u8 = if tag[0] == b'H' && ordinal { b'E' } else { tag[0] }
+        result = DebugBinding { track: track, kind: kind, code: code }
+    }
+    result
+}
+
+fn debug_seek_candidate(fp: &Fpga, binding: &DebugBinding, expr: &DebugExpr, forward: bool, best: Option<u64>) -> Option<u64> {
+    let cursor = fp.state.cursor
+    if binding.track == DEBUG_NONE || (!forward && cursor == 0) { return None }
+    let (a, b) = fp.state.tracks[binding.track]
+    var j = fp_after(fp, binding.track, if forward { cursor } else { cursor - 1 })
+    while (forward && j < b) || (!forward && j > a) {
+        if !forward { j -= 1 }
+        let sample = mem.values(&fp.samples)[j]
+        if forward { j += 1 }
+        let time = sample.time
+        if let Some(limit) = best {
+            if (forward && time >= limit) || (!forward && time <= limit) { break }
+        }
+        let value = &mem.values(&fp.wave.data)[sample.start..sample.end]
+        if binding.kind == b'P' && (time == 0 || fp_unknown(value)) { continue }
+        if binding.kind == b'H' || binding.kind == b'E' {
+            if let Some(v) = debug_code(value, binding.kind == b'H') {
+                if v != binding.code { continue }
+            } else { continue }
+        }
+        if !debug_true(fp, expr, time) { continue }
+        // A standalone expression stops on a false-to-true edge. A source
+        // condition filters every hit, including consecutive equal writes.
+        if binding.kind == b'?' && time != 0 && debug_true(fp, expr, time - 1) { continue }
+        return Some(time)
+    }
+    None
+}
+
+fn debug_jump(app: &mut App, i: usize) {
+    if i >= app.fp.state.debug.points.len() { return }
+    let p = app.fp.state.debug.points[i]
+    app.fp.state.jump = p.path
+    app.fp.state.line = p.line
+    app.pending_cmd = FP_JUMP
+}
+
+fn debug_resume(app: &mut App, forward: bool) {
+    let expr = debug_parse(app.fp, &app.fp.state.debug.condition)
+    if expr.error == 1 { say(app, "Use up to 16 terms, e.g. ready && !busy || count >= 12"); return }
+    if expr.error == 2 { say(app, "Condition signal absent or ambiguous. Qualify its name or record it."); return }
+    var winner: usize = 16
+    var best: Option<u64> = None
+    var source = DebugBinding { track: DEBUG_NONE, kind: 0, code: 0 }
+    var unresolved: usize = 0
+    for i, point in &app.fp.state.debug.points {
+        let binding = debug_location(app.fp, &point)
+        if binding.track == DEBUG_NONE { unresolved += 1; continue }
+        if let Some(tick) = debug_seek_candidate(app.fp, &binding, &expr, forward, best) {
+            winner = i
+            best = Some(tick)
+            source = binding
+        }
+    }
+    if app.fp.state.debug.points.len() == 0 {
+        if expr.terms.len() == 0 { say(app, "Toggle a source breakpoint or enter a condition"); return }
+        for term in &expr.terms {
+            let binding = DebugBinding { track: term.track, kind: b'?', code: 0 }
+            if let Some(tick) = debug_seek_candidate(app.fp, &binding, &expr, forward, best) {
+                best = Some(tick)
+                source = binding
+            }
+        }
+    }
+    if let Some(tick) = best {
+        fp_seek(&mut app.fp.state, tick)
+        if source.kind != b'P' { debug_select(app.fp, source.track) }
+        debug_jump(app, winner)
+        say(app, "{} at {} × {}", if source.kind == b'P' { "Statement executed" } else if source.kind == b'D' { "Destination changed" } else if source.kind == b'?' { "Condition became true" } else { "State entered" }, tick, &app.fp.state.unit[0..app.fp.state.unit.len()])
+    } else if unresolved > 0 {
+        say(app, "No hit. {} unbound. Record the selected test with source probes.", unresolved)
+    } else { say(app, "No matching hit in this direction") }
+}
+
+// Step to an actual rising clock edge. A short gyr_clk reference is gated
+// off after the opening cycles of MinePGA runs; only that clock permits
+// extrapolation, using its measured phase and period.
+fn debug_clock(fp: &Fpga) -> usize {
+    let selected = debug_path(fp, fp.state.selected)
+    var best = DEBUG_NONE
+    var score: usize = 0
+    for i in 0..fp.state.tracks.len() {
+        let full = debug_path(fp, i)
+        let leaf = fp_leaf(full)
+        if !eq_bytes(leaf, "clk") && !eq_bytes(leaf, "clock") && !eq_bytes(leaf, "gyr_clk") && !eq_bytes(leaf, "clk_i") && !eq_bytes(leaf, "i_clk") { continue }
+        if i == fp.state.selected { return i }
+        let scope = &full[0..full.len() - leaf.len()]
+        let weight = if str.starts_with(selected, scope) { scope.len() + 2 } else { 1 }
+        if weight > score { score = weight; best = i }
+    }
+    best
+}
+
+fn debug_cycle(fp: &Fpga, clock: usize, forward: bool) -> Option<u64> {
+    let cursor = fp.state.cursor
+    if clock >= fp.state.tracks.len() || (!forward && cursor == 0) { return None }
+    let (a, b) = fp.state.tracks[clock]
+    if eq_bytes(fp_leaf(debug_path(fp, clock)), "gyr_clk") {
+        var phase: Option<u64> = None
+        for i in a..b.min(a + 16) {
+            let sample = mem.values(&fp.samples)[i]
+            if !eq_bytes(&mem.values(&fp.wave.data)[sample.start..sample.end], "1") { continue }
+            if let Some(first) = phase {
+                if sample.time <= first { break }
+                let period = sample.time - first
+                if cursor < first { break }
+                if forward {
+                    let advance = period - (cursor - first) % period
+                    if advance > fp.state.duration - cursor { return None }
+                    return Some(cursor + advance)
+                }
+                if cursor > first { return Some(cursor - 1 - (cursor - first - 1) % period) }
+                return None
+            }
+            phase = Some(sample.time)
+        }
+    }
+    var j = fp_after(fp, clock, if forward { cursor } else { cursor - 1 })
+    while (forward && j < b) || (!forward && j > a) {
+        if !forward { j -= 1 }
+        let sample = mem.values(&fp.samples)[j]
+        if forward { j += 1 }
+        if eq_bytes(&mem.values(&fp.wave.data)[sample.start..sample.end], "1") { return Some(sample.time) }
+    }
+    None
+}
+
+// Prefer executed assignments, including writes that leave a net unchanged.
+// A trace with no marked writer can still show the potential RTL sources.
+fn debug_write_step(app: &mut App, forward: bool) -> bool {
+    let selected = debug_path(app.fp, app.fp.state.selected)
+    let bytes = mem.values(&app.fp.debug.data)
+    let expr = DebugExpr { terms: [], error: 0 }
+    var probed = false
+    var best: Option<u64> = None
+    var chosen: usize = 0
+    for i, point in &app.fp.state.debug.points {
+        let binding = debug_location(app.fp, &point)
+        if binding.kind != b'P' { continue }
+        for row in mem.values(&app.fp.debug.rows) {
+            if row.kind != b'd' || row.line != point.line || row.c <= row.b + 2 { continue }
+            if !str.eq(&bytes[row.c..row.end], &point.path) || !debug_binding(selected, &bytes[row.b + 2..row.c]) { continue }
+            probed = true
+            if let Some(time) = debug_seek_candidate(app.fp, &binding, &expr, forward, best) {
+                best = Some(time)
+                chosen = i
+            }
+            break
+        }
+    }
+    if let Some(time) = best {
+        fp_seek(&mut app.fp.state, time)
+        debug_jump(app, chosen)
+        say(app, "Recorded assignment at {} × {}", time, &app.fp.state.unit[0..app.fp.state.unit.len()])
+    } else if probed { say(app, "No further marked assignment in this direction") }
+    probed
+}
+
+fn debug_writer(app: &mut App, forward: bool) {
+    let n = mem.len(&app.fp.debug.rows)
+    let selected = app.fp.state.selected
+    if n == 0 || selected >= app.fp.state.tracks.len() { say(app, "Load debug locations and select a signal"); return }
+    if debug_write_step(app, forward) { return }
+    var start = app.fp.state.debug.writer
+    if start > n { start = 0 }
+    var j = if start == 0 { if forward { n - 1 } else { 0 } } else { start - 1 }
+    for _ in 0..n {
+        j = if forward { (j + 1) % n } else { (j + n - 1) % n }
+        let row = mem.values(&app.fp.debug.rows)[j]
+        if row.kind != b'd' { continue }
+        let info = &mem.values(&app.fp.debug.data)[row.b..row.c]
+        if info.len() > 2 && debug_binding(debug_path(app.fp, selected), &info[2..info.len()]) {
+            app.fp.state.debug.writer = j + 1
+            fp_hit(app, &app.fp.debug, j)
+            say(app, "Potential writer. Mark this line and Record to step through executions.")
+            return
+        }
+    }
+    say(app, "No direct assignment found for the selected signal")
+}
+
+fn debug_state(fp: &Fpga, track: usize, time: u64) -> Option<usize> {
+    let full = debug_path(fp, track)
+    let ordinal = eq_bytes(fp_leaf(full), "gyr_play_st")
+    for i, row in mem.values(&fp.debug.rows) {
+        if row.kind != b'b' { continue }
+        let info = &mem.values(&fp.debug.data)[row.b..row.c]
+        if info[0] != b'E' && info[0] != b'H' { continue }
+        let split = match str.find(info, b'|') { Some(v) => v, None => continue }
+        let tag = &info[0..split]
+        let names = &info[split + 1..info.len()]
+        if !debug_binding(full, names) { continue }
+        if let Some(value) = debug_code(debug_bits(fp, track, time), info[0] == b'H' && !ordinal) {
+            if value == str.parse_u64(&tag[1..tag.len()]).unwrap_or(0) { return Some(i) }
+        }
+    }
+    None
+}
+
+fn debug_watch(app: &mut App) {
+    var name: [u8; ..512] = []
+    copy_to(&mut name, str.trim(&app.fp.state.debug.query))
+    if name.len() == 0 { copy_to(&mut name, debug_path(app.fp, app.fp.state.selected)) }
+    if name.len() == 0 { say(app, "Enter a signal path or select one in Waves"); return }
+    for old in &app.fp.state.debug.watches {
+        if eq_bytes(&old, &name) { say(app, "Already watched"); return }
+    }
+    if app.fp.state.debug.watches.len() >= 16 { say(app, "Debug supports 16 watches"); return }
+    let _ = app.fp.state.debug.watches.push(name)
+    app.fp.state.debug.query.clear()
+    let track = debug_signal(app.fp, &name, false)
+    if track != DEBUG_NONE { debug_select(app.fp, track) }
+}
+
+fn fp_debug_hit(ui: &gui.Ui, app: &mut App, id: u32, action: u32, i: usize) {
+    match action {
+        560 | 561 => debug_resume(app, action == 561),
+        562 | 563 => {
+            let clock = debug_clock(app.fp)
+            if let Some(time) = debug_cycle(app.fp, clock, action == 563) {
+                fp_seek(&mut app.fp.state, time)
+                if eq_bytes(fp_leaf(debug_path(app.fp, clock)), "gyr_clk") {
+                    say(app, "Cycle inferred from the recorded reference clock")
+                }
+            } else { say(app, "No rising clock edge in this direction") }
+        }
+        564 | 565 => {
+            if !fp_step(app.fp, action == 565, false) { say(app, "No further change on this signal") }
+        }
+        566 | 567 => debug_writer(app, action == 567),
+        568 => {
+            app.fp.state.filter.clear()
+            fp_filter(app.fp)
+            app.fp.state.view = 3
+        }
+        569 => debug_watch(app),
+        570 => debug_jump(app, i),
+        571 => debug_remove(&mut app.fp.state.debug, i),
+        572 => {
+            if i >= app.fp.state.debug.watches.len() { return }
+            let name = app.fp.state.debug.watches[i]
+            let track = debug_signal(app.fp, &name, false)
+            if track == DEBUG_NONE { say(app, "Absent or ambiguous watch. Record it or specify the full name."); return }
+            debug_select(app.fp, track)
+            if ui.inp.clicks >= 2 { app.fp.state.filter.clear(); fp_filter(app.fp); app.fp.state.view = 3 }
+        }
+        573 => {
+            if i >= app.fp.state.debug.watches.len() { return }
+            for j in i + 1..app.fp.state.debug.watches.len() {
+                app.fp.state.debug.watches[j - 1] = app.fp.state.debug.watches[j]
+            }
+            let _ = app.fp.state.debug.watches.pop()
+        }
+        574 => {
+            if let Some(row) = debug_state(app.fp, app.fp.state.selected, app.fp.state.cursor) {
+                fp_hit(app, &app.fp.debug, row)
+            } else { say(app, "Choose a decoded state signal first") }
+        }
+        _ => {}
+    }
+}
+
+fn debug_row(ui: &mut gui.Ui, app: &mut App, i: usize, watch: bool) {
+    gui.push_id(ui, i as u32 + if watch { 100 } else { 0 })
+    let scale = ui.tree.scale
+    let small = (11.5 * scale).round()
+    var style = layout.row(ui.theme.gap).grow_w().centered()
+    style.h = Size.Fixed(24.0 * scale)
+    style.clip = true
+    let outer = gui.open(ui, &style)
+    style.pad = layout.pad_xy(6.0 * scale, 0.0)
+    let id = gui.open(ui, &style)
+    if ui.tree.last_node != layout.NONE { ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT }
+    if watch {
+        let name = app.fp.state.debug.watches[i]
+        let track = debug_signal(app.fp, &name, false)
+        row_fill(ui, id, track == app.fp.state.selected, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
+        gui.label_clipped(ui, &name)
+        gui.with_font_size(ui, small)
+        var value: [u8; ..512] = []
+        if track != DEBUG_NONE { fp_number(fp_value(app.fp, track), app.fp.state.radix, &mut value) }
+        if track == DEBUG_NONE { gui.label_clipped(ui, "Unresolved") } else { gui.label_clipped(ui, &value) }
+        gui.with_font_size(ui, small)
+        gui.with_fg(ui, if track == DEBUG_NONE || fp_unknown(&value) { error_fg(app.theme_id) } else { theme.accent(&ui.theme) })
+        var tip: [u8; 1100] = [0; 1100]
+        let n = fmt.write(&mut tip, "{} = {}", &name[0..name.len()], &value[0..value.len()]).unwrap_or(0)
+        if track == DEBUG_NONE { gui.tooltip(ui, id, "Absent or ambiguous. Enter the full path or record a local signal.") } else { gui.tooltip(ui, id, &tip[0..n]) }
+    } else {
+        let p = app.fp.state.debug.points[i]
+        let binding = debug_location(app.fp, &p)
+        row_fill(ui, id, false, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
+        gui.label(ui, "●")
+        gui.with_fg(ui, error_fg(app.theme_id))
+        gui.with_font_size(ui, small)
+        var path: [u8; 1050] = [0; 1050]
+        let n = fmt.write(&mut path, "{}:{}", base_name(&p.path), p.line).unwrap_or(0)
+        gui.label_clipped(ui, &path[0..n])
+        gui.with_font_size(ui, small)
+        gui.label(ui, match binding.kind { b'P' => "Statement", b'D' => "Value change", b'E' | b'H' => "State entry", _ => "Unbound" })
+        gui.with_font_size(ui, small)
+        gui.with_fg(ui, if binding.kind == b'P' { git_added_fg(app.theme_id) } else { status_fg(app.theme_id) })
+        gui.tooltip(ui, id, &p.path)
+    }
+    gui.end_of(ui, id)
+    let remove = status_button(ui, "×", small, status_fg(app.theme_id), false)
+    let _ = app.fp.state.clicks.push((id, if watch { 572 } else { 570 }, i))
+    let _ = app.fp.state.clicks.push((remove, if watch { 573 } else { 571 }, i))
+    gui.end_of(ui, outer)
+    gui.pop_id(ui)
+}
+
+fn fp_debug_panel(ui: &mut gui.Ui, app: &mut App, height: f32) {
+    gui.push_id(ui, 560)
+    let small = (11.5 * ui.tree.scale).round()
+    var style = layout.flow(3.0 * ui.tree.scale).grow_w().centered()
+    style.pad = layout.pad_xy(ui.theme.pad, 2.0 * ui.tree.scale)
+    let toolbar = gui.open(ui, &style)
+    fp_tool(ui, app, "Index", FP_DEBUG, false, "Refresh RTL assignments and state labels for the current capture")
+    fp_tool(ui, app, "Record", FP_DEBUG_RUN, false, "Run the selected test with exact line probes in a private Icarus copy")
+    fp_tool(ui, app, "−1 cycle", 562, false, "Previous rising edge. Short MinePGA reference clocks are extrapolated.")
+    fp_tool(ui, app, "+1 cycle", 563, false, "Next rising edge. Short MinePGA reference clocks are extrapolated.")
+    fp_tool(ui, app, "Prev change", 564, false, "Step back one change of the selected signal or state")
+    fp_tool(ui, app, "Next change", 565, false, "Step forward one change of the selected signal or state")
+    fp_tool(ui, app, "Prev writer", 566, false, "Previous marked write to this signal. Without probes, browse possible RTL writers.")
+    fp_tool(ui, app, "Next writer", 567, false, "Next marked write to this signal. Without probes, browse possible RTL writers.")
+    fp_tool(ui, app, "State RTL", 574, false, "Open the active state of the selected controller")
+    fp_tool(ui, app, "Waves", 568, false, "Reveal this time and signal in Waves")
+    gui.end_of(ui, toolbar)
+    var bar = layout.row(ui.theme.gap).grow_w().centered()
+    bar.pad = style.pad
+    let filter = gui.open(ui, &bar)
+    gui.label(ui, "When")
+    gui.with_font_size(ui, small)
+    let _ = gui.text_input_bind(ui, "ready && !busy || count >= 12", &mut app.fp.state.debug.condition)
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    fp_button(ui, app, "Previous", 560, false)
+    fp_tool(ui, app, "Continue", 561, true, "Settled unsigned values up to 64 bits. With no breakpoints, seek the condition's rising edges.")
+    gui.labelf(ui, "{} × {}", app.fp.state.cursor, &app.fp.state.unit[0..app.fp.state.unit.len()])
+    gui.with_font_size(ui, small)
+    gui.with_fg(ui, theme.accent(&ui.theme))
+    gui.end_of(ui, filter)
+    let body = gui.open(ui, &layout.row(ui.theme.gap).grow())
+    let left = gui.open(ui, &layout.col(0.0).grow())
+    let controls = gui.open(ui, &bar)
+    fp_tool(ui, app, "± Break", FP_BREAK, false, "Toggle the current RTL line")
+    if app.fp.state.test_id.len() > 0 { gui.label_clipped(ui, &app.fp.state.test_id) } else { gui.label_clipped(ui, "Active testbench") }
+    gui.with_font_size(ui, small)
+    gui.with_fg(ui, status_fg(app.theme_id))
+    gui.end_of(ui, controls)
+    let bp = gui.scroll(ui, &layout.col(0.0).grow())
+    if app.fp.state.debug.points.len() == 0 {
+        gui.label_clipped(ui, "  Mark a procedural line, then Record.")
+        gui.with_font_size(ui, small)
+        gui.with_fg(ui, status_fg(app.theme_id))
+    }
+    for i in 0..app.fp.state.debug.points.len() { debug_row(ui, app, i, false) }
+    gui.end_of(ui, bp)
+    gui.end_of(ui, left)
+    let right = gui.open(ui, &layout.col(0.0).grow())
+    let watch = gui.open(ui, &bar)
+    let _ = gui.text_input_bind(ui, "Signal path or current selection", &mut app.fp.state.debug.query)
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    fp_tool(ui, app, "+ Watch", 569, false, "Add this signal or the selected waveform. Double-click a watch to reveal it.")
+    gui.end_of(ui, watch)
+    let ws = gui.scroll(ui, &layout.col(0.0).grow())
+    if app.fp.state.selected < app.fp.state.tracks.len() {
+        let i = app.fp.state.selected
+        var value: [u8; ..512] = []
+        fp_number(fp_value(app.fp, i), app.fp.state.radix, &mut value)
+        let current = gui.open(ui, &bar)
+        gui.label_clipped(ui, debug_path(app.fp, i))
+        gui.with_font_size(ui, small)
+        if let Some(row) = debug_state(app.fp, i, app.fp.state.cursor) {
+            let item = mem.values(&app.fp.debug.rows)[row]
+            gui.label_clipped(ui, &mem.values(&app.fp.debug.data)[item.a..item.b])
+        } else { gui.label_clipped(ui, &value) }
+        gui.with_font_size(ui, small)
+        gui.with_fg(ui, theme.accent(&ui.theme))
+        gui.end_of(ui, current)
+    } else {
+        gui.label_clipped(ui, "  Open a recording or run a test first.")
+        gui.with_fg(ui, status_fg(app.theme_id))
+        gui.with_font_size(ui, small)
+    }
+    for i in 0..app.fp.state.debug.watches.len() { debug_row(ui, app, i, true) }
+    gui.end_of(ui, ws)
+    gui.end_of(ui, right)
+    gui.end_of(ui, body)
+    gui.pop_id(ui)
+}
+
+fn fp_debug_test(app: &mut App, fp: &mut Fpga) {
+    let count = fp.state.tracks.len()
+    let cursor = fp.state.cursor
+    let selected = fp.state.selected
+    let signal = fp.state.signal
+    let old = app.pending_cmd
+    let origin = fp.state.origin
+    let span = fp.state.span
+    let jump = fp.state.jump
+    let line = fp.state.line
+    fp_track(fp, "bench.dut.ready", "0=x 4=1 7=0 12=1 18=0 ")
+    fp_track(fp, "bench.dut.q", "0=000 4=010 12=011 ")
+    fp_track(fp, "bench.dut.gyr_bp_unit_7", "0=0 4=1 8=0 12=1 16=0 ")
+    fp_track(fp, "bench.gyr_play_st", "0=00000001 9=00000010 20=00000011 ")
+    fp_track(fp, "bench.gyr_clk", "0=0 2=1 4=0 6=1 8=0 ")
+    fp_debug_record(fp, b'b', "gyr_bp_unit_", "M20", "/unit.sv", 1)
+    fp_debug_record(fp, b'd', "q", "D|bench.dut.q", "/unit.sv", 7)
+    fp_debug_record(fp, b'b', "S_RUN", "H2|bench.gyr_play_st", "/unit.sv", 11)
+    var point = DebugPoint { path: [], line: 7 }
+    copy_to(&mut point.path, "/unit.sv")
+    let _ = fp.state.debug.points.push(point)
+    assert(fp_debug_mark(fp, "/unit.sv", 7) && !fp_debug_mark(fp, "/unit.sv", 8))
+    assert(debug_location(fp, &point).kind == b'P')
+    point.line = 11
+    let ordinal = debug_location(fp, &point)
+    assert(ordinal.track == count + 3 && ordinal.kind == b'E' && ordinal.code == 2)
+    assert(debug_state(fp, count + 3, 10).is_some())
+    assert(debug_code("00100", true).unwrap() == 2 && debug_code("110", true).is_none())
+    assert(debug_parse(fp, "missing").error == 2 && debug_parse(fp, "ready &").error != 0)
+    assert(!debug_true(fp, &debug_parse(fp, "!ready"), 0))
+    let pred = debug_parse(fp, "ready && bench.dut.q == 3'h3 || bench.dut.q == 0x7")
+    assert(pred.error == 0 && !debug_true(fp, &pred, 4) && debug_true(fp, &pred, 12))
+    fp.state.cursor = 4
+    copy_to(&mut fp.state.debug.condition, "ready && bench.dut.q >= 3")
+    debug_resume(app, true)
+    assert(fp.state.cursor == 12 && app.pending_cmd == FP_JUMP && fp.state.line == 7)
+    assert(debug_cycle(fp, count + 4, true).unwrap() == 14 && debug_cycle(fp, count + 4, false).unwrap() == 10)
+    fp.state.debug.condition.clear()
+    debug_resume(app, false)
+    assert(fp.state.cursor == 8)
+    debug_remove(&mut fp.state.debug, 0)
+    copy_to(&mut fp.state.debug.condition, "ready")
+    debug_resume(app, true)
+    assert(fp.state.cursor == 12 && fp.state.selected == count)
+    copy_to(&mut fp.state.debug.query, "bench.dut.q")
+    debug_watch(app)
+    assert(fp.state.selected == count + 1 && fp.state.debug.watches.len() == 1)
+    debug_writer(app, true)
+    assert(app.pending_cmd == FP_JUMP && fp.state.line == 7 && eq_bytes(&fp.state.jump, "/unit.sv"))
+    point.line = 7
+    let _ = fp.state.debug.points.push(point)
+    debug_writer(app, true)
+    assert(fp.state.cursor == 16 && fp.state.line == 7)
+    debug_writer(app, false)
+    assert(fp.state.cursor == 12 && fp.state.line == 7)
+    fp_select(fp, count)
+    var suffix: [u8; ..512] = []
+    let comments: [u8; 4] = [syntax.COMMENT; 4]
+    fp_debug_inline(fp, "// q", &comments, &mut suffix)
+    fp_debug_inline(fp, "q_reg <= 1;", "", &mut suffix)
+    assert(suffix.len() == 0)
+    fp_debug_inline(fp, "q <= q + 1;", "", &mut suffix)
+    assert(str.contains(&suffix, "bench.dut.q = "))
+    app.pending_cmd = old
+    fp.state.jump = jump
+    fp.state.line = line
+    fp.state.selected = selected
+    fp.state.signal = signal
+    fp.state.cursor = cursor
+    fp.state.origin = origin
+    fp.state.span = span
+}
